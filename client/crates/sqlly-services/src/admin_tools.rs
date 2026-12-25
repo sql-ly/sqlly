@@ -25,13 +25,16 @@ use crate::admin::long_tail::{
 use crate::admin::restore::{RestoreManager, RestoreOptions};
 use crate::scripting::template::TemplateExplorer;
 use crate::security::permissions::{PermissionAction, SecurityCatalog, SecurityWriter};
-use sqlly_ai::agent::history::JobHistoryReader;
-use sqlly_ai::agent::jobs::{JobBrowser, JobDefinition, JobStepDefinition, JobWriter};
+use sqlly_ai::agent::history::{HistoryFilter, JobHistoryReader};
+use sqlly_ai::agent::jobs::{
+    JobBrowser, JobDefinition, JobReader, JobStepDefinition, JobWriter, StepChange, StepRetry,
+};
 use sqlly_ai::agent::operator::{
     AlertDefinition, AlertInfo, AlertReader, AlertWriter, OperatorDefinition, OperatorReader,
     OperatorWriter,
 };
 use sqlly_ai::agent::schedule::{ScheduleDefinition, ScheduleReader, ScheduleWriter};
+use sqlly_ai::agent::script::JobKey;
 
 // ---------------------------------------------------------------------------
 // DTO for schema compare input (SchemaObject is not Deserialize)
@@ -184,7 +187,7 @@ pub trait AdminToolsService: Send + Sync {
     }
     /// Script enabling/disabling an agent job (script-first, like the other
     /// agent actions).
-    fn agent_set_job_enabled_sql(&self, job_name: &str, enabled: bool) -> String;
+    fn agent_set_job_enabled_sql(&self, job: JobKey<'_>, enabled: bool) -> String;
 
     // ── Index / Disk ───────────────────────────────────────────────────────
     fn index_usage_query_for(&self, db: sqlly_core::DatabaseType) -> Option<String>;
@@ -229,8 +232,38 @@ pub trait AdminToolsService: Send + Sync {
 
     // ── SQL Agent ──────────────────────────────────────────────────────────
     fn agent_list_jobs_query(&self) -> String;
-    fn agent_start_job_sql(&self, name: &str) -> String;
-    fn agent_stop_job_sql(&self, name: &str) -> String;
+    /// The job list for a login that may run msdb's `sp_help_` procedures but
+    /// not read its tables. The `_procedure` methods below are the same.
+    fn agent_list_jobs_procedure(&self) -> String;
+    fn agent_service_query(&self) -> String;
+    fn agent_filtered_history_query(&self, filter: &HistoryFilter) -> String;
+    fn agent_filtered_history_procedure(&self, filter: &HistoryFilter) -> String;
+    fn agent_job_steps_query(&self, job_id: &str) -> String;
+    fn agent_job_steps_procedure(&self, job_id: &str) -> String;
+    fn agent_list_job_steps_sql(&self, job: JobKey<'_>) -> String;
+    fn agent_job_schedules_query(&self, job_id: &str) -> String;
+    fn agent_job_schedules_procedure(&self, job_id: &str) -> String;
+    fn agent_start_job_at_step_sql(&self, job: JobKey<'_>, step_name: &str) -> String;
+    fn agent_add_job_step_sql(
+        &self,
+        change: &StepChange<'_>,
+        position: Option<i32>,
+        step: &JobStepDefinition,
+        retry: StepRetry,
+    ) -> String;
+    fn agent_update_job_step_sql(
+        &self,
+        change: &StepChange<'_>,
+        step_id: i32,
+        step: &JobStepDefinition,
+        retry: StepRetry,
+    ) -> String;
+    /// `None` for a step number below 1, which msdb reads as every step.
+    fn agent_delete_job_step_sql(&self, change: &StepChange<'_>, step_id: i32) -> Option<String>;
+    fn agent_attach_schedule_id_sql(&self, job: JobKey<'_>, schedule_id: i32) -> String;
+    fn agent_detach_schedule_id_sql(&self, job: JobKey<'_>, schedule_id: i32) -> String;
+    fn agent_start_job_sql(&self, job: JobKey<'_>) -> String;
+    fn agent_stop_job_sql(&self, job: JobKey<'_>) -> String;
     fn agent_create_job_sql(&self, name: &str, step_name: &str, command: &str) -> String;
     fn agent_create_job_full_sql(&self, job: &JobDefinition, steps: &[JobStepDefinition])
     -> String;
@@ -239,21 +272,27 @@ pub trait AdminToolsService: Send + Sync {
     fn agent_list_schedules_query(&self) -> String;
     fn agent_list_operators_query(&self) -> String;
     fn agent_list_alerts_query(&self) -> String;
-    fn agent_update_job_sql(&self, original_name: &str, job: &JobDefinition) -> String;
-    fn agent_upsert_job_step_sql(
+    fn agent_update_job_sql(&self, target: JobKey<'_>, job: &JobDefinition) -> String;
+    fn agent_delete_job_sql(&self, job: JobKey<'_>) -> String;
+    fn agent_create_schedule_sql(
         &self,
-        job_name: &str,
-        step_id: Option<i32>,
-        step: &JobStepDefinition,
+        schedule: &ScheduleDefinition,
+        attach_to: Option<&str>,
     ) -> String;
-    fn agent_delete_job_sql(&self, job_name: &str) -> String;
-    fn agent_create_schedule_definition_sql(&self, schedule: &ScheduleDefinition) -> String;
-    fn agent_update_schedule_sql(&self, schedule_id: i32, schedule: &ScheduleDefinition) -> String;
-    fn agent_attach_schedule_sql(&self, job_name: &str, schedule_name: &str) -> String;
+    fn agent_update_schedule_sql(
+        &self,
+        schedule_id: i32,
+        schedule: &ScheduleDefinition,
+        attach_to: Option<&str>,
+    ) -> String;
     fn agent_delete_schedule_sql(&self, schedule_id: i32) -> String;
-    fn agent_create_alert_sql(&self, alert: &AlertDefinition) -> String;
-    fn agent_update_alert_sql(&self, original_name: &str, alert: &AlertDefinition) -> String;
-    fn agent_add_notification_sql(&self, alert_name: &str, operator_name: &str) -> String;
+    fn agent_create_alert_sql(&self, alert: &AlertDefinition, notify: Option<&str>) -> String;
+    fn agent_update_alert_sql(
+        &self,
+        original_name: &str,
+        alert: &AlertDefinition,
+        notify: Option<&str>,
+    ) -> String;
     fn agent_delete_alert_sql(&self, name: &str) -> String;
     fn agent_parse_alert_row(
         &self,
@@ -633,8 +672,8 @@ impl AdminToolsService for DefaultAdminToolsService {
         }
     }
 
-    fn agent_set_job_enabled_sql(&self, job_name: &str, enabled: bool) -> String {
-        sqlly_ai::agent::jobs::JobWriter::set_job_enabled_sql(job_name, enabled)
+    fn agent_set_job_enabled_sql(&self, job: JobKey<'_>, enabled: bool) -> String {
+        sqlly_ai::agent::jobs::JobWriter::set_job_enabled_sql(job, enabled)
     }
 
     // ── Index / Disk ───────────────────────────────────────────────────────
@@ -778,12 +817,84 @@ impl AdminToolsService for DefaultAdminToolsService {
         JobBrowser::list_jobs_query().to_string()
     }
 
-    fn agent_start_job_sql(&self, name: &str) -> String {
-        JobWriter::start_job_sql(name)
+    fn agent_list_jobs_procedure(&self) -> String {
+        JobBrowser::list_jobs_procedure().to_string()
     }
 
-    fn agent_stop_job_sql(&self, name: &str) -> String {
-        JobWriter::stop_job_sql(name)
+    fn agent_service_query(&self) -> String {
+        JobBrowser::agent_service_query().to_string()
+    }
+
+    fn agent_filtered_history_query(&self, filter: &HistoryFilter) -> String {
+        JobHistoryReader::filtered_history_query(filter)
+    }
+
+    fn agent_filtered_history_procedure(&self, filter: &HistoryFilter) -> String {
+        JobHistoryReader::filtered_history_procedure(filter)
+    }
+
+    fn agent_job_steps_query(&self, job_id: &str) -> String {
+        JobReader::job_steps_query(job_id)
+    }
+
+    fn agent_job_steps_procedure(&self, job_id: &str) -> String {
+        JobReader::job_steps_procedure(job_id)
+    }
+
+    fn agent_list_job_steps_sql(&self, job: JobKey<'_>) -> String {
+        JobReader::list_job_steps_sql(job)
+    }
+
+    fn agent_job_schedules_query(&self, job_id: &str) -> String {
+        ScheduleReader::job_schedules_query(job_id)
+    }
+
+    fn agent_job_schedules_procedure(&self, job_id: &str) -> String {
+        ScheduleReader::job_schedules_procedure(job_id)
+    }
+
+    fn agent_start_job_at_step_sql(&self, job: JobKey<'_>, step_name: &str) -> String {
+        JobWriter::start_job_at_step_sql(job, step_name)
+    }
+
+    fn agent_add_job_step_sql(
+        &self,
+        change: &StepChange<'_>,
+        position: Option<i32>,
+        step: &JobStepDefinition,
+        retry: StepRetry,
+    ) -> String {
+        JobWriter::add_job_step_sql(change, position, step, retry)
+    }
+
+    fn agent_update_job_step_sql(
+        &self,
+        change: &StepChange<'_>,
+        step_id: i32,
+        step: &JobStepDefinition,
+        retry: StepRetry,
+    ) -> String {
+        JobWriter::update_job_step_sql(change, step_id, step, retry)
+    }
+
+    fn agent_delete_job_step_sql(&self, change: &StepChange<'_>, step_id: i32) -> Option<String> {
+        JobWriter::delete_job_step_sql(change, step_id)
+    }
+
+    fn agent_attach_schedule_id_sql(&self, job: JobKey<'_>, schedule_id: i32) -> String {
+        ScheduleWriter::attach_schedule_id_sql(job, schedule_id)
+    }
+
+    fn agent_detach_schedule_id_sql(&self, job: JobKey<'_>, schedule_id: i32) -> String {
+        ScheduleWriter::detach_schedule_id_sql(job, schedule_id)
+    }
+
+    fn agent_start_job_sql(&self, job: JobKey<'_>) -> String {
+        JobWriter::start_job_sql(job)
+    }
+
+    fn agent_stop_job_sql(&self, job: JobKey<'_>) -> String {
+        JobWriter::stop_job_sql(job)
     }
 
     fn agent_create_job_sql(&self, name: &str, step_name: &str, command: &str) -> String {
@@ -832,49 +943,46 @@ impl AdminToolsService for DefaultAdminToolsService {
         AlertReader::list_alerts_query().to_string()
     }
 
-    fn agent_update_job_sql(&self, original_name: &str, job: &JobDefinition) -> String {
-        JobWriter::update_job_sql(original_name, job)
+    fn agent_update_job_sql(&self, target: JobKey<'_>, job: &JobDefinition) -> String {
+        JobWriter::update_job_sql(target, job)
     }
 
-    fn agent_upsert_job_step_sql(
+    fn agent_delete_job_sql(&self, job: JobKey<'_>) -> String {
+        JobWriter::delete_job_sql(job)
+    }
+
+    fn agent_create_schedule_sql(
         &self,
-        job_name: &str,
-        step_id: Option<i32>,
-        step: &JobStepDefinition,
+        schedule: &ScheduleDefinition,
+        attach_to: Option<&str>,
     ) -> String {
-        JobWriter::upsert_job_step_sql(job_name, step_id, step)
+        ScheduleWriter::create_schedule_sql(schedule, attach_to)
     }
 
-    fn agent_delete_job_sql(&self, job_name: &str) -> String {
-        JobWriter::delete_job_sql(job_name)
-    }
-
-    fn agent_create_schedule_definition_sql(&self, schedule: &ScheduleDefinition) -> String {
-        ScheduleWriter::create_schedule_definition_sql(schedule)
-    }
-
-    fn agent_update_schedule_sql(&self, schedule_id: i32, schedule: &ScheduleDefinition) -> String {
-        ScheduleWriter::update_schedule_sql(schedule_id, schedule)
-    }
-
-    fn agent_attach_schedule_sql(&self, job_name: &str, schedule_name: &str) -> String {
-        ScheduleWriter::attach_schedule_sql(job_name, schedule_name)
+    fn agent_update_schedule_sql(
+        &self,
+        schedule_id: i32,
+        schedule: &ScheduleDefinition,
+        attach_to: Option<&str>,
+    ) -> String {
+        ScheduleWriter::update_schedule_sql(schedule_id, schedule, attach_to)
     }
 
     fn agent_delete_schedule_sql(&self, schedule_id: i32) -> String {
         ScheduleWriter::delete_schedule_sql(schedule_id)
     }
 
-    fn agent_create_alert_sql(&self, alert: &AlertDefinition) -> String {
-        AlertWriter::create_alert_sql(alert)
+    fn agent_create_alert_sql(&self, alert: &AlertDefinition, notify: Option<&str>) -> String {
+        AlertWriter::create_alert_sql(alert, notify)
     }
 
-    fn agent_update_alert_sql(&self, original_name: &str, alert: &AlertDefinition) -> String {
-        AlertWriter::update_alert_sql(original_name, alert)
-    }
-
-    fn agent_add_notification_sql(&self, alert_name: &str, operator_name: &str) -> String {
-        AlertWriter::add_notification_sql(alert_name, operator_name)
+    fn agent_update_alert_sql(
+        &self,
+        original_name: &str,
+        alert: &AlertDefinition,
+        notify: Option<&str>,
+    ) -> String {
+        AlertWriter::update_alert_sql(original_name, alert, notify)
     }
 
     fn agent_delete_alert_sql(&self, name: &str) -> String {
@@ -1534,12 +1642,31 @@ mod tests {
     fn generates_agent_queries() {
         let svc = DefaultAdminToolsService;
         assert!(svc.agent_list_jobs_query().contains("sysjobs"));
-        assert!(svc.agent_start_job_sql("MyJob").contains("sp_start_job"));
-        assert!(svc.agent_stop_job_sql("MyJob").contains("sp_stop_job"));
+        assert!(
+            svc.agent_start_job_sql(JobKey::Name("MyJob"))
+                .contains("sp_start_job")
+        );
+        assert!(
+            svc.agent_stop_job_sql(JobKey::Name("MyJob"))
+                .contains("sp_stop_job")
+        );
         assert!(
             svc.agent_create_job_sql("Job", "Step", "EXEC sp")
                 .contains("sp_add_job")
         );
+        assert!(svc.agent_job_steps_query("id").contains("sysjobsteps"));
+        assert!(
+            svc.agent_job_steps_procedure("id")
+                .contains("sp_help_jobstep")
+        );
+        let change = StepChange {
+            job: JobKey::Name("Job"),
+            expected: Default::default(),
+            on_success: Vec::new(),
+            on_failure: Vec::new(),
+            start_step: None,
+        };
+        assert!(svc.agent_delete_job_step_sql(&change, 0).is_none());
     }
 
     #[test]

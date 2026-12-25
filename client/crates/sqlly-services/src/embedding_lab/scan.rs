@@ -23,8 +23,10 @@ pub const MAX_REPAIR_IDS: usize = 10_000;
 /// Vectors retained by ID for version comparison.
 pub(super) const MAX_DRIFT_IDS: usize = 8_192;
 const MAX_NORM_SAMPLES: usize = 8_192;
-/// Explicit cap on distinct fingerprints tracked in `dup_map` to bound memory.
+/// Explicit cap on distinct fingerprints tracked in `dup_tracker` to bound memory.
 const MAX_DUP_TRACKED_HASHES: usize = 250_000;
+/// Explicit cap on retained vector bytes in `dup_tracker` for exact verification.
+const MAX_DUP_TRACKED_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(super) struct SampledVector {
@@ -100,18 +102,31 @@ pub(super) struct PassSpec<'a> {
     pub(super) seed: u64,
 }
 
-/// Compact running state for the duplicate-fingerprint map. Unique vectors
-/// (count == 1) never allocate `extra_ids`.
+fn canonical_f32_bits(v: f32) -> u32 {
+    if v == 0.0 { 0 } else { v.to_bits() }
+}
+
+fn vectors_canonically_equal(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(&x, &y)| canonical_f32_bits(x) == canonical_f32_bits(y))
+}
+
+/// Compact running state for an exact vector inside a fingerprint bucket.
+/// Unique vectors (count == 1) never allocate `extra_ids`.
 struct DuplicateEntry {
     first_id: String,
+    vector: Vec<f32>,
     count: usize,
     extra_ids: Vec<String>,
 }
 
 impl DuplicateEntry {
-    fn new(first_id: String) -> Self {
+    fn new(first_id: String, vector: Vec<f32>) -> Self {
         Self {
             first_id,
+            vector,
             count: 1,
             extra_ids: Vec::new(),
         }
@@ -129,6 +144,93 @@ impl DuplicateEntry {
         out.push(self.first_id);
         out.append(&mut self.extra_ids);
         out
+    }
+}
+
+/// Hash-bucketed duplicate tracker that verifies exact canonical vector
+/// equality before merging rows, preventing false positives from 64-bit
+/// fingerprint collisions while bounding memory.
+struct DuplicateTracker {
+    buckets: HashMap<u64, Vec<DuplicateEntry>>,
+    tracked_entries: usize,
+    tracked_bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl DuplicateTracker {
+    fn new() -> Self {
+        Self::with_caps(MAX_DUP_TRACKED_HASHES, MAX_DUP_TRACKED_BYTES)
+    }
+
+    fn with_caps(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            buckets: HashMap::new(),
+            tracked_entries: 0,
+            tracked_bytes: 0,
+            max_entries,
+            max_bytes,
+        }
+    }
+
+    /// Returns `false` when memory/entry caps prevent tracking a new distinct vector.
+    fn record(&mut self, fp: u64, id: &str, values: &[f32]) -> bool {
+        let vec_bytes = values.len().saturating_mul(std::mem::size_of::<f32>());
+        if let Some(bucket) = self.buckets.get_mut(&fp) {
+            if let Some(entry) = bucket
+                .iter_mut()
+                .find(|e| vectors_canonically_equal(&e.vector, values))
+            {
+                entry.push_duplicate(id);
+                return true;
+            }
+            if self.tracked_entries < self.max_entries
+                && self.tracked_bytes.saturating_add(vec_bytes) <= self.max_bytes
+            {
+                self.tracked_entries += 1;
+                self.tracked_bytes += vec_bytes;
+                bucket.push(DuplicateEntry::new(id.to_owned(), values.to_vec()));
+                return true;
+            }
+            return false;
+        }
+        if self.tracked_entries < self.max_entries
+            && self.tracked_bytes.saturating_add(vec_bytes) <= self.max_bytes
+        {
+            self.tracked_entries += 1;
+            self.tracked_bytes += vec_bytes;
+            self.buckets.insert(
+                fp,
+                vec![DuplicateEntry::new(id.to_owned(), values.to_vec())],
+            );
+            true
+        } else {
+            false
+        }
+    }
+
+    fn into_groups(self) -> Vec<DuplicateVectorGroup> {
+        let mut duplicate_groups: Vec<DuplicateVectorGroup> = self
+            .buckets
+            .into_iter()
+            .flat_map(|(fp, entries)| {
+                entries
+                    .into_iter()
+                    .filter(|entry| entry.count >= 2)
+                    .map(move |entry| DuplicateVectorGroup {
+                        fingerprint: format!("{fp:016x}"),
+                        count: entry.count,
+                        example_ids: entry.into_example_ids(),
+                    })
+            })
+            .collect();
+        duplicate_groups.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| a.fingerprint.cmp(&b.fingerprint))
+                .then_with(|| a.example_ids.cmp(&b.example_ids))
+        });
+        duplicate_groups
     }
 }
 
@@ -176,10 +278,10 @@ struct PassState {
     zero: AnomalyBucket,
     near_zero: AnomalyBucket,
     constant: AnomalyBucket,
-    dup_map: HashMap<u64, DuplicateEntry>,
+    dup_tracker: DuplicateTracker,
     label_counts: BTreeMap<String, usize>,
     reservoir: Vec<SampledVector>,
-    by_id: BTreeMap<String, Vec<f32>>,
+    drift_reservoir: Vec<(String, Vec<f32>)>,
     anomaly_ids: AnomalyIdIndex,
     layout: LayoutCounts,
     valid_count: usize,
@@ -190,6 +292,7 @@ struct PassState {
     norm_samples: Vec<(String, f64)>,
     rng_state: u64,
     norm_rng_state: u64,
+    drift_rng_state: u64,
 }
 
 impl PassState {
@@ -223,10 +326,10 @@ impl PassState {
                 false,
                 "All components share one identical non-zero value.",
             ),
-            dup_map: HashMap::new(),
+            dup_tracker: DuplicateTracker::new(),
             label_counts: BTreeMap::new(),
             reservoir: Vec::with_capacity(spec.sample_budget),
-            by_id: BTreeMap::new(),
+            drift_reservoir: Vec::with_capacity(MAX_DRIFT_IDS.min(spec.row_budget)),
             anomaly_ids: AnomalyIdIndex::default(),
             layout: LayoutCounts::default(),
             valid_count: 0,
@@ -237,6 +340,7 @@ impl PassState {
             norm_samples: Vec::with_capacity(MAX_NORM_SAMPLES.min(spec.row_budget)),
             rng_state: spec.seed ^ 0x9e37_79b9_7f4a_7c15,
             norm_rng_state: spec.seed ^ 0x517c_c1b7_2722_0a95,
+            drift_rng_state: spec.seed ^ 0x2545_f491_4f6c_dd1d,
         }
     }
 
@@ -334,7 +438,7 @@ impl PassState {
                 }
                 let fv = f64::from(v);
                 sq_norm += fv * fv;
-                let canonical = if v == 0.0 { 0_u32 } else { v.to_bits() };
+                let canonical = canonical_f32_bits(v);
                 for byte in canonical.to_le_bytes() {
                     fp ^= u64::from(byte);
                     fp = fp.wrapping_mul(0x0100_0000_01b3);
@@ -358,12 +462,7 @@ impl PassState {
                     .incomplete_classes
                     .insert(AnomalyClass::DuplicateVector);
             }
-            if let Some(entry) = self.dup_map.get_mut(&fp) {
-                entry.push_duplicate(id_ref);
-            } else if self.dup_map.len() < MAX_DUP_TRACKED_HASHES {
-                self.dup_map
-                    .insert(fp, DuplicateEntry::new(id_ref.to_owned()));
-            } else {
+            if !self.dup_tracker.record(fp, id_ref, values) {
                 self.anomaly_ids
                     .incomplete_classes
                     .insert(AnomalyClass::DuplicateVector);
@@ -383,16 +482,22 @@ impl PassState {
                     self.norm_samples[pick] = (id_ref.to_owned(), norm);
                 }
             }
-            let keep_for_drift = self.by_id.len() < MAX_DRIFT_IDS;
+            // Deterministic seeded Algorithm R reservoir sample for version drift.
+            if self.drift_reservoir.len() < MAX_DRIFT_IDS {
+                self.drift_reservoir
+                    .push((id_ref.to_owned(), values.to_vec()));
+            } else {
+                let pick = (splitmix64(&mut self.drift_rng_state) as usize) % self.valid_count;
+                if pick < MAX_DRIFT_IDS {
+                    self.drift_reservoir[pick] = (id_ref.to_owned(), values.to_vec());
+                }
+            }
             let reservoir_slot = if self.reservoir.len() < spec.sample_budget {
                 Some(None)
             } else {
                 let pick = (splitmix64(&mut self.rng_state) as usize) % self.valid_count;
                 (pick < spec.sample_budget).then_some(Some(pick))
             };
-            if keep_for_drift {
-                self.by_id.insert(id_ref.to_owned(), values.to_vec());
-            }
             if let Some(slot) = reservoir_slot {
                 let candidate = SampledVector {
                     id: id_str.into_owned(),
@@ -454,21 +559,7 @@ impl PassState {
             histogram,
         };
 
-        let mut duplicate_groups: Vec<DuplicateVectorGroup> = self
-            .dup_map
-            .into_iter()
-            .filter(|(_, entry)| entry.count >= 2)
-            .map(|(fp, entry)| DuplicateVectorGroup {
-                fingerprint: format!("{fp:016x}"),
-                count: entry.count,
-                example_ids: entry.into_example_ids(),
-            })
-            .collect();
-        duplicate_groups.sort_by(|a, b| {
-            b.count
-                .cmp(&a.count)
-                .then_with(|| a.fingerprint.cmp(&b.fingerprint))
-        });
+        let duplicate_groups = self.dup_tracker.into_groups();
         for group in &duplicate_groups {
             // Every member after the first is a redundant copy. Only the
             // retained example IDs can be listed; the count stays exact.
@@ -485,6 +576,8 @@ impl PassState {
             }
         }
 
+        let by_id: BTreeMap<String, Vec<f32>> = self.drift_reservoir.into_iter().collect();
+
         VersionPass {
             scanned_rows: self.scanned_rows,
             bounded_by_row_budget: self.bounded_by_row_budget,
@@ -499,7 +592,7 @@ impl PassState {
             norm_distribution,
             label_counts: self.label_counts,
             reservoir: self.reservoir,
-            by_id: self.by_id,
+            by_id,
             anomaly_ids: self.anomaly_ids,
             layout: self.layout,
         }
@@ -592,6 +685,87 @@ mod tests {
                 && dist.histogram.last().unwrap().count > 3_000,
             "expected both regimes in histogram, got {:?}",
             dist.histogram
+        );
+    }
+
+    #[test]
+    fn duplicate_tracker_does_not_merge_distinct_vectors_on_hash_collision() {
+        let mut tracker = DuplicateTracker::new();
+        let colliding_fp: u64 = 0xdead_beef_cafe_babe;
+
+        // Two distinct vectors forced into the same 64-bit hash bucket must NOT merge.
+        assert!(tracker.record(colliding_fp, "a1", &[1.0, 0.0, 2.0]));
+        assert!(tracker.record(colliding_fp, "b1", &[0.0, 1.0, 2.0]));
+        // Exact match with -0.0 vs +0.0 canonicalization MUST match `a1`, not `b1`.
+        assert!(tracker.record(colliding_fp, "a2", &[1.0, -0.0, 2.0]));
+
+        let groups = tracker.into_groups();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].count, 2);
+        assert_eq!(groups[0].example_ids, vec!["a1", "a2"]);
+    }
+
+    #[test]
+    fn drift_reservoir_samples_across_full_stream_deterministically() {
+        let total = MAX_DRIFT_IDS * 2;
+        let ids: Vec<String> = (0..total).map(|i| format!("row-{i:05}")).collect();
+        let mut flat = Vec::with_capacity(total * 2);
+        for i in 0..total {
+            flat.push(1.0_f32);
+            flat.push(i as f32);
+        }
+        let item_field = Arc::new(Field::new("item", DataType::Float32, false));
+        let vec_array = FixedSizeListArray::new(
+            Arc::clone(&item_field),
+            2,
+            Arc::new(Float32Array::from(flat)),
+            None,
+        );
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("vec", DataType::FixedSizeList(item_field, 2), false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![Arc::new(StringArray::from(ids)), Arc::new(vec_array)],
+        )
+        .unwrap();
+
+        let run_with_seed = |seed: u64| {
+            let spec = PassSpec {
+                table: "t",
+                version: 1,
+                vector_column: "vec",
+                id_column: "id",
+                label_column: None,
+                expected_dimensions: 2,
+                row_budget: total,
+                sample_budget: 64,
+                near_zero_epsilon: 1e-6,
+                seed,
+            };
+            let mut state = PassState::new(&spec);
+            assert!(state.consume_batch(&batch, &spec));
+            state.finish().by_id
+        };
+
+        let sample_a = run_with_seed(42);
+        let sample_b = run_with_seed(42);
+        let sample_c = run_with_seed(99);
+
+        assert_eq!(sample_a.len(), MAX_DRIFT_IDS);
+        // Same seed produces the exact same drift sample.
+        assert_eq!(sample_a, sample_b);
+        // Different seed produces a different drift sample.
+        assert_ne!(sample_a, sample_c);
+
+        // Both halves of the stream must be well-represented (prefix-only would have 0 from the second half).
+        let cutoff = format!("row-{MAX_DRIFT_IDS:05}");
+        let from_first_half = sample_a.keys().filter(|k| **k < cutoff).count();
+        let from_second_half = sample_a.keys().filter(|k| **k >= cutoff).count();
+        assert!(
+            from_first_half > 3_000 && from_second_half > 3_000,
+            "expected balanced reservoir across full stream, got first={from_first_half}, second={from_second_half}"
         );
     }
 }

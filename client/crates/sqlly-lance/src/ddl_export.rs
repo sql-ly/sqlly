@@ -52,11 +52,14 @@ pub(super) fn render_json_schema(schema: &SchemaMetadata) -> String {
         "resolved_version": schema.resolved_version,
         "schema_metadata": schema.arrow_schema.metadata(),
         "fields": fields,
-        "vector_candidates": schema.vector_candidates.iter().map(|candidate| {
+        "vector_candidates": schema.vector_column_descriptors().iter().map(|candidate| {
             serde_json::json!({
                 "path": candidate.path,
+                "kind": candidate.kind,
                 "dimensions": candidate.dimensions,
+                "bit_dimensions": candidate.bit_dimensions,
                 "element_type": format!("{:?}", candidate.element_type),
+                "is_large_list": candidate.is_large_list,
                 "nullable": candidate.nullable,
             })
         }).collect::<Vec<_>>(),

@@ -11143,6 +11143,10 @@
         "save_workspace_as": {
           "value": "Arbeitsbereich speichern unter",
           "location": "Command Palette → File commands: command title that saves the current set of open tabs and layout as a new named workspace."
+        },
+        "move_from_azure_data_studio": {
+          "location": "Command palette → File commands → Move From Azure Data Studio…: command that opens the dialog bringing connections, snippets, shortcuts and settings over.",
+          "value": "Von Azure Data Studio umsteigen…"
         }
       },
       "graph": {
@@ -11793,6 +11797,14 @@
         "oracle_enterprise_studio": {
           "value": "Oracle Enterprise Studio…",
           "location": "Command Palette → Commands list → Tools category: command name for Oracle connections that opens Oracle Enterprise Studio."
+        },
+        "query_profiler": {
+          "location": "Command Palette → Tools commands: command title that opens the SQL Server Query Profiler.",
+          "value": "Abfrageprofiler…"
+        },
+        "central_management_servers": {
+          "location": "Command Palette → Tools commands: command title that lists the servers registered on a SQL Server Central Management Server.",
+          "value": "Zentrale Verwaltungsserver…"
         }
       },
       "transaction": {
@@ -20612,6 +20624,26 @@
       "reason_oracle_enterprise_studio_unsupported": {
         "value": "Oracle Enterprise Studio ist nur für Oracle-Database-Verbindungen verfügbar.",
         "location": "Tools menu → Capabilities tooltip: shown when Oracle Enterprise Studio is requested on a non-Oracle connection."
+      },
+      "tool_query_profiler": {
+        "location": "Explorer → Tools and command palette: capability-gated command that opens the SQL Server Query Profiler.",
+        "value": "Abfrageprofiler"
+      },
+      "reason_query_profiler_unsupported": {
+        "location": "Explorer → Tools and command palette: why the Query Profiler is unavailable on engines other than SQL Server.",
+        "value": "Der Abfrageprofiler liest erweiterte Ereignisse von SQL Server, die es in dieser Datenbank nicht gibt."
+      },
+      "tool_central_management": {
+        "location": "Explorer → Tools and command palette: capability-gated command that opens Central Management Servers.",
+        "value": "Zentrale Verwaltungsserver"
+      },
+      "reason_central_management_unsupported": {
+        "location": "Explorer → Tools and command palette: why Central Management Servers is unavailable on this kind of database.",
+        "value": "Nur eine SQL Server-Instanz kann ein zentraler Verwaltungsserver sein."
+      },
+      "reason_central_management_browser": {
+        "location": "Explorer → Tools and command palette: why Central Management Servers is unavailable in the browser version.",
+        "value": "Zentrale Verwaltungsserver erfordern die Desktop-App."
       }
     },
     "connection_health": {
@@ -24092,6 +24124,14 @@
       "clickhouse_storage_studio": {
         "value": "ClickHouse Storage Studio…",
         "location": "Object Explorer → Server / Database / Table context menu → Tools submenu: item that opens ClickHouse Storage Studio scoped to the selected ClickHouse database or MergeTree table."
+      },
+      "tool_query_profiler": {
+        "location": "Explorer → SQL Server server or database context menu → Tools: command opening the Query Profiler.",
+        "value": "Abfrageprofiler…"
+      },
+      "tool_central_management": {
+        "location": "Explorer → SQL Server server context menu → Tools: command opening Central Management Servers.",
+        "value": "Zentrale Verwaltungsserver…"
       }
     },
     "native_restore": {
@@ -30059,10 +30099,6 @@
         "value": "Datenbank",
         "location": "SQL Agent → Job step editor: database field label."
       },
-      "field_step_id": {
-        "value": "Schritt-ID",
-        "location": "SQL Agent → Job step editor: step-ID field label."
-      },
       "field_step_name": {
         "value": "Schrittname",
         "location": "SQL Agent → Job step editor: step-name field label."
@@ -30222,6 +30258,514 @@
       "whole_number_required": {
         "value": "{label} muss eine Ganzzahl sein",
         "location": "SQL Agent → Editor: validation for a numeric field."
+      },
+      "copy_detail_button": {
+        "location": "SQL Agent → History / Job steps → Detail panel: button copying the whole message or command to the clipboard.",
+        "value": "Kopieren"
+      },
+      "detail_cut": {
+        "location": "SQL Agent → History / Job steps → Detail panel: note after a very long message or command that is only partly drawn; {count} is a number of characters.",
+        "value": "Die ersten {count} Zeichen werden angezeigt. Kopieren übernimmt den ganzen Text."
+      },
+      "flow_words": {
+        "go_to_step": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the job continues at another step; {step} is its number and {name} its name.",
+          "value": "Zu Schritt {step} wechseln: {name}"
+        },
+        "missing_step": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the step points at a step number that does not exist; {step} is that number.",
+          "value": "Zu Schritt {step} wechseln (nicht vorhanden)"
+        },
+        "next_step": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the job continues with the following step.",
+          "value": "Zum nächsten Schritt wechseln"
+        },
+        "quit_failure": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the job ends and counts as failed.",
+          "value": "Job beenden und Fehler melden"
+        },
+        "quit_success": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the job ends and counts as succeeded.",
+          "value": "Job beenden und Erfolg melden"
+        },
+        "unknown": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the server returned a setting SQLLY does not know.",
+          "value": "Unbekannt"
+        }
+      },
+      "grid_no": {
+        "location": "SQL Agent → Jobs, Job steps and Job schedules grids: a yes/no cell that is false, such as Enabled or Running now.",
+        "value": "Nein"
+      },
+      "grid_yes": {
+        "location": "SQL Agent → Jobs, Job steps and Job schedules grids: a yes/no cell that is true, such as Enabled or Running now.",
+        "value": "Ja"
+      },
+      "history_view": {
+        "all_jobs": {
+          "location": "SQL Agent → History → Bar above the grid: says the history covers every job.",
+          "value": "Verlauf aller Jobs"
+        },
+        "capped": {
+          "location": "SQL Agent → History → Note under the grid: only the newest rows were read; {count} is how many.",
+          "value": "Die neuesten {count} Zeilen werden angezeigt. Ältere fehlen: Wähle einen Job oder ein Ergebnis, um weiter zurückzugehen."
+        },
+        "column_duration": {
+          "location": "SQL Agent → History grid: header of the column with how long the run or step took, as hours:minutes:seconds.",
+          "value": "Dauer"
+        },
+        "column_job": {
+          "location": "SQL Agent → History grid: header of the job name column.",
+          "value": "Job"
+        },
+        "column_message": {
+          "location": "SQL Agent → History grid: header of the column with the message SQL Server Agent recorded.",
+          "value": "Meldung"
+        },
+        "column_part": {
+          "location": "SQL Agent → History grid: header of the column telling a whole job's outcome row from its step rows.",
+          "value": "Ergebnis oder Schritt"
+        },
+        "column_result": {
+          "location": "SQL Agent → History grid: header of the column saying whether the run succeeded or failed.",
+          "value": "Ergebnis"
+        },
+        "column_retries": {
+          "location": "SQL Agent → History grid: header of the column counting how often the step was retried.",
+          "value": "Wiederholungen"
+        },
+        "column_started": {
+          "location": "SQL Agent → History grid: header of the start time column; times are the server's own local time.",
+          "value": "Gestartet (Serverzeit)"
+        },
+        "column_step_name": {
+          "location": "SQL Agent → History grid: header of the step name column.",
+          "value": "Schrittname"
+        },
+        "empty": {
+          "location": "SQL Agent → History: empty state when the server keeps no job history.",
+          "value": "Noch kein Job hat einen Verlauf."
+        },
+        "empty_filtered": {
+          "location": "SQL Agent → History: empty state when the chosen job or result filter matches nothing.",
+          "value": "Kein Verlauf passt zu diesem Job und Ergebnis."
+        },
+        "filter_all": {
+          "location": "SQL Agent → History → Result dropdown: option that shows every result.",
+          "value": "Alle Ergebnisse"
+        },
+        "filter_canceled": {
+          "location": "SQL Agent → History → Result dropdown: option for runs somebody stopped.",
+          "value": "Abgebrochen"
+        },
+        "filter_failed": {
+          "location": "SQL Agent → History → Result dropdown: option for failed runs and steps.",
+          "value": "Fehlgeschlagen"
+        },
+        "filter_in_progress": {
+          "location": "SQL Agent → History → Result dropdown: option for runs and steps still going on.",
+          "value": "In Bearbeitung"
+        },
+        "filter_label": {
+          "location": "SQL Agent → History → Bar above the grid: label left of the dropdown that filters by result.",
+          "value": "Ergebnis:"
+        },
+        "filter_retry": {
+          "location": "SQL Agent → History → Result dropdown: option for step attempts that failed and were tried again.",
+          "value": "Wiederholt"
+        },
+        "filter_succeeded": {
+          "location": "SQL Agent → History → Result dropdown: option for successful runs and steps.",
+          "value": "Erfolgreich"
+        },
+        "job_outcome": {
+          "location": "SQL Agent → History grid → Outcome or step column: the row describing how the whole job ended.",
+          "value": "Job-Ergebnis"
+        },
+        "message_heading": {
+          "location": "SQL Agent → History → Detail panel: heading over the full message; {job} is the job name, {part} is Job outcome or a step number and {result} is the result word.",
+          "value": "{job} · {part} · {result}"
+        },
+        "one_job": {
+          "location": "SQL Agent → History → Bar above the grid: says the history covers one job; {job} is its name.",
+          "value": "Verlauf von {job}"
+        },
+        "select_row": {
+          "location": "SQL Agent → History → Detail panel: shown while no row is selected.",
+          "value": "Wähle eine Zeile aus, um die ganze Meldung zu lesen."
+        },
+        "show_all_button": {
+          "location": "SQL Agent → History → Bar above the grid: button that goes from one job's history to that of all jobs.",
+          "value": "Alle Jobs anzeigen"
+        },
+        "step_number": {
+          "location": "SQL Agent → History grid → Outcome or step column: the row is about one step; {step} is its number.",
+          "value": "Schritt {step}"
+        }
+      },
+      "jobs_view": {
+        "agent_stopped": {
+          "location": "SQL Agent → Jobs → Bar above the grid: warning that the SQL Server Agent service is not running.",
+          "value": "Der SQL Server-Agent ist angehalten, daher läuft kein Job nach Zeitplan."
+        },
+        "back_button": {
+          "location": "SQL Agent → Job steps / Job schedules → Bar above the grid: button returning to the job list.",
+          "value": "Zurück zu den Jobs"
+        },
+        "column_category": {
+          "location": "SQL Agent → Jobs grid: header of the job category column.",
+          "value": "Kategorie"
+        },
+        "column_description": {
+          "location": "SQL Agent → Jobs grid: header of the job description column.",
+          "value": "Beschreibung"
+        },
+        "column_enabled": {
+          "location": "SQL Agent → Jobs grid: header of the yes/no column saying whether the job is enabled.",
+          "value": "Aktiviert"
+        },
+        "column_last_duration": {
+          "location": "SQL Agent → Jobs grid: header of the column with how long the last run took.",
+          "value": "Letzte Dauer"
+        },
+        "column_last_result": {
+          "location": "SQL Agent → Jobs grid: header of the column saying how the last run ended.",
+          "value": "Letztes Ergebnis"
+        },
+        "column_last_run": {
+          "location": "SQL Agent → Jobs grid: header of the column with the last run's start, in the server's local time.",
+          "value": "Letzte Ausführung (Serverzeit)"
+        },
+        "column_name": {
+          "location": "SQL Agent → Jobs grid: header of the job name column.",
+          "value": "Job"
+        },
+        "column_next_run": {
+          "location": "SQL Agent → Jobs grid: header of the column with the next scheduled run, in the server's local time.",
+          "value": "Nächste Ausführung (Serverzeit)"
+        },
+        "column_owner": {
+          "location": "SQL Agent → Jobs grid: header of the column with the login that owns the job.",
+          "value": "Besitzer"
+        },
+        "column_running": {
+          "location": "SQL Agent → Jobs grid: header of the column saying whether the job is running at this moment.",
+          "value": "Läuft gerade"
+        },
+        "history_button": {
+          "location": "SQL Agent → Jobs → Bar above the grid: button opening the selected job's history.",
+          "value": "Verlauf"
+        },
+        "never_ran": {
+          "location": "SQL Agent → Jobs grid → Last result column: the job has never run.",
+          "value": "Nie gelaufen"
+        },
+        "running_since": {
+          "location": "SQL Agent → Jobs grid → Running now column: the job is running; {time} is when it started, in server time.",
+          "value": "Seit {time}"
+        },
+        "schedules_button": {
+          "location": "SQL Agent → Jobs → Bar above the grid: button opening the schedules of the selected job, to attach or detach them.",
+          "value": "Zeitpläne"
+        },
+        "select_job": {
+          "location": "SQL Agent → Jobs: status when Steps, History or Schedules is chosen without a selected job.",
+          "value": "Wähle einen Job aus, um hineinzusehen."
+        },
+        "steps_button": {
+          "location": "SQL Agent → Jobs → Bar above the grid: button opening the selected job's steps.",
+          "value": "Schritte"
+        }
+      },
+      "list_capped": {
+        "location": "SQL Agent → Jobs, Steps, Schedules, Operators and Alerts → Note under the grid: only part of the list was read; {count} is how many rows.",
+        "value": "Nur die ersten {count} Zeilen werden angezeigt."
+      },
+      "result": {
+        "canceled": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: somebody stopped the run.",
+          "value": "Abgebrochen"
+        },
+        "failed": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: the run or step failed.",
+          "value": "Fehlgeschlagen"
+        },
+        "in_progress": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: the run or step has not finished.",
+          "value": "In Bearbeitung"
+        },
+        "retry": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: this attempt failed and the step was tried again.",
+          "value": "Wiederholt"
+        },
+        "succeeded": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: the run or step succeeded.",
+          "value": "Erfolgreich"
+        },
+        "unknown": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: SQL Server recorded no result it can name.",
+          "value": "Unbekannt"
+        }
+      },
+      "role_view": {
+        "location": "SQL Agent → Note under the grid: the login cannot read msdb's tables, so the rows came from msdb's stored procedures.",
+        "value": "Diese Anmeldung kann die msdb-Tabellen nicht lesen, daher stammt die Liste aus den sp_help-Prozeduren von msdb. Sie enthält nur, was die SQLAgent-Rolle der Anmeldung sehen darf, ohne die letzte Dauer eines Jobs."
+      },
+      "schedules_view": {
+        "attach_button": {
+          "location": "SQL Agent → Job schedules: button generating SQL that attaches the selected schedule to the job.",
+          "value": "Anfügen als Skript"
+        },
+        "attach_scripted": {
+          "location": "SQL Agent → Job schedules: status after generating the attach SQL; {schedule} and {job} are names.",
+          "value": "Skript zum Anfügen von {schedule} an {job} erstellt. Vor dem Ausführen prüfen."
+        },
+        "column_attached": {
+          "location": "SQL Agent → Job schedules grid: header of the yes/no column saying whether the job uses this schedule.",
+          "value": "Angefügt"
+        },
+        "column_enabled": {
+          "location": "SQL Agent → Job schedules grid: header of the yes/no column saying whether the schedule is enabled.",
+          "value": "Aktiviert"
+        },
+        "column_id": {
+          "location": "SQL Agent → Job schedules grid: header of the schedule's number column.",
+          "value": "Zeitplan-ID"
+        },
+        "column_name": {
+          "location": "SQL Agent → Job schedules grid: header of the schedule name column.",
+          "value": "Zeitplan"
+        },
+        "column_next_run": {
+          "location": "SQL Agent → Job schedules grid: header of the column with when this schedule next starts the job, in server time.",
+          "value": "Nächste Ausführung (Serverzeit)"
+        },
+        "column_recurrence": {
+          "location": "SQL Agent → Job schedules grid: header of the column describing the days and start time in words.",
+          "value": "Wiederholung"
+        },
+        "column_repeats": {
+          "location": "SQL Agent → Job schedules grid: header of the column saying how often the schedule repeats within one day.",
+          "value": "Wiederholt am Tag"
+        },
+        "detach_button": {
+          "location": "SQL Agent → Job schedules: button generating SQL that detaches the selected schedule from the job.",
+          "value": "Trennen als Skript"
+        },
+        "detach_scripted": {
+          "location": "SQL Agent → Job schedules: status after generating the detach SQL; {schedule} and {job} are names.",
+          "value": "Skript zum Trennen von {schedule} von {job} erstellt. Vor dem Ausführen prüfen."
+        },
+        "empty": {
+          "location": "SQL Agent → Job schedules: empty state when the server has no schedule to attach.",
+          "value": "Es gibt noch keine Zeitpläne. Erstelle einen auf der Registerkarte Zeitpläne und füge ihn dann hier an."
+        },
+        "every_hours": {
+          "location": "SQL Agent → Job schedules grid → Repeats during the day column: interval in hours; {count} is a number.",
+          "value": "Alle {count} Std."
+        },
+        "every_minutes": {
+          "location": "SQL Agent → Job schedules grid → Repeats during the day column: interval in minutes; {count} is a number.",
+          "value": "Alle {count} Min."
+        },
+        "every_seconds": {
+          "location": "SQL Agent → Job schedules grid → Repeats during the day column: interval in seconds; {count} is a number.",
+          "value": "Alle {count} Sek."
+        },
+        "heading": {
+          "location": "SQL Agent → Job schedules → Bar above the grid: names the job whose schedules are attached or detached; {job} is its name.",
+          "value": "Zeitpläne für {job}"
+        }
+      },
+      "step_editor": {
+        "add_title": {
+          "location": "SQL Agent → Step editor: title while adding a step; {job} is the job name.",
+          "value": "Schritt zu {job} hinzufügen"
+        },
+        "command": {
+          "location": "SQL Agent → Step editor: label of the multi-line box with the step's command.",
+          "value": "Befehl"
+        },
+        "database": {
+          "location": "SQL Agent → Step editor: label of the box with the database a T-SQL step runs in.",
+          "value": "Datenbank"
+        },
+        "edit_title": {
+          "location": "SQL Agent → Step editor: title while editing a step; {step} is its number and {job} the job name.",
+          "value": "Schritt {step} von {job} bearbeiten"
+        },
+        "name": {
+          "location": "SQL Agent → Step editor: label of the step name box.",
+          "value": "Schrittname"
+        },
+        "name_command_required": {
+          "location": "SQL Agent → Step editor: validation shown while the step name or the command is empty.",
+          "value": "Gib einen Schrittnamen und einen Befehl ein."
+        },
+        "position": {
+          "location": "SQL Agent → Step editor: label of the optional box with the step number to insert the new step at.",
+          "value": "Als Schritt einfügen (leer = letzter)"
+        },
+        "position_invalid": {
+          "location": "SQL Agent → Step editor: validation for the insert position; {last} is the highest number allowed.",
+          "value": "Die Einfügeposition muss eine ganze Zahl von 1 bis {last} sein."
+        },
+        "retry_attempts": {
+          "location": "SQL Agent → Step editor: label of the box with how often a failed step is tried again.",
+          "value": "Wiederholungsversuche"
+        },
+        "retry_interval": {
+          "location": "SQL Agent → Step editor: label of the box with the wait between retries, in minutes.",
+          "value": "Wiederholungsintervall (Minuten)"
+        },
+        "scripted": {
+          "location": "SQL Agent → Step editor: status after generating the SQL that adds or changes a step; {job} is the job name.",
+          "value": "Schrittänderung für {job} als Skript erstellt. Vor dem Ausführen prüfen."
+        },
+        "subsystem": {
+          "location": "SQL Agent → Step editor: label of the box with the kind of step, such as TSQL, CmdExec or PowerShell.",
+          "value": "Teilsystem"
+        },
+        "target_missing": {
+          "location": "SQL Agent → Step editor → warning in the preview: the step number to go to is not in this job; {label} is the dropdown's label and {step} the number.",
+          "value": "{label}: Dieser Auftrag hat keinen Schritt {step}"
+        }
+      },
+      "steps_view": {
+        "add_button": {
+          "location": "SQL Agent → Job steps: button opening the editor for a new step.",
+          "value": "Schritt hinzufügen"
+        },
+        "column_command": {
+          "location": "SQL Agent → Job steps grid: header of the column with the step's command.",
+          "value": "Befehl"
+        },
+        "column_database": {
+          "location": "SQL Agent → Job steps grid: header of the column with the database the step runs in.",
+          "value": "Datenbank"
+        },
+        "column_last_result": {
+          "location": "SQL Agent → Job steps grid: header of the column saying how the step ended the last time.",
+          "value": "Letztes Ergebnis"
+        },
+        "column_last_run": {
+          "location": "SQL Agent → Job steps grid: header of the column with when the step last started, in server time.",
+          "value": "Letzte Ausführung (Serverzeit)"
+        },
+        "column_name": {
+          "location": "SQL Agent → Job steps grid: header of the step name column.",
+          "value": "Schritt"
+        },
+        "column_number": {
+          "location": "SQL Agent → Job steps grid: header of the narrow column with the step's number.",
+          "value": "Nr."
+        },
+        "column_on_failure": {
+          "location": "SQL Agent → Job steps grid: header of the column saying what the job does when the step fails.",
+          "value": "Bei Fehler"
+        },
+        "column_on_success": {
+          "location": "SQL Agent → Job steps grid: header of the column saying what the job does when the step succeeds.",
+          "value": "Bei Erfolg"
+        },
+        "column_retries": {
+          "location": "SQL Agent → Job steps grid: header of the column with the step's retry setting.",
+          "value": "Wiederholungen"
+        },
+        "column_subsystem": {
+          "location": "SQL Agent → Job steps grid: header of the column with the kind of step, such as TSQL or PowerShell.",
+          "value": "Teilsystem"
+        },
+        "command_cut": {
+          "location": "SQL Agent → Job steps: status when Edit Step is chosen for a step whose command arrived shortened; {step} is its number.",
+          "value": "Der Befehl von Schritt {step} ist zu lang, um ganz geladen zu werden, und kann hier nicht ohne Textverlust bearbeitet werden."
+        },
+        "command_heading": {
+          "location": "SQL Agent → Job steps → Detail panel: heading over the full command; {step} is the step number and {name} its name.",
+          "value": "Befehl von Schritt {step}: {name}"
+        },
+        "delete_button": {
+          "location": "SQL Agent → Job steps: button generating SQL that deletes the selected step.",
+          "value": "Schritt löschen als Skript"
+        },
+        "delete_scripted": {
+          "location": "SQL Agent → Job steps: status after generating the delete SQL; {step} is the step number and {job} the job name.",
+          "value": "Skript zum Löschen von Schritt {step} von {job} erstellt. Vor dem Ausführen prüfen."
+        },
+        "edit_button": {
+          "location": "SQL Agent → Job steps: button opening the selected step in the editor.",
+          "value": "Schritt bearbeiten"
+        },
+        "empty": {
+          "location": "SQL Agent → Job steps: empty state for a job without steps.",
+          "value": "Dieser Job hat noch keine Schritte."
+        },
+        "heading": {
+          "location": "SQL Agent → Job steps → Bar above the grid: names the job and the step it starts at; {job} is a name and {start_step} a step number.",
+          "value": "Schritte von {job} · beginnt bei Schritt {start_step}"
+        },
+        "never_ran": {
+          "location": "SQL Agent → Job steps grid → Last result column: the step has never run.",
+          "value": "Nie gelaufen"
+        },
+        "no_retries": {
+          "location": "SQL Agent → Job steps grid → Retries column: a failed step is not tried again.",
+          "value": "Keine"
+        },
+        "retries": {
+          "location": "SQL Agent → Job steps grid → Retries column: {count} is how many retries and {minutes} the wait between them in minutes.",
+          "value": "{count}, im Abstand von {minutes} Min."
+        },
+        "select_row": {
+          "location": "SQL Agent → Job steps → Detail panel: shown while no step is selected.",
+          "value": "Wähle einen Schritt aus, um den ganzen Befehl zu lesen."
+        },
+        "start_button": {
+          "location": "SQL Agent → Job steps: button generating SQL that starts the job at the selected step.",
+          "value": "Ab Schritt starten als Skript"
+        },
+        "start_scripted": {
+          "location": "SQL Agent → Job steps: status after generating the start SQL; {step} is the step number and {job} the job name.",
+          "value": "Skript zum Starten von {job} ab Schritt {step} erstellt. Vor dem Ausführen prüfen."
+        }
+      },
+      "unavailable_express": {
+        "location": "SQL Agent → Overview: message for a SQL Server Express connection.",
+        "value": "SQL Server Express enthält keinen SQL Server-Agent und hat daher keine Jobs, die laufen könnten."
+      },
+      "unavailable_permission": {
+        "location": "SQL Agent → Overview: message when the server may have an Agent but this login has no rights in msdb.",
+        "value": "Diese Anmeldung kann den SQL Server-Agent nicht sehen. Bitte um SQLAgentUserRole (eigene Jobs), SQLAgentReaderRole (alle Jobs) oder SQLAgentOperatorRole in der Datenbank msdb."
+      },
+      "flow_hint": {
+        "last": {
+          "location": "SQL Agent → Step editor → line under the On success / On failure dropdowns: what happens when they are left on the default for a step that comes last.",
+          "value": "Standard: Der Auftrag endet nach diesem Schritt und meldet Erfolg. Schlägt der Schritt fehl, endet der Auftrag und meldet einen Fehler."
+        },
+        "next": {
+          "location": "SQL Agent → Step editor → line under the On success / On failure dropdowns: what happens when they are left on the default for a step inserted before other steps.",
+          "value": "Standard: Der Auftrag geht zum nächsten Schritt über. Schlägt dieser Schritt fehl, endet der Auftrag und meldet einen Fehler."
+        },
+        "numbers": {
+          "location": "SQL Agent → Step editor → line under the flow dropdowns when a step is inserted and goes to a step number: which numbering that number uses.",
+          "value": "Verwenden Sie die Schrittnummern aus der aktuellen Liste. Das Skript passt sie an den neuen Schritt an."
+        },
+        "previous": {
+          "location": "SQL Agent → Step editor → line under the flow dropdowns when a step is added at the end: the script also changes the step before it; {step} is its number and {name} its name.",
+          "value": "Schritt {step} „{name}“ beendet derzeit den Auftrag. Das Skript lässt ihn zum neuen Schritt übergehen."
+        }
+      },
+      "field_recurrence_factor": {
+        "location": "SQL Agent → Schedule editor → field label: a weekly or monthly schedule runs every this many weeks or months.",
+        "value": "Alle wie viele Wochen oder Monate"
+      },
+      "field_relative_interval": {
+        "location": "SQL Agent → Schedule editor → field label: which week of the month frequency type 32 means, as the number SQL Server uses.",
+        "value": "Woche im Monat, Typ 32 (1, 2, 4, 8; 16 = letzte)"
+      },
+      "name_too_long": {
+        "location": "SQL Agent → Job, step and schedule editors: validation shown while a name is longer than SQL Server Agent can store.",
+        "value": "Namen dürfen höchstens 128 Zeichen haben. SQL Server würde diesen abschneiden."
       }
     },
     "structure_editor": {
@@ -30662,6 +31206,514 @@
       "title": {
         "value": "Extended Events — {connection} ({scope})",
         "location": "Extended Events → Dialog: main dialog title."
+      }
+    },
+    "query_profiler": {
+      "any_placeholder": {
+        "location": "Query Profiler → Setup: placeholder of an empty filter field, meaning no filter.",
+        "value": "Beliebig"
+      },
+      "bad_filter": {
+        "location": "Query Profiler → Setup: a filter's text cannot be used; field is that filter's label.",
+        "value": "„{field}“ ist zu lang oder enthält einen Zeilenumbruch. Höchstens 200 Zeichen in einer Zeile verwenden."
+      },
+      "bad_keep": {
+        "location": "Query Profiler → Setup: the number of events to keep is out of range.",
+        "value": "Die Anzahl der behaltenen Ereignisse muss zwischen 100 und {max} liegen."
+      },
+      "bad_min_duration": {
+        "location": "Query Profiler → Setup: the shortest-duration field is not a whole number.",
+        "value": "„Dauer mindestens“ erfordert eine ganze Zahl in Millisekunden."
+      },
+      "bad_minutes": {
+        "location": "Query Profiler → Setup: the time limit is out of range.",
+        "value": "Das Zeitlimit muss zwischen 1 und {max} Minuten liegen."
+      },
+      "clear_button": {
+        "location": "Query Profiler → Capture toolbar: button that empties the list.",
+        "value": "Leeren"
+      },
+      "column_application": {
+        "location": "Query Profiler → Events: column showing the application name.",
+        "value": "Anwendung"
+      },
+      "column_average": {
+        "location": "Query Profiler → Repeated Statements: column showing the average duration in milliseconds.",
+        "value": "Mittel (ms)"
+      },
+      "column_burst": {
+        "location": "Query Profiler → Repeated Statements: column showing the most runs in a row by one session with under a second between them.",
+        "value": "Längste Serie"
+      },
+      "column_cpu": {
+        "location": "Query Profiler → Events and Repeated Statements: column showing the CPU time in milliseconds.",
+        "value": "CPU (ms)"
+      },
+      "column_database": {
+        "location": "Query Profiler → Events: column showing the database name.",
+        "value": "Datenbank"
+      },
+      "column_duration": {
+        "location": "Query Profiler → Events: column showing the duration in milliseconds.",
+        "value": "Dauer (ms)"
+      },
+      "column_event": {
+        "location": "Query Profiler → Events: column showing the event name.",
+        "value": "Ereignis"
+      },
+      "column_host": {
+        "location": "Query Profiler → Events: column showing the client computer name.",
+        "value": "Computer"
+      },
+      "column_login": {
+        "location": "Query Profiler → Events: column showing the login name.",
+        "value": "Anmeldename"
+      },
+      "column_longest": {
+        "location": "Query Profiler → Repeated Statements: column showing the longest duration in milliseconds.",
+        "value": "Längste (ms)"
+      },
+      "column_reads": {
+        "location": "Query Profiler → Events and Repeated Statements: column showing the logical reads.",
+        "value": "Lesevorgänge"
+      },
+      "column_rows": {
+        "location": "Query Profiler → Events: column showing the row count.",
+        "value": "Zeilen"
+      },
+      "column_runs": {
+        "location": "Query Profiler → Repeated Statements: column showing the times the statement ran.",
+        "value": "Ausführungen"
+      },
+      "column_session": {
+        "location": "Query Profiler → Events: column showing the SQL Server session number (SPID).",
+        "value": "Sitzungs-ID"
+      },
+      "column_session_name": {
+        "location": "Query Profiler → Setup: running-session list column, session name.",
+        "value": "Sitzung"
+      },
+      "column_started": {
+        "location": "Query Profiler → Setup: running-session list column, start time.",
+        "value": "Gestartet"
+      },
+      "column_statement": {
+        "location": "Query Profiler → Events and Repeated Statements: column showing the statement text.",
+        "value": "Anweisung"
+      },
+      "column_time": {
+        "location": "Query Profiler → Events: column showing the local time of the event.",
+        "value": "Zeit"
+      },
+      "column_total": {
+        "location": "Query Profiler → Repeated Statements: column showing the total duration in milliseconds.",
+        "value": "Gesamt (ms)"
+      },
+      "column_writes": {
+        "location": "Query Profiler → Events: column showing the writes.",
+        "value": "Schreibvorgänge"
+      },
+      "copy_script_button": {
+        "location": "Query Profiler → Setup: button that copies the script.",
+        "value": "Skript kopieren"
+      },
+      "copy_text_button": {
+        "location": "Query Profiler → Details: button that copies the whole captured text.",
+        "value": "Text kopieren"
+      },
+      "count_events": {
+        "location": "Query Profiler → Capture status: number of events in the list.",
+        "value": "Ereignisse: {count}"
+      },
+      "count_let_go": {
+        "location": "Query Profiler → Capture status: oldest events removed to stay within the limit.",
+        "value": "älteste entfernt: {count}"
+      },
+      "count_missed": {
+        "location": "Query Profiler → Capture status: events the server discarded before they could be read.",
+        "value": "vom Server vor dem Lesen überschrieben: {count}"
+      },
+      "count_shown": {
+        "location": "Query Profiler → Capture status: the live list shows only the newest matching rows.",
+        "value": "bis zum Beenden werden die neuesten {shown} von {matched} gezeigt"
+      },
+      "count_skipped": {
+        "location": "Query Profiler → Capture status: events that arrived while paused.",
+        "value": "während der Pause übersprungen: {count}"
+      },
+      "count_unreadable": {
+        "location": "Query Profiler → Capture status: events that could not be decoded.",
+        "value": "nicht lesbar: {count}"
+      },
+      "detail_cut": {
+        "location": "Query Profiler → Details: only the first part of a very long statement was kept.",
+        "value": "Diese Anweisung ist länger als 64 KB. Nur der Anfang wurde behalten."
+      },
+      "detail_error": {
+        "location": "Query Profiler → Details: SQL Server error number.",
+        "value": "Fehler {number}"
+      },
+      "detail_masked": {
+        "location": "Query Profiler → Details: SQL Server replaced the text because it handles a password.",
+        "value": "SQL Server blendet den Text von Anweisungen aus, die Kennwörter verarbeiten."
+      },
+      "detail_object": {
+        "location": "Query Profiler → Details: procedure or object the event belongs to.",
+        "value": "Objekt: {name}"
+      },
+      "empty_filtered": {
+        "location": "Query Profiler → Capture: events exist but none match the filter field.",
+        "value": "Nichts Aufgezeichnetes entspricht dem Filter."
+      },
+      "empty_finished": {
+        "location": "Query Profiler → Capture: the capture ended without any event.",
+        "value": "Es wurde nichts aufgezeichnet."
+      },
+      "empty_waiting": {
+        "location": "Query Profiler → Capture: capturing but nothing has arrived yet.",
+        "value": "Warten auf das erste Ereignis. Führen Sie etwas in Ihrer Anwendung aus."
+      },
+      "filter_application": {
+        "location": "Query Profiler → Setup: field limiting the capture to application names containing this text.",
+        "value": "Anwendung enthält"
+      },
+      "filter_database": {
+        "location": "Query Profiler → Setup: field limiting the capture to one database, by exact name.",
+        "value": "Datenbank"
+      },
+      "filter_host": {
+        "location": "Query Profiler → Setup: field limiting the capture to client computer names containing this text.",
+        "value": "Computer enthält"
+      },
+      "filter_login": {
+        "location": "Query Profiler → Setup: field limiting the capture to login names containing this text.",
+        "value": "Anmeldename enthält"
+      },
+      "filter_min_duration": {
+        "location": "Query Profiler → Setup: field for the shortest duration to capture, in milliseconds.",
+        "value": "Dauer mindestens (ms)"
+      },
+      "filter_text": {
+        "location": "Query Profiler → Setup: field limiting the capture to statements containing this text.",
+        "value": "Anweisung enthält"
+      },
+      "keep_last": {
+        "location": "Query Profiler → Setup: field for the number of newest events kept in memory.",
+        "value": "Letzte Ereignisse behalten (Anzahl)"
+      },
+      "new_capture_button": {
+        "location": "Query Profiler → Finished: button that returns to setup for another capture.",
+        "value": "Neue Aufzeichnung"
+      },
+      "open_button": {
+        "location": "Query Profiler → Window: button that opens a saved capture file.",
+        "value": "Aufzeichnung öffnen…"
+      },
+      "open_editor_button": {
+        "location": "Query Profiler → Details: button that opens the statement in a query tab on its database.",
+        "value": "In Abfrage-Tab öffnen"
+      },
+      "open_failed": {
+        "location": "Query Profiler → Window: the chosen capture file could not be read.",
+        "value": "Die Datei konnte nicht geöffnet werden: {error}"
+      },
+      "open_newer": {
+        "location": "Query Profiler → Window: the capture file was written by a newer SQLLY.",
+        "value": "Diese Aufzeichnung wurde mit einer neueren Version von SQLLY gespeichert. Aktualisieren Sie SQLLY, um sie zu öffnen."
+      },
+      "open_not_a_capture": {
+        "location": "Query Profiler → Window: the chosen file is not a saved capture.",
+        "value": "Dies ist keine vom Abfrageprofiler gespeicherte Aufzeichnung. CSV-Dateien können nicht wieder geöffnet werden."
+      },
+      "open_prompt": {
+        "location": "Query Profiler → Window: confirm button of the file picker for a saved capture.",
+        "value": "Öffnen"
+      },
+      "open_too_large": {
+        "location": "Query Profiler → Window: the chosen file is over the size limit.",
+        "value": "Diese Datei ist größer als 512 MB und damit größer, als eine Aufzeichnung sein kann."
+      },
+      "pause_button": {
+        "location": "Query Profiler → Capture toolbar: button that stops adding events to the list.",
+        "value": "Anhalten"
+      },
+      "permission_database": {
+        "location": "Query Profiler → Window: permissions a capture needs on Azure SQL Database.",
+        "value": "Eine Aufzeichnung erfordert ALTER ANY DATABASE EVENT SESSION und VIEW DATABASE STATE in dieser Datenbank. Zum Beobachten einer laufenden Sitzung genügt VIEW DATABASE STATE."
+      },
+      "permission_server": {
+        "location": "Query Profiler → Window: permissions a capture needs on SQL Server.",
+        "value": "Eine Aufzeichnung erfordert ALTER ANY EVENT SESSION und VIEW SERVER STATE auf diesem Server. Zum Beobachten einer laufenden Sitzung genügt VIEW SERVER STATE."
+      },
+      "production_locked": {
+        "location": "Query Profiler → Setup: Start refused because writes to this production connection are locked.",
+        "value": "Dies ist eine Produktionsverbindung und Schreibvorgänge sind gesperrt. Entsperren Sie sie in der Statusleiste, um eine Aufzeichnung zu starten, oder beobachten Sie eine bereits laufende Sitzung."
+      },
+      "quick_filter_placeholder": {
+        "location": "Query Profiler → Capture toolbar: placeholder of the field that filters captured events.",
+        "value": "Nach Text, Datenbank, Anmeldename filtern…"
+      },
+      "read_failed": {
+        "location": "Query Profiler → Capture: reading events failed several times in a row.",
+        "value": "Das Lesen der Ereignisse ist mehrmals fehlgeschlagen, die Aufzeichnung wurde beendet: {error}"
+      },
+      "read_only_connection": {
+        "location": "Query Profiler → Setup: Start refused because the connection only allows SELECT.",
+        "value": "Diese Verbindung erlaubt nur SELECT, daher kann keine Aufzeichnung gestartet werden. Eine bereits laufende Sitzung können Sie trotzdem beobachten."
+      },
+      "refresh_sessions_button": {
+        "location": "Query Profiler → Setup: button that reloads the list of running sessions.",
+        "value": "Aktualisieren"
+      },
+      "remove_failed": {
+        "location": "Query Profiler → Capture: the session SQLLY created could not be removed.",
+        "value": "Die Aufzeichnung ist beendet, aber ihre Sitzung ist noch auf dem Server: {error}"
+      },
+      "resume_button": {
+        "location": "Query Profiler → Capture toolbar: button that adds events to the list again.",
+        "value": "Fortsetzen"
+      },
+      "save_button": {
+        "location": "Query Profiler → Window: button that saves the capture so it can be opened again.",
+        "value": "Aufzeichnung speichern…"
+      },
+      "save_csv_button": {
+        "location": "Query Profiler → Window: button that saves the captured events as a CSV file.",
+        "value": "Als CSV speichern…"
+      },
+      "save_failed": {
+        "location": "Query Profiler → Window: the capture could not be written.",
+        "value": "{path} konnte nicht gespeichert werden: {error}"
+      },
+      "save_hint": {
+        "location": "Query Profiler → Window: tooltip of the save buttons, warning about the content.",
+        "value": "Speichert alle aufgezeichneten Ereignisse. Anweisungen werden so gespeichert, wie sie gesendet wurden, einschließlich darin enthaltener Kennwörter, Token und personenbezogener Daten. Prüfen Sie die Datei, bevor Sie sie weitergeben."
+      },
+      "saved": {
+        "location": "Query Profiler → Window: the capture was written to a file.",
+        "value": "Gespeichert unter {path}"
+      },
+      "script_heading": {
+        "location": "Query Profiler → Setup: heading above the script Start will run.",
+        "value": "Start führt dieses Skript aus"
+      },
+      "script_note": {
+        "location": "Query Profiler → Setup: note under the script about cleanup.",
+        "value": "Die Sitzung wird entfernt, wenn Sie beenden, dieses Fenster schließen oder das Zeitlimit erreicht ist. Verliert SQLLY die Verbindung zum Server, bleibt sie in der Liste unten, bis Sie sie entfernen."
+      },
+      "script_removal_button": {
+        "location": "Query Profiler → Window: button that opens a script removing an event session.",
+        "value": "Entfernen als Skript…"
+      },
+      "script_removal_hint": {
+        "location": "Query Profiler → Setup: tooltip of the button that scripts removing a leftover profiler session.",
+        "value": "Öffnet ein Skript, das die ausgewählte SQLLY-Profilersitzung entfernt. Prüfen Sie, ob niemand sonst sie verwendet."
+      },
+      "session_ended": {
+        "location": "Query Profiler → Capture: someone stopped or removed the event session on the server.",
+        "value": "Die Ereignissitzung läuft nicht mehr auf dem Server, es kommen keine weiteren Ereignisse."
+      },
+      "sessions_empty": {
+        "location": "Query Profiler → Setup: no running session has a ring buffer to watch.",
+        "value": "Keine laufende Sitzung hält ihre Ereignisse in einem Ringpuffer."
+      },
+      "sessions_failed": {
+        "location": "Query Profiler → Setup: running sessions could not be listed.",
+        "value": "Die laufenden Sitzungen konnten nicht aufgelistet werden: {error}"
+      },
+      "sessions_heading": {
+        "location": "Query Profiler → Setup: heading of the list of event sessions already running.",
+        "value": "Oder eine bereits laufende Sitzung beobachten"
+      },
+      "sessions_loading": {
+        "location": "Query Profiler → Setup: shown while running sessions load.",
+        "value": "Laufende Sitzungen werden gesucht…"
+      },
+      "start_button": {
+        "location": "Query Profiler → Setup: button that runs the script and starts capturing.",
+        "value": "Starten"
+      },
+      "start_failed": {
+        "location": "Query Profiler → Setup: the capture could not start.",
+        "value": "Die Aufzeichnung wurde nicht gestartet: {error}"
+      },
+      "starting_button": {
+        "location": "Query Profiler → Setup: Start button while the session is being created.",
+        "value": "Wird gestartet…"
+      },
+      "status_finished": {
+        "location": "Query Profiler → Capture status: the capture has ended.",
+        "value": "Beendet"
+      },
+      "status_live": {
+        "location": "Query Profiler → Capture status: capturing; time is minutes and seconds left.",
+        "value": "Aufzeichnung läuft, noch {time}"
+      },
+      "status_opened": {
+        "location": "Query Profiler → Capture status: a saved capture is open; connection is where it was captured.",
+        "value": "Gespeicherte Aufzeichnung von {connection}"
+      },
+      "status_paused": {
+        "location": "Query Profiler → Capture status: the capture is paused.",
+        "value": "Angehalten"
+      },
+      "status_retrying": {
+        "location": "Query Profiler → Capture status: the last read failed and is being tried again.",
+        "value": "Der Server hat nicht geantwortet, neuer Versuch"
+      },
+      "status_starting": {
+        "location": "Query Profiler → Capture status: the session is being created.",
+        "value": "Wird gestartet"
+      },
+      "status_stopping": {
+        "location": "Query Profiler → Capture status: collecting the final events before removing the session.",
+        "value": "Letzte Ereignisse werden geholt"
+      },
+      "stop_after": {
+        "location": "Query Profiler → Setup: field for the minutes after which a capture stops itself.",
+        "value": "Beenden nach (Minuten)"
+      },
+      "stop_button": {
+        "location": "Query Profiler → Capture toolbar: button that ends the capture.",
+        "value": "Beenden"
+      },
+      "template_problems": {
+        "location": "Query Profiler → Setup: choice that captures errors, timeouts and deadlocks.",
+        "value": "Fehler und Deadlocks"
+      },
+      "template_problems_hint": {
+        "location": "Query Profiler → Setup: explains the Errors and Deadlocks choice.",
+        "value": "Fehler ab Schweregrad 11, abgebrochene oder abgelaufene Anforderungen und Deadlocks. Filter gelten nicht für Deadlocks."
+      },
+      "template_queries": {
+        "location": "Query Profiler → Setup: choice that captures finished batches and procedure calls.",
+        "value": "Abfragen"
+      },
+      "template_queries_hint": {
+        "location": "Query Profiler → Setup: explains the Queries choice.",
+        "value": "Jeder Batch und jeder Prozeduraufruf, den eine Anwendung sendet, sobald er beendet ist."
+      },
+      "template_statements": {
+        "location": "Query Profiler → Setup: choice that also captures each statement inside batches and procedures.",
+        "value": "Jede Anweisung"
+      },
+      "template_statements_hint": {
+        "location": "Query Profiler → Setup: explains the Every Statement choice.",
+        "value": "Abfragen und zusätzlich jede Anweisung in einem Batch oder einer Prozedur. Deutlich mehr Daten: Auf einem ausgelasteten Server einen Filter setzen."
+      },
+      "time_limit_reached": {
+        "location": "Query Profiler → Capture: the capture stopped itself at the time limit.",
+        "value": "Das Zeitlimit ist erreicht, die Aufzeichnung wurde beendet."
+      },
+      "title": {
+        "location": "Query Profiler → Window: title naming the connection.",
+        "value": "Abfrageprofiler — {connection}"
+      },
+      "view_events": {
+        "location": "Query Profiler → Capture toolbar: view listing each event.",
+        "value": "Ereignisse"
+      },
+      "view_statements": {
+        "location": "Query Profiler → Capture toolbar: view grouping runs of the same statement.",
+        "value": "Wiederholte Anweisungen"
+      },
+      "watch_button": {
+        "location": "Query Profiler → Setup: button that watches the selected running session.",
+        "value": "Beobachten"
+      },
+      "watch_note": {
+        "location": "Query Profiler → Setup: note under the list of running sessions.",
+        "value": "Beobachten liest nur und funktioniert daher auch bei schreibgeschützten Verbindungen. Es gelten die Filter dieser Sitzung, nicht die dieses Fensters."
+      }
+    },
+    "central_management": {
+      "column_description": {
+        "location": "Central Management Servers → List: column with the description.",
+        "value": "Beschreibung"
+      },
+      "column_group": {
+        "location": "Central Management Servers → List: column with the group path of each server.",
+        "value": "Gruppe"
+      },
+      "column_name": {
+        "location": "Central Management Servers → List: column with the registered name.",
+        "value": "Name"
+      },
+      "column_server": {
+        "location": "Central Management Servers → List: column with the server address.",
+        "value": "Server"
+      },
+      "empty": {
+        "location": "Central Management Servers → List: this server has no registered servers.",
+        "value": "Hier sind keine Server registriert. Verbinden Sie sich mit dem Server, den Ihr Team als zentralen Verwaltungsserver verwendet, und öffnen Sie dieses Fenster erneut."
+      },
+      "empty_filtered": {
+        "location": "Central Management Servers → List: no registered server matches the filter.",
+        "value": "Kein registrierter Server entspricht dem Filter."
+      },
+      "filter_placeholder": {
+        "location": "Central Management Servers → List: placeholder of the field filtering the list.",
+        "value": "Nach Gruppe, Name oder Server filtern…"
+      },
+      "load_failed": {
+        "location": "Central Management Servers → List: the list could not be read.",
+        "value": "Die registrierten Server konnten nicht gelesen werden: {error}"
+      },
+      "loading": {
+        "location": "Central Management Servers → List: shown while the list loads.",
+        "value": "Registrierte Server werden gelesen…"
+      },
+      "login_placeholder": {
+        "location": "Central Management Servers → List: placeholder of the login name used with SQL Server sign-in.",
+        "value": "Anmeldename"
+      },
+      "permission": {
+        "location": "Central Management Servers → List: role needed to read the list.",
+        "value": "Zum Lesen ist die Rolle ServerGroupReaderRole in msdb erforderlich."
+      },
+      "refresh_button": {
+        "location": "Central Management Servers → List: button that reads the list again.",
+        "value": "Aktualisieren"
+      },
+      "save_all_button": {
+        "location": "Central Management Servers → List: button that saves every listed server as a connection.",
+        "value": "Alle aufgelisteten speichern ({count})"
+      },
+      "save_selected_button": {
+        "location": "Central Management Servers → List: button that saves the selected servers as connections.",
+        "value": "Ausgewählte als Verbindungen speichern ({count})"
+      },
+      "saved": {
+        "location": "Central Management Servers → List: result after saving connections.",
+        "value": "Verbindungen hinzugefügt: {added}. Bereits gespeichert: {skipped}."
+      },
+      "sign_in_entra": {
+        "location": "Central Management Servers → List: choice of Microsoft Entra sign-in.",
+        "value": "Microsoft Entra"
+      },
+      "sign_in_heading": {
+        "location": "Central Management Servers → List: label before the sign-in choices for the saved connections.",
+        "value": "Bei ihnen anmelden mit"
+      },
+      "sign_in_note": {
+        "location": "Central Management Servers → List: note explaining what is saved and that passwords are not.",
+        "value": "Ein Verwaltungsserver speichert nicht, wie man sich anmeldet. Kennwörter werden nie kopiert: SQLLY fragt beim ersten Verbinden danach."
+      },
+      "sign_in_sql": {
+        "location": "Central Management Servers → List: choice of a SQL Server login and password.",
+        "value": "SQL-Anmeldung"
+      },
+      "sign_in_windows": {
+        "location": "Central Management Servers → List: choice of Windows (Kerberos) sign-in.",
+        "value": "Windows"
+      },
+      "title": {
+        "location": "Central Management Servers → Window: title naming the management server's connection.",
+        "value": "Auf {connection} registrierte Server"
+      },
+      "truncated": {
+        "location": "Central Management Servers → List: the list was cut at the row limit.",
+        "value": "Nur die ersten {count} wurden gelesen"
       }
     }
   },
@@ -32484,6 +33536,10 @@
       "diagram_library": {
         "value": "Diagrammbibliothek…",
         "location": "Menu bar → File menu: item that opens the Diagram Studio library modal to browse, create, rename, duplicate, delete, or restore saved diagrams."
+      },
+      "move_from_azure_data_studio": {
+        "location": "Menu bar → File → Move From Azure Data Studio…: menu item that opens the dialog bringing connections, snippets, shortcuts and settings over from Azure Data Studio.",
+        "value": "Von Azure Data Studio umsteigen…"
       }
     },
     "help": {
@@ -55669,6 +56725,10 @@
         "gcloud_adc_missing": {
           "location": "File menu → Discover Local Cloud Profiles → import preview: clause inserted as {reason} after “Skipped {name}:” when a BigQuery profile is found but gcloud Application Default Credentials are missing.",
           "value": "Application Default Credentials nicht gefunden (führe `gcloud auth application-default login` aus)"
+        },
+        "ads_listed_twice": {
+          "location": "Import from other tools / Move From Azure Data Studio → list of what stays behind: reason a connection was left out.",
+          "value": "derselbe Server mit derselben Datenbank und Anmeldung steht mehrfach in der Liste"
         }
       }
     },
@@ -57919,6 +58979,104 @@
         "key_pair_refused": {
           "value": "Snowflake hat das Schlüsselpaar abgelehnt. Führen Sie in Snowflake DESC USER {user} aus und vergleichen Sie RSA_PUBLIC_KEY_FP mit {fingerprint}. Prüfen Sie auch das Konto ({account}), den Benutzernamen und die Uhr dieses Computers.",
           "location": "Snowflake → Connect with key pair: the server refused the signed token"
+        }
+      }
+    },
+    "ads_profile": {
+      "note": {
+        "named_instance": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the connection names a SQL Server instance, {instance}, and SQLLY does not look up its port.",
+          "value": "die Verbindung wird übernommen, aber SQLLY ermittelt den Port einer benannten Instanz nicht. Tragen Sie den Servernamen ohne \\{instance} und den eigenen Port der Instanz ein"
+        },
+        "option": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the connection comes over, but one option of it does not; {option} is the option's name and {value} its value.",
+          "value": "die Verbindung wird ohne {option} = {value} übernommen; dafür hat SQLLY keine Einstellung"
+        },
+        "sign_in": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the connection comes over, but its Microsoft Entra sign-in method, {method}, does not.",
+          "value": "die Verbindung wird ohne ihre Anmeldung {method} übernommen; SQLLY meldet sich stattdessen über den Browser an"
+        }
+      },
+      "reason": {
+        "extensions": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: an installed Azure Data Studio extension.",
+          "value": "Azure Data Studio-Erweiterungen laufen nicht in SQLLY"
+        },
+        "file_invalid": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a profile file is damaged; {error} says where.",
+          "value": "ist kein gültiges JSON: {error}"
+        },
+        "file_too_large": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a profile file is over the size limit; {limit} is in megabytes.",
+          "value": "ist größer als {limit} MB und wurde deshalb nicht gelesen"
+        },
+        "file_unexpected": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a profile file is valid JSON but not in Azure Data Studio’s layout.",
+          "value": "hat nicht den Aufbau, den Azure Data Studio schreibt"
+        },
+        "file_unreadable": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a profile file could not be opened; {error} is the system’s message.",
+          "value": "konnte nicht gelesen werden: {error}"
+        },
+        "setting_value": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the setting has a value SQLLY has no equivalent for; {value} is copied from the file.",
+          "value": "hat einen Wert, den SQLLY nicht unterstützt: {value}"
+        },
+        "settings_other": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: settings with no counterpart, listed together.",
+          "value": "SQLLY hat keine entsprechende Einstellung"
+        },
+        "shortcut_command": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the Azure Data Studio command has no counterpart.",
+          "value": "SQLLY hat dafür keinen Befehl mit Tastenkürzel"
+        },
+        "shortcut_condition": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the shortcut has a “when” condition; {condition} is copied from the file.",
+          "value": "gilt nur bei {condition}, was SQLLY nicht prüfen kann"
+        },
+        "shortcut_empty_slot": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the keys run a numbered query shortcut that has no query.",
+          "value": "für diese Taste ist keine Abfrage festgelegt"
+        },
+        "shortcut_key": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the keys cannot be bound.",
+          "value": "verwendet eine Taste oder Tastenfolge, die SQLLY nicht belegen kann"
+        },
+        "shortcut_plain_key": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the shortcut is a bare typing key.",
+          "value": "enthält weder Strg, Alt noch Befehlstaste und würde beim Tippen stören"
+        },
+        "shortcut_removed": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the entry only turns off a default shortcut of Azure Data Studio.",
+          "value": "schaltet nur ein Tastenkürzel von Azure Data Studio ab"
+        },
+        "shortcut_replaced": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a later line in keybindings.json reuses the keys.",
+          "value": "ein späteres Tastenkürzel in derselben Datei verwendet diese Tasten"
+        },
+        "snippet_incomplete": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the snippet entry is missing a part it needs.",
+          "value": "hat keinen Auslösetext oder keinen Inhalt"
+        },
+        "snippet_language": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the snippet is scoped to another language.",
+          "value": "ist für eine andere Sprache als SQL"
+        },
+        "snippet_prefix": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the snippet’s trigger text cannot be typed as one word.",
+          "value": "der Auslösetext enthält Leerzeichen oder ist zu lang"
+        },
+        "snippet_repeated": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: two snippets in the file share a trigger text and this is the later one.",
+          "value": "ein anderes Snippet in der Datei hat denselben Auslösetext"
+        },
+        "snippet_syntax": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the snippet uses VS Code syntax SQLLY cannot expand.",
+          "value": "verwendet Snippet-Funktionen, die SQLLY nicht hat, etwa Auswahllisten oder Variablen"
+        },
+        "too_many": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the file holds more entries than are read; {limit} is the maximum.",
+          "value": "nur die ersten {limit} wurden gelesen"
         }
       }
     }
@@ -68475,6 +69633,224 @@
         "value": "Nach dem Fehler angehalten: Das Skript setzt :on error exit, daher wurden die folgenden Batches nicht ausgeführt.",
         "location": "Editor → Run in SQLCMD mode → Messages tab: notice after a batch failed under :on error exit and the batches after it were skipped."
       }
+    },
+    "ads_migration": {
+      "bring_over_button": {
+        "location": "Move From Azure Data Studio dialog → footer, right: main button that adds the ticked items to SQLLY.",
+        "value": "Übernehmen"
+      },
+      "done": {
+        "location": "Move From Azure Data Studio dialog → result: heading above the counts of what was added.",
+        "value": "Übernommen"
+      },
+      "done_count": {
+        "location": "Move From Azure Data Studio dialog → result: one line per section with the number of items added.",
+        "value": "{section}: {count}"
+      },
+      "done_left_heading": {
+        "location": "Move From Azure Data Studio dialog → result: heading of the ticked items that were left out after all, with reasons.",
+        "value": "Ausgelassen"
+      },
+      "done_nothing": {
+        "location": "Move From Azure Data Studio dialog → result: heading shown when none of the ticked items was added.",
+        "value": "Es wurde nichts übernommen"
+      },
+      "done_passwords": {
+        "location": "Move From Azure Data Studio dialog → result: note shown when connections were added.",
+        "value": "SQLLY fragt beim ersten Verbinden nach jedem Passwort."
+      },
+      "done_restart": {
+        "location": "Move From Azure Data Studio dialog → result: note shown when keyboard shortcuts were added.",
+        "value": "Neue Tastenkürzel funktionieren nach einem Neustart von SQLLY."
+      },
+      "encrypted": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: the connection to the server is encrypted.",
+        "value": "verschlüsselt"
+      },
+      "error": {
+        "save_failed": {
+          "location": "Move From Azure Data Studio dialog → result: error shown when snippets or shortcuts could not be written; {error} is the system’s message.",
+          "value": "Die Änderungen konnten nicht gespeichert werden: {error}"
+        }
+      },
+      "found_in": {
+        "location": "Move From Azure Data Studio dialog → body, first line: the folder the listed items were read from; {path} is its full path.",
+        "value": "Gefunden in {path}. Es ändert sich nichts, bis du auf „Übernehmen“ klickst."
+      },
+      "left_heading": {
+        "location": "Move From Azure Data Studio dialog → body, below the sections: heading of the list of things that cannot or need not come over.",
+        "value": "Wird nicht übernommen"
+      },
+      "left_item": {
+        "location": "Move From Azure Data Studio dialog → Not Coming Over list: first line of an entry; {section} is Connections, Snippets and so on, {name} is the item. The reason follows on the next line.",
+        "value": "{section}: {name}"
+      },
+      "looking": {
+        "location": "Move From Azure Data Studio dialog → body: progress text beside the spinner while the Azure Data Studio profile is read.",
+        "value": "Dein Azure Data Studio-Profil wird gelesen…"
+      },
+      "not_a_profile": {
+        "location": "Move From Azure Data Studio dialog → body: shown after the user picked a folder that holds no Azure Data Studio settings; {path} is that folder.",
+        "value": "In {path} liegen keine Azure Data Studio-Einstellungen. Wähle den Ordner „User“, in dem settings.json liegt."
+      },
+      "not_encrypted": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: the connection to the server is not encrypted.",
+        "value": "unverschlüsselt"
+      },
+      "not_found": {
+        "location": "Move From Azure Data Studio dialog → body: shown when no Azure Data Studio profile is in the usual places on this computer. Pick Folder… is the button below.",
+        "value": "Auf diesem Computer wurde kein Azure Data Studio-Profil gefunden. Wenn du eine Kopie hast, klicke auf „Ordner auswählen…“ und wähle den Ordner „User“, in dem settings.json liegt."
+      },
+      "nothing_new": {
+        "location": "Move From Azure Data Studio dialog → body: shown when the profile was read but has nothing that can come over.",
+        "value": "Es gibt nichts Neues zu übernehmen."
+      },
+      "passwords_note": {
+        "location": "Move From Azure Data Studio dialog → Connections section, under the heading: explains why no password comes over.",
+        "value": "Azure Data Studio speichert Passwörter im Anmeldeinformationsspeicher deines Systems, nicht in diesem Ordner. SQLLY fragt beim ersten Verbinden danach."
+      },
+      "pick_folder_button": {
+        "location": "Move From Azure Data Studio dialog → footer, left: button that opens the system folder picker to choose an Azure Data Studio User folder by hand.",
+        "value": "Ordner auswählen…"
+      },
+      "pick_folder_prompt": {
+        "location": "Move From Azure Data Studio dialog → Pick Folder… → system folder picker: confirmation button of the picker.",
+        "value": "Diesen Ordner verwenden"
+      },
+      "quick_action_row": {
+        "location": "Move From Azure Data Studio dialog → Keyboard shortcuts section: name of a row that puts a query into a numbered quick action; {slot} is 1 to 9.",
+        "value": "Schnellaktion {slot}"
+      },
+      "reason": {
+        "already_there": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: SQLLY already has the same item.",
+          "value": "bereits in SQLLY vorhanden"
+        },
+        "font_missing": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: none of the fonts named in the setting is installed.",
+          "value": "die Schriftart ist auf diesem Computer nicht installiert"
+        },
+        "keys_taken": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the same keys, or the start of them, already run {command} in SQLLY.",
+          "value": "diese Tasten gehören in SQLLY bereits zu „{command}“"
+        },
+        "no_quick_action": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the shortcut runs a quick action that was not brought over.",
+          "value": "die zugehörige Abfrage wurde nicht übernommen"
+        },
+        "shortcuts_full": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a command can have three shortcuts and {command} has them all.",
+          "value": "„{command}“ hat bereits drei Tastenkürzel, mehr sind pro Befehl nicht möglich"
+        },
+        "slot_taken": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the user already has another query in quick action {slot}.",
+          "value": "Schnellaktion {slot} führt bereits eine eigene Abfrage aus"
+        },
+        "snippet_taken": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the user has a different snippet with the same trigger text.",
+          "value": "du hast ein eigenes Snippet mit diesem Auslösetext"
+        }
+      },
+      "section": {
+        "connections": {
+          "location": "Move From Azure Data Studio dialog → section heading: saved database connections.",
+          "value": "Verbindungen"
+        },
+        "extensions": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list: label before the name of an installed Azure Data Studio extension.",
+          "value": "Erweiterungen"
+        },
+        "settings": {
+          "location": "Move From Azure Data Studio dialog → section heading: editor settings such as font and tab size.",
+          "value": "Editor-Einstellungen"
+        },
+        "shortcuts": {
+          "location": "Move From Azure Data Studio dialog → section heading: keyboard shortcuts and the queries bound to them.",
+          "value": "Tastenkürzel"
+        },
+        "snippets": {
+          "location": "Move From Azure Data Studio dialog → section heading: SQL snippets the user wrote.",
+          "value": "Snippets"
+        }
+      },
+      "section_count": {
+        "location": "Move From Azure Data Studio dialog → section heading: checkbox that ticks the whole section; {section} is its name, {selected} of {total} items are ticked.",
+        "value": "{section}: {selected} von {total}"
+      },
+      "setting": {
+        "font": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: the editor’s font.",
+          "value": "Editor-Schriftart"
+        },
+        "font_size": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: the size of the editor’s font.",
+          "value": "Editor-Schriftgröße"
+        },
+        "format_on_save": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether SQL is formatted when a file is saved.",
+          "value": "Beim Speichern formatieren"
+        },
+        "highlight_selection": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether other places with the selected word are highlighted.",
+          "value": "Gleiche Wörter hervorheben"
+        },
+        "hover": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether details show when the pointer rests on a name.",
+          "value": "Details beim Darüberfahren"
+        },
+        "insert_spaces": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether Tab inserts spaces instead of a tab character.",
+          "value": "Mit Leerzeichen einrücken"
+        },
+        "line_numbers": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether line numbers are shown.",
+          "value": "Zeilennummern"
+        },
+        "parameter_hints": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether function parameters show while typing.",
+          "value": "Parameterhinweise"
+        },
+        "tab_size": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: how many spaces a tab stands for.",
+          "value": "Tabulatorbreite"
+        }
+      },
+      "setting_change": {
+        "location": "Move From Azure Data Studio dialog → Editor settings section, second line of a row: the value now in SQLLY and the one from Azure Data Studio.",
+        "value": "Jetzt {current}, wird zu {new}"
+      },
+      "setting_off": {
+        "location": "Move From Azure Data Studio dialog → Editor settings section, second line of a row: value of a setting that is switched off.",
+        "value": "aus"
+      },
+      "setting_on": {
+        "location": "Move From Azure Data Studio dialog → Editor settings section, second line of a row: value of a setting that is switched on.",
+        "value": "ein"
+      },
+      "sign_in_entra": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: how the connection signs in.",
+        "value": "Microsoft Entra ID"
+      },
+      "sign_in_windows": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: the connection signs in with the user’s Windows account.",
+        "value": "Windows-Anmeldung"
+      },
+      "title": {
+        "location": "Move From Azure Data Studio dialog → title bar: title of the dialog that lists what can come over from Azure Data Studio.",
+        "value": "Von Azure Data Studio umsteigen"
+      },
+      "trusts_certificate": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: the server's certificate is accepted without being checked.",
+        "value": "Zertifikat wird nicht geprüft"
+      },
+      "unavailable": {
+        "location": "Main window (browser) → status bar: subject of the “{what} is not available in the browser” message shown when Move From Azure Data Studio is chosen in the web version.",
+        "value": "Der Umstieg von Azure Data Studio"
+      },
+      "use_other_profile": {
+        "location": "Move From Azure Data Studio dialog → body, below the folder: button that lists another profile found on this computer instead; {name} is its folder name, such as azuredatastudio-insiders.",
+        "value": "Stattdessen {name} verwenden"
+      }
     }
   },
   "sidebar": {
@@ -75802,6 +77178,58 @@
       "verdict_failed": {
         "value": "Der letzte Lauf in {table} wurde nicht abgeschlossen; sieh dir den Fehler und den Laufverlauf an.",
         "location": "Lance Studio → Ingestion Lab: verdict line when the last run failed or was cancelled."
+      },
+      "provider_openai": {
+        "value": "OpenAI-kompatible API",
+        "location": "Lance Ingestion Workbench → Embedding provider selector: option for OpenAI-compatible HTTP /v1/embeddings endpoints."
+      },
+      "source_parquet": {
+        "value": "Parquet-Datensatz (lokal oder s3://)",
+        "location": "Lance Ingestion Lab → Source step → Source type dropdown: option for streaming a local Parquet file/folder or s3:// Parquet dataset."
+      },
+      "field_parquet_uri": {
+        "value": "Parquet-Pfad oder s3://-URI",
+        "location": "Lance Ingestion Lab → Source step → Parquet source: label above the input for a local Parquet path or s3://bucket/prefix URI."
+      },
+      "field_parquet_batch_size": {
+        "value": "Parquet-Batchgröße",
+        "location": "Lance Ingestion Lab → Source step → Parquet source: label above the numeric input controlling how many rows are read per Parquet RecordBatch."
+      },
+      "field_checkpoint_path": {
+        "value": "Checkpoint-Datei",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint and streaming options: label above the optional checkpoint JSON file path input."
+      },
+      "field_batch_flush_rows": {
+        "value": "Alle N Zeilen schreiben",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint and streaming options: label above the optional numeric input for streaming batch flush row count."
+      },
+      "parquet_uri_placeholder": {
+        "value": "/pfad/zu/daten.parquet oder s3://bucket/prefix",
+        "location": "Lance Ingestion Lab → Source step → Parquet path or s3:// URI input: placeholder example."
+      },
+      "checkpoint_path_placeholder": {
+        "value": "Standard (<state_dir>/checkpoint.json)",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint file input: placeholder indicating the default checkpoint path when left blank."
+      },
+      "batch_flush_rows_placeholder": {
+        "value": "Standard-Batchgröße",
+        "location": "Lance Ingestion Lab → Destination step → Flush every N rows input: placeholder indicating the default streaming flush size when left blank."
+      },
+      "browse_parquet_button": {
+        "value": "Durchsuchen…",
+        "location": "Lance Ingestion Lab → Source step → Parquet source: button beside the Parquet URI input to pick a local Parquet file."
+      },
+      "parquet_s3_note": {
+        "value": "Lokale Parquet-Dateien werden offline gelesen. Entfernte s3://-URIs erfordern die obige Netzwerkfreigabe.",
+        "location": "Lance Ingestion Lab → Source step → Parquet source: helper note under the network approval checkbox."
+      },
+      "resume_checkpoint_label": {
+        "value": "Vom Checkpoint fortsetzen",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint and streaming options: checkbox to resume from an existing checkpoint without duplicating rows."
+      },
+      "incremental_label": {
+        "value": "Inkrementelle Synchronisierung",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint and streaming options: checkbox to skip already-committed unchanged source records."
       }
     },
     "overview": {
@@ -76152,6 +77580,58 @@
       "facts_heading": {
         "value": "Tabelle",
         "location": "Lance Studio → table view → Overview tab: heading above the table facts."
+      },
+      "storage_heading": {
+        "value": "Speicheraufschlüsselung",
+        "location": "Lance Studio → table view → Overview tab → More details: heading above the physical storage and per-column disk usage breakdown."
+      },
+      "storage_physical_rows_label": {
+        "value": "Physische Zeilen",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for total physical rows across fragments including deleted rows."
+      },
+      "storage_deleted_rows_label": {
+        "value": "Gelöschte Zeilen",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for soft-deleted rows waiting for compaction."
+      },
+      "storage_data_files_label": {
+        "value": "Datendateien",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for the number of Lance data files in the current version."
+      },
+      "storage_deletion_files_label": {
+        "value": "Löschdateien",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for the number of deletion vector files in the current version."
+      },
+      "storage_top_columns_label": {
+        "value": "Größte Spalten auf Datenträger",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for the list of largest columns by bytes on disk."
+      },
+      "storage_column_entry": {
+        "value": "{column}: {size} ({share} %)",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: one column entry showing its name ({column}), formatted size ({size}), and share of table bytes ({share})."
+      },
+      "health_advisor_heading": {
+        "value": "Tabellenzustand",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: heading shown above fragment, compaction, and index coverage recommendations."
+      },
+      "health_deleted_rows": {
+        "value": "{deleted} von {physical} physischen Zeilen ({percent} %) sind gelöscht. Führe eine Kompaktierung aus, um Speicherplatz freizugeben und Scans schnell zu halten.",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: warning shown when more than 10% of physical rows are deleted; {deleted} is the deleted row count, {physical} is the physical row count, and {percent} is the deleted percentage."
+      },
+      "health_small_fragments": {
+        "value": "{fragments} Fragmente mit durchschnittlich {avg_rows} Zeilen pro Fragment. Führe eine Kompaktierung aus, um kleine Fragmente für schnellere Scans zusammenzuführen.",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: warning shown when the table has many small fragments; {fragments} is the fragment count and {avg_rows} is the average rows per fragment."
+      },
+      "health_unindexed_rows": {
+        "value": "Der Index {index_name} hat {unindexed_rows} nicht indizierte Zeilen. Aktualisiere die Indizes unter Wartung, um die vollständige Abdeckung wiederherzustellen.",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: warning shown when an existing index has many unindexed tail rows; {index_name} is the index name and {unindexed_rows} is the unindexed row count."
+      },
+      "health_action_compact": {
+        "value": "Unter Wartung kompaktieren",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: action button on compaction recommendations that opens the Maintenance tab."
+      },
+      "health_action_refresh_index": {
+        "value": "Unter Wartung aktualisieren",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: action button on unindexed-row recommendations that opens the Maintenance tab."
       }
     },
     "sql": {
@@ -76480,6 +77960,62 @@
       "find_close_button": {
         "value": "Suche schließen",
         "location": "Lance Studio → table view → Data tab → find bar: button that closes the find bar and clears the search text and highlights."
+      },
+      "parquet_alias_duplicate": {
+        "value": "Der Parquet-Alias „{alias}“ ist bereits angehängt.",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: validation error when attaching a Parquet table with an alias that is already in the list."
+      },
+      "parquet_alias_invalid": {
+        "value": "Geben Sie einen einzelnen Bezeichner-Alias ohne Punkte ein.",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: validation error when the entered Parquet table alias is empty or contains a dot."
+      },
+      "parquet_alias_label": {
+        "value": "Parquet-Alias",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: label above the external Parquet table alias text field."
+      },
+      "parquet_alias_placeholder": {
+        "value": "ext_table",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: placeholder inside the external Parquet table alias text field."
+      },
+      "parquet_attach_button": {
+        "value": "Parquet anhängen",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: button that adds the entered Parquet alias and file path to the attached tables list."
+      },
+      "parquet_path_label": {
+        "value": "Parquet-Dateipfad",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: label above the local Parquet file path text field."
+      },
+      "parquet_path_placeholder": {
+        "value": "/pfad/zu/daten.parquet",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: placeholder inside the local Parquet file path text field."
+      },
+      "parquet_path_required": {
+        "value": "Geben Sie den Pfad zu einer lokalen Parquet-Datei ein.",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: validation error when attaching a Parquet table with an empty file path."
+      },
+      "sql_joins_menu_item": {
+        "value": "Lance SQL & Parquet-Joins",
+        "location": "Lance Data tab → More menu: menu item that toggles the inline Lance SQL and external Parquet joins bar."
+      },
+      "sql_query_label": {
+        "value": "Lance SQL",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: label above the DataFusion SQL query input."
+      },
+      "sql_query_placeholder": {
+        "value": "SELECT * FROM table LIMIT 50",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: placeholder inside the DataFusion SQL query input."
+      },
+      "sql_result_summary": {
+        "value": "{rows} Zeilen · {ms} ms",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: status line above the SQL result grid showing row count and execution time."
+      },
+      "sql_run_button": {
+        "value": "SQL ausführen",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: primary button that executes the Lance SQL query with attached external Parquet tables."
+      },
+      "vector_udfs_label": {
+        "value": "Vektor-UDFs:",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: label to the left of the quick-insert DataFusion vector similarity UDF buttons."
       }
     },
     "cloud_form": {
@@ -78254,6 +79790,170 @@
       "title": {
         "value": "Wartung",
         "location": "Lance Studio → table view → Indexes tab: subtab label and header title of the panel for creating or dropping indexes and compacting the table."
+      },
+      "type_ivf_pq": {
+        "value": "IVF_PQ (Vektor, komprimiert)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the IVF_PQ vector index."
+      },
+      "type_ivf_sq": {
+        "value": "IVF_SQ (Vektor, skalar quantisiert)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the IVF_SQ vector index."
+      },
+      "type_ivf_hnsw_sq": {
+        "value": "IVF_HNSW_SQ (Vektor, Graph + SQ)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the IVF_HNSW_SQ vector index."
+      },
+      "type_ivf_hnsw_pq": {
+        "value": "IVF_HNSW_PQ (Vektor, Graph + PQ)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the IVF_HNSW_PQ vector index."
+      },
+      "type_label_list": {
+        "value": "LabelList (Listen-/Tag-Skalar)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the LabelList scalar index."
+      },
+      "type_help_ivf_pq": {
+        "value": "Produktquantisierter Vektorindex; reduziert Speicher- und Festplattenbedarf bei großen Tabellen.",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when IVF_PQ is chosen."
+      },
+      "type_help_ivf_sq": {
+        "value": "Skalar quantisierter (8-Bit) Vektorindex; ausgewogen zwischen Recall und Speicherbedarf.",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when IVF_SQ is chosen."
+      },
+      "type_help_ivf_hnsw_sq": {
+        "value": "Hierarchischer Graph über IVF-Partitionen mit Skalarquantisierung für niedrige Latenz.",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when IVF_HNSW_SQ is chosen."
+      },
+      "type_help_ivf_hnsw_pq": {
+        "value": "Hierarchischer Graph über IVF-Partitionen mit Produktquantisierung für niedrige Latenz im großen Maßstab.",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when IVF_HNSW_PQ is chosen."
+      },
+      "type_help_label_list": {
+        "value": "Invertierter Index für Listen-/Tag-Spalten (beschleunigt array_has_any- und array_has_all-Filter).",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when LabelList is chosen."
+      },
+      "metric_hamming": {
+        "value": "Hamming (binär)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index → Distance metric select: option for Hamming distance on binary vectors."
+      },
+      "fts_language_label": {
+        "value": "Sprache",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): label above the language selector."
+      },
+      "fts_language_default": {
+        "value": "Standard (Englisch)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: engine default option."
+      },
+      "fts_language_english": {
+        "value": "Englisch",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: English option."
+      },
+      "fts_language_spanish": {
+        "value": "Spanisch",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Spanish option."
+      },
+      "fts_language_french": {
+        "value": "Französisch",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: French option."
+      },
+      "fts_language_german": {
+        "value": "Deutsch",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: German option."
+      },
+      "fts_language_italian": {
+        "value": "Italienisch",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Italian option."
+      },
+      "fts_language_portuguese": {
+        "value": "Portugiesisch",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Portuguese option."
+      },
+      "fts_language_dutch": {
+        "value": "Niederländisch",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Dutch option."
+      },
+      "fts_language_russian": {
+        "value": "Russisch",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Russian option."
+      },
+      "fts_tokenizer_label": {
+        "value": "Tokenizer",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): label above the base tokenizer selector."
+      },
+      "fts_tokenizer_default": {
+        "value": "Standard (simple)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: engine default option."
+      },
+      "fts_tokenizer_simple": {
+        "value": "Simple",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: simple tokenizer option."
+      },
+      "fts_tokenizer_raw": {
+        "value": "Raw",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: raw tokenizer option."
+      },
+      "fts_tokenizer_whitespace": {
+        "value": "Leerzeichen (whitespace)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: whitespace tokenizer option."
+      },
+      "fts_tokenizer_ngram": {
+        "value": "N-Gramm",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: n-gram tokenizer option."
+      },
+      "fts_stem_label": {
+        "value": "Stemmer aktivieren",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): checkbox enabling word stemming."
+      },
+      "fts_with_position_label": {
+        "value": "Positionen speichern (Phrasensuche)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): checkbox storing token positions for phrase queries."
+      },
+      "fts_remove_stop_words_label": {
+        "value": "Stoppwörter entfernen",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): checkbox enabling stop-word removal."
+      },
+      "fts_ascii_folding_label": {
+        "value": "ASCII-Faltung",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): checkbox enabling ASCII folding of accented characters."
+      },
+      "remote_status_title": {
+        "value": "Status der Remote-Wartung",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: heading for LanceDB Cloud and Enterprise status."
+      },
+      "remote_refresh_button": {
+        "value": "Status aktualisieren",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: button to reload server-side index and compaction status."
+      },
+      "remote_state_server_managed": {
+        "value": "Serververwaltete Wartung",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label when maintenance is owned by the server."
+      },
+      "remote_state_indexing": {
+        "value": "Indizierung läuft ({count} nicht indizierte Zeilen)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label while remote indices still have unindexed rows; {count} is the unindexed row count."
+      },
+      "remote_state_compaction_recommended": {
+        "value": "Kompaktierung empfohlen ({fragments} Fragmente, {small_fragments} klein)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label when remote fragment counts indicate compaction is recommended; {fragments} is total fragments and {small_fragments} is small fragments."
+      },
+      "remote_state_healthy": {
+        "value": "Indizes und Fragmente sind aktuell",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label when remote indices and fragments are up to date."
+      },
+      "remote_state_unavailable": {
+        "value": "Remote-Status nicht verfügbar: {reason}",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label when the remote server did not expose maintenance metrics; {reason} is the engine explanation."
+      },
+      "remote_compaction_stats": {
+        "value": "Fragmente: {fragments} ({small_fragments} klein), gelöschte Zeilen: {deleted_rows}",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: fragment and deletion statistics summary; {fragments}, {small_fragments}, and {deleted_rows} are counts or dashes."
+      },
+      "remote_index_building": {
+        "value": "{name} ({index_type}): wird erstellt — {indexed} indiziert, {unindexed} nicht indiziert",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: per-index line when an index is still building; {name}, {index_type}, {indexed}, and {unindexed} are substituted."
+      },
+      "remote_index_ready": {
+        "value": "{name} ({index_type}): bereit — {indexed} indiziert",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: per-index line when an index is up to date; {name}, {index_type}, and {indexed} are substituted."
       }
     },
     "media": {
@@ -79510,6 +81210,10 @@
       "query_image_empty": {
         "value": "Die Suchbilddatei ist leer.",
         "location": "Lance Studio → Media Explorer → Search tab: error shown when the chosen query image file has zero bytes."
+      },
+      "metric_hamming": {
+        "value": "Hamming",
+        "location": "Lance Studio → Media Explorer → Gallery tab → Distance metric select: option for Hamming distance on binary vectors."
       }
     },
     "index_lab": {
@@ -80942,6 +82646,58 @@
       "validation_lane_refine_factor": {
         "value": "Der Verfeinerungsfaktor muss eine ganze Zahl größer als null sein",
         "location": "Lance Studio → Index Autopsy → Setup tab → validation warning: detail inserted into 'Lane {lane}: {message}' when a lane's refine factor input is not a positive whole number."
+      },
+      "ef_column": {
+        "value": "ef",
+        "location": "Lance Studio → table view → Indexes tab → Index Autopsy subtab → ANN sweep lanes: label above the HNSW ef parameter input."
+      },
+      "validation_lane_ef": {
+        "value": "ef muss eine positive ganze Zahl sein.",
+        "location": "Lance Studio → table view → Indexes tab → Index Autopsy subtab: inline validation error when an ANN sweep lane's HNSW ef value is not a positive integer."
+      },
+      "family_label": {
+        "value": "Indexfamilie",
+        "location": "Lance Index Autopsy → Rehearsal candidate form: label for the vector index family dropdown (IVF_FLAT, IVF_PQ, IVF_SQ, IVF_HNSW_SQ, IVF_HNSW_PQ)."
+      },
+      "sub_vectors_label": {
+        "value": "Subvektoren",
+        "location": "Lance Index Autopsy → Rehearsal candidate form: label for the PQ num_sub_vectors input."
+      },
+      "hnsw_m_label": {
+        "value": "HNSW M",
+        "location": "Lance Index Autopsy → Rehearsal candidate form: label for the HNSW graph degree M input."
+      },
+      "ef_construction_label": {
+        "value": "ef_construction",
+        "location": "Lance Index Autopsy → Rehearsal candidate form: label for the HNSW ef_construction input."
+      },
+      "index_size_column": {
+        "value": "Indexgröße",
+        "location": "Lance Index Autopsy → Rehearsal outcomes grid: column header showing the measured disk size of the built candidate index."
+      },
+      "context_backend_raw": {
+        "value": "Roher Lance-Datensatz",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: value in the Backend row when the benchmark ran against a raw Lance dataset."
+      },
+      "context_backend_embedded": {
+        "value": "Eingebettetes LanceDB",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: value in the Backend row when the benchmark ran against embedded LanceDB."
+      },
+      "context_query_set_value": {
+        "value": "{count} (Seed {seed})",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: value in the Sampled queries row; {count} is the number of sampled queries and {seed} is the random sampling seed."
+      },
+      "context_sdk_value": {
+        "value": "Arrow {arrow} · DataFusion {datafusion} · Lance {lance} · LanceDB {lancedb}",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: formatted SDK versions value listing Arrow, DataFusion, Lance, and LanceDB versions."
+      },
+      "context_captured_at_value": {
+        "value": "{timestamp} ({source})",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: formatted timestamp and source in the Captured at row."
+      },
+      "context_sdk_not_built": {
+        "value": "nicht erstellt",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: fallback shown in the SDK versions row when the LanceDB library was not built into this binary."
       }
     },
     "import": {
@@ -82954,6 +84710,110 @@
       "show_all_checks_toggle": {
         "value": "Alle Prüfungen anzeigen",
         "location": "Lance Studio → Embedding Observatory → Profile tab → Anomalies: disclosure that lists every anomaly check, including the ones that found nothing."
+      },
+      "project_query_button": {
+        "value": "Abfrage projizieren",
+        "location": "Lance Embedding Observatory → Scatter tab: button that projects the entered query vector onto the 2D PCA map and highlights Exact vs ANN neighbors."
+      },
+      "clear_overlay_button": {
+        "value": "Overlay löschen",
+        "location": "Lance Embedding Observatory → Scatter tab: button that clears the projected query vector and neighbor rings from the scatter plot."
+      },
+      "select_missed_button": {
+        "value": "Verpasste wählen ({count})",
+        "location": "Lance Embedding Observatory → Scatter tab: button that selects Exact-only neighbors missed by ANN in the points grid."
+      },
+      "query_overlay_summary": {
+        "value": "Beide: {both} · Von ANN verpasst: {exact_only} · Nur ANN: {ann_only}",
+        "location": "Lance Embedding Observatory → Scatter tab: summary counts for the projected query overlay showing Both, Exact-only, and ANN-only neighbor counts."
+      },
+      "query_overlay_invalid_vector": {
+        "value": "Geben Sie ein JSON-Array mit {dimensions} Dimensionen ein.",
+        "location": "Lance Embedding Observatory → Scatter tab: validation error when the query overlay input is not a JSON array matching the projection's dimension."
+      },
+      "version_overlay_toggle": {
+        "value": "Versionsvergleich anzeigen (v{base} → v{compare})",
+        "location": "Lance → Embedding Observatory → Scatter: checkbox toggling the Version A vs Version B displacement overlay on the 2D scatter plot."
+      },
+      "version_overlay_summary": {
+        "value": "{moved} verschoben · Mittel {mean} · Max. {max}",
+        "location": "Lance → Embedding Observatory → Scatter: summary stats next to the version-diff overlay toggle showing moved point count and mean/max 2D displacement."
+      },
+      "version_overlay_legend_label": {
+        "value": "Versionsvergleich",
+        "location": "Lance → Embedding Observatory → Scatter: heading above the Version A vs Version B status legend beside the 2D scatter plot."
+      },
+      "version_status_moved": {
+        "value": "Verschoben",
+        "location": "Lance → Embedding Observatory → Scatter: version-diff legend label for points whose vectors moved between Version A and Version B."
+      },
+      "version_status_added": {
+        "value": "In v{version} hinzugefügt",
+        "location": "Lance → Embedding Observatory → Scatter: version-diff legend label for points present only in the compare version."
+      },
+      "version_status_removed": {
+        "value": "Aus v{version} entfernt",
+        "location": "Lance → Embedding Observatory → Scatter: version-diff legend label for points present only in the base version."
+      },
+      "version_status_unchanged": {
+        "value": "Unverändert",
+        "location": "Lance → Embedding Observatory → Scatter: version-diff legend label for points whose vectors did not change between versions."
+      },
+      "point_category_missed_by_ann": {
+        "value": "Von ANN verfehlt",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for an exact top-K neighbor missed by approximate search."
+      },
+      "point_category_outlier": {
+        "value": "Ausreißer",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for a suspicious norm outlier point."
+      },
+      "point_category_duplicate": {
+        "value": "Duplikat",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for a point that shares an identical vector with another record."
+      },
+      "point_category_version_drift": {
+        "value": "Versionsdrift",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for a point that moved, was added, or was removed between versions."
+      },
+      "point_category_normal": {
+        "value": "Punkt",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for a regular sampled point."
+      },
+      "selected_point_id": {
+        "value": "ID {id}",
+        "location": "Lance → Embedding Observatory → Scatter: record identifier shown in the clicked-point inspection bar below the 2D scatter plot."
+      },
+      "selected_point_coords": {
+        "value": "({x}, {y})",
+        "location": "Lance → Embedding Observatory → Scatter: 2D PCA coordinates shown in the clicked-point inspection bar."
+      },
+      "selected_point_norm": {
+        "value": "Norm {norm}",
+        "location": "Lance → Embedding Observatory → Scatter: L2 vector norm shown in the clicked-point inspection bar."
+      },
+      "selected_point_displacement": {
+        "value": "Verschiebung {displacement}",
+        "location": "Lance → Embedding Observatory → Scatter: 2D version-diff displacement distance shown in the clicked-point inspection bar for a moved point."
+      },
+      "selected_point_duplicate_partner": {
+        "value": "Duplikat von {partner_id}",
+        "location": "Lance → Embedding Observatory → Scatter: partner record ID shown in the clicked-point inspection bar for a duplicate vector point."
+      },
+      "inspect_in_data_button": {
+        "value": "In Daten prüfen",
+        "location": "Lance → Embedding Observatory → Scatter: action button in the clicked-point inspection bar that jumps to the selected record in the Data tab."
+      },
+      "open_in_media_button": {
+        "value": "In Medien öffnen",
+        "location": "Lance → Embedding Observatory → Scatter: action button in the clicked-point inspection bar that opens the Media Explorer tab for tables with media columns."
+      },
+      "send_to_detective_button": {
+        "value": "An Detective senden",
+        "location": "Lance → Embedding Observatory → Scatter: action button in the clicked-point inspection bar that opens Retrieval Detective with the selected record as the expected target."
+      },
+      "dismiss_point_button": {
+        "value": "Schließen",
+        "location": "Lance → Embedding Observatory → Scatter: button in the clicked-point inspection bar that clears the currently inspected point."
       }
     },
     "time_machine": {
@@ -85032,6 +86892,62 @@
       "menu_compare_with_current": {
         "value": "Mit aktueller vergleichen (Time Machine)",
         "location": "Explorer → right-click menu on an older Lance dataset version row: opens the table's Time Machine comparing the current version with this one."
+      },
+      "namespaces_folder": {
+        "value": "Namespaces",
+        "location": "Server Explorer → LanceDB connection: expandable folder listing child namespaces."
+      },
+      "menu_create_namespace": {
+        "value": "Namespace erstellen…",
+        "location": "Server Explorer → LanceDB namespace context menu: action to create a new child namespace."
+      },
+      "no_namespaces": {
+        "value": "Keine Namespaces",
+        "location": "Server Explorer → LanceDB Namespaces folder: empty-state row shown when the database has no child namespaces."
+      },
+      "namespace_empty": {
+        "value": "Leerer Namespace",
+        "location": "Server Explorer → LanceDB namespace folder: empty-state row shown when a namespace has no child namespaces or tables."
+      },
+      "create_namespace_title": {
+        "value": "Neuer Namespace",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: modal window title when creating a new namespace."
+      },
+      "create_namespace_label": {
+        "value": "Namespace-Name",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: field label above the namespace name input when creating a top-level namespace."
+      },
+      "create_namespace_in_parent_label": {
+        "value": "Untergeordneter Namespace-Name unter {parent_namespace}",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: field label above the namespace name input when creating a nested namespace; {parent_namespace} is the parent namespace path."
+      },
+      "create_namespace_placeholder": {
+        "value": "z. B. analytics oder analytics/staging",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: placeholder text inside the namespace name input."
+      },
+      "create_namespace_confirm": {
+        "value": "Erstellen",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: primary confirmation button that creates the namespace."
+      },
+      "create_namespace_cancel": {
+        "value": "Abbrechen",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: secondary button that closes the dialog without creating a namespace."
+      },
+      "namespace_name_required": {
+        "value": "Geben Sie einen Namespace-Namen ein.",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: inline validation error shown when Create is clicked with an empty namespace name."
+      },
+      "creating_namespace": {
+        "value": "Namespace {namespace_name} wird erstellt…",
+        "location": "Main window → Status bar: progress message shown while a new LanceDB namespace is being created; {namespace_name} is the namespace path."
+      },
+      "namespace_created": {
+        "value": "Namespace {namespace_name} erstellt.",
+        "location": "Main window → Status bar: success message shown after a LanceDB namespace is created and the schema tree refreshes; {namespace_name} is the namespace path."
+      },
+      "namespace_create_failed": {
+        "value": "Namespace {namespace_name} konnte nicht erstellt werden: {error}",
+        "location": "Main window → Status bar: error message shown when creating a LanceDB namespace fails; {namespace_name} is the namespace path and {error} is the engine error."
       }
     },
     "table": {
@@ -85368,6 +87284,22 @@
       "no_versions": {
         "value": "Diese Tabelle hat keine Versionen.",
         "location": "Lance Studio → table view → Versions tab: empty state used only when metadata loaded successfully and the table has no recorded versions."
+      },
+      "version_column": {
+        "value": "Version",
+        "location": "Lance Studio → table view → Versions tab: header of the column showing each dataset version number."
+      },
+      "timestamp_column": {
+        "value": "Zeitstempel",
+        "location": "Lance Studio → table view → Versions tab: header of the column showing when each dataset version was committed."
+      },
+      "manifest_size_column": {
+        "value": "Manifestgröße (Bytes)",
+        "location": "Lance Studio → table view → Versions tab: header of the column showing the manifest file size in bytes for each version."
+      },
+      "metadata_column": {
+        "value": "Metadaten",
+        "location": "Lance Studio → table view → Versions tab: header of the column showing JSON metadata attached to each dataset version."
       }
     },
     "metadata": {
@@ -85939,6 +87871,34 @@
         "mode_label": {
           "value": "Abfragemodus",
           "location": "Lance table tab → Search section → search playground: label above the query mode dropdown (vector, filtered vector, full-text, hybrid)."
+        },
+        "error_linear_weight": {
+          "value": "Geben Sie eine Zahl zwischen 0.0 und 1.0 für das Vektorgewicht ein.",
+          "location": "Lance table tab → Search section → search playground: validation error when the hybrid linear vector weight is not a finite number between 0.0 and 1.0."
+        },
+        "error_reranker_api_key": {
+          "value": "Geben Sie einen Reranker-API-Schlüssel ein oder setzen Sie die Umgebungsvariable des Anbieters.",
+          "location": "Lance table tab → Search section → search playground: validation error when a hosted reranker (Cohere or Jina) is selected without an API key in the input or environment."
+        },
+        "error_reranker_endpoint": {
+          "value": "Geben Sie eine gültige http://- oder https://-Endpunkt-URL für den Reranker ein.",
+          "location": "Lance table tab → Search section → search playground: validation error when the reranker endpoint URL does not start with http:// or https://."
+        },
+        "error_reranker_model": {
+          "value": "Geben Sie einen Reranker-Modellnamen ein.",
+          "location": "Lance table tab → Search section → search playground: validation error when the reranker model input is empty."
+        },
+        "linear_weight_split": {
+          "value": "Vektor {vector_pct} % / Volltext {fts_pct} %",
+          "location": "Lance table tab → Search section → search playground (and Search Lab Setup): inline note next to the linear vector weight control showing the percentage split between vector similarity ({vector_pct}) and full-text BM25 ({fts_pct})."
+        },
+        "result_hybrid_linear": {
+          "value": "Mit linearer Gewichtung fusioniert ({vector_pct} % Vektor / {fts_pct} % Volltext). `{score_column}` ist abgeleitet: höher ist besser. Vektorteil: {vector_execution}; Volltextindex `{index}` auf `{column}`.",
+          "location": "Lance table tab → Search section → search playground: provenance line above linear-weighted hybrid results describing the weight split, score column, vector execution mode, and full-text index."
+        },
+        "result_reranked": {
+          "value": "Neu sortiert mit `{model}` (`_rerank_score`: höher ist besser).",
+          "location": "Lance table tab → Search section → search playground: provenance line shown above hybrid results when post-fusion cross-encoder reranking ran; {model} is the reranker model name."
         }
       },
       "execution_hybrid_rrf": {
@@ -86004,6 +87964,18 @@
       "raw_vector_placeholder": {
         "value": "Füge einen Vektor ein, z. B. [0.1, 0.2, …]",
         "location": "Lance Studio → table view → Search tab → query vector editor: placeholder showing the required JSON array syntax; the numeric example is illustrative."
+      },
+      "auto_placeholder": {
+        "value": "automatisch",
+        "location": "Lance Studio → table view → Search tab → probe count, refine factor and ef fields: placeholder shown while a field is empty, meaning LanceDB picks the value."
+      },
+      "distance_min_placeholder": {
+        "value": "Min.",
+        "location": "Lance Studio → table view → Search tab → distance range: placeholder in the empty lower bound field."
+      },
+      "distance_max_placeholder": {
+        "value": "Max.",
+        "location": "Lance Studio → table view → Search tab → distance range: placeholder in the empty upper bound field."
       },
       "vector_column_label": {
         "value": "Vektorspalte",
@@ -86085,7 +88057,257 @@
         "summary_post_filter": {
           "value": "Filter nach der Suche",
           "location": "Lance Studio → table view → Search tab → Options line (collapsed): entry shown when the filter stage is set to run the filter after the search instead of before it."
+        },
+        "summary_linear_weight": {
+          "value": "Lineares Gewicht {weight}",
+          "location": "Lance Studio → table view → Search tab → Options line (collapsed): entry shown when the hybrid search uses linear score fusion; {weight} is the vector weight from 0.0 to 1.0."
+        },
+        "summary_reranker": {
+          "value": "Reranker: {provider}",
+          "location": "Lance Studio → table view → Search tab → Options line (collapsed): entry shown when a post-fusion cross-encoder reranker is enabled; {provider} is the selected reranker provider label."
         }
+      },
+      "adhoc_provider_label": {
+        "value": "Ad-hoc-Embedder",
+        "location": "Lance Search → Question bar: label for the ad-hoc embedding provider selector shown when a vector column has no recorded embedding metadata."
+      },
+      "adhoc_model_label": {
+        "value": "Modell",
+        "location": "Lance Search → Question bar: label for the model name input used with an ad-hoc query embedder."
+      },
+      "nprobes_label": {
+        "value": "nprobes",
+        "location": "Lance Search → Options → ANN tuning row: label for the nprobes input."
+      },
+      "refine_factor_label": {
+        "value": "refine_factor",
+        "location": "Lance Search → Options → ANN tuning row: label for the refine_factor input."
+      },
+      "ef_label": {
+        "value": "HNSW ef",
+        "location": "Lance Search → Options → ANN tuning row: label for the HNSW ef input."
+      },
+      "distance_min_label": {
+        "value": "Min. Distanz",
+        "location": "Lance Search → Options → ANN tuning row: label for the lower distance_range bound input."
+      },
+      "distance_max_label": {
+        "value": "Max. Distanz",
+        "location": "Lance Search → Options → ANN tuning row: label for the upper distance_range bound input."
+      },
+      "fast_search_label": {
+        "value": "Schnellsuche (nur indiziert)",
+        "location": "Lance Search → Options → ANN tuning row: checkbox label enabling LanceDB fast_search (skip unindexed rows)."
+      },
+      "copy_python_button": {
+        "value": "Python kopieren",
+        "location": "Lance Search → Action row: button that generates and copies runnable Python LanceDB code for the current search."
+      },
+      "copy_rust_button": {
+        "value": "Rust kopieren",
+        "location": "Lance Search → Action row: button that generates and copies runnable Rust LanceDB code for the current search."
+      },
+      "copy_typescript_button": {
+        "value": "TypeScript kopieren",
+        "location": "Lance Search → Action row: button that generates and copies runnable TypeScript LanceDB code for the current search."
+      },
+      "copied_code_status": {
+        "value": "{language}-Snippet in die Zwischenablage kopiert.",
+        "location": "Lance Search → Action row: confirmation note shown after copying generated SDK code to the clipboard."
+      },
+      "adhoc_api_key_label": {
+        "value": "API-Schlüssel",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the masked API key input stored in the OS keyring."
+      },
+      "adhoc_api_key_placeholder": {
+        "value": "Im System-Schlüsselbund gespeichert",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: placeholder inside the masked API key input."
+      },
+      "adhoc_dimensions_label": {
+        "value": "Dimensionen",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the optional embedding vector dimensions input."
+      },
+      "adhoc_dimensions_placeholder": {
+        "value": "1536",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: placeholder inside the embedding vector dimensions input."
+      },
+      "adhoc_endpoint_label": {
+        "value": "Endpunkt",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the embedding provider endpoint URL input."
+      },
+      "adhoc_endpoint_placeholder": {
+        "value": "https://api.openai.com/v1",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: placeholder inside the embedding provider endpoint URL input."
+      },
+      "embedding_profile_delete_button": {
+        "value": "Löschen",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: button that deletes the selected saved embedding profile and its keyring secret."
+      },
+      "embedding_profile_deleted": {
+        "value": "Embedding-Profil gelöscht.",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: confirmation message shown after deleting a saved embedding profile."
+      },
+      "embedding_profile_dimensions_invalid": {
+        "value": "Dimensionen müssen eine positive ganze Zahl sein.",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: validation error when the entered embedding dimensions value is not a positive integer."
+      },
+      "embedding_profile_keyring_badge": {
+        "value": "API-Schlüssel im Schlüsselbund",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: status badge indicating the selected saved profile has an API key stored in the OS keyring."
+      },
+      "embedding_profile_name_label": {
+        "value": "Profilname",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the name input used when saving an embedding profile."
+      },
+      "embedding_profile_name_placeholder": {
+        "value": "Mein OpenAI-Embedder",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: placeholder inside the saved embedding profile name input."
+      },
+      "embedding_profile_name_required": {
+        "value": "Geben Sie einen Namen für das Embedding-Profil ein.",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: validation error when saving a profile without a name."
+      },
+      "embedding_profile_none": {
+        "value": "Kein gespeichertes Profil (benutzerdefiniert)",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: first option in the saved embedding profiles dropdown for custom ad-hoc settings."
+      },
+      "embedding_profile_provider_required": {
+        "value": "Wählen Sie vor dem Speichern eines Profils einen Anbieter aus.",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: validation error when saving a profile while Provider is set to None."
+      },
+      "embedding_profile_save_button": {
+        "value": "Profil speichern",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: button that saves the current embedding provider settings and stores the API key in the OS keyring."
+      },
+      "embedding_profile_saved": {
+        "value": "Embedding-Profil „{name}“ gespeichert.",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: confirmation message shown after saving a named embedding profile."
+      },
+      "embedding_profile_select_label": {
+        "value": "Gespeichertes Profil",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the dropdown of saved embedding provider profiles."
+      },
+      "hybrid": {
+        "custom_summary": {
+          "value": "Die Hybridsuche lieferte {rows} Zeilen in {ms} ms.",
+          "location": "Lance Search tab → Hybrid search results: summary line shown above results when custom hybrid fusion completes without reranking."
+        },
+        "fusion_linear": {
+          "value": "Linear gewichtet",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting weighted linear fusion of vector and full-text scores."
+        },
+        "fusion_rrf": {
+          "value": "RRF",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting Reciprocal Rank Fusion."
+        },
+        "fusion_strategy_label": {
+          "value": "Fusion",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the fusion strategy dropdown (RRF vs Linear)."
+        },
+        "reranked_summary": {
+          "value": "Die neu eingestufte Hybridsuche lieferte {rows} Zeilen in {ms} ms.",
+          "location": "Lance Search tab → Hybrid search results: summary line shown above results when hybrid search with a reranker completes."
+        },
+        "reranker_api_key_label": {
+          "value": "Reranker-API-Schlüssel",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the masked API key input for the post-fusion reranker."
+        },
+        "reranker_api_key_placeholder": {
+          "value": "Optionaler API-Schlüssel",
+          "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the masked reranker API key input."
+        },
+        "reranker_bge": {
+          "value": "BGE",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting the BGE HTTP reranker dialect."
+        },
+        "reranker_cohere": {
+          "value": "Cohere",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting the Cohere HTTP reranker dialect."
+        },
+        "reranker_cross_encoder": {
+          "value": "CrossEncoder",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting the CrossEncoder HTTP reranker dialect."
+        },
+        "reranker_endpoint_label": {
+          "value": "Reranker-Endpunkt",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the HTTP reranker endpoint URL input."
+        },
+        "reranker_endpoint_placeholder": {
+          "value": "https://api.cohere.com/v2/rerank",
+          "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the HTTP reranker endpoint URL input."
+        },
+        "reranker_jina": {
+          "value": "Jina",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting the Jina HTTP reranker dialect."
+        },
+        "reranker_label": {
+          "value": "Reranker",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the post-fusion reranker provider dropdown."
+        },
+        "reranker_model_label": {
+          "value": "Reranker-Modell",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the reranker model identifier input."
+        },
+        "reranker_model_placeholder": {
+          "value": "rerank-v3.5",
+          "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the reranker model identifier input."
+        },
+        "reranker_none": {
+          "value": "Keiner",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option disabling post-fusion reranking."
+        },
+        "reranker_top_n_label": {
+          "value": "Top N",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the optional reranker top-N cutoff input."
+        },
+        "reranker_top_n_placeholder": {
+          "value": "10",
+          "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the optional reranker top-N cutoff input."
+        },
+        "rrf_k_label": {
+          "value": "RRF k",
+          "location": "Lance Search tab → Hybrid options: label above the Reciprocal Rank Fusion k constant input."
+        },
+        "running": {
+          "value": "Hybridsuche läuft…",
+          "location": "Lance Search tab → Hybrid search results: progress note shown while a custom hybrid or reranked search is executing."
+        },
+        "text_query_required": {
+          "value": "Geben Sie eine Volltextabfrage ein und wählen Sie eine Textspalte für die Hybridsuche aus.",
+          "location": "Lance Search tab → Hybrid search validation: error shown when running custom hybrid search without a text query or FTS column."
+        },
+        "vector_weight_label": {
+          "value": "Vektorgewicht (0–1)",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the linear fusion vector weight input."
+        }
+      },
+      "metric_selector_label": {
+        "value": "Metrik",
+        "location": "Lance Search tab → Options: label above the distance metric button group (L2, Cosine, Dot, Hamming)."
+      },
+      "vector_hint_binary": {
+        "value": "Binärvektor ({bytes} Bytes): Geben Sie [0..255], kommagetrennte Bytes oder Hexadezimalwerte ein (z. B. 0x0102ff).",
+        "location": "Lance Search tab → Raw vector box: format hint shown beneath the textarea when a Binary vector column is selected."
+      },
+      "vector_hint_float16": {
+        "value": "Float16-Vektor: Geben Sie ein JSON-Array oder kommagetrennte Zahlen ein.",
+        "location": "Lance Search tab → Raw vector box: format hint shown beneath the textarea when a Float16 vector column is selected."
+      },
+      "vector_hint_float64": {
+        "value": "Float64-Vektor: Geben Sie ein JSON-Array mit voller Genauigkeit oder kommagetrennte Zahlen ein.",
+        "location": "Lance Search tab → Raw vector box: format hint shown beneath the textarea when a Float64 vector column is selected."
+      },
+      "vector_hint_multi_vector": {
+        "value": "Multivektor (ColBERT/MaxSim, {dimensions}d pro Token): Geben Sie eine 2D-JSON-Matrix wie [[0.1, 0.2], [0.3, 0.4]] ein.",
+        "location": "Lance Search tab → Raw vector box: format hint shown beneath the textarea when a Multi-Vector column is selected."
+      },
+      "embedding_profile_api_key_label": {
+        "value": "API-Schlüssel",
+        "location": "Lance Search / Query embedding provider → Saved profile bar: label above the masked API key input stored in the OS keyring."
+      },
+      "adhoc_model_placeholder": {
+        "value": "text-embedding-3-small",
+        "location": "Lance Search → Question bar: placeholder inside the model name input used with an ad-hoc query embedder."
       }
     },
     "detective": {
@@ -86139,7 +88361,7 @@
           "location": "Lance Studio → Retrieval Detective → Diagnosis tab → evidence details: Caveat row when running the filter before or after the vector search gives different results."
         },
         "index_coverage_gap": {
-          "value": "Die Index-Metadaten melden nicht indizierte Zeilen oder eine abweichende Datensatzversion. Die interne Kandidatenliste der Engine bleibt unzugänglich.",
+          "value": "Die Index-Metadaten melden nicht indizierte Zeilen. Die interne Kandidatenliste der Engine bleibt unzugänglich.",
           "location": "Lance Studio → Retrieval Detective → Diagnosis tab → evidence details: Caveat row when the vector index does not cover every row or was built on another dataset version."
         },
         "no_vector_index": {
@@ -88964,6 +91186,46 @@
       "rates_store_newer_version": {
         "value": "Die Kostensatzdatei wurde von einer neueren SQLLY-Version geschrieben",
         "location": "Lance Studio → Search Lab → Trade-offs tab → Cost rates: error detail inserted into 'Rates could not be saved and last only for this session: {detail}' when lance-cost-rates.json has a newer format version."
+      },
+      "embedder_azure_openai": {
+        "value": "Azure OpenAI",
+        "location": "Lance Search & Search Lab → Embedding provider dropdown: option selecting the Azure OpenAI preset."
+      },
+      "embedder_vllm": {
+        "value": "vLLM",
+        "location": "Lance Search & Search Lab → Embedding provider dropdown: option selecting the vLLM preset."
+      },
+      "embedder_voyage": {
+        "value": "Voyage AI",
+        "location": "Lance Search & Search Lab → Embedding provider dropdown: option selecting the Voyage AI preset."
+      },
+      "invalid_linear_weight": {
+        "value": "Das Vektorgewicht muss eine Zahl zwischen 0.0 und 1.0 sein.",
+        "location": "Lance Search Lab → Setup tab validation: inline error shown when adding a Linear-fusion hybrid query with an out-of-range vector weight."
+      },
+      "code_copied": {
+        "value": "Generierter Code in die Zwischenablage kopiert.",
+        "location": "Lance Studio → Search Lab → Export and promote: status message shown after clicking Copy code succeeds."
+      },
+      "copy_code_button": {
+        "value": "Code kopieren",
+        "location": "Lance Studio → Search Lab → Export and promote: button next to Export code that copies generated Python, Rust, or TypeScript retrieval code for the selected lane and query to the clipboard."
+      },
+      "hybrid_unavailable": {
+        "value": "Fügen Sie dieser Spur eine Hybridabfrage hinzu, bevor Sie Einstellungen für Hybridfusion oder Reranker ändern.",
+        "location": "Lance Studio → Search Lab → Setup tab → lane controls: error shown when hybrid fusion or reranker settings are edited on a lane with no hybrid queries."
+      },
+      "score_note_hybrid_linear": {
+        "value": "{lane}: Score ist lineare Fusion ({vector_pct} % Vektor / {fts_pct} % Volltext), Textfeld {field}. Komponentenränge: {components}",
+        "location": "Lance Studio → Search Lab → Results tab: score note for a hybrid query lane configured with linear weighting; {lane} lane ID, {vector_pct} vector share, {fts_pct} full-text share, {field} text column, {components} measured component ranks or a not-measured note."
+      },
+      "score_note_reranker": {
+        "value": "Reranker: {provider} ({model})",
+        "location": "Lance Studio → Search Lab → Results tab: suffix appended to a hybrid lane's score note when cross-encoder reranker metadata is attached; {provider} reranker provider name, {model} model identifier."
+      },
+      "embedder_openai": {
+        "value": "OpenAI-kompatibel",
+        "location": "Lance Studio → Search Lab Setup tab and Retrieval Detective Query tab → query embedding panel, Provider selector: option for an OpenAI-compatible /v1/embeddings endpoint."
       }
     },
     "retrieval_backend": {

@@ -281,17 +281,11 @@ pub(super) fn context_grid(
     let rows = vec![
         value(
             "lance.index_lab.context_backend",
-            format!("{:?}", context.backend),
+            context_backend_text(context.backend),
         ),
         value(
             "lance.index_lab.context_sdk",
-            format!(
-                "arrow {} · datafusion {} · lance {} · lancedb {}",
-                context.sdk.arrow,
-                context.sdk.datafusion,
-                context.sdk.lance,
-                context.sdk.lancedb.as_deref().unwrap_or("not built")
-            ),
+            context_sdk_text(&context.sdk),
         ),
         value(
             "lance.index_lab.context_engine_source",
@@ -299,10 +293,15 @@ pub(super) fn context_grid(
         ),
         value(
             "lance.index_lab.context_captured_at",
-            format!(
-                "{} ({})",
-                context.captured_at.to_rfc3339(),
-                crate::localization::text(stat_source_key(context.captured_at_source))
+            crate::localization::format(
+                "lance.index_lab.context_captured_at_value",
+                &[
+                    ("timestamp", context.captured_at.to_rfc3339()),
+                    (
+                        "source",
+                        crate::localization::text(stat_source_key(context.captured_at_source)),
+                    ),
+                ],
             ),
         ),
         value(
@@ -339,11 +338,7 @@ pub(super) fn context_grid(
         ),
         value(
             "lance.index_lab.context_query_set",
-            format!(
-                "{} (seed {})",
-                report.query_set.queries.len(),
-                report.query_set.seed
-            ),
+            context_query_set_text(report.query_set.queries.len(), report.query_set.seed),
         ),
     ];
     metadata_grid(
@@ -359,6 +354,40 @@ pub(super) fn context_grid(
         ],
         rows,
         cx,
+    )
+}
+
+pub(super) fn context_backend_text(backend: sqlly_lance::BackendKind) -> String {
+    crate::localization::text(match backend {
+        sqlly_lance::BackendKind::RawLance => "lance.index_lab.context_backend_raw",
+        sqlly_lance::BackendKind::EmbeddedLanceDb => "lance.index_lab.context_backend_embedded",
+    })
+}
+
+pub(super) fn context_sdk_text(sdk: &sqlly_lance::SdkVersions) -> String {
+    let lancedb = sdk
+        .lancedb
+        .as_deref()
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::localization::text("lance.index_lab.context_sdk_not_built"));
+    crate::localization::format(
+        "lance.index_lab.context_sdk_value",
+        &[
+            ("arrow", sdk.arrow.as_str()),
+            ("datafusion", sdk.datafusion.as_str()),
+            ("lance", sdk.lance.as_str()),
+            ("lancedb", lancedb.as_str()),
+        ],
+    )
+}
+
+pub(super) fn context_query_set_text(count: usize, seed: u64) -> String {
+    crate::localization::format(
+        "lance.index_lab.context_query_set_value",
+        &[
+            ("count", &crate::localization::count(count)),
+            ("seed", &seed.to_string()),
+        ],
     )
 }
 
@@ -437,5 +466,36 @@ mod idle_column_tests {
         let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
         assert_eq!(names, ["0", "1", "2", "3", "4"]);
         assert_eq!(rows[1][4], CellValue::String("7, 9".to_string()));
+    }
+
+    #[test]
+    fn context_grid_helpers_use_localized_strings() {
+        assert_eq!(
+            context_backend_text(sqlly_lance::BackendKind::RawLance),
+            crate::localization::text("lance.index_lab.context_backend_raw")
+        );
+        assert_eq!(
+            context_backend_text(sqlly_lance::BackendKind::EmbeddedLanceDb),
+            crate::localization::text("lance.index_lab.context_backend_embedded")
+        );
+        let sdk = sqlly_lance::SdkVersions {
+            arrow: "54".into(),
+            datafusion: "45".into(),
+            lance: "0.24".into(),
+            lancedb: None,
+        };
+        assert!(context_sdk_text(&sdk).contains(&crate::localization::text(
+            "lance.index_lab.context_sdk_not_built"
+        )));
+        assert_eq!(
+            context_query_set_text(25, 42),
+            crate::localization::format(
+                "lance.index_lab.context_query_set_value",
+                &[
+                    ("count", &crate::localization::count(25)),
+                    ("seed", &"42".to_string()),
+                ],
+            )
+        );
     }
 }

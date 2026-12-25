@@ -74,6 +74,7 @@ fn schema_roles_and_empty_fields_use_catalog_entries() {
         resolved_version: 1,
         fields: Vec::new(),
         search_vectors: Vec::new(),
+        vector_descriptors: Vec::new(),
     };
     assert!(schema_has_no_fields(Some(&empty)));
     let populated = SchemaViewModel::from_metadata(&crate::lance::backend::fake::schema_metadata());

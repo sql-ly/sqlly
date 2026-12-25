@@ -691,6 +691,104 @@ fn measured_usage_is_priced_into_the_evaluation_and_budget() {
 }
 
 #[test]
+fn experiment_result_and_replay_bundle_preserve_configured_cost_rates() {
+    use sqlly_retrieval::lab::{BudgetStatus, ExperimentBudgets};
+    use sqlly_retrieval::{
+        CostRates, EXTERNAL_COST_TOTAL, ExperimentResult, ExternalUsage, ProviderCostRate,
+    };
+
+    let rates = CostRates {
+        rates: vec![ProviderCostRate {
+            provider: "remote".into(),
+            model: "embed-1".into(),
+            currency: "USD".into(),
+            per_call: Some(0.25),
+            per_million_input_tokens: None,
+        }],
+    };
+    let budgets = ExperimentBudgets {
+        max_external_cost: Some(1.0),
+        cost_currency: Some("USD".into()),
+        ..ExperimentBudgets::default()
+    };
+    let experiment = spec()
+        .with_cost_rates(rates.clone())
+        .unwrap()
+        .with_budgets(budgets)
+        .unwrap();
+
+    let mut runs_by_lane = BTreeMap::new();
+    for (lane_id, calls_per_query) in [("baseline", 1_u64), ("candidate", 2_u64)] {
+        let lane = &experiment.lanes()[lane_id];
+        let mut lane_runs = BTreeMap::new();
+        for query in &experiment.suite().queries {
+            let run = SearchRun::new(
+                RunId::from(format!("{lane_id}-priced-{}", query.id)),
+                query.id.clone(),
+                lane.configs()[&query.id].clone(),
+                experiment.resolved_dataset().clone(),
+                RunProvenance::FixtureDeclared {
+                    fixture_id: "priced".into(),
+                },
+                None,
+                SearchOutcome::succeeded(Vec::new()),
+                Vec::new(),
+            )
+            .unwrap()
+            .with_external_usage(vec![ExternalUsage::calls(
+                "remote",
+                "embed-1",
+                calls_per_query,
+            )])
+            .unwrap();
+            lane_runs.insert(query.id.clone(), run);
+        }
+        runs_by_lane.insert(lane_id.to_string(), lane_runs);
+    }
+
+    let result = ExperimentResult::new(experiment.clone(), runs_by_lane).unwrap();
+
+    // 3 queries: baseline = 3 * 0.25 = 0.75 USD (within 1.0), candidate = 6 * 0.25 = 1.50 USD (exceeded)
+    assert_eq!(
+        result.evaluations()["baseline"]
+            .aggregate
+            .metrics
+            .get(EXTERNAL_COST_TOTAL)
+            .value,
+        Some(0.75)
+    );
+    assert_eq!(
+        result.evaluations()["candidate"]
+            .aggregate
+            .metrics
+            .get(EXTERNAL_COST_TOTAL)
+            .value,
+        Some(1.50)
+    );
+    assert_eq!(
+        result.comparisons()["candidate"].metric_deltas[EXTERNAL_COST_TOTAL]
+            .candidate_minus_baseline
+            .value,
+        Some(0.75)
+    );
+
+    let budget_checks = result.budget_checks();
+    assert_eq!(budget_checks["baseline"][0].status, BudgetStatus::Within);
+    assert_eq!(budget_checks["candidate"][0].status, BudgetStatus::Exceeded);
+
+    // Replay bundle created from the experiment result preserves rates across JSON round-trip
+    let bundle = result.replay_bundle("candidate").unwrap();
+    assert_eq!(bundle.cost_rates, rates);
+    let json = bundle.to_json_pretty().unwrap();
+    let restored = ReplayBundle::from_json(&json.replace("\n", "\r\n")).unwrap();
+    assert!(restored.verify(&result.evaluations()["candidate"]).unwrap());
+
+    let replayed = restored.replay().unwrap();
+    let replayed_checks = sqlly_retrieval::lab::check_budgets(experiment.budgets(), &replayed);
+    assert_eq!(replayed_checks, budget_checks["candidate"]);
+}
+
+#[test]
 fn lanes_can_search_different_versions_of_the_same_dataset() {
     let suite = suite();
     let release = || {

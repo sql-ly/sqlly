@@ -5,7 +5,7 @@
 
 use sqlly_services::embedding_lab::{
     AnomalyBucket, EmbeddingProfileReport, EmbeddingProfileRequest, MAX_PROFILE_ROW_BUDGET,
-    MAX_SAMPLE_BUDGET, NormDistribution, PcaPoint2d,
+    MAX_SAMPLE_BUDGET, NormDistribution, PcaPoint2d, VersionOverlayReport, VersionPointStatus,
 };
 
 use crate::lance::lab_backend::LabSchema;
@@ -356,18 +356,34 @@ impl ScatterScale {
     pub const MARGIN: f64 = 0.06;
 
     pub fn fit(points: &[PcaPoint2d]) -> Self {
+        Self::fit_with_overlay(points, None)
+    }
+
+    /// Fits the unit square over both the base PCA points and any compare-version
+    /// overlay coordinates so moved and added Version B points stay inside the plot.
+    pub fn fit_with_overlay(points: &[PcaPoint2d], overlay: Option<&VersionOverlayReport>) -> Self {
         let mut min_x = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
         let mut min_y = f64::INFINITY;
         let mut max_y = f64::NEG_INFINITY;
-        for point in points
-            .iter()
-            .filter(|point| point.x.is_finite() && point.y.is_finite())
-        {
-            min_x = min_x.min(point.x);
-            max_x = max_x.max(point.x);
-            min_y = min_y.min(point.y);
-            max_y = max_y.max(point.y);
+        let mut include = |x: f64, y: f64| {
+            if x.is_finite() && y.is_finite() {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        };
+        for point in points {
+            include(point.x, point.y);
+        }
+        if let Some(overlay) = overlay {
+            for point in &overlay.points {
+                include(f64::from(point.x_a), f64::from(point.y_a));
+                if let (Some(xb), Some(yb)) = (point.x_b, point.y_b) {
+                    include(f64::from(xb), f64::from(yb));
+                }
+            }
         }
         if !min_x.is_finite() {
             return Self {
@@ -640,6 +656,277 @@ pub fn visible_anomaly_rows(rows: &[AnomalyRow], show_all: bool) -> Vec<usize> {
         .filter(|(_, row)| show_all || row.count > 0)
         .map(|(index, _)| index)
         .collect()
+}
+
+/// Semantic colour role for each [`VersionPointStatus`] on the 2D scatter
+/// version-diff overlay. Mapped to theme colours at paint time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VersionOverlayColorRole {
+    Moved,
+    Added,
+    Removed,
+    Unchanged,
+}
+
+pub const fn version_status_color_role(status: VersionPointStatus) -> VersionOverlayColorRole {
+    match status {
+        VersionPointStatus::Moved => VersionOverlayColorRole::Moved,
+        VersionPointStatus::OnlyInCompare => VersionOverlayColorRole::Added,
+        VersionPointStatus::OnlyInBase => VersionOverlayColorRole::Removed,
+        VersionPointStatus::Unchanged => VersionOverlayColorRole::Unchanged,
+    }
+}
+
+/// Summary statistics for the Version A vs Version B scatter overlay legend.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VersionOverlayStats {
+    pub base_version: u64,
+    pub compare_version: u64,
+    pub moved_count: usize,
+    pub unchanged_count: usize,
+    pub added_count: usize,
+    pub removed_count: usize,
+    pub mean_displacement: f32,
+    pub max_displacement: f32,
+}
+
+impl VersionOverlayStats {
+    pub fn from_report(report: &VersionOverlayReport) -> Self {
+        let mut moved_count = 0usize;
+        let mut unchanged_count = 0usize;
+        let mut added_count = 0usize;
+        let mut removed_count = 0usize;
+        for point in &report.points {
+            match point.status {
+                VersionPointStatus::Moved => moved_count += 1,
+                VersionPointStatus::Unchanged => unchanged_count += 1,
+                VersionPointStatus::OnlyInCompare => added_count += 1,
+                VersionPointStatus::OnlyInBase => removed_count += 1,
+            }
+        }
+        Self {
+            base_version: report.base_version,
+            compare_version: report.compare_version,
+            moved_count,
+            unchanged_count,
+            added_count,
+            removed_count,
+            mean_displacement: report.mean_displacement,
+            max_displacement: report.max_displacement,
+        }
+    }
+}
+
+/// One version-diff overlay point placed into normalized `[0, 1]` scatter
+/// plane coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectedOverlayPoint {
+    pub key: String,
+    pub status: VersionPointStatus,
+    pub color_role: VersionOverlayColorRole,
+    pub from_plane: PlanePoint,
+    pub to_plane: Option<PlanePoint>,
+    pub x_a: f32,
+    pub y_a: f32,
+    pub x_b: Option<f32>,
+    pub y_b: Option<f32>,
+    pub displacement: Option<f32>,
+    pub cosine_drift: Option<f32>,
+}
+
+/// Projects every finite point in `report` onto `scale` for painting and hit
+/// testing on the 2D scatter canvas.
+pub fn project_version_overlay(
+    report: &VersionOverlayReport,
+    scale: &ScatterScale,
+) -> Vec<ProjectedOverlayPoint> {
+    report
+        .points
+        .iter()
+        .filter_map(|point| {
+            let from_plane = scale.place(f64::from(point.x_a), f64::from(point.y_a))?;
+            let to_plane = match (point.x_b, point.y_b) {
+                (Some(xb), Some(yb)) => scale.place(f64::from(xb), f64::from(yb)),
+                _ => None,
+            };
+            Some(ProjectedOverlayPoint {
+                key: point.key.clone(),
+                status: point.status,
+                color_role: version_status_color_role(point.status),
+                from_plane,
+                to_plane,
+                x_a: point.x_a,
+                y_a: point.y_a,
+                x_b: point.x_b,
+                y_b: point.y_b,
+                displacement: point.displacement,
+                cosine_drift: point.cosine_drift,
+            })
+        })
+        .collect()
+}
+
+/// Classification of a plotted scatter point for click-to-inspect priority and
+/// inspection badge display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScatterPointCategory {
+    MissedByAnn,
+    Outlier,
+    Duplicate,
+    VersionDrift,
+    Normal,
+}
+
+impl ScatterPointCategory {
+    /// Lower rank wins when multiple points fall within the click radius.
+    pub const fn hit_priority(self) -> u8 {
+        match self {
+            Self::MissedByAnn => 0,
+            Self::Outlier => 1,
+            Self::Duplicate => 2,
+            Self::VersionDrift => 3,
+            Self::Normal => 4,
+        }
+    }
+
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::MissedByAnn => "lance.observatory.point_category_missed_by_ann",
+            Self::Outlier => "lance.observatory.point_category_outlier",
+            Self::Duplicate => "lance.observatory.point_category_duplicate",
+            Self::VersionDrift => "lance.observatory.point_category_version_drift",
+            Self::Normal => "lance.observatory.point_category_normal",
+        }
+    }
+}
+
+/// A point clicked on the 2D scatter canvas for inspection and hand-off.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectedScatterPoint {
+    pub row_id: String,
+    pub category: ScatterPointCategory,
+    pub plane: PlanePoint,
+    pub x: f64,
+    pub y: f64,
+    pub norm: Option<f64>,
+    pub label: Option<String>,
+    pub displacement: Option<f32>,
+    pub cosine_drift: Option<f32>,
+    pub duplicate_partner_id: Option<String>,
+    pub query_vector: Option<Vec<f32>>,
+}
+
+/// Screen-space candidate passed to [`hit_test_scatter`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct HitCandidate {
+    pub row_id: String,
+    pub category: ScatterPointCategory,
+    pub screen_x: f32,
+    pub screen_y: f32,
+    pub plane: PlanePoint,
+    pub x: f64,
+    pub y: f64,
+    pub norm: Option<f64>,
+    pub label: Option<String>,
+    pub displacement: Option<f32>,
+    pub cosine_drift: Option<f32>,
+    pub duplicate_partner_id: Option<String>,
+}
+
+/// Finds the best plotted point within `radius_px` of `(click_x, click_y)`,
+/// prioritizing higher-signal categories (missed-by-ANN, outliers, duplicates,
+/// version drift) before breaking ties by shortest screen distance.
+pub fn hit_test_scatter(
+    candidates: &[HitCandidate],
+    click_x: f32,
+    click_y: f32,
+    radius_px: f32,
+    query_vector: Option<Vec<f32>>,
+) -> Option<SelectedScatterPoint> {
+    if !click_x.is_finite() || !click_y.is_finite() || !radius_px.is_finite() || radius_px <= 0.0 {
+        return None;
+    }
+    let max_dist_sq = radius_px * radius_px;
+    let best = candidates
+        .iter()
+        .filter(|c| c.screen_x.is_finite() && c.screen_y.is_finite())
+        .filter_map(|c| {
+            let dx = c.screen_x - click_x;
+            let dy = c.screen_y - click_y;
+            let dist_sq = dx * dx + dy * dy;
+            (dist_sq <= max_dist_sq).then_some((c, dist_sq))
+        })
+        .min_by(|(a, dist_a), (b, dist_b)| {
+            a.category
+                .hit_priority()
+                .cmp(&b.category.hit_priority())
+                .then_with(|| dist_a.total_cmp(dist_b))
+        })?;
+    let (candidate, _) = best;
+    Some(SelectedScatterPoint {
+        row_id: candidate.row_id.clone(),
+        category: candidate.category,
+        plane: candidate.plane,
+        x: candidate.x,
+        y: candidate.y,
+        norm: candidate.norm,
+        label: candidate.label.clone(),
+        displacement: candidate.displacement,
+        cosine_drift: candidate.cosine_drift,
+        duplicate_partner_id: candidate.duplicate_partner_id.clone(),
+        query_vector,
+    })
+}
+
+/// Maps each duplicate example ID in `report.duplicate_groups` to another ID
+/// from the same duplicate group so click-to-inspect can name a partner.
+pub fn duplicate_partner_map(
+    report: &EmbeddingProfileReport,
+) -> std::collections::BTreeMap<String, String> {
+    let mut partners = std::collections::BTreeMap::new();
+    for group in &report.duplicate_groups {
+        if group.example_ids.len() < 2 {
+            continue;
+        }
+        for (index, id) in group.example_ids.iter().enumerate() {
+            if let Some(partner) = group
+                .example_ids
+                .iter()
+                .enumerate()
+                .find(|(other_idx, other_id)| *other_idx != index && *other_id != id)
+                .map(|(_, other_id)| other_id)
+            {
+                partners
+                    .entry(id.clone())
+                    .or_insert_with(|| partner.clone());
+            }
+        }
+    }
+    partners
+}
+
+/// Payload handed to Retrieval Detective when the user clicks "Send to
+/// Detective" from the selected scatter point inspector bar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DetectiveHandoffPayload {
+    pub row_id: String,
+    pub id_column: String,
+    pub vector_column: Option<String>,
+    pub query_vector: Option<Vec<f32>>,
+}
+
+/// Builds the Send-to-Detective handoff payload for a selected scatter point
+/// using the active observatory form's ID and vector column selections.
+pub fn build_detective_handoff(
+    selected: &SelectedScatterPoint,
+    form: &ObservatoryForm,
+) -> DetectiveHandoffPayload {
+    DetectiveHandoffPayload {
+        row_id: selected.row_id.clone(),
+        id_column: form.id_column.clone().unwrap_or_else(|| "id".to_owned()),
+        vector_column: form.vector_column.clone(),
+        query_vector: selected.query_vector.clone(),
+    }
 }
 
 #[cfg(test)]

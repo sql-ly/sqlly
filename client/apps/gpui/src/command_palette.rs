@@ -1518,6 +1518,20 @@ impl CommandRegistry {
                 ],
             ),
             (
+                "file.moveFromAzureDataStudio",
+                "Move From Azure Data Studio…",
+                CommandCategory::File,
+                &[
+                    "ads",
+                    "azure data studio",
+                    "migrate",
+                    "import",
+                    "connections",
+                    "snippets",
+                    "shortcuts",
+                ],
+            ),
+            (
                 "file.importConnectionsFromTools",
                 "Import From Other Tools…",
                 CommandCategory::File,
@@ -2229,6 +2243,18 @@ impl CommandRegistry {
                     "export",
                     "docs",
                 ],
+            ),
+            (
+                "tools.centralManagementServers",
+                "Central Management Servers…",
+                CommandCategory::Tools,
+                &["cms", "registered", "servers", "groups", "import"],
+            ),
+            (
+                "tools.queryProfiler",
+                "Query Profiler…",
+                CommandCategory::Tools,
+                &["profiler", "trace", "live", "statements", "deadlock", "n+1"],
             ),
             (
                 "tools.extendedEvents",

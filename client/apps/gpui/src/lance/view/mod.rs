@@ -223,6 +223,12 @@ pub struct LanceTableView {
     /// The typed-question box of the Search section.
     question: question::QuestionState,
     top_k_input: Entity<InputState>,
+    nprobes_input: Entity<InputState>,
+    refine_factor_input: Entity<InputState>,
+    ef_input: Entity<InputState>,
+    distance_min_input: Entity<InputState>,
+    distance_max_input: Entity<InputState>,
+    copied_code_status: Option<String>,
     vector_select: Entity<SelectState<Vec<String>>>,
     metric_select: Entity<SelectState<Vec<String>>>,
     mode_select: Entity<SelectState<Vec<String>>>,
@@ -370,6 +376,41 @@ impl LanceTableView {
             )
         });
         let top_k_input = cx.new(|cx| InputState::new(window, cx).default_value("10"));
+        let nprobes_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
+                window,
+                cx,
+                "lance.search.auto_placeholder",
+            ))
+        });
+        let refine_factor_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
+                window,
+                cx,
+                "lance.search.auto_placeholder",
+            ))
+        });
+        let ef_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
+                window,
+                cx,
+                "lance.search.auto_placeholder",
+            ))
+        });
+        let distance_min_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
+                window,
+                cx,
+                "lance.search.distance_min_placeholder",
+            ))
+        });
+        let distance_max_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
+                window,
+                cx,
+                "lance.search.distance_max_placeholder",
+            ))
+        });
         let vector_select = cx.new(|cx| SelectState::new(Vec::<String>::new(), None, window, cx));
         let metric_select = cx.new(|cx| {
             SelectState::new(
@@ -465,6 +506,32 @@ impl LanceTableView {
                 _ => {}
             },
         ));
+        for (input_entity, setter) in [
+            (
+                &nprobes_input,
+                (|form: &mut SearchFormModel, v: String| form.nprobes = v)
+                    as fn(&mut SearchFormModel, String),
+            ),
+            (&refine_factor_input, |form, v| form.refine_factor = v),
+            (&ef_input, |form, v| form.ef = v),
+            (&distance_min_input, |form, v| form.distance_min = v),
+            (&distance_max_input, |form, v| form.distance_max = v),
+        ] {
+            subscriptions.push(cx.subscribe_in(
+                input_entity,
+                window,
+                move |this, input, event: &InputEvent, _window, cx| match event {
+                    InputEvent::Change => {
+                        let value = input.read(cx).value().to_string();
+                        setter(&mut this.form, value);
+                        this.copied_code_status = None;
+                        this.invalidate_search(cx);
+                    }
+                    InputEvent::PressEnter { .. } => this.run_search_section(cx),
+                    _ => {}
+                },
+            ));
+        }
         subscriptions.push(cx.subscribe_in(
             &vector_select,
             window,
@@ -655,6 +722,12 @@ impl LanceTableView {
             vector_input,
             question,
             top_k_input,
+            nprobes_input,
+            refine_factor_input,
+            ef_input,
+            distance_min_input,
+            distance_max_input,
+            copied_code_status: None,
             vector_select,
             metric_select,
             mode_select,
@@ -1020,6 +1093,7 @@ fn retrieval_config(request: &SearchRequest, model: ModelRef, dataset: DatasetRe
         DistanceMetric::L2 => VectorMetric::Euclidean,
         DistanceMetric::Cosine => VectorMetric::Cosine,
         DistanceMetric::Dot => VectorMetric::DotProduct,
+        DistanceMetric::Hamming => VectorMetric::Hamming,
     };
     let mut config = SearchIntent::raw_vector(
         dataset,

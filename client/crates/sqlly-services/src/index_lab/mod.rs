@@ -261,6 +261,8 @@ pub enum IndexLabMode {
 pub struct AnnSweepParameters {
     pub nprobes: Option<u32>,
     pub refine_factor: Option<u32>,
+    pub ef: Option<u32>,
+    pub fast_search: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -462,6 +464,7 @@ impl IndexLabRequest {
             for (name, value) in [
                 ("nprobes", configuration.ann.nprobes),
                 ("refine_factor", configuration.ann.refine_factor),
+                ("ef", configuration.ann.ef),
             ] {
                 if value == Some(0) {
                     return Err(IndexLabError::InvalidInput(format!(

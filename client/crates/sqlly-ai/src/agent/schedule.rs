@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use super::script::{AgentScript, JobKey, quote_literal};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScheduleInfo {
     pub id: i32,
@@ -16,9 +18,35 @@ pub struct ScheduleReader;
 impl ScheduleReader {
     pub fn list_schedules_query() -> &'static str {
         "SELECT s.schedule_id, s.name, s.enabled, s.freq_type, s.freq_interval, \
-         s.active_start_date, s.active_end_date, s.active_start_time \
+         s.active_start_date, s.active_end_date, s.active_start_time, \
+         s.freq_recurrence_factor, s.freq_relative_interval, \
+         (SELECT COUNT(*) FROM msdb.dbo.sysjobschedules a \
+         WHERE a.schedule_id = s.schedule_id) AS job_count, \
+         CONVERT(nvarchar(19), GETDATE(), 120) AS server_now \
          FROM msdb.dbo.sysschedules s \
          ORDER BY s.name"
+    }
+
+    /// Two result sets: every schedule, then the ones attached to the job
+    /// with their next run.
+    pub fn job_schedules_query(job_id: &str) -> String {
+        format!(
+            "SELECT s.schedule_id, s.name AS schedule_name, s.enabled, s.freq_type, \
+             s.freq_interval, s.freq_subday_type, s.freq_subday_interval, s.active_start_time \
+             FROM msdb.dbo.sysschedules s ORDER BY s.name;\n\
+             SELECT a.schedule_id, a.next_run_date, a.next_run_time \
+             FROM msdb.dbo.sysjobschedules a WHERE a.job_id = {};",
+            quote_literal(job_id)
+        )
+    }
+
+    /// The same two result sets for logins that cannot read the msdb tables.
+    pub fn job_schedules_procedure(job_id: &str) -> String {
+        format!(
+            "EXEC msdb.dbo.sp_help_schedule;\n\
+             EXEC msdb.dbo.sp_help_jobschedule @job_id = {};",
+            quote_literal(job_id)
+        )
     }
 }
 
@@ -30,48 +58,101 @@ pub struct ScheduleDefinition {
     pub enabled: bool,
     pub freq_type: i32,
     pub freq_interval: i32,
+    /// Every how many weeks or months a weekly or monthly schedule runs.
+    pub recurrence_factor: i32,
+    /// Which one in the month `freq_type` 32 means: 1, 2, 4 and 8 for the
+    /// first to the fourth, 16 for the last.
+    pub relative_interval: i32,
     pub active_start_time: i32,
 }
 
+impl ScheduleDefinition {
+    fn arguments(&self) -> String {
+        let mut sql = format!(
+            "@enabled = {}, @freq_type = {}, @freq_interval = {}",
+            i32::from(self.enabled),
+            self.freq_type,
+            self.freq_interval.max(1)
+        );
+        if self.freq_type == 32 {
+            sql.push_str(&format!(
+                ", @freq_relative_interval = {}",
+                self.relative_interval
+            ));
+        }
+        // Weekly and monthly schedules are refused without it.
+        if matches!(self.freq_type, 8 | 16 | 32) {
+            sql.push_str(&format!(
+                ", @freq_recurrence_factor = {}",
+                self.recurrence_factor.max(1)
+            ));
+        }
+        sql.push_str(&format!(
+            ", @active_start_time = {}",
+            self.active_start_time.clamp(0, 235959)
+        ));
+        sql
+    }
+}
+
 impl ScheduleWriter {
-    pub fn create_schedule_sql(name: &str, freq_type: i32, active_start_time: i32) -> String {
-        Self::create_schedule_definition_sql(&ScheduleDefinition {
-            name: name.into(),
-            enabled: true,
-            freq_type,
-            freq_interval: 1,
-            active_start_time,
-        })
+    /// Create a schedule and, when asked, attach it to a job. The new
+    /// schedule is attached by its id: names are not unique.
+    pub fn create_schedule_sql(schedule: &ScheduleDefinition, attach_to: Option<&str>) -> String {
+        let call = format!(
+            "sp_add_schedule @schedule_name = {}, {}",
+            quote_literal(&schedule.name),
+            schedule.arguments()
+        );
+        let Some(job) = attach_to else {
+            return format!("EXEC msdb.dbo.{call};");
+        };
+        AgentScript::new()
+            .declare("@schedule_id int")
+            .call(&format!("{call}, @schedule_id = @schedule_id OUTPUT"))
+            .call(&format!(
+                "sp_attach_schedule {}, @schedule_id = @schedule_id",
+                JobKey::Name(job).argument()
+            ))
+            .finish()
     }
 
-    pub fn create_schedule_definition_sql(schedule: &ScheduleDefinition) -> String {
-        format!(
-            "EXEC msdb.dbo.sp_add_schedule @schedule_name = {}, @enabled = {}, @freq_type = {}, @freq_interval = {}, @active_start_time = {};",
+    pub fn update_schedule_sql(
+        schedule_id: i32,
+        schedule: &ScheduleDefinition,
+        attach_to: Option<&str>,
+    ) -> String {
+        let schedule_id = schedule_id.max(1);
+        let call = format!(
+            "sp_update_schedule @schedule_id = {schedule_id}, @new_name = {}, {}",
             quote_literal(&schedule.name),
-            i32::from(schedule.enabled),
-            schedule.freq_type,
-            schedule.freq_interval.max(1),
-            schedule.active_start_time.clamp(0, 235959)
+            schedule.arguments()
+        );
+        let Some(job) = attach_to else {
+            return format!("EXEC msdb.dbo.{call};");
+        };
+        AgentScript::new()
+            .call(&call)
+            .call(&format!(
+                "sp_attach_schedule {}, @schedule_id = {schedule_id}",
+                JobKey::Name(job).argument()
+            ))
+            .finish()
+    }
+
+    /// Attach by id: schedule names are not unique on a server.
+    pub fn attach_schedule_id_sql(job: JobKey<'_>, schedule_id: i32) -> String {
+        format!(
+            "EXEC msdb.dbo.sp_attach_schedule {}, @schedule_id = {schedule_id};",
+            job.argument()
         )
     }
 
-    pub fn update_schedule_sql(schedule_id: i32, schedule: &ScheduleDefinition) -> String {
+    /// Detach by id and keep the schedule, even when no other job uses it.
+    pub fn detach_schedule_id_sql(job: JobKey<'_>, schedule_id: i32) -> String {
         format!(
-            "EXEC msdb.dbo.sp_update_schedule @schedule_id = {}, @new_name = {}, @enabled = {}, @freq_type = {}, @freq_interval = {}, @active_start_time = {};",
-            schedule_id.max(1),
-            quote_literal(&schedule.name),
-            i32::from(schedule.enabled),
-            schedule.freq_type,
-            schedule.freq_interval.max(1),
-            schedule.active_start_time.clamp(0, 235959)
-        )
-    }
-
-    pub fn attach_schedule_sql(job_name: &str, schedule_name: &str) -> String {
-        format!(
-            "EXEC msdb.dbo.sp_attach_schedule @job_name = {}, @schedule_name = {}",
-            quote_literal(job_name),
-            quote_literal(schedule_name)
+            "EXEC msdb.dbo.sp_detach_schedule {}, @schedule_id = {schedule_id}, @delete_unused_schedule = 0;",
+            job.argument()
         )
     }
 
@@ -83,10 +164,6 @@ impl ScheduleWriter {
             schedule_id.max(1)
         )
     }
-}
-
-fn quote_literal(value: &str) -> String {
-    format!("N'{}'", value.replace('\'', "''"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,22 +416,81 @@ mod tests {
     #[test]
     fn scripts_schedule_create_and_attach() {
         assert!(ScheduleReader::list_schedules_query().contains("sysschedules"));
-        assert!(
-            ScheduleWriter::create_schedule_sql("Every O'Clock", 4, 10000).contains("O''Clock")
-        );
-        assert!(ScheduleWriter::attach_schedule_sql("job", "sched").contains("sp_attach_schedule"));
-        let definition = ScheduleDefinition {
-            name: "Weekdays".into(),
+        let mut definition = ScheduleDefinition {
+            name: "Every O'Clock".into(),
             enabled: false,
-            freq_type: 8,
-            freq_interval: 62,
+            freq_type: 4,
+            freq_interval: 1,
+            recurrence_factor: 2,
+            relative_interval: 1,
             active_start_time: 93000,
         };
-        let create = ScheduleWriter::create_schedule_definition_sql(&definition);
-        assert!(create.contains("sp_add_schedule"));
-        assert!(create.contains("@freq_interval = 62"));
-        let update = ScheduleWriter::update_schedule_sql(7, &definition);
+        let daily = ScheduleWriter::create_schedule_sql(&definition, None);
+        assert!(
+            daily.starts_with("EXEC msdb.dbo.sp_add_schedule @schedule_name = N'Every O''Clock'")
+        );
+        assert!(!daily.contains("@freq_re"), "{daily}");
+        definition.freq_type = 8;
+        definition.freq_interval = 62;
+        let update = ScheduleWriter::update_schedule_sql(7, &definition, None);
         assert!(update.contains("sp_update_schedule @schedule_id = 7"));
         assert!(update.contains("@enabled = 0"));
+        assert!(
+            update.contains("@freq_interval = 62, @freq_recurrence_factor = 2,"),
+            "{update}"
+        );
+        assert!(!update.contains("@freq_relative_interval"), "{update}");
+        definition.freq_type = 32;
+        definition.relative_interval = 16;
+        let relative = ScheduleWriter::create_schedule_sql(&definition, None);
+        assert!(
+            relative.contains("@freq_relative_interval = 16, @freq_recurrence_factor = 2,"),
+            "{relative}"
+        );
+    }
+
+    /// Another schedule may have the same name, and attaching by name is then
+    /// refused after the schedule was already made.
+    #[test]
+    fn a_new_schedule_is_attached_by_id_in_one_transaction() {
+        let definition = ScheduleDefinition {
+            name: "Nightly".into(),
+            enabled: true,
+            freq_type: 4,
+            freq_interval: 1,
+            recurrence_factor: 1,
+            relative_interval: 1,
+            active_start_time: 0,
+        };
+        let create = ScheduleWriter::create_schedule_sql(&definition, Some("O'Brien"));
+        assert!(
+            create.contains("@schedule_id = @schedule_id OUTPUT"),
+            "{create}"
+        );
+        assert!(
+            create.contains(
+                "sp_attach_schedule @job_name = N'O''Brien', @schedule_id = @schedule_id;"
+            ),
+            "{create}"
+        );
+        let update = ScheduleWriter::update_schedule_sql(7, &definition, Some("O'Brien"));
+        assert!(update.contains("sp_attach_schedule @job_name = N'O''Brien', @schedule_id = 7;"));
+        for sql in [create, update] {
+            assert!(sql.contains("ROLLBACK TRANSACTION"), "{sql}");
+        }
+    }
+
+    #[test]
+    fn schedules_attach_and_detach_by_id() {
+        assert_eq!(
+            ScheduleWriter::attach_schedule_id_sql(JobKey::Name("O'Brien"), 7),
+            "EXEC msdb.dbo.sp_attach_schedule @job_name = N'O''Brien', @schedule_id = 7;"
+        );
+        assert_eq!(
+            ScheduleWriter::detach_schedule_id_sql(JobKey::Name("O'Brien"), 7),
+            "EXEC msdb.dbo.sp_detach_schedule @job_name = N'O''Brien', @schedule_id = 7, @delete_unused_schedule = 0;"
+        );
+        assert!(ScheduleReader::job_schedules_query("a'b").contains("a.job_id = N'a''b'"));
+        assert!(ScheduleReader::job_schedules_procedure("a'b").contains("@job_id = N'a''b'"));
     }
 }

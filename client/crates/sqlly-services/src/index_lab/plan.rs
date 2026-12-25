@@ -64,6 +64,7 @@ pub struct PlanFacts {
     pub vector_index_names: Vec<String>,
     pub nprobes: Option<String>,
     pub refine_factor: Option<String>,
+    pub ef: Option<String>,
     pub index_deltas: Option<String>,
     pub fragments_read: Option<u64>,
     pub scalar_index_used: Option<bool>,
@@ -253,6 +254,7 @@ fn derive_facts(nodes: &[PlanNode]) -> PlanFacts {
                 .take()
                 .or_else(|| prop("nprobes"))
                 .or_else(|| prop("minimum_nprobes"));
+            facts.ef = facts.ef.take().or_else(|| prop("ef"));
             facts.index_deltas = facts.index_deltas.take().or_else(|| prop("deltas"));
         }
         if let Some(refine) = prop("refine_factor") {

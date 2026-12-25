@@ -509,3 +509,248 @@ fn default_budgets_are_plain_ascii_digits_across_languages() {
     assert_eq!(request.row_budget, 25_000);
     assert_eq!(request.sample_budget, 512);
 }
+
+fn overlay_report() -> VersionOverlayReport {
+    use sqlly_services::embedding_lab::VersionOverlayPoint;
+    VersionOverlayReport {
+        base_version: 2,
+        compare_version: 5,
+        points: vec![
+            VersionOverlayPoint {
+                key: "moved-1".into(),
+                x_a: 0.0,
+                y_a: 0.0,
+                x_b: Some(4.0),
+                y_b: Some(3.0),
+                displacement: Some(5.0),
+                cosine_drift: Some(0.25),
+                status: VersionPointStatus::Moved,
+            },
+            VersionOverlayPoint {
+                key: "same-1".into(),
+                x_a: 1.0,
+                y_a: 1.0,
+                x_b: Some(1.0),
+                y_b: Some(1.0),
+                displacement: Some(0.0),
+                cosine_drift: Some(0.0),
+                status: VersionPointStatus::Unchanged,
+            },
+            VersionOverlayPoint {
+                key: "removed-1".into(),
+                x_a: -1.0,
+                y_a: 0.5,
+                x_b: None,
+                y_b: None,
+                displacement: None,
+                cosine_drift: None,
+                status: VersionPointStatus::OnlyInBase,
+            },
+            VersionOverlayPoint {
+                key: "added-1".into(),
+                x_a: 8.0,
+                y_a: 2.0,
+                x_b: Some(8.0),
+                y_b: Some(2.0),
+                displacement: None,
+                cosine_drift: None,
+                status: VersionPointStatus::OnlyInCompare,
+            },
+            VersionOverlayPoint {
+                key: "nan-1".into(),
+                x_a: f32::NAN,
+                y_a: 0.0,
+                x_b: None,
+                y_b: None,
+                displacement: None,
+                cosine_drift: None,
+                status: VersionPointStatus::OnlyInBase,
+            },
+        ],
+        matched_count: 2,
+        added_count: 1,
+        removed_count: 2,
+        mean_displacement: 2.5,
+        max_displacement: 5.0,
+    }
+}
+
+#[test]
+fn version_overlay_color_roles_and_stats_cover_every_status() {
+    assert_eq!(
+        version_status_color_role(VersionPointStatus::Moved),
+        VersionOverlayColorRole::Moved
+    );
+    assert_eq!(
+        version_status_color_role(VersionPointStatus::OnlyInCompare),
+        VersionOverlayColorRole::Added
+    );
+    assert_eq!(
+        version_status_color_role(VersionPointStatus::OnlyInBase),
+        VersionOverlayColorRole::Removed
+    );
+    assert_eq!(
+        version_status_color_role(VersionPointStatus::Unchanged),
+        VersionOverlayColorRole::Unchanged
+    );
+
+    let report = overlay_report();
+    let stats = VersionOverlayStats::from_report(&report);
+    assert_eq!(stats.base_version, 2);
+    assert_eq!(stats.compare_version, 5);
+    assert_eq!(stats.moved_count, 1);
+    assert_eq!(stats.unchanged_count, 1);
+    assert_eq!(stats.added_count, 1);
+    assert_eq!(stats.removed_count, 2);
+    assert!((stats.mean_displacement - 2.5).abs() < 1e-6);
+    assert!((stats.max_displacement - 5.0).abs() < 1e-6);
+}
+
+#[test]
+fn project_version_overlay_scales_compare_points_and_skips_non_finite() {
+    let base_points = vec![plotted("moved-1", 0.0, 0.0), plotted("same-1", 1.0, 1.0)];
+    let overlay = overlay_report();
+    let scale = ScatterScale::fit_with_overlay(&base_points, Some(&overlay));
+    let projected = project_version_overlay(&overlay, &scale);
+
+    // Non-finite point "nan-1" is skipped.
+    assert_eq!(projected.len(), 4);
+    let moved = projected.iter().find(|p| p.key == "moved-1").unwrap();
+    assert_eq!(moved.color_role, VersionOverlayColorRole::Moved);
+    let to_plane = moved.to_plane.expect("moved point has compare plane");
+    assert!(to_plane.x > moved.from_plane.x);
+    assert!(to_plane.y > moved.from_plane.y);
+
+    // Added point at x=8.0 stays inside the padded unit square instead of clipping at 1.0.
+    let added = projected.iter().find(|p| p.key == "added-1").unwrap();
+    assert_eq!(added.color_role, VersionOverlayColorRole::Added);
+    assert!(added.from_plane.x <= 1.0 - ScatterScale::MARGIN + 1e-6);
+}
+
+fn hit_candidate(
+    id: &str,
+    category: ScatterPointCategory,
+    screen_x: f32,
+    screen_y: f32,
+) -> HitCandidate {
+    HitCandidate {
+        row_id: id.into(),
+        category,
+        screen_x,
+        screen_y,
+        plane: PlanePoint::new(0.5, 0.5),
+        x: 1.0,
+        y: 2.0,
+        norm: Some(1.5),
+        label: Some("cat".into()),
+        displacement: None,
+        cosine_drift: None,
+        duplicate_partner_id: None,
+    }
+}
+
+#[test]
+fn hit_test_scatter_picks_nearest_point_within_radius_and_ignores_outside() {
+    let candidates = vec![
+        hit_candidate("far", ScatterPointCategory::Normal, 150.0, 150.0),
+        hit_candidate("near", ScatterPointCategory::Normal, 103.0, 104.0),
+        hit_candidate("closer", ScatterPointCategory::Normal, 101.0, 101.0),
+    ];
+    let hit = hit_test_scatter(&candidates, 100.0, 100.0, 14.0, Some(vec![0.1, 0.2])).unwrap();
+    assert_eq!(hit.row_id, "closer");
+    assert_eq!(hit.category, ScatterPointCategory::Normal);
+    assert_eq!(hit.query_vector, Some(vec![0.1, 0.2]));
+
+    // Click far away from all points returns None.
+    assert!(hit_test_scatter(&candidates, 10.0, 10.0, 14.0, None).is_none());
+    // Non-finite click or non-positive radius returns None.
+    assert!(hit_test_scatter(&candidates, f32::NAN, 100.0, 14.0, None).is_none());
+    assert!(hit_test_scatter(&candidates, 101.0, 101.0, 0.0, None).is_none());
+}
+
+#[test]
+fn hit_test_scatter_prioritizes_missed_by_ann_outliers_and_duplicates_over_normal() {
+    // Normal point is directly under the cursor, while higher-priority points
+    // are slightly farther away but still inside the click radius.
+    let candidates = vec![
+        hit_candidate("normal", ScatterPointCategory::Normal, 100.0, 100.0),
+        hit_candidate("drift", ScatterPointCategory::VersionDrift, 102.0, 100.0),
+        hit_candidate("dup", ScatterPointCategory::Duplicate, 104.0, 100.0),
+        hit_candidate("outlier", ScatterPointCategory::Outlier, 106.0, 100.0),
+        hit_candidate("missed", ScatterPointCategory::MissedByAnn, 108.0, 100.0),
+    ];
+    assert_eq!(
+        hit_test_scatter(&candidates, 100.0, 100.0, 14.0, None)
+            .unwrap()
+            .row_id,
+        "missed"
+    );
+    assert_eq!(
+        hit_test_scatter(&candidates[..4], 100.0, 100.0, 14.0, None)
+            .unwrap()
+            .row_id,
+        "outlier"
+    );
+    assert_eq!(
+        hit_test_scatter(&candidates[..3], 100.0, 100.0, 14.0, None)
+            .unwrap()
+            .row_id,
+        "dup"
+    );
+    assert_eq!(
+        hit_test_scatter(&candidates[..2], 100.0, 100.0, 14.0, None)
+            .unwrap()
+            .row_id,
+        "drift"
+    );
+}
+
+#[test]
+fn duplicate_partner_map_links_group_members_to_another_id() {
+    use sqlly_services::embedding_lab::DuplicateVectorGroup;
+    let mut rep = report();
+    rep.duplicate_groups = vec![DuplicateVectorGroup {
+        fingerprint: "fp1".into(),
+        count: 3,
+        example_ids: vec!["row-1".into(), "row-2".into(), "row-3".into()],
+    }];
+    let partners = duplicate_partner_map(&rep);
+    assert_eq!(partners.get("row-1").map(String::as_str), Some("row-2"));
+    assert_eq!(partners.get("row-2").map(String::as_str), Some("row-1"));
+    assert_eq!(partners.get("row-3").map(String::as_str), Some("row-1"));
+}
+
+#[test]
+fn build_detective_handoff_carries_point_columns_and_query_vector() {
+    let missed = SelectedScatterPoint {
+        row_id: "doc-42".into(),
+        category: ScatterPointCategory::MissedByAnn,
+        plane: PlanePoint::new(0.25, 0.75),
+        x: 1.5,
+        y: -0.5,
+        norm: Some(1.0),
+        label: Some("news".into()),
+        displacement: None,
+        cosine_drift: None,
+        duplicate_partner_id: None,
+        query_vector: Some(vec![0.1, 0.2, 0.3]),
+    };
+    let form = form();
+    let payload = build_detective_handoff(&missed, &form);
+    assert_eq!(payload.row_id, "doc-42");
+    assert_eq!(payload.id_column, "id");
+    assert_eq!(payload.vector_column.as_deref(), Some("vector"));
+    assert_eq!(payload.query_vector, Some(vec![0.1, 0.2, 0.3]));
+
+    // Falls back to "id" when form has no id_column selected yet and preserves
+    // None when no query overlay is active.
+    let empty_form = ObservatoryForm::default();
+    let mut normal = missed;
+    normal.category = ScatterPointCategory::Normal;
+    normal.query_vector = None;
+    let fallback = build_detective_handoff(&normal, &empty_form);
+    assert_eq!(fallback.row_id, "doc-42");
+    assert_eq!(fallback.id_column, "id");
+    assert_eq!(fallback.vector_column, None);
+    assert_eq!(fallback.query_vector, None);
+}

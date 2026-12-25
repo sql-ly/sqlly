@@ -6,8 +6,13 @@ use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use chrono::{DateTime, Utc};
 use lancedb::DistanceType as LanceDbDistanceType;
 use lancedb::index::Index;
-use lancedb::index::scalar::{BTreeIndexBuilder, BitmapIndexBuilder, FtsIndexBuilder};
-use lancedb::index::vector::IvfFlatIndexBuilder;
+use lancedb::index::scalar::{
+    BTreeIndexBuilder, BitmapIndexBuilder, FtsIndexBuilder, LabelListIndexBuilder,
+};
+use lancedb::index::vector::{
+    IvfFlatIndexBuilder, IvfHnswPqIndexBuilder, IvfHnswSqIndexBuilder, IvfPqIndexBuilder,
+    IvfSqIndexBuilder,
+};
 use lancedb::table::OptimizeAction;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -89,6 +94,21 @@ impl VectorElementType {
             Self::Float64 => DataType::Float64,
             Self::UInt8 => DataType::UInt8,
             Self::Int8 => DataType::Int8,
+        }
+    }
+
+    pub fn is_binary(self) -> bool {
+        matches!(self, Self::UInt8)
+    }
+}
+
+impl ColumnTypeSpec {
+    /// Convenience constructor for a packed binary vector column (`FixedSizeList<UInt8, bytes>`),
+    /// representing `bytes * 8` bits for Hamming distance search and indexing.
+    pub fn fixed_binary_vector(bytes: usize) -> Self {
+        Self::FixedVector {
+            dimensions: bytes,
+            element: VectorElementType::UInt8,
         }
     }
 }
@@ -200,7 +220,8 @@ pub fn validate_metadata(scope: &'static str, metadata: &BTreeMap<String, String
                 "metadata must not contain NUL bytes",
             ));
         }
-        if key.to_ascii_lowercase().starts_with("lance") {
+        let lower_key = key.to_ascii_lowercase();
+        if lower_key.starts_with("lance") && lower_key != "lance-encoding:blob" {
             return Err(LanceError::invalid_input(
                 scope,
                 format!("metadata key `{key}` is reserved for the storage engine"),
@@ -210,6 +231,10 @@ pub fn validate_metadata(scope: &'static str, metadata: &BTreeMap<String, String
     Ok(())
 }
 
+fn default_pq_bits() -> u32 {
+    8
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IndexBuildSpec {
@@ -217,9 +242,42 @@ pub enum IndexBuildSpec {
         num_partitions: u32,
         metric: DistanceMetric,
     },
+    IvfPq {
+        num_partitions: u32,
+        num_sub_vectors: u32,
+        #[serde(default = "default_pq_bits")]
+        num_bits: u32,
+        metric: DistanceMetric,
+    },
+    IvfSq {
+        num_partitions: u32,
+        metric: DistanceMetric,
+    },
+    IvfHnswSq {
+        num_partitions: u32,
+        m: u32,
+        ef_construction: u32,
+        metric: DistanceMetric,
+    },
+    IvfHnswPq {
+        num_partitions: u32,
+        num_sub_vectors: u32,
+        m: u32,
+        ef_construction: u32,
+        metric: DistanceMetric,
+    },
     BTree,
     Bitmap,
+    LabelList,
     FullText,
+    FullTextConfigured {
+        with_position: bool,
+        language: Option<String>,
+        stem: bool,
+        remove_stop_words: bool,
+        ascii_folding: bool,
+        base_tokenizer: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,6 +359,8 @@ pub struct CatalogReceipt {
     pub new_version: Option<u64>,
     pub operation_hash: String,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
     pub committed_at: DateTime<Utc>,
 }
 

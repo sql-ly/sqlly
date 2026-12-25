@@ -406,20 +406,17 @@ impl<'a> RetrievalDetective<'a> {
                     let unindexed = indices.iter().fold(0_u64, |sum, index| {
                         sum.saturating_add(index.unindexed_rows.unwrap_or(0))
                     });
-                    let stale = indices.iter().any(|index| {
-                        index.dataset_versions.as_ref().is_some_and(|versions| {
-                            !versions.contains(&case.original_run().resolved_dataset().version)
-                        })
-                    });
+                    // The verdict rests on the row counts. An index records the
+                    // version it was built from, and saving it creates the next
+                    // one, so its `dataset_versions` always trail the table.
                     let actual = json!({
                         "index_present": true,
                         "indexed_rows": indexed,
                         "unindexed_rows": unindexed,
                         "selected_version": case.original_run().resolved_dataset().version,
-                        "index_version_mismatch": stale,
                         "indices": actual["indices"],
                     });
-                    if unindexed == 0 && !stale {
+                    if unindexed == 0 {
                         DiagnosticEvidence::verified(
                             run_id,
                             check_id,

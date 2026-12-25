@@ -203,6 +203,122 @@ impl LanceTableView {
         self.show_section(LanceSection::TimeMachine, cx);
     }
 
+    /// "Inspect in Data" from the Observatory scatter canvas: filter the Data
+    /// tab to `row_id` on `id_column` and jump straight there.
+    pub(super) fn inspect_record_in_data(
+        &mut self,
+        row_id: &str,
+        id_column: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_numeric = self.schema_metadata.as_ref().is_some_and(|meta| {
+            meta.arrow_schema
+                .field_with_name(id_column)
+                .is_ok_and(|field| field.data_type().is_integer())
+        });
+        let value = if is_numeric && let Ok(parsed) = row_id.parse::<i64>() {
+            CellValue::I64(parsed)
+        } else {
+            CellValue::String(row_id.to_owned())
+        };
+        let Some(filter) = record_filter(id_column, &value) else {
+            return;
+        };
+        self.filter_input
+            .update(cx, |input, cx| input.set_value(filter.clone(), window, cx));
+        if self.page.set_filter(&filter) {
+            self.navigate_data(cx);
+        }
+        self.show_section(LanceSection::Data, cx);
+    }
+
+    /// "Open in Media" from the Observatory scatter canvas: switch to the Media
+    /// Explorer tab (creating it on demand).
+    pub(super) fn open_record_in_media(
+        &mut self,
+        _row_id: &str,
+        _id_column: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_section(LanceSection::Media, cx);
+        self.ensure_analysis_views(window, cx);
+    }
+
+    /// "Send to Detective" from the Observatory scatter canvas: open Retrieval
+    /// Detective with `row_id` as the expected target and, when an active query
+    /// overlay vector was present, a synthetic query run carrying that vector.
+    pub(super) fn send_point_to_detective(
+        &mut self,
+        row_id: String,
+        id_column: String,
+        vector_column: Option<String>,
+        query_vector: Option<Vec<f32>>,
+        cx: &mut Context<Self>,
+    ) {
+        let run = query_vector
+            .as_deref()
+            .and_then(|vector| self.observatory_query_run(vector_column.as_deref(), vector))
+            .or_else(|| self.retrieval_run.clone());
+        let pending = PendingInvestigation {
+            run,
+            expected_id: row_id,
+            id_column,
+        };
+        match self.detective_view.clone() {
+            Some(detective) => detective.update(cx, |view, cx| {
+                view.investigate_record(pending.run, pending.expected_id, pending.id_column, cx)
+            }),
+            None => {
+                self.handoffs.pending_investigation = Some(pending);
+                self.prepare_retrieval_backend(cx);
+            }
+        }
+        self.show_section(LanceSection::Detective, cx);
+    }
+
+    fn observatory_query_run(
+        &self,
+        vector_column: Option<&str>,
+        query_vector: &[f32],
+    ) -> Option<SearchRun> {
+        let vector_col = vector_column.map(str::to_owned).or_else(|| {
+            self.query_template
+                .as_ref()
+                .map(|t| t.vector_column.clone())
+        })?;
+        let template = self.build_query_template(&vector_col)?;
+        let mut config = SearchIntent::raw_vector(
+            template.dataset,
+            template.model,
+            template.vector_column,
+            VectorMetric::Euclidean,
+            query_vector.iter().map(|v| f64::from(*v)).collect(),
+            10,
+        );
+        config.execution = ExecutionMode::Approximate;
+        let mut provenance = sqlly_retrieval::EngineProvenance::new(
+            "lancedb",
+            "observatory",
+            "sqlly-lance",
+            "observatory-scatter",
+            ExecutionMode::Approximate,
+        );
+        provenance.sample_count = Some(1);
+        SearchRun::new(
+            sqlly_retrieval::RunId::from("observatory-query-overlay"),
+            sqlly_retrieval::QueryId::from("observatory-query-overlay"),
+            config,
+            template.resolved_dataset,
+            sqlly_retrieval::RunProvenance::Engine(provenance),
+            None,
+            sqlly_retrieval::SearchOutcome::succeeded(Vec::new()),
+            Vec::new(),
+        )
+        .ok()
+    }
+
     pub(super) fn handle_detective_event(
         &mut self,
         event: &DetectiveEvent,
@@ -231,6 +347,7 @@ impl LanceTableView {
             VectorMetric::Euclidean => DistanceMetric::L2,
             VectorMetric::Cosine => DistanceMetric::Cosine,
             VectorMetric::DotProduct => DistanceMetric::Dot,
+            VectorMetric::Hamming => DistanceMetric::Hamming,
         };
         self.form.mode = match handoff.execution {
             ExecutionMode::Exact => SearchMode::Exact,

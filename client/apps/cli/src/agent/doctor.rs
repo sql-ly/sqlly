@@ -383,6 +383,8 @@ mod tests {
             version: 1,
             profiles: vec![profile],
             environments: vec![],
+            clients: Vec::new(),
+            projects: Vec::new(),
         };
         let mut file = std::fs::File::create(&path).unwrap();
         write!(

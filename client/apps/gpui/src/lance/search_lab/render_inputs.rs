@@ -83,11 +83,59 @@ impl SearchLabView {
                         .into_any_element(),
                 ))
                 .child(field(
-                    "lance.search_lab.rank_constant_label",
-                    Input::new(&self.inputs.rank_constant_input)
-                        .w(px(Theme::scaled(80.0)))
+                    "lance.search.hybrid.fusion_strategy_label",
+                    Select::new(&self.inputs.fusion_strategy_select)
+                        .w(px(Theme::scaled(160.0)))
+                        .into_any_element(),
+                ))
+                .child(match self.query_draft.fusion_kind {
+                    crate::lance::view_model::HybridFusionKind::Rrf => field(
+                        "lance.search_lab.rank_constant_label",
+                        Input::new(&self.inputs.rank_constant_input)
+                            .w(px(Theme::scaled(80.0)))
+                            .into_any_element(),
+                    ),
+                    crate::lance::view_model::HybridFusionKind::Linear => field(
+                        "lance.search.hybrid.vector_weight_label",
+                        Input::new(&self.inputs.linear_weight_input)
+                            .w(px(Theme::scaled(100.0)))
+                            .into_any_element(),
+                    ),
+                })
+                .child(field(
+                    "lance.search.hybrid.reranker_label",
+                    Select::new(&self.inputs.reranker_select)
+                        .w(px(Theme::scaled(150.0)))
                         .into_any_element(),
                 ));
+            if self.query_draft.reranker_kind != crate::lance::view_model::RerankerKind::None {
+                row = row
+                    .child(field(
+                        "lance.search.hybrid.reranker_endpoint_label",
+                        Input::new(&self.inputs.reranker_endpoint_input)
+                            .w(px(Theme::scaled(200.0)))
+                            .into_any_element(),
+                    ))
+                    .child(field(
+                        "lance.search.hybrid.reranker_model_label",
+                        Input::new(&self.inputs.reranker_model_input)
+                            .w(px(Theme::scaled(180.0)))
+                            .into_any_element(),
+                    ))
+                    .child(field(
+                        "lance.search.hybrid.reranker_top_n_label",
+                        Input::new(&self.inputs.reranker_top_n_input)
+                            .w(px(Theme::scaled(80.0)))
+                            .into_any_element(),
+                    ))
+                    .child(field(
+                        "lance.search.hybrid.reranker_api_key_label",
+                        Input::new(&self.inputs.reranker_api_key_input)
+                            .mask_toggle()
+                            .w(px(Theme::scaled(160.0)))
+                            .into_any_element(),
+                    ));
+            }
         }
         if mode == LabQueryMode::SimilarToRow {
             row = row.child(beside_inputs(

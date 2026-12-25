@@ -207,6 +207,8 @@ mod tests {
             version: 1,
             profiles: vec![saved],
             environments: vec![],
+            clients: Vec::new(),
+            projects: Vec::new(),
         };
         let slots = remap::resolve(&doc, &[], &store).unwrap();
         let dialects = slots.dialects();

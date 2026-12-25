@@ -4,6 +4,9 @@
 use std::time::Instant;
 
 use futures::StreamExt as _;
+use sqlly_ai::rerank::{
+    RerankConfig, RerankDocument, RerankHit, apply_rerank_order, rerank_documents,
+};
 use sqlly_lance::search_modes::{
     FullTextSearchProvenance, FullTextSearchRequest, HybridSearchProvenance, HybridSearchRequest,
 };
@@ -23,6 +26,7 @@ pub struct PlaygroundRows {
     pub table: TableRows,
     pub provenance: PlaygroundProvenance,
     pub elapsed_ms: u128,
+    pub reranker_model: Option<String>,
 }
 
 fn lance_error(error: LanceError) -> BackendError {
@@ -129,30 +133,131 @@ pub async fn full_text_rows(
         },
         provenance: PlaygroundProvenance::FullText(Box::new(result.provenance)),
         elapsed_ms: started.elapsed().as_millis(),
+        reranker_model: None,
+    })
+}
+
+fn cell_as_text(cell: &sqlly_core::CellValue) -> String {
+    match cell {
+        sqlly_core::CellValue::String(s) => s.clone(),
+        sqlly_core::CellValue::I64(v) => v.to_string(),
+        sqlly_core::CellValue::F64(v) => v.to_string(),
+        sqlly_core::CellValue::Bool(v) => v.to_string(),
+        sqlly_core::CellValue::Null => String::new(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Extracts [`RerankDocument`]s from collected hybrid result rows using the
+/// full-text column (and optional ID column for stable document IDs).
+pub fn extract_rerank_documents(
+    columns: &[sqlly_core::ResultColumn],
+    rows: &[Vec<sqlly_core::CellValue>],
+    text_column: &str,
+    id_column: Option<&str>,
+) -> Vec<RerankDocument> {
+    let text_idx = columns.iter().position(|col| col.name == text_column);
+    let id_idx = id_column.and_then(|name| columns.iter().position(|col| col.name == name));
+    rows.iter()
+        .enumerate()
+        .map(|(row_index, row)| {
+            let id = id_idx
+                .and_then(|idx| row.get(idx))
+                .map(cell_as_text)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| row_index.to_string());
+            let text = text_idx
+                .and_then(|idx| row.get(idx))
+                .map(cell_as_text)
+                .unwrap_or_else(|| {
+                    row.iter()
+                        .filter_map(|cell| match cell {
+                            sqlly_core::CellValue::String(s) if !s.trim().is_empty() => {
+                                Some(s.as_str())
+                            }
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
+            RerankDocument { id, text }
+        })
+        .collect()
+}
+
+/// Reorders `rows` according to cross-encoder `hits` and attaches `_rerank_score`.
+pub fn apply_rerank_to_rows(
+    columns: &mut Vec<sqlly_core::ResultColumn>,
+    rows: Vec<Vec<sqlly_core::CellValue>>,
+    hits: &[RerankHit],
+) -> Vec<Vec<sqlly_core::CellValue>> {
+    let score_col = match columns.iter().position(|col| col.name == "_rerank_score") {
+        Some(idx) => idx,
+        None => {
+            columns.push(sqlly_core::ResultColumn {
+                name: "_rerank_score".into(),
+                data_type: "Float64".into(),
+                nullable: false,
+            });
+            columns.len() - 1
+        }
+    };
+    apply_rerank_order(rows, hits, |row, score| {
+        if score_col < row.len() {
+            row[score_col] = sqlly_core::CellValue::F64(score);
+        } else {
+            while row.len() < score_col {
+                row.push(sqlly_core::CellValue::Null);
+            }
+            row.push(sqlly_core::CellValue::F64(score));
+        }
     })
 }
 
 pub async fn hybrid_rows(
     adapter: &LanceAdapter,
     request: HybridSearchRequest,
+    rerank: Option<RerankConfig>,
+    id_column: Option<String>,
     cancellation: CancellationToken,
 ) -> BackendResult<PlaygroundRows> {
     let started = Instant::now();
     let limit = request.vector.k;
     let table = request.vector.table.clone();
+    let text_column = request.text_column.clone();
+    let query = request.query.clone();
     let result = adapter
         .search_hybrid(request, cancellation.clone())
         .await
         .map_err(lance_error)?;
     let version = resolved_version(&result.provenance.run, &table)?;
-    let (columns, rows) = collect(result.schema, result.stream, limit, &cancellation).await?;
+    let (mut columns, mut rows) =
+        collect(result.schema, result.stream, limit, &cancellation).await?;
+    let mut provenance = result.provenance;
+    let mut reranker_model = None;
+    if let Some(config) = rerank
+        && !rows.is_empty()
+    {
+        if cancellation.is_cancelled() {
+            return Err(BackendError::cancelled());
+        }
+        let documents =
+            extract_rerank_documents(&columns, &rows, &text_column, id_column.as_deref());
+        let hits = rerank_documents(&config, &query, &documents, Some(limit))
+            .await
+            .map_err(|error| BackendError::new(LanceErrorKind::Failed, error.to_string()))?;
+        rows = apply_rerank_to_rows(&mut columns, rows, &hits);
+        provenance.fusion.reranked = true;
+        reranker_model = Some(config.effective_model().to_owned());
+    }
     Ok(PlaygroundRows {
         table: TableRows {
             columns,
             rows,
             resolved_version: version,
         },
-        provenance: PlaygroundProvenance::Hybrid(Box::new(result.provenance)),
+        provenance: PlaygroundProvenance::Hybrid(Box::new(provenance)),
         elapsed_ms: started.elapsed().as_millis(),
+        reranker_model,
     })
 }

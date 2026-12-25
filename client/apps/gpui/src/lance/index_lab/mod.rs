@@ -133,6 +133,7 @@ struct LaneInputs {
     id: String,
     nprobes: Entity<InputState>,
     refine: Entity<InputState>,
+    ef: Entity<InputState>,
 }
 
 #[derive(Debug, Default)]
@@ -223,7 +224,11 @@ pub struct IndexLabView {
     metric_select: Entity<SelectState<Vec<String>>>,
     configuration_select: Entity<SelectState<Vec<String>>>,
     query_select: Entity<SelectState<Vec<String>>>,
+    rehearsal_family_select: Entity<SelectState<Vec<String>>>,
     rehearsal_metric_select: Entity<SelectState<Vec<String>>>,
+    sub_vectors_input: Entity<InputState>,
+    hnsw_m_input: Entity<InputState>,
+    ef_construction_input: Entity<InputState>,
     objective_select: Entity<SelectState<Vec<String>>>,
     objective_input: Entity<InputState>,
     objective_form: ObjectiveForm,
@@ -303,6 +308,17 @@ impl IndexLabView {
         let configuration_select =
             cx.new(|cx| SelectState::new(Vec::<String>::new(), None, window, cx));
         let query_select = cx.new(|cx| SelectState::new(Vec::<String>::new(), None, window, cx));
+        let rehearsal_family_select = cx.new(|cx| {
+            SelectState::new(
+                index_lab_model::RehearsalIndexFamily::ALL
+                    .iter()
+                    .map(|f| f.label().to_string())
+                    .collect(),
+                Some(IndexPath::new(rehearsal_form.family.index())),
+                window,
+                cx,
+            )
+        });
         let rehearsal_metric_select = cx.new(|cx| {
             SelectState::new(
                 metric_items(),
@@ -311,6 +327,9 @@ impl IndexLabView {
                 cx,
             )
         });
+        let sub_vectors_input = text_input(cx, window, &rehearsal_form.sub_vectors);
+        let hnsw_m_input = text_input(cx, window, &rehearsal_form.hnsw_m);
+        let ef_construction_input = text_input(cx, window, &rehearsal_form.ef_construction);
         let objective_form = ObjectiveForm::default();
         let objective_select = cx.new(|cx| {
             SelectState::new(
@@ -416,6 +435,18 @@ impl IndexLabView {
             },
         ));
         subscriptions.push(select_subscription(
+            &rehearsal_family_select,
+            window,
+            cx,
+            |this, index, cx| {
+                if let Some(family) = index_lab_model::RehearsalIndexFamily::from_index(index) {
+                    this.rehearsal_form.family = family;
+                    this.rehearsal_validation = None;
+                    cx.notify();
+                }
+            },
+        ));
+        subscriptions.push(select_subscription(
             &rehearsal_metric_select,
             window,
             cx,
@@ -424,6 +455,33 @@ impl IndexLabView {
                     this.rehearsal_form.metric = metric;
                     this.rehearsal_validation = None;
                 }
+            },
+        ));
+        subscriptions.push(change_subscription(
+            &sub_vectors_input,
+            window,
+            cx,
+            |this, value, _cx| {
+                this.rehearsal_form.sub_vectors = value.to_owned();
+                this.rehearsal_validation = None;
+            },
+        ));
+        subscriptions.push(change_subscription(
+            &hnsw_m_input,
+            window,
+            cx,
+            |this, value, _cx| {
+                this.rehearsal_form.hnsw_m = value.to_owned();
+                this.rehearsal_validation = None;
+            },
+        ));
+        subscriptions.push(change_subscription(
+            &ef_construction_input,
+            window,
+            cx,
+            |this, value, _cx| {
+                this.rehearsal_form.ef_construction = value.to_owned();
+                this.rehearsal_validation = None;
             },
         ));
         subscriptions.push(select_subscription(
@@ -568,7 +626,11 @@ impl IndexLabView {
             metric_select,
             configuration_select,
             query_select,
+            rehearsal_family_select,
             rehearsal_metric_select,
+            sub_vectors_input,
+            hnsw_m_input,
+            ef_construction_input,
             objective_select,
             objective_input,
             objective_form,

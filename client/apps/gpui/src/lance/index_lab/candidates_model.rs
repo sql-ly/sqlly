@@ -100,9 +100,37 @@ pub fn spec_text(spec: &IndexBuildSpec) -> String {
             num_partitions,
             metric,
         } => format!("IVF_FLAT partitions={num_partitions} metric={metric:?}"),
+        IndexBuildSpec::IvfPq {
+            num_partitions,
+            num_sub_vectors,
+            metric,
+            ..
+        } => format!(
+            "IVF_PQ partitions={num_partitions} sub_vectors={num_sub_vectors} metric={metric:?}"
+        ),
+        IndexBuildSpec::IvfSq {
+            num_partitions,
+            metric,
+        } => format!("IVF_SQ partitions={num_partitions} metric={metric:?}"),
+        IndexBuildSpec::IvfHnswSq {
+            num_partitions,
+            metric,
+            ..
+        } => format!("IVF_HNSW_SQ partitions={num_partitions} metric={metric:?}"),
+        IndexBuildSpec::IvfHnswPq {
+            num_partitions,
+            metric,
+            ..
+        } => format!("IVF_HNSW_PQ partitions={num_partitions} metric={metric:?}"),
         IndexBuildSpec::BTree => "BTREE".into(),
         IndexBuildSpec::Bitmap => "BITMAP".into(),
+        IndexBuildSpec::LabelList => "LABEL_LIST".into(),
         IndexBuildSpec::FullText => "FTS".into(),
+        IndexBuildSpec::FullTextConfigured {
+            with_position,
+            stem,
+            ..
+        } => format!("FTS (pos={with_position}, stem={stem})"),
     }
 }
 
@@ -113,6 +141,7 @@ pub struct OutcomeRow {
     pub spec: String,
     pub copy_seconds: f64,
     pub build_seconds: Option<f64>,
+    pub index_size_bytes: Option<u64>,
     /// Approximate configurations the candidate's benchmark recorded.
     pub configurations: usize,
     pub error: Option<String>,
@@ -128,6 +157,7 @@ pub fn outcome_rows(comparison: &CandidateComparison) -> Vec<OutcomeRow> {
             spec: spec_text(&outcome.candidate.spec),
             copy_seconds: outcome.copy_seconds,
             build_seconds: outcome.build_seconds,
+            index_size_bytes: outcome.index_size_bytes,
             configurations: outcome.report.as_ref().map_or(0, |report| {
                 report
                     .configurations

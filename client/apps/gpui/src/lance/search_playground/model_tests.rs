@@ -317,6 +317,7 @@ fn loading_a_saved_search_restores_forms_and_picks_the_version() {
         filter: "region = 'US'".into(),
         stage: FilterStage::PostFilter,
         rank_constant: "30".into(),
+        ..PlaygroundDraft::default()
     };
     let saved = SavedSearch::new(
         "hybrid",
@@ -500,4 +501,173 @@ fn options_summary_ignores_settings_the_mode_does_not_use() {
     let vector =
         OptionOverrides::for_mode(PlaygroundMode::Vector, None, false, None, &draft, &columns);
     assert!(!vector.filter_set && vector.rank_constant.is_none());
+}
+
+#[test]
+fn hybrid_requests_wire_linear_fusion_and_validate_vector_weight() {
+    let columns = vec!["body".to_string()];
+    let mut draft = PlaygroundDraft {
+        mode: PlaygroundMode::Hybrid,
+        text_query: "refund".into(),
+        text_column: Some("body".into()),
+        fusion_strategy: PlaygroundFusionStrategy::Linear,
+        vector_weight: "0.7".into(),
+        ..Default::default()
+    };
+    assert_eq!(draft.weight_split_percentages(), Some((70, 30)));
+    let request = draft.hybrid_request(vector_request(), &columns).unwrap();
+    assert_eq!(
+        request.effective_fusion(),
+        FusionStrategy::Linear { vector_weight: 0.7 }
+    );
+    for bad in ["-0.1", "1.1", "NaN", "inf", "abc", ""] {
+        draft.vector_weight = bad.into();
+        assert_eq!(
+            draft.hybrid_request(vector_request(), &columns),
+            Err(PlaygroundError::LinearWeight),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn rerank_config_validates_provider_endpoint_model_and_api_key() {
+    let mut draft = PlaygroundDraft::default();
+    assert_eq!(draft.rerank_config(), Ok(None));
+
+    draft.reranker_provider = PlaygroundRerankerProvider::BgeLocal;
+    let bge = draft.rerank_config().unwrap().unwrap();
+    assert_eq!(bge.provider, sqlly_ai::rerank::RerankerProvider::BgeLocal);
+    assert_eq!(bge.endpoint, sqlly_ai::rerank::DEFAULT_BGE_LOCAL_RERANK_URL);
+    assert_eq!(bge.model, sqlly_ai::rerank::DEFAULT_BGE_LOCAL_RERANK_MODEL);
+    assert_eq!(bge.api_key, None);
+
+    draft.reranker_endpoint = "ftp://localhost:8080/rerank".into();
+    assert_eq!(
+        draft.rerank_config(),
+        Err(PlaygroundError::RerankerEndpoint)
+    );
+
+    draft.reranker_endpoint = "http://127.0.0.1:9000/rerank".into();
+    draft.reranker_provider = PlaygroundRerankerProvider::Cohere;
+    draft.reranker_api_key = "test-secret-cohere-key".into();
+    let cohere = draft.rerank_config().unwrap().unwrap();
+    assert_eq!(cohere.provider, sqlly_ai::rerank::RerankerProvider::Cohere);
+    assert_eq!(cohere.api_key.as_deref(), Some("test-secret-cohere-key"));
+}
+
+#[test]
+fn saved_search_never_persists_reranker_api_key() {
+    let secret = "super-secret-reranker-token-xyz";
+    let draft = PlaygroundDraft {
+        mode: PlaygroundMode::Hybrid,
+        text_query: "refund".into(),
+        text_column: Some("body".into()),
+        fusion_strategy: PlaygroundFusionStrategy::Linear,
+        vector_weight: "0.75".into(),
+        reranker_provider: PlaygroundRerankerProvider::Cohere,
+        reranker_model: "rerank-v3.5".into(),
+        reranker_api_key: secret.into(),
+        ..Default::default()
+    };
+    let saved = SavedSearch::new(
+        "hybrid-secret-check",
+        "conn",
+        "chunks",
+        Some(9),
+        saved_config(&draft, &snapshot()),
+        saved_inputs(&draft, &snapshot()),
+        true,
+    )
+    .unwrap();
+    let json = serde_json::to_string(&saved).unwrap();
+    assert!(
+        !json.contains(secret),
+        "saved search JSON must never contain plaintext reranker API key"
+    );
+}
+
+#[test]
+fn apply_rerank_to_rows_reorders_and_attaches_rerank_score() {
+    use crate::lance::search_playground::backend::{
+        apply_rerank_to_rows, extract_rerank_documents,
+    };
+    use sqlly_ai::rerank::RerankHit;
+    use sqlly_core::{CellValue, ResultColumn};
+
+    let mut columns = vec![
+        ResultColumn {
+            name: "id".into(),
+            data_type: "Utf8".into(),
+            nullable: false,
+        },
+        ResultColumn {
+            name: "body".into(),
+            data_type: "Utf8".into(),
+            nullable: false,
+        },
+        ResultColumn {
+            name: "_relevance_score".into(),
+            data_type: "Float64".into(),
+            nullable: false,
+        },
+    ];
+    let rows = vec![
+        vec![
+            CellValue::String("doc-0".into()),
+            CellValue::String("first document".into()),
+            CellValue::F64(0.5),
+        ],
+        vec![
+            CellValue::String("doc-1".into()),
+            CellValue::String("second document".into()),
+            CellValue::F64(0.4),
+        ],
+    ];
+    let docs = extract_rerank_documents(&columns, &rows, "body", Some("id"));
+    assert_eq!(docs.len(), 2);
+    assert_eq!(docs[0].id, "doc-0");
+    assert_eq!(docs[1].text, "second document");
+
+    let hits = vec![
+        RerankHit {
+            index: 1,
+            score: 0.98,
+        },
+        RerankHit {
+            index: 0,
+            score: 0.25,
+        },
+    ];
+    let reordered = apply_rerank_to_rows(&mut columns, rows, &hits);
+    assert_eq!(reordered.len(), 2);
+    assert_eq!(reordered[0][0], CellValue::String("doc-1".into()));
+    assert_eq!(reordered[0][3], CellValue::F64(0.98));
+    let best = best_match(&columns, &reordered, "id").unwrap();
+    assert_eq!(best.id, "doc-1");
+    assert_eq!(best.score_column, "_rerank_score");
+    assert!((best.score - 0.98).abs() < 1e-6);
+}
+
+#[test]
+fn option_overrides_reflect_linear_weight_and_reranker_in_hybrid_mode() {
+    let columns = vec!["body".to_string()];
+    let draft = PlaygroundDraft {
+        mode: PlaygroundMode::Hybrid,
+        text_column: Some("body".into()),
+        fusion_strategy: PlaygroundFusionStrategy::Linear,
+        vector_weight: "0.75".into(),
+        reranker_provider: PlaygroundRerankerProvider::Jina,
+        ..Default::default()
+    };
+    let hybrid =
+        OptionOverrides::for_mode(PlaygroundMode::Hybrid, None, false, None, &draft, &columns);
+    assert_eq!(hybrid.rank_constant, None);
+    assert_eq!(hybrid.linear_weight.as_deref(), Some("0.75"));
+    assert_eq!(hybrid.reranker, Some(PlaygroundRerankerProvider::Jina));
+
+    let vector =
+        OptionOverrides::for_mode(PlaygroundMode::Vector, None, false, None, &draft, &columns);
+    assert_eq!(vector.linear_weight, None);
+    assert_eq!(vector.reranker, None);
 }

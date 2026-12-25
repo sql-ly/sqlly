@@ -1,0 +1,11 @@
+// Place your key bindings in this file to override the defaults
+[
+    { "key": "ctrl+e", "command": "runQueryKeyboardAction", "when": "queryEditorVisible" },
+    { "key": "ctrl+shift+r", "command": "toggleQueryResultsKeyboardAction" },
+    { "key": "ctrl+r ctrl+c", "command": "editor.action.addCommentLine", "when": "editorTextFocus && !editorReadonly" },
+    { "key": "ctrl+4", "command": "workbench.action.query.shortcut4" },
+    { "key": "ctrl+alt+t", "command": "workbench.action.terminal.toggleTerminal" },
+    { "key": "ctrl+alt+u", "command": "undo", "when": "resultsGridFocussed" },
+    { "key": "enter", "command": "runCurrentQueryKeyboardAction" },
+    { "key": "f5", "command": "-runQueryKeyboardAction" },
+]

@@ -8,6 +8,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 pub mod bridge;
+pub mod checkpoint;
 pub mod chunking;
 pub mod config;
 pub mod demo_data;
@@ -22,14 +23,18 @@ pub use bridge::{
     DataMovement, JoinRequest, JoinedRetrieval, MetadataEntry, MetadataHit, SemanticMetadataIndex,
     join_with_operational,
 };
+pub use checkpoint::{
+    DEFAULT_BATCH_FLUSH_ROWS, INGESTION_CHECKPOINT_SCHEMA_VERSION, IngestionCheckpoint,
+    SourceCheckpoint,
+};
 pub use chunking::{
     Chunk, ChunkPreview, TruncationWarning, compare_strategies, estimate_tokens, normalize_text,
     preview_chunks,
 };
 pub use config::{
-    ChunkingConfig, ConnectionRef, DeletePolicy, EmbeddingConfig, FieldMapping, FileFormat,
-    IndexStep, PipelineConfig, ProviderKind, SourceConfig, TargetConfig, TargetIsolation,
-    TokenizerConfig,
+    ChunkingConfig, ConnectionRef, DEFAULT_PARQUET_BATCH_SIZE, DeletePolicy, EmbeddingConfig,
+    FieldMapping, FileFormat, IndexStep, PipelineConfig, ProviderKind, SourceConfig, TargetConfig,
+    TargetIsolation, TokenizerConfig,
 };
 pub use embed::{
     CostEstimate, FixtureEmbeddingProvider, ResolvedEmbedder, check_budget, estimate_cost,
@@ -37,11 +42,14 @@ pub use embed::{
 };
 pub use export::{PipelineExport, export_pipeline};
 pub use lineage::{DestinationState, ModelLineage, scan_destination};
-pub use pipeline::{EvaluationContext, EvaluationHook, IngestionPipeline, RunOptions};
+pub use pipeline::{
+    EvaluationContext, EvaluationHook, IncrementalSyncSummary, IngestionPipeline, RunOptions,
+};
 pub use run::{CheckpointStore, EvaluationOutcome, IngestionRun, RunCounts, RunStatus};
 pub use source::{
-    ColumnClassification, ReadOnlyEvidence, SourceEnvironment, SourceSnapshot, classify_columns,
-    is_secret_like, read_source,
+    ColumnClassification, ReadOnlyEvidence, S3ParquetUri, SourceBatch, SourceEnvironment,
+    SourceFileMeta, SourceSnapshot, SourceStreamEvent, SourceStreamInit, classify_columns,
+    is_secret_like, read_source, stream_source,
 };
 pub use sqlly_lance::CancellationToken;
 

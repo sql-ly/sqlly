@@ -338,6 +338,37 @@ impl LanceTableView {
         }
     }
 
+    /// Jumps from a Table Overview health recommendation directly into the
+    /// Maintenance tab, creating the maintenance view on demand and
+    /// pre-selecting the matching maintenance action.
+    pub(super) fn open_maintenance_for_health(
+        &mut self,
+        action: super::overview::HealthAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_maintenance(cx);
+        self.ensure_analysis_views(window, cx);
+        if let Some(view) = &self.maintenance_view {
+            view.update(cx, |maintenance, cx| match action {
+                super::overview::HealthAction::CompactTable => {
+                    maintenance.preselect_action(
+                        crate::lance::maintenance::MaintenanceAction::CompactTable,
+                        None,
+                        cx,
+                    );
+                }
+                super::overview::HealthAction::OptimizeIndex { index_name } => {
+                    maintenance.preselect_action(
+                        crate::lance::maintenance::MaintenanceAction::OptimizeIndices,
+                        Some(index_name),
+                        cx,
+                    );
+                }
+            });
+        }
+    }
+
     pub(super) fn handle_index_lab_event(&mut self, event: &IndexLabEvent, cx: &mut Context<Self>) {
         match event {
             IndexLabEvent::Committed(receipt) => {
@@ -397,6 +428,26 @@ impl LanceTableView {
                         view.suggest_delete_predicate(predicate, window, cx)
                     });
                 }
+            }
+            ObservatoryEvent::InspectInData { row_id, id_column } => {
+                self.inspect_record_in_data(row_id, id_column, window, cx);
+            }
+            ObservatoryEvent::OpenInMedia { row_id, id_column } => {
+                self.open_record_in_media(row_id, id_column, window, cx);
+            }
+            ObservatoryEvent::SendToDetective {
+                row_id,
+                id_column,
+                vector_column,
+                query_vector,
+            } => {
+                self.send_point_to_detective(
+                    row_id.clone(),
+                    id_column.clone(),
+                    vector_column.clone(),
+                    query_vector.clone(),
+                    cx,
+                );
             }
         }
     }

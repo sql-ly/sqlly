@@ -4,7 +4,11 @@
 
 use crate::lance::view_support::beside_inputs;
 use crate::lance::view_support::{DisabledWhy as _, reason};
+use futures::StreamExt as _;
+use gpui_component::Disableable as _;
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use std::path::PathBuf;
 
 use super::explain::{EXPLAIN_ANALYZE_KEY, EXPLAIN_PLAN_KEY};
 use std::time::Instant;
@@ -76,7 +80,29 @@ pub(super) struct DataTools {
     /// next render (which has the window the input needs).
     pub pending_filter_text: Option<String>,
     pub notice: Option<DataNotice>,
+    /// Lance SQL & cross-engine Parquet join drawer (DataFusion vector UDFs +
+    /// `query_sql_with_external_tables`).
+    pub sql_panel_open: bool,
+    pub sql_input: Entity<InputState>,
+    pub sql_query: String,
+    pub pending_sql_text: Option<String>,
+    pub parquet_alias_input: Entity<InputState>,
+    pub parquet_alias: String,
+    pub parquet_path_input: Entity<InputState>,
+    pub parquet_path: String,
+    pub parquet_tables: Vec<(String, PathBuf)>,
+    pub sql_operation: OperationState,
+    pub sql_grid: Option<Entity<SqllyDataTable>>,
+    pub sql_summary: Option<String>,
+    pub sql_error: Option<BackendError>,
 }
+
+const VECTOR_UDF_SNIPPETS: [&str; 4] = [
+    "cosine_distance(a, b)",
+    "l2_distance(a, b)",
+    "dot_product(a, b)",
+    "hamming_distance(a, b)",
+];
 
 impl DataTools {
     pub fn new(window: &mut Window, cx: &mut Context<LanceTableView>) -> (Self, Vec<Subscription>) {
@@ -87,18 +113,75 @@ impl DataTools {
                 "lance.data.find_placeholder",
             ))
         });
-        let subscriptions = vec![cx.subscribe_in(
-            &find_input,
-            window,
-            |this, input, event: &InputEvent, _window, cx| match event {
-                InputEvent::Change => {
-                    this.tools.find_query = input.read(cx).value().to_string();
-                    this.apply_find(cx);
-                }
-                InputEvent::PressEnter { shift, .. } => this.step_find(!*shift, cx),
-                _ => {}
-            },
-        )];
+        let sql_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
+                window,
+                cx,
+                "lance.data.sql_query_placeholder",
+            ))
+        });
+        let parquet_alias_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
+                window,
+                cx,
+                "lance.data.parquet_alias_placeholder",
+            ))
+        });
+        let parquet_path_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
+                window,
+                cx,
+                "lance.data.parquet_path_placeholder",
+            ))
+        });
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &find_input,
+                window,
+                |this, input, event: &InputEvent, _window, cx| match event {
+                    InputEvent::Change => {
+                        this.tools.find_query = input.read(cx).value().to_string();
+                        this.apply_find(cx);
+                    }
+                    InputEvent::PressEnter { shift, .. } => this.step_find(!*shift, cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &sql_input,
+                window,
+                |this, input, event: &InputEvent, _window, cx| match event {
+                    InputEvent::Change => {
+                        this.tools.sql_query = input.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => this.run_lance_sql_with_external_tables(cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &parquet_alias_input,
+                window,
+                |this, input, event: &InputEvent, _window, cx| {
+                    if let InputEvent::Change = event {
+                        this.tools.parquet_alias = input.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &parquet_path_input,
+                window,
+                |this, input, event: &InputEvent, _window, cx| match event {
+                    InputEvent::Change => {
+                        this.tools.parquet_path = input.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => this.attach_parquet_table(cx),
+                    _ => {}
+                },
+            ),
+        ];
         (
             Self {
                 cache: PageCache::default(),
@@ -115,6 +198,19 @@ impl DataTools {
                 summary_operation: OperationState::default(),
                 pending_filter_text: None,
                 notice: None,
+                sql_panel_open: false,
+                sql_input,
+                sql_query: String::new(),
+                pending_sql_text: None,
+                parquet_alias_input,
+                parquet_alias: String::new(),
+                parquet_path_input,
+                parquet_path: String::new(),
+                parquet_tables: Vec::new(),
+                sql_operation: OperationState::default(),
+                sql_grid: None,
+                sql_summary: None,
+                sql_error: None,
             },
             subscriptions,
         )
@@ -435,10 +531,17 @@ impl LanceTableView {
         cx.notify();
     }
 
-    /// Copies a filter chosen in the grid menu into the filter box.
+    /// Copies a filter chosen in the grid menu into the filter box, and
+    /// syncs any pending Lance SQL snippet into the SQL input.
     pub(super) fn sync_data_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.tools.pending_filter_text.take() {
             self.filter_input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        if let Some(text) = self.tools.pending_sql_text.take() {
+            self.tools.sql_query = text.clone();
+            self.tools
+                .sql_input
                 .update(cx, |input, cx| input.set_value(text, window, cx));
         }
     }
@@ -511,14 +614,320 @@ impl LanceTableView {
         cx.notify();
     }
 
-    /// Find in page, on its own row under the toolbar once opened from
-    /// More: the box, previous / next, the match count and Close.
-    pub(super) fn render_find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let no_query = self.tools.find_query.trim().is_empty();
-        if !self.tools.find_open && no_query {
+    fn toggle_sql_panel(&mut self, cx: &mut Context<Self>) {
+        self.tools.sql_panel_open = !self.tools.sql_panel_open;
+        if self.tools.sql_panel_open && self.tools.sql_query.trim().is_empty() {
+            self.tools.pending_sql_text = Some(format!("SELECT * FROM {} LIMIT 50", self.table));
+        }
+        cx.notify();
+    }
+
+    fn insert_vector_udf(&mut self, snippet: &str, cx: &mut Context<Self>) {
+        let current = self.tools.sql_query.trim();
+        let next = if current.is_empty() {
+            format!(
+                "SELECT *, {snippet} AS distance FROM {} LIMIT 50",
+                self.table
+            )
+        } else {
+            format!("{current} {snippet}")
+        };
+        self.tools.pending_sql_text = Some(next);
+        cx.notify();
+    }
+
+    fn attach_parquet_table(&mut self, cx: &mut Context<Self>) {
+        let alias = self.tools.parquet_alias.trim().to_owned();
+        let path_str = self.tools.parquet_path.trim().to_owned();
+        if alias.is_empty() || alias.contains('.') {
+            self.tools.sql_error = Some(BackendError::new(
+                LanceErrorKind::Failed,
+                crate::localization::text("lance.data.parquet_alias_invalid"),
+            ));
+            cx.notify();
+            return;
+        }
+        if path_str.is_empty() {
+            self.tools.sql_error = Some(BackendError::new(
+                LanceErrorKind::Failed,
+                crate::localization::text("lance.data.parquet_path_required"),
+            ));
+            cx.notify();
+            return;
+        }
+        if self
+            .tools
+            .parquet_tables
+            .iter()
+            .any(|(existing, _)| existing.eq_ignore_ascii_case(&alias))
+        {
+            self.tools.sql_error = Some(BackendError::new(
+                LanceErrorKind::Failed,
+                crate::localization::format(
+                    "lance.data.parquet_alias_duplicate",
+                    &[("alias", &alias)],
+                ),
+            ));
+            cx.notify();
+            return;
+        }
+        self.tools.sql_error = None;
+        self.tools
+            .parquet_tables
+            .push((alias, PathBuf::from(path_str)));
+        self.tools.parquet_alias.clear();
+        self.tools.parquet_path.clear();
+        cx.notify();
+    }
+
+    fn remove_parquet_table(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.tools.parquet_tables.len() {
+            self.tools.parquet_tables.remove(index);
+            cx.notify();
+        }
+    }
+
+    fn run_lance_sql_with_external_tables(&mut self, cx: &mut Context<Self>) {
+        let sql = self.tools.sql_query.trim().to_owned();
+        if sql.is_empty() {
+            return;
+        }
+        let Some((generation, cancellation)) = self.tools.sql_operation.begin() else {
+            return;
+        };
+        self.tools.sql_error = None;
+        self.tools.sql_grid = None;
+        self.tools.sql_summary = None;
+        let profile = self.profile.clone();
+        let parquet_tables = self.tools.parquet_tables.clone();
+        let started = Instant::now();
+        op_host::spawn_blocking(
+            cx,
+            async move {
+                let adapter =
+                    crate::lance::management_backend::open_read_adapter(&profile, &cancellation)
+                        .await
+                        .map_err(BackendError::from_management)?;
+                let result = adapter
+                    .query_sql_with_external_tables(
+                        &sql,
+                        500,
+                        Vec::new(),
+                        parquet_tables,
+                        &cancellation,
+                    )
+                    .await
+                    .map_err(|error| {
+                        BackendError::new(LanceErrorKind::Failed, error.to_string())
+                    })?;
+                let columns = result
+                    .schema
+                    .fields()
+                    .iter()
+                    .map(|field| sqlly_engines::lance::arrow::result_column(field))
+                    .collect::<Vec<_>>();
+                let mut stream = result.stream;
+                let mut rows = Vec::new();
+                while let Some(batch) = stream.next().await {
+                    let batch = batch.map_err(|error| {
+                        BackendError::new(LanceErrorKind::Failed, error.to_string())
+                    })?;
+                    for row in 0..batch.num_rows() {
+                        rows.push(sqlly_engines::lance::arrow::row_values(&batch, row));
+                    }
+                }
+                let elapsed_ms = started.elapsed().as_millis();
+                Ok::<_, BackendError>((columns, rows, elapsed_ms))
+            },
+            move |this, result, cx| {
+                match result {
+                    Ok((columns, rows, elapsed_ms)) => {
+                        if !this.tools.sql_operation.succeed(generation) {
+                            return;
+                        }
+                        let row_count = rows.len();
+                        this.tools.sql_grid =
+                            crate::lance::view_support::search_result_grid(&columns, &rows, cx);
+                        this.tools.sql_summary = Some(crate::localization::format(
+                            "lance.data.sql_result_summary",
+                            &[
+                                ("rows", &row_count.to_string()),
+                                ("ms", &elapsed_ms.to_string()),
+                            ],
+                        ));
+                    }
+                    Err(error) => {
+                        let kind = error.kind;
+                        op_host::record_failure(
+                            &mut this.tools.sql_error,
+                            &mut this.tools.sql_operation,
+                            generation,
+                            kind,
+                            error,
+                        );
+                    }
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    fn render_sql_joins_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.tools.sql_panel_open {
             return None;
         }
+        let running = self.tools.sql_operation.is_active();
+        let udf_pills = VECTOR_UDF_SNIPPETS
+            .into_iter()
+            .enumerate()
+            .map(|(i, snippet)| {
+                Button::new(("lance-udf-pill", i))
+                    .label(snippet)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.insert_vector_udf(snippet, cx);
+                    }))
+            });
+        let parquet_chips =
+            self.tools
+                .parquet_tables
+                .iter()
+                .enumerate()
+                .map(|(idx, (alias, path))| {
+                    let file_name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| path.display().to_string());
+                    Button::new(("lance-parquet-remove", idx))
+                        .label(format!("{alias} → {file_name} ×"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_parquet_table(idx, cx);
+                        }))
+                });
+        let sql_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_end()
+            .gap(px(Theme::scaled(8.0)))
+            .child(div().flex_1().min_w(px(Theme::scaled(320.0))).child(
+                super::super::view_support::field(
+                    "lance.data.sql_query_label",
+                    Input::new(&self.tools.sql_input).into_any_element(),
+                ),
+            ))
+            .child(beside_inputs(if running {
+                crate::lance::view_support::query_cancel_button("lance-sql-cancel").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.tools.sql_operation.cancel();
+                        cx.notify();
+                    }),
+                )
+            } else {
+                Button::new("lance-sql-run")
+                    .primary()
+                    .label(crate::localization::text("lance.data.sql_run_button"))
+                    .disabled(self.tools.sql_query.trim().is_empty())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.run_lance_sql_with_external_tables(cx);
+                    }))
+            }))
+            .child(beside_inputs(
+                crate::lance::view_support::panel_close_button("lance-sql-close").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.tools.sql_panel_open = false;
+                        cx.notify();
+                    }),
+                ),
+            ));
+        let parquet_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_end()
+            .gap(px(Theme::scaled(8.0)))
+            .child(super::super::view_support::field(
+                "lance.data.parquet_alias_label",
+                Input::new(&self.tools.parquet_alias_input)
+                    .w(px(Theme::scaled(140.0)))
+                    .into_any_element(),
+            ))
+            .child(super::super::view_support::field(
+                "lance.data.parquet_path_label",
+                Input::new(&self.tools.parquet_path_input)
+                    .w(px(Theme::scaled(280.0)))
+                    .into_any_element(),
+            ))
+            .child(beside_inputs(
+                Button::new("lance-parquet-attach")
+                    .label(crate::localization::text(
+                        "lance.data.parquet_attach_button",
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.attach_parquet_table(cx);
+                    })),
+            ));
+        let udf_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(Theme::scaled(6.0)))
+            .child(super::super::view_support::note(crate::localization::text(
+                "lance.data.vector_udfs_label",
+            )))
+            .children(udf_pills);
         Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(Theme::scaled(6.0)))
+                .px(px(Theme::scaled(12.0)))
+                .py(px(Theme::scaled(8.0)))
+                .border_b_1()
+                .border_color(Theme::border())
+                .child(sql_row)
+                .child(udf_row)
+                .child(parquet_row)
+                .when(!self.tools.parquet_tables.is_empty(), |col| {
+                    col.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(Theme::scaled(6.0)))
+                            .children(parquet_chips),
+                    )
+                })
+                .children(
+                    self.tools
+                        .sql_summary
+                        .as_ref()
+                        .map(|summary| super::super::view_support::note(summary.clone())),
+                )
+                .children(
+                    self.tools
+                        .sql_error
+                        .as_ref()
+                        .map(|error| super::super::view_support::error_text(error.display_text())),
+                )
+                .children(self.tools.sql_grid.as_ref().map(|grid| {
+                    div()
+                        .h(px(Theme::scaled(200.0)))
+                        .w_full()
+                        .child(grid.clone())
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// Find in page (and/or the Lance SQL & Parquet Joins bar), on its own row
+    /// under the toolbar once opened from More.
+    pub(super) fn render_find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let no_query = self.tools.find_query.trim().is_empty();
+        let find_bar = (self.tools.find_open || !no_query).then(|| {
             div()
                 .flex()
                 .flex_row()
@@ -547,8 +956,7 @@ impl LanceTableView {
                         .on_click(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
                 ))
                 .child(beside_inputs(
-                    Button::new("lance-find-close")
-                        .label(crate::localization::text("lance.data.find_close_button"))
+                    crate::lance::view_support::panel_close_button("lance-find-close")
                         .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
                 ))
                 .child(
@@ -560,6 +968,18 @@ impl LanceTableView {
                                 .map(super::super::view_support::note),
                         ),
                 )
+                .into_any_element()
+        });
+        let sql_bar = self.render_sql_joins_bar(cx);
+        if find_bar.is_none() && sql_bar.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .children(find_bar)
+                .children(sql_bar)
                 .into_any_element(),
         )
     }
@@ -589,6 +1009,7 @@ impl LanceTableView {
         let retention = self.tools.cache.retention();
         let cache_empty = self.tools.cache.len() == 0;
         let find_open = self.tools.find_open;
+        let sql_panel_open = self.tools.sql_panel_open;
         Button::new("lance-data-more")
             .icon(crate::icons::chevron_down())
             .label(crate::localization::text("lance.data.more_button"))
@@ -618,6 +1039,12 @@ impl LanceTableView {
                         item("lance.data.find_menu_item")
                             .checked(find_open)
                             .on_click(find),
+                    )
+                    .item(
+                        item("lance.data.sql_joins_menu_item")
+                            .checked(sql_panel_open)
+                            .disabled(branch)
+                            .on_click(on(|view, cx| view.toggle_sql_panel(cx))),
                     )
                     .separator()
                     .item(

@@ -8,7 +8,8 @@ use gpui_component::button::Button;
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::Input;
 use gpui_component::select::Select;
-use sqlly_lance::{FilterSemantics, SearchExecution};
+use gpui_component::slider::Slider;
+use sqlly_lance::{FilterSemantics, FusionStrategy, SearchExecution};
 
 use super::SearchPlaygroundPanel;
 use super::backend::PlaygroundProvenance;
@@ -133,11 +134,78 @@ impl SearchPlaygroundPanel {
         }
         if mode == PlaygroundMode::Hybrid {
             fields.push(field(
-                "lance.search.playground.rank_constant_label",
-                Input::new(&self.rank_input)
-                    .w(px(Theme::scaled(90.0)))
+                "lance.search.hybrid.fusion_strategy_label",
+                Select::new(&self.fusion_select)
+                    .w(px(Theme::scaled(170.0)))
                     .into_any_element(),
             ));
+            match self.draft.fusion_strategy {
+                PlaygroundFusionStrategy::Rrf => {
+                    fields.push(field(
+                        "lance.search.playground.rank_constant_label",
+                        Input::new(&self.rank_input)
+                            .w(px(Theme::scaled(90.0)))
+                            .into_any_element(),
+                    ));
+                }
+                PlaygroundFusionStrategy::Linear => {
+                    let split = self
+                        .draft
+                        .weight_split_percentages()
+                        .map(|(vec_pct, fts_pct)| {
+                            note(crate::localization::format(
+                                "lance.search.playground.linear_weight_split",
+                                &[
+                                    ("vector_pct", &vec_pct.to_string()),
+                                    ("fts_pct", &fts_pct.to_string()),
+                                ],
+                            ))
+                        });
+                    fields.push(field(
+                        "lance.search.hybrid.vector_weight_label",
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(Theme::scaled(8.0)))
+                            .child(
+                                div()
+                                    .w(px(Theme::scaled(120.0)))
+                                    .child(Slider::new(&self.vector_weight_slider)),
+                            )
+                            .child(Input::new(&self.vector_weight_input).w(px(Theme::scaled(76.0))))
+                            .children(split)
+                            .into_any_element(),
+                    ));
+                }
+            }
+            fields.push(field(
+                "lance.search.hybrid.reranker_label",
+                Select::new(&self.reranker_select)
+                    .w(px(Theme::scaled(175.0)))
+                    .into_any_element(),
+            ));
+            if self.draft.reranker_provider != PlaygroundRerankerProvider::None {
+                fields.push(field(
+                    "lance.search.hybrid.reranker_model_label",
+                    Input::new(&self.reranker_model_input)
+                        .w(px(Theme::scaled(190.0)))
+                        .into_any_element(),
+                ));
+                fields.push(field(
+                    "lance.search.hybrid.reranker_endpoint_label",
+                    Input::new(&self.reranker_endpoint_input)
+                        .w(px(Theme::scaled(220.0)))
+                        .into_any_element(),
+                ));
+                fields.push(field(
+                    "lance.search.hybrid.reranker_api_key_label",
+                    Input::new(&self.reranker_api_key_input)
+                        .mask_toggle()
+                        .w(px(Theme::scaled(180.0)))
+                        .into_any_element(),
+                ));
+            }
         }
         fields
     }
@@ -469,22 +537,51 @@ impl SearchPlaygroundPanel {
                 provenance.filter
             }
             PlaygroundProvenance::Hybrid(provenance) => {
-                detail.push(crate::localization::format(
-                    "lance.search.playground.result_hybrid",
-                    &[
-                        (
-                            "rank_constant",
-                            &provenance.fusion.rank_constant.to_string(),
-                        ),
-                        ("score_column", &provenance.fusion.score_column),
-                        (
-                            "vector_execution",
-                            &execution_text(provenance.vector_execution),
-                        ),
-                        ("index", &provenance.full_text_index.name),
-                        ("column", &provenance.full_text_index.column),
-                    ],
-                ));
+                match provenance.fusion.strategy {
+                    FusionStrategy::Rrf { .. } => {
+                        detail.push(crate::localization::format(
+                            "lance.search.playground.result_hybrid",
+                            &[
+                                (
+                                    "rank_constant",
+                                    &provenance.fusion.rank_constant.to_string(),
+                                ),
+                                ("score_column", &provenance.fusion.score_column),
+                                (
+                                    "vector_execution",
+                                    &execution_text(provenance.vector_execution),
+                                ),
+                                ("index", &provenance.full_text_index.name),
+                                ("column", &provenance.full_text_index.column),
+                            ],
+                        ));
+                    }
+                    FusionStrategy::Linear { vector_weight } => {
+                        let vector_pct = (vector_weight * 100.0).round() as u32;
+                        let fts_pct = 100u32.saturating_sub(vector_pct);
+                        detail.push(crate::localization::format(
+                            "lance.search.playground.result_hybrid_linear",
+                            &[
+                                ("vector_pct", &vector_pct.to_string()),
+                                ("fts_pct", &fts_pct.to_string()),
+                                ("score_column", &provenance.fusion.score_column),
+                                (
+                                    "vector_execution",
+                                    &execution_text(provenance.vector_execution),
+                                ),
+                                ("index", &provenance.full_text_index.name),
+                                ("column", &provenance.full_text_index.column),
+                            ],
+                        ));
+                    }
+                }
+                if provenance.fusion.reranked {
+                    let model = rows.reranker_model.as_deref().unwrap_or("");
+                    detail.push(crate::localization::format(
+                        "lance.search.playground.result_reranked",
+                        &[("model", model)],
+                    ));
+                }
                 detail.push(crate::localization::format(
                     "lance.search.playground.result_components",
                     &[

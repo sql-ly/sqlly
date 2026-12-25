@@ -9,6 +9,7 @@ use gpui::{AppContext as _, Context, Entity, EventEmitter, Subscription, Window}
 use gpui_component::IndexPath;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::select::{SelectEvent, SelectState};
+use gpui_component::slider::{SliderEvent, SliderState};
 use sqlly_core::ConnectionProfile;
 use sqlly_datatable::SqllyDataTable;
 use sqlly_lance::{CancellationToken, DistanceMetric, IndexList, LanceAdapter, SearchRequest};
@@ -79,9 +80,16 @@ pub struct SearchPlaygroundPanel {
     metric_select: Entity<SelectState<Vec<String>>>,
     text_column_select: Entity<SelectState<Vec<String>>>,
     stage_select: Entity<SelectState<Vec<String>>>,
+    fusion_select: Entity<SelectState<Vec<String>>>,
+    reranker_select: Entity<SelectState<Vec<String>>>,
     text_input: Entity<InputState>,
     filter_input: Entity<InputState>,
     rank_input: Entity<InputState>,
+    vector_weight_input: Entity<InputState>,
+    vector_weight_slider: Entity<SliderState>,
+    reranker_model_input: Entity<InputState>,
+    reranker_endpoint_input: Entity<InputState>,
+    reranker_api_key_input: Entity<InputState>,
     operation: OperationState,
     rows: Option<PlaygroundRows>,
     grid: Option<Entity<SqllyDataTable>>,
@@ -173,6 +181,65 @@ impl SearchPlaygroundPanel {
         let rank_input = cx.new(|cx| {
             InputState::new(window, cx).default_value(DEFAULT_RRF_RANK_CONSTANT.to_string())
         });
+        let fusion_select = cx.new(|cx| {
+            SelectState::new(
+                crate::localization::select_labels(window, cx, || {
+                    PLAYGROUND_FUSION_STRATEGIES
+                        .iter()
+                        .map(|strategy| crate::localization::text(strategy.label_key()))
+                        .collect()
+                }),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+        let vector_weight_input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(format!("{DEFAULT_LINEAR_VECTOR_WEIGHT:.1}"))
+        });
+        let vector_weight_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(1.0)
+                .step(0.05)
+                .default_value(DEFAULT_LINEAR_VECTOR_WEIGHT)
+        });
+        let reranker_select = cx.new(|cx| {
+            SelectState::new(
+                crate::localization::select_labels(window, cx, || {
+                    PLAYGROUND_RERANKER_PROVIDERS
+                        .iter()
+                        .map(|provider| crate::localization::text(provider.label_key()))
+                        .collect()
+                }),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+        let reranker_model_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
+                window,
+                cx,
+                "lance.search.hybrid.reranker_model_placeholder",
+            ))
+        });
+        let reranker_endpoint_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
+                window,
+                cx,
+                "lance.search.hybrid.reranker_endpoint_placeholder",
+            ))
+        });
+        let reranker_api_key_input = cx.new(|cx| {
+            InputState::new(window, cx).masked(true).placeholder(
+                crate::localization::input_placeholder(
+                    window,
+                    cx,
+                    "lance.search.hybrid.reranker_api_key_placeholder",
+                ),
+            )
+        });
         let saved = saved::SavedSearches::new(window, cx);
         let mut subscriptions = saved.subscriptions(window, cx);
         subscriptions.push(cx.subscribe_in(
@@ -239,24 +306,112 @@ impl SearchPlaygroundPanel {
                 }
             },
         ));
+        subscriptions.push(cx.subscribe_in(
+            &fusion_select,
+            window,
+            |this, select, event: &SelectEvent<Vec<String>>, _, cx| {
+                if this.syncing {
+                    return;
+                }
+                if let Some(strategy) = selected_row(select, event, cx)
+                    .and_then(|row| PLAYGROUND_FUSION_STRATEGIES.get(row))
+                    && this.draft.fusion_strategy != *strategy
+                {
+                    this.draft.fusion_strategy = *strategy;
+                    this.draft_changed(cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &reranker_select,
+            window,
+            |this, select, event: &SelectEvent<Vec<String>>, window, cx| {
+                if this.syncing {
+                    return;
+                }
+                if let Some(provider) = selected_row(select, event, cx)
+                    .and_then(|row| PLAYGROUND_RERANKER_PROVIDERS.get(row))
+                    && this.draft.reranker_provider != *provider
+                {
+                    this.draft.reranker_provider = *provider;
+                    if *provider != PlaygroundRerankerProvider::None {
+                        let default_model = provider.default_model().to_owned();
+                        let default_endpoint = provider.default_endpoint().to_owned();
+                        this.syncing = true;
+                        if this.draft.reranker_model.trim().is_empty() {
+                            this.draft.reranker_model = default_model.clone();
+                            this.reranker_model_input
+                                .update(cx, |input, cx| input.set_value(default_model, window, cx));
+                        }
+                        if this.draft.reranker_endpoint.trim().is_empty() {
+                            this.draft.reranker_endpoint = default_endpoint.clone();
+                            this.reranker_endpoint_input.update(cx, |input, cx| {
+                                input.set_value(default_endpoint, window, cx)
+                            });
+                        }
+                        this.syncing = false;
+                    }
+                    this.draft_changed(cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &vector_weight_slider,
+            window,
+            |this, _state, event: &SliderEvent, window, cx| {
+                if this.syncing {
+                    return;
+                }
+                let SliderEvent::Change(value) = event else {
+                    return;
+                };
+                let formatted = format!("{:.2}", value.start().clamp(0.0, 1.0));
+                if this.draft.vector_weight != formatted {
+                    this.draft.vector_weight = formatted.clone();
+                    this.syncing = true;
+                    this.vector_weight_input
+                        .update(cx, |input, cx| input.set_value(formatted, window, cx));
+                    this.syncing = false;
+                    this.draft_changed(cx);
+                }
+            },
+        ));
         for (input, slot) in [
             (&text_input, DraftText::Query),
             (&filter_input, DraftText::Filter),
             (&rank_input, DraftText::RankConstant),
+            (&vector_weight_input, DraftText::VectorWeight),
+            (&reranker_model_input, DraftText::RerankerModel),
+            (&reranker_endpoint_input, DraftText::RerankerEndpoint),
+            (&reranker_api_key_input, DraftText::RerankerApiKey),
         ] {
             subscriptions.push(cx.subscribe_in(
                 input,
                 window,
-                move |this, input, event: &InputEvent, _, cx| match event {
+                move |this, input, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => {
+                        if this.syncing {
+                            return;
+                        }
                         let value = input.read(cx).value().to_string();
                         let target = match slot {
                             DraftText::Query => &mut this.draft.text_query,
                             DraftText::Filter => &mut this.draft.filter,
                             DraftText::RankConstant => &mut this.draft.rank_constant,
+                            DraftText::VectorWeight => &mut this.draft.vector_weight,
+                            DraftText::RerankerModel => &mut this.draft.reranker_model,
+                            DraftText::RerankerEndpoint => &mut this.draft.reranker_endpoint,
+                            DraftText::RerankerApiKey => &mut this.draft.reranker_api_key,
                         };
                         if *target != value {
                             *target = value;
+                            if matches!(slot, DraftText::VectorWeight)
+                                && let Ok(weight) = this.draft.linear_vector_weight()
+                            {
+                                this.vector_weight_slider.update(cx, |slider, cx| {
+                                    slider.set_value(weight, window, cx);
+                                });
+                            }
                             this.draft_changed(cx);
                         }
                     }
@@ -292,9 +447,16 @@ impl SearchPlaygroundPanel {
             metric_select,
             text_column_select,
             stage_select,
+            fusion_select,
+            reranker_select,
             text_input,
             filter_input,
             rank_input,
+            vector_weight_input,
+            vector_weight_slider,
+            reranker_model_input,
+            reranker_endpoint_input,
+            reranker_api_key_input,
             operation: OperationState::default(),
             rows: None,
             grid: None,
@@ -567,15 +729,30 @@ impl SearchPlaygroundPanel {
     /// Runs a hybrid search around the table view's validated vector request
     /// (which already carries the version and the filter).
     pub fn run_hybrid(&mut self, vector: SearchRequest, cx: &mut Context<Self>) {
-        match self.draft.hybrid_request(vector, &self.full_text_columns) {
-            Ok(request) => self.start(
-                move |adapter, cancellation| async move {
-                    backend::hybrid_rows(&adapter, request, cancellation).await
-                },
-                cx,
-            ),
-            Err(error) => self.show_validation(error, cx),
-        }
+        let request = match self.draft.hybrid_request(vector, &self.full_text_columns) {
+            Ok(request) => request,
+            Err(error) => {
+                self.show_validation(error, cx);
+                return;
+            }
+        };
+        let rerank = match self.draft.rerank_config() {
+            Ok(config) => config,
+            Err(error) => {
+                self.show_validation(error, cx);
+                return;
+            }
+        };
+        let id_column = self
+            .context
+            .as_ref()
+            .map(|context| context.id_column.clone());
+        self.start(
+            move |adapter, cancellation| async move {
+                backend::hybrid_rows(&adapter, request, rerank, id_column, cancellation).await
+            },
+            cx,
+        );
     }
 
     /// Opens the read adapter on first use (off the UI thread) and runs
@@ -685,16 +862,32 @@ impl SearchPlaygroundPanel {
         let stage_row = FILTER_STAGES
             .iter()
             .position(|stage| *stage == self.draft.stage);
+        let fusion_row = PLAYGROUND_FUSION_STRATEGIES
+            .iter()
+            .position(|strategy| *strategy == self.draft.fusion_strategy);
+        let reranker_row = PLAYGROUND_RERANKER_PROVIDERS
+            .iter()
+            .position(|provider| *provider == self.draft.reranker_provider);
         self.mode_select.update(cx, |select, cx| {
             select.set_selected_index(mode_row.map(IndexPath::new), window, cx)
         });
         self.stage_select.update(cx, |select, cx| {
             select.set_selected_index(stage_row.map(IndexPath::new), window, cx)
         });
-        let (text, filter, rank) = (
+        self.fusion_select.update(cx, |select, cx| {
+            select.set_selected_index(fusion_row.map(IndexPath::new), window, cx)
+        });
+        self.reranker_select.update(cx, |select, cx| {
+            select.set_selected_index(reranker_row.map(IndexPath::new), window, cx)
+        });
+        let (text, filter, rank, weight, reranker_model, reranker_endpoint, reranker_api_key) = (
             self.draft.text_query.clone(),
             self.draft.filter.clone(),
             self.draft.rank_constant.clone(),
+            self.draft.vector_weight.clone(),
+            self.draft.reranker_model.clone(),
+            self.draft.reranker_endpoint.clone(),
+            self.draft.reranker_api_key.clone(),
         );
         self.text_input
             .update(cx, |input, cx| input.set_value(text, window, cx));
@@ -702,6 +895,22 @@ impl SearchPlaygroundPanel {
             .update(cx, |input, cx| input.set_value(filter, window, cx));
         self.rank_input
             .update(cx, |input, cx| input.set_value(rank, window, cx));
+        self.vector_weight_input
+            .update(cx, |input, cx| input.set_value(weight, window, cx));
+        let slider_weight = self
+            .draft
+            .linear_vector_weight()
+            .unwrap_or(DEFAULT_LINEAR_VECTOR_WEIGHT);
+        self.vector_weight_slider
+            .update(cx, |slider, cx| slider.set_value(slider_weight, window, cx));
+        self.reranker_model_input
+            .update(cx, |input, cx| input.set_value(reranker_model, window, cx));
+        self.reranker_endpoint_input.update(cx, |input, cx| {
+            input.set_value(reranker_endpoint, window, cx)
+        });
+        self.reranker_api_key_input.update(cx, |input, cx| {
+            input.set_value(reranker_api_key, window, cx)
+        });
         self.syncing = false;
         self.sync_text_columns(window, cx);
         self.sync_metrics(window, cx);
@@ -718,6 +927,10 @@ enum DraftText {
     Query,
     Filter,
     RankConstant,
+    VectorWeight,
+    RerankerModel,
+    RerankerEndpoint,
+    RerankerApiKey,
 }
 
 impl Drop for SearchPlaygroundPanel {

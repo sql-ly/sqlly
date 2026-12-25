@@ -19,11 +19,34 @@ pub(crate) enum LanceFolderListing {
         total: usize,
         fragments: Vec<FragmentRow>,
     },
+    /// Child namespaces and tables inside a LanceDB namespace path.
+    Namespaces(LanceNamespaceListing),
     /// The engine cannot list this; `detail` is its own message.
     Unavailable {
         reason: Unavailable,
         detail: String,
     },
+}
+
+/// Child namespaces and tables inside a LanceDB namespace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LanceNamespaceListing {
+    /// Parent namespace path segments (`[]` for the root Namespaces folder).
+    pub parent: Vec<String>,
+    /// Child namespace names directly under `parent`.
+    pub child_namespaces: Vec<String>,
+    /// Table names directly inside `parent` (empty at the root).
+    pub tables: Vec<String>,
+}
+
+/// Decodes a slash-delimited namespace path carried in `NodeKind::LanceFolder::table`.
+pub(crate) fn parse_namespace_path(encoded: &str) -> Vec<String> {
+    encoded
+        .split('/')
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 /// A promoted Search Lab experiment preset, or a named saved search from the
@@ -230,7 +253,148 @@ async fn fetch(
                 }),
             }
         }
+        LanceFolderContent::Namespaces => {
+            let parent = parse_namespace_path(table);
+            let child_namespaces = match adapter.list_namespaces(&parent, &cancellation).await {
+                Ok(namespaces) => namespaces,
+                Err(error) => return unavailable(error),
+            };
+            let tables = if parent.is_empty() {
+                Vec::new()
+            } else {
+                match adapter
+                    .list_tables_in_namespace(
+                        &parent,
+                        sqlly_lance::TablePageRequest::default(),
+                        &cancellation,
+                    )
+                    .await
+                {
+                    Ok(page) => page.tables.into_iter().map(|t| t.name).collect(),
+                    Err(error) => return unavailable(error),
+                }
+            };
+            Ok(LanceFolderListing::Namespaces(LanceNamespaceListing {
+                parent,
+                child_namespaces,
+                tables,
+            }))
+        }
     }
+}
+
+/// Creates a LanceDB namespace at `namespace_path` on a writable connection.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn create_lance_namespace(
+    profile: &ConnectionProfile,
+    namespace_path: &[String],
+) -> Result<(), String> {
+    let cancellation = sqlly_lance::CancellationToken::new();
+    let adapter = crate::lance::management_backend::open_writable_adapter(profile, &cancellation)
+        .await
+        .map_err(|error| crate::lance::management::management_error_message(&error))?;
+    adapter
+        .create_namespace(namespace_path, &cancellation)
+        .await
+        .map_err(|error| adapter.describe_error(&error))
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+pub(crate) async fn create_lance_namespace(
+    _profile: &ConnectionProfile,
+    _namespace_path: &[String],
+) -> Result<(), String> {
+    Err(crate::localization::text("lance.metadata.unsupported"))
+}
+
+/// Loads the top-level **Namespaces** folder for a LanceDB database when at
+/// least one root namespace exists. Returns `None` for raw `.lance` datasets,
+/// flat LanceDB databases with no namespaces, or backends that report
+/// namespaces unavailable, keeping the explorer uncluttered.
+pub(crate) async fn load_root_namespaces_folder(
+    profile: &ConnectionProfile,
+    parent_node_id: &str,
+    depth: usize,
+) -> Option<TreeNode> {
+    if profile.database_type != sqlly_lang::sqlmodel::DatabaseType::LanceDb {
+        return None;
+    }
+    let listing = load_lance_folder(profile, "", LanceFolderContent::Namespaces)
+        .await
+        .ok()?;
+    root_namespaces_folder_node(listing, parent_node_id, depth)
+}
+
+/// Builds the expandable **Namespaces** folder node from a root namespace
+/// listing, returning `None` when no root namespaces exist or the backend
+/// reported namespaces unavailable.
+pub(crate) fn root_namespaces_folder_node(
+    listing: LanceFolderListing,
+    parent_node_id: &str,
+    depth: usize,
+) -> Option<TreeNode> {
+    let LanceFolderListing::Namespaces(ns_listing) = listing else {
+        return None;
+    };
+    if ns_listing.child_namespaces.is_empty() && ns_listing.tables.is_empty() {
+        return None;
+    }
+    let folder_id = format!("{parent_node_id}:ns");
+    let children = folder_nodes(
+        LanceFolderListing::Namespaces(ns_listing),
+        &folder_id,
+        depth + 1,
+    );
+    let mut folder = TreeNode::new(
+        folder_id,
+        "",
+        NodeKind::LanceFolder {
+            table: String::new(),
+            content: LanceFolderContent::Namespaces,
+        },
+        depth,
+    );
+    folder.set_localized_title(|| {
+        crate::localization::text(LanceFolderContent::Namespaces.title_key())
+    });
+    folder.children = children;
+    folder.load_state = LoadState::Loaded;
+    Some(folder)
+}
+
+/// Loads column names and Arrow types for a LanceDB table inside a non-empty
+/// namespace using `adapter.schema_in_namespace(...)`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn load_namespaced_table_columns(
+    profile: &ConnectionProfile,
+    namespace_path: &[String],
+    table: &str,
+) -> Result<Vec<(String, Option<String>)>, String> {
+    let cancellation = sqlly_lance::CancellationToken::new();
+    let client = sqlly_engines::lance::open_client_cancellable(profile, cancellation.clone())
+        .await
+        .map_err(|error| error.to_string())?;
+    let adapter = client.adapter();
+    let metadata = adapter
+        .schema_in_namespace(namespace_path, table, None, &cancellation)
+        .await
+        .map_err(|error| adapter.describe_error(&error))?;
+    Ok(metadata
+        .arrow_schema
+        .fields()
+        .iter()
+        .map(|field| (field.name().clone(), Some(field.data_type().to_string())))
+        .collect())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn load_namespaced_table_columns(
+    _profile: &ConnectionProfile,
+    _namespace_path: &[String],
+    _table: &str,
+) -> Result<Vec<(String, Option<String>)>, String> {
+    Ok(Vec::new())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -373,6 +537,47 @@ pub(crate) fn folder_nodes(
                         &[("shown", &shown.to_string()), ("count", &total.to_string())],
                     )
                 }));
+            }
+            nodes
+        }
+        LanceFolderListing::Namespaces(listing) => {
+            if listing.child_namespaces.is_empty() && listing.tables.is_empty() {
+                let key = if listing.parent.is_empty() {
+                    "lance.explorer.no_namespaces"
+                } else {
+                    "lance.explorer.namespace_empty"
+                };
+                return vec![state_node(node_id, depth, key, None)];
+            }
+            let mut nodes =
+                Vec::with_capacity(listing.child_namespaces.len() + listing.tables.len());
+            for child in listing.child_namespaces {
+                let mut path = listing.parent.clone();
+                path.push(child.clone());
+                let encoded = path.join("/");
+                let folder = TreeNode::new(
+                    format!("{node_id}:ns:{child}"),
+                    child,
+                    NodeKind::LanceFolder {
+                        table: encoded,
+                        content: LanceFolderContent::Namespaces,
+                    },
+                    depth,
+                );
+                nodes.push(folder);
+            }
+            let schema = listing.parent.join("/");
+            for table in listing.tables {
+                let table_node = TreeNode::new(
+                    format!("{node_id}:t:{table}"),
+                    table.clone(),
+                    NodeKind::Table {
+                        schema: schema.clone(),
+                        name: table,
+                    },
+                    depth,
+                );
+                nodes.push(table_node);
             }
             nodes
         }
@@ -649,5 +854,149 @@ mod tests {
         for (node, en_title) in nodes.iter().zip(&english_titles) {
             assert_ne!(&node.title, en_title, "node {} did not relocalize", node.id);
         }
+    }
+
+    #[test]
+    fn parse_namespace_path_handles_root_and_nested_paths() {
+        assert!(parse_namespace_path("").is_empty());
+        assert!(parse_namespace_path(" / ").is_empty());
+        assert_eq!(parse_namespace_path("analytics"), vec!["analytics"]);
+        assert_eq!(
+            parse_namespace_path("analytics/events/raw"),
+            vec!["analytics", "events", "raw"]
+        );
+    }
+
+    #[test]
+    fn namespaces_become_expandable_folders_and_nested_tables() {
+        let nodes = folder_nodes(
+            LanceFolderListing::Namespaces(LanceNamespaceListing {
+                parent: vec!["analytics".into()],
+                child_namespaces: vec!["staging".into()],
+                tables: vec!["events".into(), "metrics".into()],
+            }),
+            "db:ns:analytics",
+            3,
+        );
+        assert_eq!(nodes.len(), 3);
+        assert!(nodes.iter().all(|node| node.depth == 3));
+        assert_eq!(nodes[0].id, "db:ns:analytics:ns:staging");
+        assert_eq!(nodes[0].title, "staging");
+        assert!(nodes[0].kind.is_expandable());
+        assert!(matches!(
+            &nodes[0].kind,
+            NodeKind::LanceFolder {
+                table,
+                content: LanceFolderContent::Namespaces
+            } if table == "analytics/staging"
+        ));
+        assert_eq!(nodes[1].id, "db:ns:analytics:t:events");
+        assert!(matches!(
+            &nodes[1].kind,
+            NodeKind::Table { schema, name } if schema == "analytics" && name == "events"
+        ));
+        assert_eq!(nodes[2].id, "db:ns:analytics:t:metrics");
+    }
+
+    #[test]
+    fn empty_root_and_child_namespaces_show_explanatory_state_nodes() {
+        let root_empty = folder_nodes(
+            LanceFolderListing::Namespaces(LanceNamespaceListing {
+                parent: Vec::new(),
+                child_namespaces: Vec::new(),
+                tables: Vec::new(),
+            }),
+            "db:ns",
+            2,
+        );
+        assert_eq!(root_empty.len(), 1);
+        assert!(matches!(root_empty[0].kind, NodeKind::Error));
+        assert!(root_empty[0].id.ends_with("lance.explorer.no_namespaces"));
+
+        let child_empty = folder_nodes(
+            LanceFolderListing::Namespaces(LanceNamespaceListing {
+                parent: vec!["analytics".into()],
+                child_namespaces: Vec::new(),
+                tables: Vec::new(),
+            }),
+            "db:ns:analytics",
+            3,
+        );
+        assert_eq!(child_empty.len(), 1);
+        assert!(matches!(child_empty[0].kind, NodeKind::Error));
+        assert!(
+            child_empty[0]
+                .id
+                .ends_with("lance.explorer.namespace_empty")
+        );
+    }
+
+    #[test]
+    fn root_namespaces_folder_is_omitted_when_empty_or_unavailable() {
+        assert!(
+            root_namespaces_folder_node(
+                LanceFolderListing::Namespaces(LanceNamespaceListing {
+                    parent: Vec::new(),
+                    child_namespaces: Vec::new(),
+                    tables: Vec::new(),
+                }),
+                "srv:db:main",
+                2,
+            )
+            .is_none(),
+            "flat LanceDB databases without namespaces must not show an empty Namespaces folder"
+        );
+        assert!(
+            root_namespaces_folder_node(
+                LanceFolderListing::Unavailable {
+                    reason: Unavailable::Unsupported,
+                    detail: "raw dataset".into(),
+                },
+                "srv:db:main",
+                2,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn root_namespaces_folder_preloads_child_namespaces_and_preserves_names_on_relocalize() {
+        let _en = crate::localization::test_language(sqlly_i18n::Language::English);
+        let folder = root_namespaces_folder_node(
+            LanceFolderListing::Namespaces(LanceNamespaceListing {
+                parent: Vec::new(),
+                child_namespaces: vec!["analytics".into(), "ml".into()],
+                tables: Vec::new(),
+            }),
+            "srv:db:main",
+            2,
+        )
+        .expect("non-empty namespaces should produce a Namespaces folder");
+        assert_eq!(folder.id, "srv:db:main:ns");
+        assert_eq!(folder.depth, 2);
+        assert_eq!(folder.load_state, LoadState::Loaded);
+        assert_eq!(folder.children.len(), 2);
+        assert_eq!(folder.children[0].title, "analytics");
+        assert_eq!(folder.children[0].depth, 3);
+        assert_eq!(folder.children[1].title, "ml");
+        assert!(matches!(
+            &folder.kind,
+            NodeKind::LanceFolder {
+                table,
+                content: LanceFolderContent::Namespaces
+            } if table.is_empty()
+        ));
+        let en_root_title = folder.title.clone();
+        drop(_en);
+
+        let _de = crate::localization::test_language(sqlly_i18n::Language::German);
+        let mut nodes = vec![folder];
+        super::super::model::relocalize_titles(&mut nodes);
+        // Child namespace titles are user data and must NOT be overwritten.
+        assert_eq!(nodes[0].children[0].title, "analytics");
+        assert_eq!(nodes[0].children[1].title, "ml");
+        // Root folder keeps a valid localized title.
+        assert!(!nodes[0].title.is_empty());
+        let _ = en_root_title;
     }
 }

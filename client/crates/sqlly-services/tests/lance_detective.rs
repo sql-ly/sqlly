@@ -430,13 +430,52 @@ async fn ann_reranker_and_fts_do_not_invent_unavailable_evidence() {
         candidates.unavailable,
         Some(EvidenceUnavailable::MissingCapability { .. })
     ));
-    check(
-        &report,
-        CHECK_ANN_INDEX_COVERAGE,
-        EvidenceStatus::NotAvailable,
-    );
+    // Every row is indexed, so an index built from the version before its own
+    // commit is not reported as a gap.
+    let coverage = check(&report, CHECK_ANN_INDEX_COVERAGE, EvidenceStatus::Verified);
+    let actual = coverage.actual.as_ref().unwrap();
+    assert_eq!(actual["indexed_rows"], 2);
+    assert_eq!(actual["unindexed_rows"], 0);
     check(&report, CHECK_RERANKER, EvidenceStatus::NotAvailable);
     check(&report, CHECK_FTS, EvidenceStatus::NotAvailable);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_added_after_the_index_are_reported_as_a_coverage_gap() {
+    let mut fixture = create_fixture(
+        Backend::Raw,
+        &[vec![
+            Row::new("near", [0.0, 0.0]),
+            Row::new("target", [1.0, 0.0]),
+        ]],
+        true,
+    )
+    .await;
+    let connection = lancedb::connect(fixture.root.to_str().unwrap())
+        .execute()
+        .await
+        .unwrap();
+    let table = connection.open_table("items").execute().await.unwrap();
+    table
+        .add(reader(batch(&[Row::new("late", [2.0, 0.0])])))
+        .execute()
+        .await
+        .unwrap();
+    fixture.adapter = LanceAdapter::open_raw(fixture.root.join("items.lance"))
+        .await
+        .unwrap();
+    fixture.version = table.version().await.unwrap();
+    let run = raw_run_with("native-original", fixture.version, 1, &["near"], |config| {
+        config.execution = ExecutionMode::Approximate;
+    });
+    let case =
+        DetectiveCase::new(run, DetectiveTarget::new("target".into(), "stable\"id")).unwrap();
+    let report = diagnose(&fixture, case).await;
+
+    let coverage = check(&report, CHECK_ANN_INDEX_COVERAGE, EvidenceStatus::Suspected);
+    let actual = coverage.actual.as_ref().unwrap();
+    assert_eq!(actual["indexed_rows"], 2);
+    assert_eq!(actual["unindexed_rows"], 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

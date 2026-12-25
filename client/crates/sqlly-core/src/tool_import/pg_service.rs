@@ -110,6 +110,8 @@ pub(super) fn parse(contents: &str) -> Result<ToolImportPreview, String> {
             read_only: false,
             has_ssh_handler: false,
             ssh_tunnel: None,
+            entra: false,
+            group_color: None,
         });
     }
     Ok(preview)

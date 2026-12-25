@@ -11143,6 +11143,10 @@
         "save_workspace_as": {
           "value": "將工作區另存為",
           "location": "Command Palette → File commands: command title that saves the current set of open tabs and layout as a new named workspace."
+        },
+        "move_from_azure_data_studio": {
+          "location": "Command palette → File commands → Move From Azure Data Studio…: command that opens the dialog bringing connections, snippets, shortcuts and settings over.",
+          "value": "從 Azure Data Studio 移轉…"
         }
       },
       "graph": {
@@ -11793,6 +11797,14 @@
         "oracle_enterprise_studio": {
           "value": "Oracle 企業工作台…",
           "location": "Command Palette → Commands list → Tools category: command name for Oracle connections that opens Oracle Enterprise Studio."
+        },
+        "query_profiler": {
+          "location": "Command Palette → Tools commands: command title that opens the SQL Server Query Profiler.",
+          "value": "查詢分析工具…"
+        },
+        "central_management_servers": {
+          "location": "Command Palette → Tools commands: command title that lists the servers registered on a SQL Server Central Management Server.",
+          "value": "中央管理伺服器…"
         }
       },
       "transaction": {
@@ -20612,6 +20624,26 @@
       "reason_oracle_enterprise_studio_unsupported": {
         "value": "Oracle 企業工作台僅適用於 Oracle 資料庫連線。",
         "location": "Tools menu → Capabilities tooltip: shown when Oracle Enterprise Studio is requested on a non-Oracle connection."
+      },
+      "tool_query_profiler": {
+        "location": "Explorer → Tools and command palette: capability-gated command that opens the SQL Server Query Profiler.",
+        "value": "查詢分析工具"
+      },
+      "reason_query_profiler_unsupported": {
+        "location": "Explorer → Tools and command palette: why the Query Profiler is unavailable on engines other than SQL Server.",
+        "value": "查詢分析工具會讀取 SQL Server 擴充事件，此資料庫沒有該功能。"
+      },
+      "tool_central_management": {
+        "location": "Explorer → Tools and command palette: capability-gated command that opens Central Management Servers.",
+        "value": "中央管理伺服器"
+      },
+      "reason_central_management_unsupported": {
+        "location": "Explorer → Tools and command palette: why Central Management Servers is unavailable on this kind of database.",
+        "value": "只有 SQL Server 執行個體才能作為中央管理伺服器。"
+      },
+      "reason_central_management_browser": {
+        "location": "Explorer → Tools and command palette: why Central Management Servers is unavailable in the browser version.",
+        "value": "中央管理伺服器需要桌面應用程式。"
       }
     },
     "connection_health": {
@@ -24092,6 +24124,14 @@
       "clickhouse_storage_studio": {
         "value": "ClickHouse 儲存工作室…",
         "location": "Object Explorer → Server / Database / Table context menu → Tools submenu: item that opens ClickHouse Storage Studio scoped to the selected ClickHouse database or MergeTree table."
+      },
+      "tool_query_profiler": {
+        "location": "Explorer → SQL Server server or database context menu → Tools: command opening the Query Profiler.",
+        "value": "查詢分析工具…"
+      },
+      "tool_central_management": {
+        "location": "Explorer → SQL Server server context menu → Tools: command opening Central Management Servers.",
+        "value": "中央管理伺服器…"
       }
     },
     "native_restore": {
@@ -30059,10 +30099,6 @@
         "value": "資料庫",
         "location": "SQL Agent → Job step editor: database field label."
       },
-      "field_step_id": {
-        "value": "步驟 ID",
-        "location": "SQL Agent → Job step editor: step-ID field label."
-      },
       "field_step_name": {
         "value": "步驟名稱",
         "location": "SQL Agent → Job step editor: step-name field label."
@@ -30222,6 +30258,514 @@
       "whole_number_required": {
         "value": "{label} 必須是整數",
         "location": "SQL Agent → Editor: validation for a numeric field."
+      },
+      "copy_detail_button": {
+        "location": "SQL Agent → History / Job steps → Detail panel: button copying the whole message or command to the clipboard.",
+        "value": "複製"
+      },
+      "detail_cut": {
+        "location": "SQL Agent → History / Job steps → Detail panel: note after a very long message or command that is only partly drawn; {count} is a number of characters.",
+        "value": "僅顯示前 {count} 個字元。「複製」會複製全文。"
+      },
+      "flow_words": {
+        "go_to_step": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the job continues at another step; {step} is its number and {name} its name.",
+          "value": "移至步驟 {step}：{name}"
+        },
+        "missing_step": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the step points at a step number that does not exist; {step} is that number.",
+          "value": "移至步驟 {step}（該步驟不存在）"
+        },
+        "next_step": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the job continues with the following step.",
+          "value": "移至下一個步驟"
+        },
+        "quit_failure": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the job ends and counts as failed.",
+          "value": "結束工作並回報失敗"
+        },
+        "quit_success": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the job ends and counts as succeeded.",
+          "value": "結束工作並回報成功"
+        },
+        "unknown": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the server returned a setting SQLLY does not know.",
+          "value": "未知"
+        }
+      },
+      "grid_no": {
+        "location": "SQL Agent → Jobs, Job steps and Job schedules grids: a yes/no cell that is false, such as Enabled or Running now.",
+        "value": "否"
+      },
+      "grid_yes": {
+        "location": "SQL Agent → Jobs, Job steps and Job schedules grids: a yes/no cell that is true, such as Enabled or Running now.",
+        "value": "是"
+      },
+      "history_view": {
+        "all_jobs": {
+          "location": "SQL Agent → History → Bar above the grid: says the history covers every job.",
+          "value": "所有工作的歷程記錄"
+        },
+        "capped": {
+          "location": "SQL Agent → History → Note under the grid: only the newest rows were read; {count} is how many.",
+          "value": "僅顯示最新的 {count} 列，較舊的未列出：選擇一個工作或一種結果可查看更早的記錄。"
+        },
+        "column_duration": {
+          "location": "SQL Agent → History grid: header of the column with how long the run or step took, as hours:minutes:seconds.",
+          "value": "持續時間"
+        },
+        "column_job": {
+          "location": "SQL Agent → History grid: header of the job name column.",
+          "value": "工作"
+        },
+        "column_message": {
+          "location": "SQL Agent → History grid: header of the column with the message SQL Server Agent recorded.",
+          "value": "訊息"
+        },
+        "column_part": {
+          "location": "SQL Agent → History grid: header of the column telling a whole job's outcome row from its step rows.",
+          "value": "結果或步驟"
+        },
+        "column_result": {
+          "location": "SQL Agent → History grid: header of the column saying whether the run succeeded or failed.",
+          "value": "結果"
+        },
+        "column_retries": {
+          "location": "SQL Agent → History grid: header of the column counting how often the step was retried.",
+          "value": "重試次數"
+        },
+        "column_started": {
+          "location": "SQL Agent → History grid: header of the start time column; times are the server's own local time.",
+          "value": "開始時間（伺服器時間）"
+        },
+        "column_step_name": {
+          "location": "SQL Agent → History grid: header of the step name column.",
+          "value": "步驟名稱"
+        },
+        "empty": {
+          "location": "SQL Agent → History: empty state when the server keeps no job history.",
+          "value": "尚無任何工作歷程記錄。"
+        },
+        "empty_filtered": {
+          "location": "SQL Agent → History: empty state when the chosen job or result filter matches nothing.",
+          "value": "沒有符合此工作與結果的歷程記錄。"
+        },
+        "filter_all": {
+          "location": "SQL Agent → History → Result dropdown: option that shows every result.",
+          "value": "所有結果"
+        },
+        "filter_canceled": {
+          "location": "SQL Agent → History → Result dropdown: option for runs somebody stopped.",
+          "value": "已取消"
+        },
+        "filter_failed": {
+          "location": "SQL Agent → History → Result dropdown: option for failed runs and steps.",
+          "value": "失敗"
+        },
+        "filter_in_progress": {
+          "location": "SQL Agent → History → Result dropdown: option for runs and steps still going on.",
+          "value": "進行中"
+        },
+        "filter_label": {
+          "location": "SQL Agent → History → Bar above the grid: label left of the dropdown that filters by result.",
+          "value": "結果："
+        },
+        "filter_retry": {
+          "location": "SQL Agent → History → Result dropdown: option for step attempts that failed and were tried again.",
+          "value": "已重試"
+        },
+        "filter_succeeded": {
+          "location": "SQL Agent → History → Result dropdown: option for successful runs and steps.",
+          "value": "成功"
+        },
+        "job_outcome": {
+          "location": "SQL Agent → History grid → Outcome or step column: the row describing how the whole job ended.",
+          "value": "工作結果"
+        },
+        "message_heading": {
+          "location": "SQL Agent → History → Detail panel: heading over the full message; {job} is the job name, {part} is Job outcome or a step number and {result} is the result word.",
+          "value": "{job} · {part} · {result}"
+        },
+        "one_job": {
+          "location": "SQL Agent → History → Bar above the grid: says the history covers one job; {job} is its name.",
+          "value": "{job} 的歷程記錄"
+        },
+        "select_row": {
+          "location": "SQL Agent → History → Detail panel: shown while no row is selected.",
+          "value": "選取一列以閱讀完整訊息。"
+        },
+        "show_all_button": {
+          "location": "SQL Agent → History → Bar above the grid: button that goes from one job's history to that of all jobs.",
+          "value": "顯示所有工作"
+        },
+        "step_number": {
+          "location": "SQL Agent → History grid → Outcome or step column: the row is about one step; {step} is its number.",
+          "value": "步驟 {step}"
+        }
+      },
+      "jobs_view": {
+        "agent_stopped": {
+          "location": "SQL Agent → Jobs → Bar above the grid: warning that the SQL Server Agent service is not running.",
+          "value": "SQL Server Agent 已停止，因此工作不會依排程執行。"
+        },
+        "back_button": {
+          "location": "SQL Agent → Job steps / Job schedules → Bar above the grid: button returning to the job list.",
+          "value": "返回工作"
+        },
+        "column_category": {
+          "location": "SQL Agent → Jobs grid: header of the job category column.",
+          "value": "類別"
+        },
+        "column_description": {
+          "location": "SQL Agent → Jobs grid: header of the job description column.",
+          "value": "描述"
+        },
+        "column_enabled": {
+          "location": "SQL Agent → Jobs grid: header of the yes/no column saying whether the job is enabled.",
+          "value": "已啟用"
+        },
+        "column_last_duration": {
+          "location": "SQL Agent → Jobs grid: header of the column with how long the last run took.",
+          "value": "上次持續時間"
+        },
+        "column_last_result": {
+          "location": "SQL Agent → Jobs grid: header of the column saying how the last run ended.",
+          "value": "上次結果"
+        },
+        "column_last_run": {
+          "location": "SQL Agent → Jobs grid: header of the column with the last run's start, in the server's local time.",
+          "value": "上次執行（伺服器時間）"
+        },
+        "column_name": {
+          "location": "SQL Agent → Jobs grid: header of the job name column.",
+          "value": "工作"
+        },
+        "column_next_run": {
+          "location": "SQL Agent → Jobs grid: header of the column with the next scheduled run, in the server's local time.",
+          "value": "下次執行（伺服器時間）"
+        },
+        "column_owner": {
+          "location": "SQL Agent → Jobs grid: header of the column with the login that owns the job.",
+          "value": "擁有者"
+        },
+        "column_running": {
+          "location": "SQL Agent → Jobs grid: header of the column saying whether the job is running at this moment.",
+          "value": "正在執行"
+        },
+        "history_button": {
+          "location": "SQL Agent → Jobs → Bar above the grid: button opening the selected job's history.",
+          "value": "歷程記錄"
+        },
+        "never_ran": {
+          "location": "SQL Agent → Jobs grid → Last result column: the job has never run.",
+          "value": "從未執行"
+        },
+        "running_since": {
+          "location": "SQL Agent → Jobs grid → Running now column: the job is running; {time} is when it started, in server time.",
+          "value": "自 {time} 起"
+        },
+        "schedules_button": {
+          "location": "SQL Agent → Jobs → Bar above the grid: button opening the schedules of the selected job, to attach or detach them.",
+          "value": "排程"
+        },
+        "select_job": {
+          "location": "SQL Agent → Jobs: status when Steps, History or Schedules is chosen without a selected job.",
+          "value": "請選擇一個工作以查看其內容。"
+        },
+        "steps_button": {
+          "location": "SQL Agent → Jobs → Bar above the grid: button opening the selected job's steps.",
+          "value": "步驟"
+        }
+      },
+      "list_capped": {
+        "location": "SQL Agent → Jobs, Steps, Schedules, Operators and Alerts → Note under the grid: only part of the list was read; {count} is how many rows.",
+        "value": "僅顯示前 {count} 列。"
+      },
+      "result": {
+        "canceled": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: somebody stopped the run.",
+          "value": "已取消"
+        },
+        "failed": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: the run or step failed.",
+          "value": "失敗"
+        },
+        "in_progress": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: the run or step has not finished.",
+          "value": "進行中"
+        },
+        "retry": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: this attempt failed and the step was tried again.",
+          "value": "已重試"
+        },
+        "succeeded": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: the run or step succeeded.",
+          "value": "成功"
+        },
+        "unknown": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: SQL Server recorded no result it can name.",
+          "value": "未知"
+        }
+      },
+      "role_view": {
+        "location": "SQL Agent → Note under the grid: the login cannot read msdb's tables, so the rows came from msdb's stored procedures.",
+        "value": "此登入無法讀取 msdb 資料表，因此清單來自 msdb 的 sp_help 程序。其中只包含該登入的 SQLAgent 角色可以看到的內容，且沒有工作的上次持續時間。"
+      },
+      "schedules_view": {
+        "attach_button": {
+          "location": "SQL Agent → Job schedules: button generating SQL that attaches the selected schedule to the job.",
+          "value": "產生附加腳本"
+        },
+        "attach_scripted": {
+          "location": "SQL Agent → Job schedules: status after generating the attach SQL; {schedule} and {job} are names.",
+          "value": "已產生將 {schedule} 附加至 {job} 的腳本。執行前請先檢查。"
+        },
+        "column_attached": {
+          "location": "SQL Agent → Job schedules grid: header of the yes/no column saying whether the job uses this schedule.",
+          "value": "已附加"
+        },
+        "column_enabled": {
+          "location": "SQL Agent → Job schedules grid: header of the yes/no column saying whether the schedule is enabled.",
+          "value": "已啟用"
+        },
+        "column_id": {
+          "location": "SQL Agent → Job schedules grid: header of the schedule's number column.",
+          "value": "排程 ID"
+        },
+        "column_name": {
+          "location": "SQL Agent → Job schedules grid: header of the schedule name column.",
+          "value": "排程"
+        },
+        "column_next_run": {
+          "location": "SQL Agent → Job schedules grid: header of the column with when this schedule next starts the job, in server time.",
+          "value": "下次執行（伺服器時間）"
+        },
+        "column_recurrence": {
+          "location": "SQL Agent → Job schedules grid: header of the column describing the days and start time in words.",
+          "value": "週期"
+        },
+        "column_repeats": {
+          "location": "SQL Agent → Job schedules grid: header of the column saying how often the schedule repeats within one day.",
+          "value": "當天內重複"
+        },
+        "detach_button": {
+          "location": "SQL Agent → Job schedules: button generating SQL that detaches the selected schedule from the job.",
+          "value": "產生卸離腳本"
+        },
+        "detach_scripted": {
+          "location": "SQL Agent → Job schedules: status after generating the detach SQL; {schedule} and {job} are names.",
+          "value": "已產生將 {schedule} 從 {job} 卸離的腳本。執行前請先檢查。"
+        },
+        "empty": {
+          "location": "SQL Agent → Job schedules: empty state when the server has no schedule to attach.",
+          "value": "尚無排程。請先在「排程」分頁建立，再於此處附加。"
+        },
+        "every_hours": {
+          "location": "SQL Agent → Job schedules grid → Repeats during the day column: interval in hours; {count} is a number.",
+          "value": "每 {count} 小時"
+        },
+        "every_minutes": {
+          "location": "SQL Agent → Job schedules grid → Repeats during the day column: interval in minutes; {count} is a number.",
+          "value": "每 {count} 分鐘"
+        },
+        "every_seconds": {
+          "location": "SQL Agent → Job schedules grid → Repeats during the day column: interval in seconds; {count} is a number.",
+          "value": "每 {count} 秒"
+        },
+        "heading": {
+          "location": "SQL Agent → Job schedules → Bar above the grid: names the job whose schedules are attached or detached; {job} is its name.",
+          "value": "{job} 的排程"
+        }
+      },
+      "step_editor": {
+        "add_title": {
+          "location": "SQL Agent → Step editor: title while adding a step; {job} is the job name.",
+          "value": "將步驟新增至 {job}"
+        },
+        "command": {
+          "location": "SQL Agent → Step editor: label of the multi-line box with the step's command.",
+          "value": "命令"
+        },
+        "database": {
+          "location": "SQL Agent → Step editor: label of the box with the database a T-SQL step runs in.",
+          "value": "資料庫"
+        },
+        "edit_title": {
+          "location": "SQL Agent → Step editor: title while editing a step; {step} is its number and {job} the job name.",
+          "value": "編輯 {job} 的步驟 {step}"
+        },
+        "name": {
+          "location": "SQL Agent → Step editor: label of the step name box.",
+          "value": "步驟名稱"
+        },
+        "name_command_required": {
+          "location": "SQL Agent → Step editor: validation shown while the step name or the command is empty.",
+          "value": "請輸入步驟名稱和命令。"
+        },
+        "position": {
+          "location": "SQL Agent → Step editor: label of the optional box with the step number to insert the new step at.",
+          "value": "插入為步驟（留空 = 最後）"
+        },
+        "position_invalid": {
+          "location": "SQL Agent → Step editor: validation for the insert position; {last} is the highest number allowed.",
+          "value": "插入位置必須是 1 到 {last} 之間的整數。"
+        },
+        "retry_attempts": {
+          "location": "SQL Agent → Step editor: label of the box with how often a failed step is tried again.",
+          "value": "重試次數"
+        },
+        "retry_interval": {
+          "location": "SQL Agent → Step editor: label of the box with the wait between retries, in minutes.",
+          "value": "重試間隔（分鐘）"
+        },
+        "scripted": {
+          "location": "SQL Agent → Step editor: status after generating the SQL that adds or changes a step; {job} is the job name.",
+          "value": "已產生 {job} 的步驟變更腳本。執行前請先檢查。"
+        },
+        "subsystem": {
+          "location": "SQL Agent → Step editor: label of the box with the kind of step, such as TSQL, CmdExec or PowerShell.",
+          "value": "子系統"
+        },
+        "target_missing": {
+          "location": "SQL Agent → Step editor → warning in the preview: the step number to go to is not in this job; {label} is the dropdown's label and {step} the number.",
+          "value": "{label}：此作業沒有步驟 {step}"
+        }
+      },
+      "steps_view": {
+        "add_button": {
+          "location": "SQL Agent → Job steps: button opening the editor for a new step.",
+          "value": "新增步驟"
+        },
+        "column_command": {
+          "location": "SQL Agent → Job steps grid: header of the column with the step's command.",
+          "value": "命令"
+        },
+        "column_database": {
+          "location": "SQL Agent → Job steps grid: header of the column with the database the step runs in.",
+          "value": "資料庫"
+        },
+        "column_last_result": {
+          "location": "SQL Agent → Job steps grid: header of the column saying how the step ended the last time.",
+          "value": "上次結果"
+        },
+        "column_last_run": {
+          "location": "SQL Agent → Job steps grid: header of the column with when the step last started, in server time.",
+          "value": "上次執行（伺服器時間）"
+        },
+        "column_name": {
+          "location": "SQL Agent → Job steps grid: header of the step name column.",
+          "value": "步驟"
+        },
+        "column_number": {
+          "location": "SQL Agent → Job steps grid: header of the narrow column with the step's number.",
+          "value": "編號"
+        },
+        "column_on_failure": {
+          "location": "SQL Agent → Job steps grid: header of the column saying what the job does when the step fails.",
+          "value": "失敗時"
+        },
+        "column_on_success": {
+          "location": "SQL Agent → Job steps grid: header of the column saying what the job does when the step succeeds.",
+          "value": "成功時"
+        },
+        "column_retries": {
+          "location": "SQL Agent → Job steps grid: header of the column with the step's retry setting.",
+          "value": "重試"
+        },
+        "column_subsystem": {
+          "location": "SQL Agent → Job steps grid: header of the column with the kind of step, such as TSQL or PowerShell.",
+          "value": "子系統"
+        },
+        "command_cut": {
+          "location": "SQL Agent → Job steps: status when Edit Step is chosen for a step whose command arrived shortened; {step} is its number.",
+          "value": "步驟 {step} 的命令過長，無法完整載入，因此在此處編輯會遺失文字。"
+        },
+        "command_heading": {
+          "location": "SQL Agent → Job steps → Detail panel: heading over the full command; {step} is the step number and {name} its name.",
+          "value": "步驟 {step} 的命令：{name}"
+        },
+        "delete_button": {
+          "location": "SQL Agent → Job steps: button generating SQL that deletes the selected step.",
+          "value": "產生刪除步驟腳本"
+        },
+        "delete_scripted": {
+          "location": "SQL Agent → Job steps: status after generating the delete SQL; {step} is the step number and {job} the job name.",
+          "value": "已產生刪除 {job} 步驟 {step} 的腳本。執行前請先檢查。"
+        },
+        "edit_button": {
+          "location": "SQL Agent → Job steps: button opening the selected step in the editor.",
+          "value": "編輯步驟"
+        },
+        "empty": {
+          "location": "SQL Agent → Job steps: empty state for a job without steps.",
+          "value": "此工作尚無步驟。"
+        },
+        "heading": {
+          "location": "SQL Agent → Job steps → Bar above the grid: names the job and the step it starts at; {job} is a name and {start_step} a step number.",
+          "value": "{job} 的步驟 · 從步驟 {start_step} 開始"
+        },
+        "never_ran": {
+          "location": "SQL Agent → Job steps grid → Last result column: the step has never run.",
+          "value": "從未執行"
+        },
+        "no_retries": {
+          "location": "SQL Agent → Job steps grid → Retries column: a failed step is not tried again.",
+          "value": "無"
+        },
+        "retries": {
+          "location": "SQL Agent → Job steps grid → Retries column: {count} is how many retries and {minutes} the wait between them in minutes.",
+          "value": "{count} 次，間隔 {minutes} 分鐘"
+        },
+        "select_row": {
+          "location": "SQL Agent → Job steps → Detail panel: shown while no step is selected.",
+          "value": "選取一個步驟以閱讀完整命令。"
+        },
+        "start_button": {
+          "location": "SQL Agent → Job steps: button generating SQL that starts the job at the selected step.",
+          "value": "產生從此步驟啟動的腳本"
+        },
+        "start_scripted": {
+          "location": "SQL Agent → Job steps: status after generating the start SQL; {step} is the step number and {job} the job name.",
+          "value": "已產生從步驟 {step} 啟動 {job} 的腳本。執行前請先檢查。"
+        }
+      },
+      "unavailable_express": {
+        "location": "SQL Agent → Overview: message for a SQL Server Express connection.",
+        "value": "SQL Server Express 不包含 SQL Server Agent，因此沒有可執行的工作。"
+      },
+      "unavailable_permission": {
+        "location": "SQL Agent → Overview: message when the server may have an Agent but this login has no rights in msdb.",
+        "value": "此登入看不到 SQL Server Agent。請申請 msdb 資料庫中的 SQLAgentUserRole（自己的工作）、SQLAgentReaderRole（所有工作）或 SQLAgentOperatorRole。"
+      },
+      "flow_hint": {
+        "last": {
+          "location": "SQL Agent → Step editor → line under the On success / On failure dropdowns: what happens when they are left on the default for a step that comes last.",
+          "value": "預設：作業在此步驟後結束並回報成功。如果此步驟失敗，作業會結束並回報失敗。"
+        },
+        "next": {
+          "location": "SQL Agent → Step editor → line under the On success / On failure dropdowns: what happens when they are left on the default for a step inserted before other steps.",
+          "value": "預設：作業會繼續執行下一個步驟。如果此步驟失敗，作業會結束並回報失敗。"
+        },
+        "numbers": {
+          "location": "SQL Agent → Step editor → line under the flow dropdowns when a step is inserted and goes to a step number: which numbering that number uses.",
+          "value": "請使用目前清單中的步驟編號。指令碼會依新步驟調整。"
+        },
+        "previous": {
+          "location": "SQL Agent → Step editor → line under the flow dropdowns when a step is added at the end: the script also changes the step before it; {step} is its number and {name} its name.",
+          "value": "步驟 {step}「{name}」目前會結束作業。指令碼會讓它繼續執行新步驟。"
+        }
+      },
+      "field_recurrence_factor": {
+        "location": "SQL Agent → Schedule editor → field label: a weekly or monthly schedule runs every this many weeks or months.",
+        "value": "每隔幾週或幾個月"
+      },
+      "field_relative_interval": {
+        "location": "SQL Agent → Schedule editor → field label: which week of the month frequency type 32 means, as the number SQL Server uses.",
+        "value": "每月第幾週，類型 32（1、2、4、8；16 = 最後）"
+      },
+      "name_too_long": {
+        "location": "SQL Agent → Job, step and schedule editors: validation shown while a name is longer than SQL Server Agent can store.",
+        "value": "名稱最多 128 個字元。SQL Server 會截斷此名稱。"
       }
     },
     "structure_editor": {
@@ -30662,6 +31206,514 @@
       "title": {
         "value": "擴充事件 — {connection}（{scope}）",
         "location": "Extended Events → Dialog: main dialog title."
+      }
+    },
+    "query_profiler": {
+      "any_placeholder": {
+        "location": "Query Profiler → Setup: placeholder of an empty filter field, meaning no filter.",
+        "value": "任意"
+      },
+      "bad_filter": {
+        "location": "Query Profiler → Setup: a filter's text cannot be used; field is that filter's label.",
+        "value": "「{field}」過長或包含換行符號。請在一行內輸入最多 200 個字元。"
+      },
+      "bad_keep": {
+        "location": "Query Profiler → Setup: the number of events to keep is out of range.",
+        "value": "保留的事件數必須介於 100 到 {max} 之間。"
+      },
+      "bad_min_duration": {
+        "location": "Query Profiler → Setup: the shortest-duration field is not a whole number.",
+        "value": "「至少耗時」需要填寫整數毫秒。"
+      },
+      "bad_minutes": {
+        "location": "Query Profiler → Setup: the time limit is out of range.",
+        "value": "時間限制必須介於 1 到 {max} 分鐘之間。"
+      },
+      "clear_button": {
+        "location": "Query Profiler → Capture toolbar: button that empties the list.",
+        "value": "清除"
+      },
+      "column_application": {
+        "location": "Query Profiler → Events: column showing the application name.",
+        "value": "應用程式"
+      },
+      "column_average": {
+        "location": "Query Profiler → Repeated Statements: column showing the average duration in milliseconds.",
+        "value": "平均（毫秒）"
+      },
+      "column_burst": {
+        "location": "Query Profiler → Repeated Statements: column showing the most runs in a row by one session with under a second between them.",
+        "value": "最長連續次數"
+      },
+      "column_cpu": {
+        "location": "Query Profiler → Events and Repeated Statements: column showing the CPU time in milliseconds.",
+        "value": "CPU（毫秒）"
+      },
+      "column_database": {
+        "location": "Query Profiler → Events: column showing the database name.",
+        "value": "資料庫"
+      },
+      "column_duration": {
+        "location": "Query Profiler → Events: column showing the duration in milliseconds.",
+        "value": "持續時間（毫秒）"
+      },
+      "column_event": {
+        "location": "Query Profiler → Events: column showing the event name.",
+        "value": "事件"
+      },
+      "column_host": {
+        "location": "Query Profiler → Events: column showing the client computer name.",
+        "value": "電腦"
+      },
+      "column_login": {
+        "location": "Query Profiler → Events: column showing the login name.",
+        "value": "登入"
+      },
+      "column_longest": {
+        "location": "Query Profiler → Repeated Statements: column showing the longest duration in milliseconds.",
+        "value": "最長（毫秒）"
+      },
+      "column_reads": {
+        "location": "Query Profiler → Events and Repeated Statements: column showing the logical reads.",
+        "value": "讀取次數"
+      },
+      "column_rows": {
+        "location": "Query Profiler → Events: column showing the row count.",
+        "value": "資料列"
+      },
+      "column_runs": {
+        "location": "Query Profiler → Repeated Statements: column showing the times the statement ran.",
+        "value": "執行次數"
+      },
+      "column_session": {
+        "location": "Query Profiler → Events: column showing the SQL Server session number (SPID).",
+        "value": "工作階段識別碼"
+      },
+      "column_session_name": {
+        "location": "Query Profiler → Setup: running-session list column, session name.",
+        "value": "工作階段"
+      },
+      "column_started": {
+        "location": "Query Profiler → Setup: running-session list column, start time.",
+        "value": "開始時間"
+      },
+      "column_statement": {
+        "location": "Query Profiler → Events and Repeated Statements: column showing the statement text.",
+        "value": "陳述式"
+      },
+      "column_time": {
+        "location": "Query Profiler → Events: column showing the local time of the event.",
+        "value": "時間"
+      },
+      "column_total": {
+        "location": "Query Profiler → Repeated Statements: column showing the total duration in milliseconds.",
+        "value": "總計（毫秒）"
+      },
+      "column_writes": {
+        "location": "Query Profiler → Events: column showing the writes.",
+        "value": "寫入次數"
+      },
+      "copy_script_button": {
+        "location": "Query Profiler → Setup: button that copies the script.",
+        "value": "複製指令碼"
+      },
+      "copy_text_button": {
+        "location": "Query Profiler → Details: button that copies the whole captured text.",
+        "value": "複製文字"
+      },
+      "count_events": {
+        "location": "Query Profiler → Capture status: number of events in the list.",
+        "value": "事件：{count}"
+      },
+      "count_let_go": {
+        "location": "Query Profiler → Capture status: oldest events removed to stay within the limit.",
+        "value": "已移除最舊的：{count}"
+      },
+      "count_missed": {
+        "location": "Query Profiler → Capture status: events the server discarded before they could be read.",
+        "value": "讀取前被伺服器覆寫：{count}"
+      },
+      "count_shown": {
+        "location": "Query Profiler → Capture status: the live list shows only the newest matching rows.",
+        "value": "停止前僅顯示最新的 {shown} 筆（共 {matched} 筆）"
+      },
+      "count_skipped": {
+        "location": "Query Profiler → Capture status: events that arrived while paused.",
+        "value": "暫停期間略過：{count}"
+      },
+      "count_unreadable": {
+        "location": "Query Profiler → Capture status: events that could not be decoded.",
+        "value": "無法讀取：{count}"
+      },
+      "detail_cut": {
+        "location": "Query Profiler → Details: only the first part of a very long statement was kept.",
+        "value": "此陳述式超過 64 KB，僅保留了開頭部分。"
+      },
+      "detail_error": {
+        "location": "Query Profiler → Details: SQL Server error number.",
+        "value": "錯誤 {number}"
+      },
+      "detail_masked": {
+        "location": "Query Profiler → Details: SQL Server replaced the text because it handles a password.",
+        "value": "SQL Server 會隱藏涉及密碼的陳述式文字。"
+      },
+      "detail_object": {
+        "location": "Query Profiler → Details: procedure or object the event belongs to.",
+        "value": "物件：{name}"
+      },
+      "empty_filtered": {
+        "location": "Query Profiler → Capture: events exist but none match the filter field.",
+        "value": "沒有擷取的內容符合篩選條件。"
+      },
+      "empty_finished": {
+        "location": "Query Profiler → Capture: the capture ended without any event.",
+        "value": "未擷取任何內容。"
+      },
+      "empty_waiting": {
+        "location": "Query Profiler → Capture: capturing but nothing has arrived yet.",
+        "value": "正在等待第一個事件。請在您的應用程式中執行操作。"
+      },
+      "filter_application": {
+        "location": "Query Profiler → Setup: field limiting the capture to application names containing this text.",
+        "value": "應用程式包含"
+      },
+      "filter_database": {
+        "location": "Query Profiler → Setup: field limiting the capture to one database, by exact name.",
+        "value": "資料庫"
+      },
+      "filter_host": {
+        "location": "Query Profiler → Setup: field limiting the capture to client computer names containing this text.",
+        "value": "電腦包含"
+      },
+      "filter_login": {
+        "location": "Query Profiler → Setup: field limiting the capture to login names containing this text.",
+        "value": "登入包含"
+      },
+      "filter_min_duration": {
+        "location": "Query Profiler → Setup: field for the shortest duration to capture, in milliseconds.",
+        "value": "至少耗時（毫秒）"
+      },
+      "filter_text": {
+        "location": "Query Profiler → Setup: field limiting the capture to statements containing this text.",
+        "value": "陳述式包含"
+      },
+      "keep_last": {
+        "location": "Query Profiler → Setup: field for the number of newest events kept in memory.",
+        "value": "保留最近（事件數）"
+      },
+      "new_capture_button": {
+        "location": "Query Profiler → Finished: button that returns to setup for another capture.",
+        "value": "新增擷取"
+      },
+      "open_button": {
+        "location": "Query Profiler → Window: button that opens a saved capture file.",
+        "value": "開啟擷取…"
+      },
+      "open_editor_button": {
+        "location": "Query Profiler → Details: button that opens the statement in a query tab on its database.",
+        "value": "在查詢索引標籤中開啟"
+      },
+      "open_failed": {
+        "location": "Query Profiler → Window: the chosen capture file could not be read.",
+        "value": "無法開啟檔案：{error}"
+      },
+      "open_newer": {
+        "location": "Query Profiler → Window: the capture file was written by a newer SQLLY.",
+        "value": "此擷取由較新版本的 SQLLY 儲存。請更新 SQLLY 後再開啟。"
+      },
+      "open_not_a_capture": {
+        "location": "Query Profiler → Window: the chosen file is not a saved capture.",
+        "value": "這不是查詢分析工具儲存的擷取。CSV 檔案無法重新開啟。"
+      },
+      "open_prompt": {
+        "location": "Query Profiler → Window: confirm button of the file picker for a saved capture.",
+        "value": "開啟"
+      },
+      "open_too_large": {
+        "location": "Query Profiler → Window: the chosen file is over the size limit.",
+        "value": "此檔案大於 512 MB，超出了擷取的大小上限。"
+      },
+      "pause_button": {
+        "location": "Query Profiler → Capture toolbar: button that stops adding events to the list.",
+        "value": "暫停"
+      },
+      "permission_database": {
+        "location": "Query Profiler → Window: permissions a capture needs on Azure SQL Database.",
+        "value": "擷取需要此資料庫中的 ALTER ANY DATABASE EVENT SESSION 和 VIEW DATABASE STATE 權限。檢視執行中的工作階段只需要 VIEW DATABASE STATE。"
+      },
+      "permission_server": {
+        "location": "Query Profiler → Window: permissions a capture needs on SQL Server.",
+        "value": "擷取需要此伺服器上的 ALTER ANY EVENT SESSION 和 VIEW SERVER STATE 權限。檢視執行中的工作階段只需要 VIEW SERVER STATE。"
+      },
+      "production_locked": {
+        "location": "Query Profiler → Setup: Start refused because writes to this production connection are locked.",
+        "value": "這是生產連線，其寫入已鎖定。請從狀態列解除鎖定寫入以開始擷取，或檢視已在執行的工作階段。"
+      },
+      "quick_filter_placeholder": {
+        "location": "Query Profiler → Capture toolbar: placeholder of the field that filters captured events.",
+        "value": "依文字、資料庫、登入篩選…"
+      },
+      "read_failed": {
+        "location": "Query Profiler → Capture: reading events failed several times in a row.",
+        "value": "多次讀取事件失敗，擷取已停止：{error}"
+      },
+      "read_only_connection": {
+        "location": "Query Profiler → Setup: Start refused because the connection only allows SELECT.",
+        "value": "此連線僅允許 SELECT，因此無法開始擷取。您仍可檢視已在執行的工作階段。"
+      },
+      "refresh_sessions_button": {
+        "location": "Query Profiler → Setup: button that reloads the list of running sessions.",
+        "value": "重新整理"
+      },
+      "remove_failed": {
+        "location": "Query Profiler → Capture: the session SQLLY created could not be removed.",
+        "value": "擷取已結束，但其工作階段仍在伺服器上：{error}"
+      },
+      "resume_button": {
+        "location": "Query Profiler → Capture toolbar: button that adds events to the list again.",
+        "value": "繼續"
+      },
+      "save_button": {
+        "location": "Query Profiler → Window: button that saves the capture so it can be opened again.",
+        "value": "儲存擷取…"
+      },
+      "save_csv_button": {
+        "location": "Query Profiler → Window: button that saves the captured events as a CSV file.",
+        "value": "另存為 CSV…"
+      },
+      "save_failed": {
+        "location": "Query Profiler → Window: the capture could not be written.",
+        "value": "無法儲存 {path}：{error}"
+      },
+      "save_hint": {
+        "location": "Query Profiler → Window: tooltip of the save buttons, warning about the content.",
+        "value": "儲存所有擷取的事件。陳述式會依傳送時的原樣儲存，包括其中的任何密碼、權杖和個人資料，因此分享檔案前請先檢查。"
+      },
+      "saved": {
+        "location": "Query Profiler → Window: the capture was written to a file.",
+        "value": "已儲存到 {path}"
+      },
+      "script_heading": {
+        "location": "Query Profiler → Setup: heading above the script Start will run.",
+        "value": "按一下「開始」會執行此指令碼"
+      },
+      "script_note": {
+        "location": "Query Profiler → Setup: note under the script about cleanup.",
+        "value": "停止、關閉此視窗或達到時間限制時會移除該工作階段。如果 SQLLY 與伺服器中斷連線，工作階段會保留在下方清單中，直到您將其移除。"
+      },
+      "script_removal_button": {
+        "location": "Query Profiler → Window: button that opens a script removing an event session.",
+        "value": "產生移除指令碼…"
+      },
+      "script_removal_hint": {
+        "location": "Query Profiler → Setup: tooltip of the button that scripts removing a leftover profiler session.",
+        "value": "開啟一個指令碼，用於移除所選的 SQLLY 分析工具工作階段。請確認沒有其他人在使用它。"
+      },
+      "session_ended": {
+        "location": "Query Profiler → Capture: someone stopped or removed the event session on the server.",
+        "value": "事件工作階段已不在伺服器上執行，不會再收到新事件。"
+      },
+      "sessions_empty": {
+        "location": "Query Profiler → Setup: no running session has a ring buffer to watch.",
+        "value": "沒有執行中的工作階段將事件保存在環形緩衝區中。"
+      },
+      "sessions_failed": {
+        "location": "Query Profiler → Setup: running sessions could not be listed.",
+        "value": "無法列出執行中的工作階段：{error}"
+      },
+      "sessions_heading": {
+        "location": "Query Profiler → Setup: heading of the list of event sessions already running.",
+        "value": "或檢視已在執行的工作階段"
+      },
+      "sessions_loading": {
+        "location": "Query Profiler → Setup: shown while running sessions load.",
+        "value": "正在尋找執行中的工作階段…"
+      },
+      "start_button": {
+        "location": "Query Profiler → Setup: button that runs the script and starts capturing.",
+        "value": "開始"
+      },
+      "start_failed": {
+        "location": "Query Profiler → Setup: the capture could not start.",
+        "value": "擷取未能開始：{error}"
+      },
+      "starting_button": {
+        "location": "Query Profiler → Setup: Start button while the session is being created.",
+        "value": "正在開始…"
+      },
+      "status_finished": {
+        "location": "Query Profiler → Capture status: the capture has ended.",
+        "value": "已停止"
+      },
+      "status_live": {
+        "location": "Query Profiler → Capture status: capturing; time is minutes and seconds left.",
+        "value": "正在擷取，剩餘 {time}"
+      },
+      "status_opened": {
+        "location": "Query Profiler → Capture status: a saved capture is open; connection is where it was captured.",
+        "value": "來自 {connection} 的已儲存擷取"
+      },
+      "status_paused": {
+        "location": "Query Profiler → Capture status: the capture is paused.",
+        "value": "已暫停"
+      },
+      "status_retrying": {
+        "location": "Query Profiler → Capture status: the last read failed and is being tried again.",
+        "value": "伺服器未回應，正在重試"
+      },
+      "status_starting": {
+        "location": "Query Profiler → Capture status: the session is being created.",
+        "value": "正在開始"
+      },
+      "status_stopping": {
+        "location": "Query Profiler → Capture status: collecting the final events before removing the session.",
+        "value": "正在收集最後的事件"
+      },
+      "stop_after": {
+        "location": "Query Profiler → Setup: field for the minutes after which a capture stops itself.",
+        "value": "在此時間後停止（分鐘）"
+      },
+      "stop_button": {
+        "location": "Query Profiler → Capture toolbar: button that ends the capture.",
+        "value": "停止"
+      },
+      "template_problems": {
+        "location": "Query Profiler → Setup: choice that captures errors, timeouts and deadlocks.",
+        "value": "錯誤和死結"
+      },
+      "template_problems_hint": {
+        "location": "Query Profiler → Setup: explains the Errors and Deadlocks choice.",
+        "value": "嚴重性 11 以上的錯誤、已取消或逾時的要求以及死結。篩選條件不適用於死結。"
+      },
+      "template_queries": {
+        "location": "Query Profiler → Setup: choice that captures finished batches and procedure calls.",
+        "value": "查詢"
+      },
+      "template_queries_hint": {
+        "location": "Query Profiler → Setup: explains the Queries choice.",
+        "value": "應用程式傳送的每個批次和程序呼叫（完成後顯示）。"
+      },
+      "template_statements": {
+        "location": "Query Profiler → Setup: choice that also captures each statement inside batches and procedures.",
+        "value": "每個陳述式"
+      },
+      "template_statements_hint": {
+        "location": "Query Profiler → Setup: explains the Every Statement choice.",
+        "value": "除查詢外，還包括批次或程序中的每個陳述式。資料量大得多：在忙碌的伺服器上請加入篩選條件。"
+      },
+      "time_limit_reached": {
+        "location": "Query Profiler → Capture: the capture stopped itself at the time limit.",
+        "value": "已達到時間限制，擷取已停止。"
+      },
+      "title": {
+        "location": "Query Profiler → Window: title naming the connection.",
+        "value": "查詢分析工具 — {connection}"
+      },
+      "view_events": {
+        "location": "Query Profiler → Capture toolbar: view listing each event.",
+        "value": "事件"
+      },
+      "view_statements": {
+        "location": "Query Profiler → Capture toolbar: view grouping runs of the same statement.",
+        "value": "重複的陳述式"
+      },
+      "watch_button": {
+        "location": "Query Profiler → Setup: button that watches the selected running session.",
+        "value": "檢視"
+      },
+      "watch_note": {
+        "location": "Query Profiler → Setup: note under the list of running sessions.",
+        "value": "檢視只會讀取，因此也適用於唯讀連線。篩選條件由該工作階段決定，而不是此視窗。"
+      }
+    },
+    "central_management": {
+      "column_description": {
+        "location": "Central Management Servers → List: column with the description.",
+        "value": "說明"
+      },
+      "column_group": {
+        "location": "Central Management Servers → List: column with the group path of each server.",
+        "value": "群組"
+      },
+      "column_name": {
+        "location": "Central Management Servers → List: column with the registered name.",
+        "value": "名稱"
+      },
+      "column_server": {
+        "location": "Central Management Servers → List: column with the server address.",
+        "value": "伺服器"
+      },
+      "empty": {
+        "location": "Central Management Servers → List: this server has no registered servers.",
+        "value": "此處沒有註冊的伺服器。請連線到您的團隊用作中央管理伺服器的伺服器，然後重新開啟此視窗。"
+      },
+      "empty_filtered": {
+        "location": "Central Management Servers → List: no registered server matches the filter.",
+        "value": "沒有已註冊的伺服器符合篩選條件。"
+      },
+      "filter_placeholder": {
+        "location": "Central Management Servers → List: placeholder of the field filtering the list.",
+        "value": "依群組、名稱或伺服器篩選…"
+      },
+      "load_failed": {
+        "location": "Central Management Servers → List: the list could not be read.",
+        "value": "無法讀取已註冊的伺服器：{error}"
+      },
+      "loading": {
+        "location": "Central Management Servers → List: shown while the list loads.",
+        "value": "正在讀取已註冊的伺服器…"
+      },
+      "login_placeholder": {
+        "location": "Central Management Servers → List: placeholder of the login name used with SQL Server sign-in.",
+        "value": "登入名稱"
+      },
+      "permission": {
+        "location": "Central Management Servers → List: role needed to read the list.",
+        "value": "讀取需要 msdb 中的 ServerGroupReaderRole 角色。"
+      },
+      "refresh_button": {
+        "location": "Central Management Servers → List: button that reads the list again.",
+        "value": "重新整理"
+      },
+      "save_all_button": {
+        "location": "Central Management Servers → List: button that saves every listed server as a connection.",
+        "value": "儲存列出的全部伺服器 ({count})"
+      },
+      "save_selected_button": {
+        "location": "Central Management Servers → List: button that saves the selected servers as connections.",
+        "value": "將所選項目儲存為連線 ({count})"
+      },
+      "saved": {
+        "location": "Central Management Servers → List: result after saving connections.",
+        "value": "已新增的連線：{added}。已存在：{skipped}。"
+      },
+      "sign_in_entra": {
+        "location": "Central Management Servers → List: choice of Microsoft Entra sign-in.",
+        "value": "Microsoft Entra"
+      },
+      "sign_in_heading": {
+        "location": "Central Management Servers → List: label before the sign-in choices for the saved connections.",
+        "value": "登入這些伺服器的方式"
+      },
+      "sign_in_note": {
+        "location": "Central Management Servers → List: note explaining what is saved and that passwords are not.",
+        "value": "管理伺服器不會儲存登入方式。密碼絕不會被複製：首次連線時 SQLLY 會要求輸入。"
+      },
+      "sign_in_sql": {
+        "location": "Central Management Servers → List: choice of a SQL Server login and password.",
+        "value": "SQL 登入"
+      },
+      "sign_in_windows": {
+        "location": "Central Management Servers → List: choice of Windows (Kerberos) sign-in.",
+        "value": "Windows"
+      },
+      "title": {
+        "location": "Central Management Servers → Window: title naming the management server's connection.",
+        "value": "在 {connection} 上註冊的伺服器"
+      },
+      "truncated": {
+        "location": "Central Management Servers → List: the list was cut at the row limit.",
+        "value": "僅讀取了前 {count} 個"
       }
     }
   },
@@ -32484,6 +33536,10 @@
       "diagram_library": {
         "value": "圖表庫…",
         "location": "Menu bar → File menu: item that opens the Diagram Studio library modal to browse, create, rename, duplicate, delete, or restore saved diagrams."
+      },
+      "move_from_azure_data_studio": {
+        "location": "Menu bar → File → Move From Azure Data Studio…: menu item that opens the dialog bringing connections, snippets, shortcuts and settings over from Azure Data Studio.",
+        "value": "從 Azure Data Studio 移轉…"
       }
     },
     "help": {
@@ -55669,6 +56725,10 @@
         "gcloud_adc_missing": {
           "location": "File menu → Discover Local Cloud Profiles → import preview: clause inserted as {reason} after “Skipped {name}:” when a BigQuery profile is found but gcloud Application Default Credentials are missing.",
           "value": "找不到 Application Default Credentials(請執行 `gcloud auth application-default login`)"
+        },
+        "ads_listed_twice": {
+          "location": "Import from other tools / Move From Azure Data Studio → list of what stays behind: reason a connection was left out.",
+          "value": "同一伺服器、資料庫和登入在清單中出現多次"
         }
       }
     },
@@ -57919,6 +58979,104 @@
         "key_pair_refused": {
           "value": "Snowflake 拒絕了金鑰組。請在 Snowflake 中執行 DESC USER {user}，並將 RSA_PUBLIC_KEY_FP 與 {fingerprint} 比較。另請檢查帳戶（{account}）、使用者名稱和此電腦的時鐘。",
           "location": "Snowflake → Connect with key pair: the server refused the signed token"
+        }
+      }
+    },
+    "ads_profile": {
+      "note": {
+        "named_instance": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the connection names a SQL Server instance, {instance}, and SQLLY does not look up its port.",
+          "value": "連線會移轉，但 SQLLY 不會查詢具名執行個體的連接埠。請編輯該連線，使用不含 \\{instance} 的伺服器名稱和該執行個體自己的連接埠"
+        },
+        "option": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the connection comes over, but one option of it does not; {option} is the option's name and {value} its value.",
+          "value": "連線會移轉，但不包括 {option} = {value}，SQLLY 沒有對應的設定"
+        },
+        "sign_in": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the connection comes over, but its Microsoft Entra sign-in method, {method}, does not.",
+          "value": "連線會移轉，但不包括其 {method} 登入方式；SQLLY 改為透過瀏覽器登入"
+        }
+      },
+      "reason": {
+        "extensions": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: an installed Azure Data Studio extension.",
+          "value": "Azure Data Studio 擴充功能無法在 SQLLY 中執行"
+        },
+        "file_invalid": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a profile file is damaged; {error} says where.",
+          "value": "不是有效的 JSON：{error}"
+        },
+        "file_too_large": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a profile file is over the size limit; {limit} is in megabytes.",
+          "value": "超過 {limit} MB，因此未讀取"
+        },
+        "file_unexpected": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a profile file is valid JSON but not in Azure Data Studio’s layout.",
+          "value": "結構與 Azure Data Studio 寫入的不同"
+        },
+        "file_unreadable": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a profile file could not be opened; {error} is the system’s message.",
+          "value": "無法讀取：{error}"
+        },
+        "setting_value": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the setting has a value SQLLY has no equivalent for; {value} is copied from the file.",
+          "value": "其值不受 SQLLY 支援：{value}"
+        },
+        "settings_other": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: settings with no counterpart, listed together.",
+          "value": "SQLLY 沒有對應的設定"
+        },
+        "shortcut_command": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the Azure Data Studio command has no counterpart.",
+          "value": "SQLLY 沒有可設定快速鍵的對應命令"
+        },
+        "shortcut_condition": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the shortcut has a “when” condition; {condition} is copied from the file.",
+          "value": "僅在 {condition} 時生效，SQLLY 無法判斷該條件"
+        },
+        "shortcut_empty_slot": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the keys run a numbered query shortcut that has no query.",
+          "value": "此按鍵未設定查詢"
+        },
+        "shortcut_key": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the keys cannot be bound.",
+          "value": "使用了 SQLLY 無法綁定的按鍵或按鍵順序"
+        },
+        "shortcut_plain_key": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the shortcut is a bare typing key.",
+          "value": "沒有 Ctrl、Alt 或 Command 鍵，會妨礙輸入"
+        },
+        "shortcut_removed": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the entry only turns off a default shortcut of Azure Data Studio.",
+          "value": "僅用於關閉 Azure Data Studio 的快速鍵"
+        },
+        "shortcut_replaced": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a later line in keybindings.json reuses the keys.",
+          "value": "同一檔案中後面的快速鍵使用了這些按鍵"
+        },
+        "snippet_incomplete": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the snippet entry is missing a part it needs.",
+          "value": "缺少觸發文字或內文"
+        },
+        "snippet_language": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the snippet is scoped to another language.",
+          "value": "用於 SQL 以外的語言"
+        },
+        "snippet_prefix": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the snippet’s trigger text cannot be typed as one word.",
+          "value": "觸發文字包含空格或過長"
+        },
+        "snippet_repeated": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: two snippets in the file share a trigger text and this is the later one.",
+          "value": "檔案中另一個程式碼片段使用相同的觸發文字"
+        },
+        "snippet_syntax": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the snippet uses VS Code syntax SQLLY cannot expand.",
+          "value": "使用了 SQLLY 不支援的程式碼片段功能，例如選項或變數"
+        },
+        "too_many": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the file holds more entries than are read; {limit} is the maximum.",
+          "value": "只讀取了前 {limit} 個"
         }
       }
     }
@@ -68475,6 +69633,224 @@
         "value": "發生錯誤後已停止：指令碼設定了 :on error exit，因此其後的批次未執行。",
         "location": "Editor → Run in SQLCMD mode → Messages tab: notice after a batch failed under :on error exit and the batches after it were skipped."
       }
+    },
+    "ads_migration": {
+      "bring_over_button": {
+        "location": "Move From Azure Data Studio dialog → footer, right: main button that adds the ticked items to SQLLY.",
+        "value": "移轉所選項目"
+      },
+      "done": {
+        "location": "Move From Azure Data Studio dialog → result: heading above the counts of what was added.",
+        "value": "已移轉"
+      },
+      "done_count": {
+        "location": "Move From Azure Data Studio dialog → result: one line per section with the number of items added.",
+        "value": "{section}：{count}"
+      },
+      "done_left_heading": {
+        "location": "Move From Azure Data Studio dialog → result: heading of the ticked items that were left out after all, with reasons.",
+        "value": "已略過"
+      },
+      "done_nothing": {
+        "location": "Move From Azure Data Studio dialog → result: heading shown when none of the ticked items was added.",
+        "value": "未移轉任何內容"
+      },
+      "done_passwords": {
+        "location": "Move From Azure Data Studio dialog → result: note shown when connections were added.",
+        "value": "首次連線時，SQLLY 會要求你輸入密碼。"
+      },
+      "done_restart": {
+        "location": "Move From Azure Data Studio dialog → result: note shown when keyboard shortcuts were added.",
+        "value": "新的鍵盤快速鍵會在重新啟動 SQLLY 後生效。"
+      },
+      "encrypted": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: the connection to the server is encrypted.",
+        "value": "已加密"
+      },
+      "error": {
+        "save_failed": {
+          "location": "Move From Azure Data Studio dialog → result: error shown when snippets or shortcuts could not be written; {error} is the system’s message.",
+          "value": "無法儲存變更：{error}"
+        }
+      },
+      "found_in": {
+        "location": "Move From Azure Data Studio dialog → body, first line: the folder the listed items were read from; {path} is its full path.",
+        "value": "位於 {path}。按一下「移轉所選項目」之前不會變更任何內容。"
+      },
+      "left_heading": {
+        "location": "Move From Azure Data Studio dialog → body, below the sections: heading of the list of things that cannot or need not come over.",
+        "value": "不會移轉的內容"
+      },
+      "left_item": {
+        "location": "Move From Azure Data Studio dialog → Not Coming Over list: first line of an entry; {section} is Connections, Snippets and so on, {name} is the item. The reason follows on the next line.",
+        "value": "{section}：{name}"
+      },
+      "looking": {
+        "location": "Move From Azure Data Studio dialog → body: progress text beside the spinner while the Azure Data Studio profile is read.",
+        "value": "正在讀取你的 Azure Data Studio 設定檔…"
+      },
+      "not_a_profile": {
+        "location": "Move From Azure Data Studio dialog → body: shown after the user picked a folder that holds no Azure Data Studio settings; {path} is that folder.",
+        "value": "{path} 中沒有 Azure Data Studio 設定。請選擇包含 settings.json 的 User 資料夾。"
+      },
+      "not_encrypted": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: the connection to the server is not encrypted.",
+        "value": "未加密"
+      },
+      "not_found": {
+        "location": "Move From Azure Data Studio dialog → body: shown when no Azure Data Studio profile is in the usual places on this computer. Pick Folder… is the button below.",
+        "value": "在這部電腦上找不到 Azure Data Studio 設定檔。如果你有備份，請按一下「選擇資料夾…」，然後選擇其中包含 settings.json 的 User 資料夾。"
+      },
+      "nothing_new": {
+        "location": "Move From Azure Data Studio dialog → body: shown when the profile was read but has nothing that can come over.",
+        "value": "沒有可移轉的新內容。"
+      },
+      "passwords_note": {
+        "location": "Move From Azure Data Studio dialog → Connections section, under the heading: explains why no password comes over.",
+        "value": "Azure Data Studio 將密碼儲存在系統的認證存放區，而不是這個資料夾。首次連線時，SQLLY 會要求你輸入密碼。"
+      },
+      "pick_folder_button": {
+        "location": "Move From Azure Data Studio dialog → footer, left: button that opens the system folder picker to choose an Azure Data Studio User folder by hand.",
+        "value": "選擇資料夾…"
+      },
+      "pick_folder_prompt": {
+        "location": "Move From Azure Data Studio dialog → Pick Folder… → system folder picker: confirmation button of the picker.",
+        "value": "使用此資料夾"
+      },
+      "quick_action_row": {
+        "location": "Move From Azure Data Studio dialog → Keyboard shortcuts section: name of a row that puts a query into a numbered quick action; {slot} is 1 to 9.",
+        "value": "快速操作 {slot}"
+      },
+      "reason": {
+        "already_there": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: SQLLY already has the same item.",
+          "value": "SQLLY 中已有"
+        },
+        "font_missing": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: none of the fonts named in the setting is installed.",
+          "value": "這部電腦上未安裝該字型"
+        },
+        "keys_taken": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the same keys, or the start of them, already run {command} in SQLLY.",
+          "value": "這些按鍵在 SQLLY 中已用於「{command}」"
+        },
+        "no_quick_action": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the shortcut runs a quick action that was not brought over.",
+          "value": "它所執行的查詢沒有移轉"
+        },
+        "shortcuts_full": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a command can have three shortcuts and {command} has them all.",
+          "value": "「{command}」已有三個快速鍵，達到每個命令的上限"
+        },
+        "slot_taken": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the user already has another query in quick action {slot}.",
+          "value": "快速操作 {slot} 已用於你自己的查詢"
+        },
+        "snippet_taken": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the user has a different snippet with the same trigger text.",
+          "value": "你已有使用此觸發文字的程式碼片段"
+        }
+      },
+      "section": {
+        "connections": {
+          "location": "Move From Azure Data Studio dialog → section heading: saved database connections.",
+          "value": "連線"
+        },
+        "extensions": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list: label before the name of an installed Azure Data Studio extension.",
+          "value": "擴充功能"
+        },
+        "settings": {
+          "location": "Move From Azure Data Studio dialog → section heading: editor settings such as font and tab size.",
+          "value": "編輯器設定"
+        },
+        "shortcuts": {
+          "location": "Move From Azure Data Studio dialog → section heading: keyboard shortcuts and the queries bound to them.",
+          "value": "鍵盤快速鍵"
+        },
+        "snippets": {
+          "location": "Move From Azure Data Studio dialog → section heading: SQL snippets the user wrote.",
+          "value": "程式碼片段"
+        }
+      },
+      "section_count": {
+        "location": "Move From Azure Data Studio dialog → section heading: checkbox that ticks the whole section; {section} is its name, {selected} of {total} items are ticked.",
+        "value": "{section}：{selected}/{total}"
+      },
+      "setting": {
+        "font": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: the editor’s font.",
+          "value": "編輯器字型"
+        },
+        "font_size": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: the size of the editor’s font.",
+          "value": "編輯器字型大小"
+        },
+        "format_on_save": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether SQL is formatted when a file is saved.",
+          "value": "儲存時格式化"
+        },
+        "highlight_selection": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether other places with the selected word are highlighted.",
+          "value": "醒目提示相同的字詞"
+        },
+        "hover": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether details show when the pointer rests on a name.",
+          "value": "停留時顯示詳細資料"
+        },
+        "insert_spaces": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether Tab inserts spaces instead of a tab character.",
+          "value": "使用空格縮排"
+        },
+        "line_numbers": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether line numbers are shown.",
+          "value": "行號"
+        },
+        "parameter_hints": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether function parameters show while typing.",
+          "value": "參數提示"
+        },
+        "tab_size": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: how many spaces a tab stands for.",
+          "value": "定位點寬度"
+        }
+      },
+      "setting_change": {
+        "location": "Move From Azure Data Studio dialog → Editor settings section, second line of a row: the value now in SQLLY and the one from Azure Data Studio.",
+        "value": "目前為 {current}，將改為 {new}"
+      },
+      "setting_off": {
+        "location": "Move From Azure Data Studio dialog → Editor settings section, second line of a row: value of a setting that is switched off.",
+        "value": "關"
+      },
+      "setting_on": {
+        "location": "Move From Azure Data Studio dialog → Editor settings section, second line of a row: value of a setting that is switched on.",
+        "value": "開"
+      },
+      "sign_in_entra": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: how the connection signs in.",
+        "value": "Microsoft Entra ID"
+      },
+      "sign_in_windows": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: the connection signs in with the user’s Windows account.",
+        "value": "Windows 登入"
+      },
+      "title": {
+        "location": "Move From Azure Data Studio dialog → title bar: title of the dialog that lists what can come over from Azure Data Studio.",
+        "value": "從 Azure Data Studio 移轉"
+      },
+      "trusts_certificate": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: the server's certificate is accepted without being checked.",
+        "value": "不檢查憑證"
+      },
+      "unavailable": {
+        "location": "Main window (browser) → status bar: subject of the “{what} is not available in the browser” message shown when Move From Azure Data Studio is chosen in the web version.",
+        "value": "從 Azure Data Studio 移轉"
+      },
+      "use_other_profile": {
+        "location": "Move From Azure Data Studio dialog → body, below the folder: button that lists another profile found on this computer instead; {name} is its folder name, such as azuredatastudio-insiders.",
+        "value": "改用 {name}"
+      }
     }
   },
   "sidebar": {
@@ -75802,6 +77178,58 @@
       "verdict_failed": {
         "value": "上一次寫入 {table} 的執行未完成；請查看錯誤和執行記錄。",
         "location": "Lance Studio → Ingestion Lab: verdict line when the last run failed or was cancelled."
+      },
+      "provider_openai": {
+        "value": "OpenAI 相容 API",
+        "location": "Lance Ingestion Workbench → Embedding provider selector: option for OpenAI-compatible HTTP /v1/embeddings endpoints."
+      },
+      "source_parquet": {
+        "value": "Parquet 資料集（本機或 s3://）",
+        "location": "Lance Ingestion Lab → Source step → Source type dropdown: option for streaming a local Parquet file/folder or s3:// Parquet dataset."
+      },
+      "field_parquet_uri": {
+        "value": "Parquet 路徑或 s3:// URI",
+        "location": "Lance Ingestion Lab → Source step → Parquet source: label above the input for a local Parquet path or s3://bucket/prefix URI."
+      },
+      "field_parquet_batch_size": {
+        "value": "Parquet 批次大小",
+        "location": "Lance Ingestion Lab → Source step → Parquet source: label above the numeric input controlling how many rows are read per Parquet RecordBatch."
+      },
+      "field_checkpoint_path": {
+        "value": "檢查點檔案",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint and streaming options: label above the optional checkpoint JSON file path input."
+      },
+      "field_batch_flush_rows": {
+        "value": "每 N 列重新整理一次",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint and streaming options: label above the optional numeric input for streaming batch flush row count."
+      },
+      "parquet_uri_placeholder": {
+        "value": "/path/to/data.parquet 或 s3://bucket/prefix",
+        "location": "Lance Ingestion Lab → Source step → Parquet path or s3:// URI input: placeholder example."
+      },
+      "checkpoint_path_placeholder": {
+        "value": "預設（<state_dir>/checkpoint.json）",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint file input: placeholder indicating the default checkpoint path when left blank."
+      },
+      "batch_flush_rows_placeholder": {
+        "value": "預設批次大小",
+        "location": "Lance Ingestion Lab → Destination step → Flush every N rows input: placeholder indicating the default streaming flush size when left blank."
+      },
+      "browse_parquet_button": {
+        "value": "瀏覽…",
+        "location": "Lance Ingestion Lab → Source step → Parquet source: button beside the Parquet URI input to pick a local Parquet file."
+      },
+      "parquet_s3_note": {
+        "value": "本機 Parquet 檔案可離線讀取。遠端 s3:// URI 需要啟用上方的網路核准。",
+        "location": "Lance Ingestion Lab → Source step → Parquet source: helper note under the network approval checkbox."
+      },
+      "resume_checkpoint_label": {
+        "value": "從檢查點繼續",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint and streaming options: checkbox to resume from an existing checkpoint without duplicating rows."
+      },
+      "incremental_label": {
+        "value": "增量同步",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint and streaming options: checkbox to skip already-committed unchanged source records."
       }
     },
     "overview": {
@@ -76152,6 +77580,58 @@
       "facts_heading": {
         "value": "資料表",
         "location": "Lance Studio → table view → Overview tab: heading above the table facts."
+      },
+      "storage_heading": {
+        "value": "儲存空間分佈",
+        "location": "Lance Studio → table view → Overview tab → More details: heading above the physical storage and per-column disk usage breakdown."
+      },
+      "storage_physical_rows_label": {
+        "value": "實體列數",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for total physical rows across fragments including deleted rows."
+      },
+      "storage_deleted_rows_label": {
+        "value": "已刪除列數",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for soft-deleted rows waiting for compaction."
+      },
+      "storage_data_files_label": {
+        "value": "資料檔案",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for the number of Lance data files in the current version."
+      },
+      "storage_deletion_files_label": {
+        "value": "刪除檔案",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for the number of deletion vector files in the current version."
+      },
+      "storage_top_columns_label": {
+        "value": "磁碟佔用最大的欄位",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for the list of largest columns by bytes on disk."
+      },
+      "storage_column_entry": {
+        "value": "{column}：{size}（{share}%）",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: one column entry showing its name ({column}), formatted size ({size}), and share of table bytes ({share})."
+      },
+      "health_advisor_heading": {
+        "value": "資料表健康狀態",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: heading shown above fragment, compaction, and index coverage recommendations."
+      },
+      "health_deleted_rows": {
+        "value": "{physical} 筆實體資料列中有 {deleted} 筆（{percent}%）已刪除。請執行壓縮以回收空間並維持掃描速度。",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: warning shown when more than 10% of physical rows are deleted; {deleted} is the deleted row count, {physical} is the physical row count, and {percent} is the deleted percentage."
+      },
+      "health_small_fragments": {
+        "value": "共有 {fragments} 個片段，平均每個片段 {avg_rows} 筆資料列。請執行壓縮以合併小型片段並加快掃描速度。",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: warning shown when the table has many small fragments; {fragments} is the fragment count and {avg_rows} is the average rows per fragment."
+      },
+      "health_unindexed_rows": {
+        "value": "索引 {index_name} 有 {unindexed_rows} 筆未建立索引的資料列。請在「維護」中重新整理索引以恢復完整涵蓋率。",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: warning shown when an existing index has many unindexed tail rows; {index_name} is the index name and {unindexed_rows} is the unindexed row count."
+      },
+      "health_action_compact": {
+        "value": "在維護中壓縮",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: action button on compaction recommendations that opens the Maintenance tab."
+      },
+      "health_action_refresh_index": {
+        "value": "在維護中重新整理",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: action button on unindexed-row recommendations that opens the Maintenance tab."
       }
     },
     "sql": {
@@ -76480,6 +77960,62 @@
       "find_close_button": {
         "value": "關閉尋找",
         "location": "Lance Studio → table view → Data tab → find bar: button that closes the find bar and clears the search text and highlights."
+      },
+      "parquet_alias_duplicate": {
+        "value": "Parquet 別名「{alias}」已附加。",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: validation error when attaching a Parquet table with an alias that is already in the list."
+      },
+      "parquet_alias_invalid": {
+        "value": "請輸入不含點號的單一識別碼別名。",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: validation error when the entered Parquet table alias is empty or contains a dot."
+      },
+      "parquet_alias_label": {
+        "value": "Parquet 別名",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: label above the external Parquet table alias text field."
+      },
+      "parquet_alias_placeholder": {
+        "value": "ext_table",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: placeholder inside the external Parquet table alias text field."
+      },
+      "parquet_attach_button": {
+        "value": "附加 Parquet",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: button that adds the entered Parquet alias and file path to the attached tables list."
+      },
+      "parquet_path_label": {
+        "value": "Parquet 檔案路徑",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: label above the local Parquet file path text field."
+      },
+      "parquet_path_placeholder": {
+        "value": "/path/to/data.parquet",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: placeholder inside the local Parquet file path text field."
+      },
+      "parquet_path_required": {
+        "value": "請輸入本機 Parquet 檔案的路徑。",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: validation error when attaching a Parquet table with an empty file path."
+      },
+      "sql_joins_menu_item": {
+        "value": "Lance SQL 與 Parquet 聯結",
+        "location": "Lance Data tab → More menu: menu item that toggles the inline Lance SQL and external Parquet joins bar."
+      },
+      "sql_query_label": {
+        "value": "Lance SQL",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: label above the DataFusion SQL query input."
+      },
+      "sql_query_placeholder": {
+        "value": "SELECT * FROM table LIMIT 50",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: placeholder inside the DataFusion SQL query input."
+      },
+      "sql_result_summary": {
+        "value": "{rows} 列 · {ms} 毫秒",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: status line above the SQL result grid showing row count and execution time."
+      },
+      "sql_run_button": {
+        "value": "執行 SQL",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: primary button that executes the Lance SQL query with attached external Parquet tables."
+      },
+      "vector_udfs_label": {
+        "value": "向量 UDF：",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: label to the left of the quick-insert DataFusion vector similarity UDF buttons."
       }
     },
     "cloud_form": {
@@ -78254,6 +79790,170 @@
       "title": {
         "value": "維護",
         "location": "Lance Studio → table view → Indexes tab: subtab label and header title of the panel for creating or dropping indexes and compacting the table."
+      },
+      "type_ivf_pq": {
+        "value": "IVF_PQ（向量，壓縮）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the IVF_PQ vector index."
+      },
+      "type_ivf_sq": {
+        "value": "IVF_SQ（向量，純量量化）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the IVF_SQ vector index."
+      },
+      "type_ivf_hnsw_sq": {
+        "value": "IVF_HNSW_SQ（向量，圖 + SQ）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the IVF_HNSW_SQ vector index."
+      },
+      "type_ivf_hnsw_pq": {
+        "value": "IVF_HNSW_PQ（向量，圖 + PQ）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the IVF_HNSW_PQ vector index."
+      },
+      "type_label_list": {
+        "value": "LabelList（清單/標籤純量）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the LabelList scalar index."
+      },
+      "type_help_ivf_pq": {
+        "value": "乘積量化向量索引；可大幅降低大型資料表的記憶體與磁碟佔用。",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when IVF_PQ is chosen."
+      },
+      "type_help_ivf_sq": {
+        "value": "純量量化（8 位元）向量索引；在召回率與記憶體間取得平衡。",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when IVF_SQ is chosen."
+      },
+      "type_help_ivf_hnsw_sq": {
+        "value": "在 IVF 分區上建立帶純量量化的階層圖索引，提供低延遲檢索。",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when IVF_HNSW_SQ is chosen."
+      },
+      "type_help_ivf_hnsw_pq": {
+        "value": "在 IVF 分區上建立帶乘積量化的階層圖索引，適合大規模低延遲檢索。",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when IVF_HNSW_PQ is chosen."
+      },
+      "type_help_label_list": {
+        "value": "適用於清單/標籤欄位的反向索引（加速 array_has_any / array_has_all 篩選）。",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when LabelList is chosen."
+      },
+      "metric_hamming": {
+        "value": "Hamming（二進位）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index → Distance metric select: option for Hamming distance on binary vectors."
+      },
+      "fts_language_label": {
+        "value": "語言",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): label above the language selector."
+      },
+      "fts_language_default": {
+        "value": "預設（英語）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: engine default option."
+      },
+      "fts_language_english": {
+        "value": "英語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: English option."
+      },
+      "fts_language_spanish": {
+        "value": "西班牙語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Spanish option."
+      },
+      "fts_language_french": {
+        "value": "法語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: French option."
+      },
+      "fts_language_german": {
+        "value": "德語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: German option."
+      },
+      "fts_language_italian": {
+        "value": "義大利語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Italian option."
+      },
+      "fts_language_portuguese": {
+        "value": "葡萄牙語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Portuguese option."
+      },
+      "fts_language_dutch": {
+        "value": "荷蘭語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Dutch option."
+      },
+      "fts_language_russian": {
+        "value": "俄語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Russian option."
+      },
+      "fts_tokenizer_label": {
+        "value": "分詞器",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): label above the base tokenizer selector."
+      },
+      "fts_tokenizer_default": {
+        "value": "預設（simple）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: engine default option."
+      },
+      "fts_tokenizer_simple": {
+        "value": "Simple",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: simple tokenizer option."
+      },
+      "fts_tokenizer_raw": {
+        "value": "原始（raw）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: raw tokenizer option."
+      },
+      "fts_tokenizer_whitespace": {
+        "value": "空白分隔（whitespace）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: whitespace tokenizer option."
+      },
+      "fts_tokenizer_ngram": {
+        "value": "N-gram",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: n-gram tokenizer option."
+      },
+      "fts_stem_label": {
+        "value": "啟用詞幹提取",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): checkbox enabling word stemming."
+      },
+      "fts_with_position_label": {
+        "value": "儲存詞位（支援片語查詢）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): checkbox storing token positions for phrase queries."
+      },
+      "fts_remove_stop_words_label": {
+        "value": "移除停用詞",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): checkbox enabling stop-word removal."
+      },
+      "fts_ascii_folding_label": {
+        "value": "ASCII 折疊",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): checkbox enabling ASCII folding of accented characters."
+      },
+      "remote_status_title": {
+        "value": "遠端維護狀態",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: heading for LanceDB Cloud and Enterprise status."
+      },
+      "remote_refresh_button": {
+        "value": "重新整理狀態",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: button to reload server-side index and compaction status."
+      },
+      "remote_state_server_managed": {
+        "value": "伺服器託管維護",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label when maintenance is owned by the server."
+      },
+      "remote_state_indexing": {
+        "value": "索引建置中（{count} 列未索引）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label while remote indices still have unindexed rows; {count} is the unindexed row count."
+      },
+      "remote_state_compaction_recommended": {
+        "value": "建議壓縮（{fragments} 個分片，{small_fragments} 個小分片）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label when remote fragment counts indicate compaction is recommended; {fragments} is total fragments and {small_fragments} is small fragments."
+      },
+      "remote_state_healthy": {
+        "value": "索引與分片皆為最新狀態",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label when remote indices and fragments are up to date."
+      },
+      "remote_state_unavailable": {
+        "value": "無法取得遠端狀態：{reason}",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label when the remote server did not expose maintenance metrics; {reason} is the engine explanation."
+      },
+      "remote_compaction_stats": {
+        "value": "分片：{fragments}（{small_fragments} 個小分片），已刪除列：{deleted_rows}",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: fragment and deletion statistics summary; {fragments}, {small_fragments}, and {deleted_rows} are counts or dashes."
+      },
+      "remote_index_building": {
+        "value": "{name}（{index_type}）：建置中 — 已索引 {indexed}，未索引 {unindexed}",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: per-index line when an index is still building; {name}, {index_type}, {indexed}, and {unindexed} are substituted."
+      },
+      "remote_index_ready": {
+        "value": "{name}（{index_type}）：就緒 — 已索引 {indexed}",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: per-index line when an index is up to date; {name}, {index_type}, and {indexed} are substituted."
       }
     },
     "media": {
@@ -79510,6 +81210,10 @@
       "query_image_empty": {
         "value": "查詢影像檔案是空的。",
         "location": "Lance Studio → Media Explorer → Search tab: error shown when the chosen query image file has zero bytes."
+      },
+      "metric_hamming": {
+        "value": "Hamming",
+        "location": "Lance Studio → Media Explorer → Gallery tab → Distance metric select: option for Hamming distance on binary vectors."
       }
     },
     "index_lab": {
@@ -80942,6 +82646,58 @@
       "validation_lane_refine_factor": {
         "value": "精煉係數必須是大於零的整數",
         "location": "Lance Studio → Index Autopsy → Setup tab → validation warning: detail inserted into 'Lane {lane}: {message}' when a lane's refine factor input is not a positive whole number."
+      },
+      "ef_column": {
+        "value": "ef",
+        "location": "Lance Studio → table view → Indexes tab → Index Autopsy subtab → ANN sweep lanes: label above the HNSW ef parameter input."
+      },
+      "validation_lane_ef": {
+        "value": "ef 必須是正整數。",
+        "location": "Lance Studio → table view → Indexes tab → Index Autopsy subtab: inline validation error when an ANN sweep lane's HNSW ef value is not a positive integer."
+      },
+      "family_label": {
+        "value": "索引類型",
+        "location": "Lance Index Autopsy → Rehearsal candidate form: label for the vector index family dropdown (IVF_FLAT, IVF_PQ, IVF_SQ, IVF_HNSW_SQ, IVF_HNSW_PQ)."
+      },
+      "sub_vectors_label": {
+        "value": "子向量數",
+        "location": "Lance Index Autopsy → Rehearsal candidate form: label for the PQ num_sub_vectors input."
+      },
+      "hnsw_m_label": {
+        "value": "HNSW M",
+        "location": "Lance Index Autopsy → Rehearsal candidate form: label for the HNSW graph degree M input."
+      },
+      "ef_construction_label": {
+        "value": "ef_construction",
+        "location": "Lance Index Autopsy → Rehearsal candidate form: label for the HNSW ef_construction input."
+      },
+      "index_size_column": {
+        "value": "索引大小",
+        "location": "Lance Index Autopsy → Rehearsal outcomes grid: column header showing the measured disk size of the built candidate index."
+      },
+      "context_backend_raw": {
+        "value": "原始 Lance 資料集",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: value in the Backend row when the benchmark ran against a raw Lance dataset."
+      },
+      "context_backend_embedded": {
+        "value": "嵌入式 LanceDB",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: value in the Backend row when the benchmark ran against embedded LanceDB."
+      },
+      "context_query_set_value": {
+        "value": "{count}（種子 {seed}）",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: value in the Sampled queries row; {count} is the number of sampled queries and {seed} is the random sampling seed."
+      },
+      "context_sdk_value": {
+        "value": "Arrow {arrow} · DataFusion {datafusion} · Lance {lance} · LanceDB {lancedb}",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: formatted SDK versions value listing Arrow, DataFusion, Lance, and LanceDB versions."
+      },
+      "context_captured_at_value": {
+        "value": "{timestamp}（{source}）",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: formatted timestamp and source in the Captured at row."
+      },
+      "context_sdk_not_built": {
+        "value": "未建置",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: fallback shown in the SDK versions row when the LanceDB library was not built into this binary."
       }
     },
     "import": {
@@ -82954,6 +84710,110 @@
       "show_all_checks_toggle": {
         "value": "顯示全部檢查",
         "location": "Lance Studio → Embedding Observatory → Profile tab → Anomalies: disclosure that lists every anomaly check, including the ones that found nothing."
+      },
+      "project_query_button": {
+        "value": "投影查詢",
+        "location": "Lance Embedding Observatory → Scatter tab: button that projects the entered query vector onto the 2D PCA map and highlights Exact vs ANN neighbors."
+      },
+      "clear_overlay_button": {
+        "value": "清除疊加",
+        "location": "Lance Embedding Observatory → Scatter tab: button that clears the projected query vector and neighbor rings from the scatter plot."
+      },
+      "select_missed_button": {
+        "value": "選取漏檢項 ({count})",
+        "location": "Lance Embedding Observatory → Scatter tab: button that selects Exact-only neighbors missed by ANN in the points grid."
+      },
+      "query_overlay_summary": {
+        "value": "共同命中: {both} · ANN 漏檢: {exact_only} · 僅 ANN: {ann_only}",
+        "location": "Lance Embedding Observatory → Scatter tab: summary counts for the projected query overlay showing Both, Exact-only, and ANN-only neighbor counts."
+      },
+      "query_overlay_invalid_vector": {
+        "value": "請輸入包含 {dimensions} 個維度的 JSON 浮點陣列。",
+        "location": "Lance Embedding Observatory → Scatter tab: validation error when the query overlay input is not a JSON array matching the projection's dimension."
+      },
+      "version_overlay_toggle": {
+        "value": "顯示版本差異（v{base} → v{compare}）",
+        "location": "Lance → Embedding Observatory → Scatter: checkbox toggling the Version A vs Version B displacement overlay on the 2D scatter plot."
+      },
+      "version_overlay_summary": {
+        "value": "{moved} 個已移動 · 平均 {mean} · 最大 {max}",
+        "location": "Lance → Embedding Observatory → Scatter: summary stats next to the version-diff overlay toggle showing moved point count and mean/max 2D displacement."
+      },
+      "version_overlay_legend_label": {
+        "value": "版本差異",
+        "location": "Lance → Embedding Observatory → Scatter: heading above the Version A vs Version B status legend beside the 2D scatter plot."
+      },
+      "version_status_moved": {
+        "value": "已移動",
+        "location": "Lance → Embedding Observatory → Scatter: version-diff legend label for points whose vectors moved between Version A and Version B."
+      },
+      "version_status_added": {
+        "value": "在 v{version} 中新增",
+        "location": "Lance → Embedding Observatory → Scatter: version-diff legend label for points present only in the compare version."
+      },
+      "version_status_removed": {
+        "value": "已從 v{version} 移除",
+        "location": "Lance → Embedding Observatory → Scatter: version-diff legend label for points present only in the base version."
+      },
+      "version_status_unchanged": {
+        "value": "未變更",
+        "location": "Lance → Embedding Observatory → Scatter: version-diff legend label for points whose vectors did not change between versions."
+      },
+      "point_category_missed_by_ann": {
+        "value": "ANN 漏檢",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for an exact top-K neighbor missed by approximate search."
+      },
+      "point_category_outlier": {
+        "value": "離群點",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for a suspicious norm outlier point."
+      },
+      "point_category_duplicate": {
+        "value": "重複項",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for a point that shares an identical vector with another record."
+      },
+      "point_category_version_drift": {
+        "value": "版本漂移",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for a point that moved, was added, or was removed between versions."
+      },
+      "point_category_normal": {
+        "value": "點",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for a regular sampled point."
+      },
+      "selected_point_id": {
+        "value": "ID {id}",
+        "location": "Lance → Embedding Observatory → Scatter: record identifier shown in the clicked-point inspection bar below the 2D scatter plot."
+      },
+      "selected_point_coords": {
+        "value": "({x}, {y})",
+        "location": "Lance → Embedding Observatory → Scatter: 2D PCA coordinates shown in the clicked-point inspection bar."
+      },
+      "selected_point_norm": {
+        "value": "範數 {norm}",
+        "location": "Lance → Embedding Observatory → Scatter: L2 vector norm shown in the clicked-point inspection bar."
+      },
+      "selected_point_displacement": {
+        "value": "位移 {displacement}",
+        "location": "Lance → Embedding Observatory → Scatter: 2D version-diff displacement distance shown in the clicked-point inspection bar for a moved point."
+      },
+      "selected_point_duplicate_partner": {
+        "value": "與 {partner_id} 重複",
+        "location": "Lance → Embedding Observatory → Scatter: partner record ID shown in the clicked-point inspection bar for a duplicate vector point."
+      },
+      "inspect_in_data_button": {
+        "value": "在資料中檢視",
+        "location": "Lance → Embedding Observatory → Scatter: action button in the clicked-point inspection bar that jumps to the selected record in the Data tab."
+      },
+      "open_in_media_button": {
+        "value": "在媒體中開啟",
+        "location": "Lance → Embedding Observatory → Scatter: action button in the clicked-point inspection bar that opens the Media Explorer tab for tables with media columns."
+      },
+      "send_to_detective_button": {
+        "value": "傳送到檢索偵探",
+        "location": "Lance → Embedding Observatory → Scatter: action button in the clicked-point inspection bar that opens Retrieval Detective with the selected record as the expected target."
+      },
+      "dismiss_point_button": {
+        "value": "關閉",
+        "location": "Lance → Embedding Observatory → Scatter: button in the clicked-point inspection bar that clears the currently inspected point."
       }
     },
     "time_machine": {
@@ -85032,6 +86892,62 @@
       "menu_compare_with_current": {
         "value": "與目前版本比較（Time Machine）",
         "location": "Explorer → right-click menu on an older Lance dataset version row: opens the table's Time Machine comparing the current version with this one."
+      },
+      "namespaces_folder": {
+        "value": "命名空間",
+        "location": "Server Explorer → LanceDB connection: expandable folder listing child namespaces."
+      },
+      "menu_create_namespace": {
+        "value": "建立命名空間…",
+        "location": "Server Explorer → LanceDB namespace context menu: action to create a new child namespace."
+      },
+      "no_namespaces": {
+        "value": "沒有命名空間",
+        "location": "Server Explorer → LanceDB Namespaces folder: empty-state row shown when the database has no child namespaces."
+      },
+      "namespace_empty": {
+        "value": "空的命名空間",
+        "location": "Server Explorer → LanceDB namespace folder: empty-state row shown when a namespace has no child namespaces or tables."
+      },
+      "create_namespace_title": {
+        "value": "新增命名空間",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: modal window title when creating a new namespace."
+      },
+      "create_namespace_label": {
+        "value": "命名空間名稱",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: field label above the namespace name input when creating a top-level namespace."
+      },
+      "create_namespace_in_parent_label": {
+        "value": "{parent_namespace} 下的子命名空間名稱",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: field label above the namespace name input when creating a nested namespace; {parent_namespace} is the parent namespace path."
+      },
+      "create_namespace_placeholder": {
+        "value": "例如 analytics 或 analytics/staging",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: placeholder text inside the namespace name input."
+      },
+      "create_namespace_confirm": {
+        "value": "建立",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: primary confirmation button that creates the namespace."
+      },
+      "create_namespace_cancel": {
+        "value": "取消",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: secondary button that closes the dialog without creating a namespace."
+      },
+      "namespace_name_required": {
+        "value": "請輸入命名空間名稱。",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: inline validation error shown when Create is clicked with an empty namespace name."
+      },
+      "creating_namespace": {
+        "value": "正在建立命名空間 {namespace_name}…",
+        "location": "Main window → Status bar: progress message shown while a new LanceDB namespace is being created; {namespace_name} is the namespace path."
+      },
+      "namespace_created": {
+        "value": "已建立命名空間 {namespace_name}。",
+        "location": "Main window → Status bar: success message shown after a LanceDB namespace is created and the schema tree refreshes; {namespace_name} is the namespace path."
+      },
+      "namespace_create_failed": {
+        "value": "無法建立命名空間 {namespace_name}：{error}",
+        "location": "Main window → Status bar: error message shown when creating a LanceDB namespace fails; {namespace_name} is the namespace path and {error} is the engine error."
       }
     },
     "table": {
@@ -85368,6 +87284,22 @@
       "no_versions": {
         "value": "此資料表沒有版本。",
         "location": "Lance Studio → table view → Versions tab: empty state used only when metadata loaded successfully and the table has no recorded versions."
+      },
+      "version_column": {
+        "value": "版本",
+        "location": "Lance Studio → table view → Versions tab: header of the column showing each dataset version number."
+      },
+      "timestamp_column": {
+        "value": "時間戳記",
+        "location": "Lance Studio → table view → Versions tab: header of the column showing when each dataset version was committed."
+      },
+      "manifest_size_column": {
+        "value": "清單大小（位元組）",
+        "location": "Lance Studio → table view → Versions tab: header of the column showing the manifest file size in bytes for each version."
+      },
+      "metadata_column": {
+        "value": "中繼資料",
+        "location": "Lance Studio → table view → Versions tab: header of the column showing JSON metadata attached to each dataset version."
       }
     },
     "metadata": {
@@ -85939,6 +87871,34 @@
         "mode_label": {
           "value": "查詢模式",
           "location": "Lance table tab → Search section → search playground: label above the query mode dropdown (vector, filtered vector, full-text, hybrid)."
+        },
+        "error_linear_weight": {
+          "value": "請輸入 0.0 到 1.0 之間的數字作為向量權重。",
+          "location": "Lance table tab → Search section → search playground: validation error when the hybrid linear vector weight is not a finite number between 0.0 and 1.0."
+        },
+        "error_reranker_api_key": {
+          "value": "請輸入重排器 API 金鑰，或設定供應商的環境變數。",
+          "location": "Lance table tab → Search section → search playground: validation error when a hosted reranker (Cohere or Jina) is selected without an API key in the input or environment."
+        },
+        "error_reranker_endpoint": {
+          "value": "請輸入有效的 http:// 或 https:// 重排器端點 URL。",
+          "location": "Lance table tab → Search section → search playground: validation error when the reranker endpoint URL does not start with http:// or https://."
+        },
+        "error_reranker_model": {
+          "value": "請輸入重排器模型名稱。",
+          "location": "Lance table tab → Search section → search playground: validation error when the reranker model input is empty."
+        },
+        "linear_weight_split": {
+          "value": "向量 {vector_pct}% / 全文 {fts_pct}%",
+          "location": "Lance table tab → Search section → search playground (and Search Lab Setup): inline note next to the linear vector weight control showing the percentage split between vector similarity ({vector_pct}) and full-text BM25 ({fts_pct})."
+        },
+        "result_hybrid_linear": {
+          "value": "使用線性加權融合（向量 {vector_pct}% / 全文 {fts_pct}%）。`{score_column}` 為衍生分數：越高越好。向量部分：{vector_execution}；`{column}` 上的全文索引 `{index}`。",
+          "location": "Lance table tab → Search section → search playground: provenance line above linear-weighted hybrid results describing the weight split, score column, vector execution mode, and full-text index."
+        },
+        "result_reranked": {
+          "value": "已使用 `{model}` 重排（`_rerank_score`：越高越好）。",
+          "location": "Lance table tab → Search section → search playground: provenance line shown above hybrid results when post-fusion cross-encoder reranking ran; {model} is the reranker model name."
         }
       },
       "execution_hybrid_rrf": {
@@ -86004,6 +87964,18 @@
       "raw_vector_placeholder": {
         "value": "貼上向量，例如 [0.1, 0.2, …]",
         "location": "Lance Studio → table view → Search tab → query vector editor: placeholder showing the required JSON array syntax; the numeric example is illustrative."
+      },
+      "auto_placeholder": {
+        "value": "自動",
+        "location": "Lance Studio → table view → Search tab → probe count, refine factor and ef fields: placeholder shown while a field is empty, meaning LanceDB picks the value."
+      },
+      "distance_min_placeholder": {
+        "value": "最小值",
+        "location": "Lance Studio → table view → Search tab → distance range: placeholder in the empty lower bound field."
+      },
+      "distance_max_placeholder": {
+        "value": "最大值",
+        "location": "Lance Studio → table view → Search tab → distance range: placeholder in the empty upper bound field."
       },
       "vector_column_label": {
         "value": "向量欄位",
@@ -86085,7 +88057,257 @@
         "summary_post_filter": {
           "value": "搜尋後篩選",
           "location": "Lance Studio → table view → Search tab → Options line (collapsed): entry shown when the filter stage is set to run the filter after the search instead of before it."
+        },
+        "summary_linear_weight": {
+          "value": "線性權重 {weight}",
+          "location": "Lance Studio → table view → Search tab → Options line (collapsed): entry shown when the hybrid search uses linear score fusion; {weight} is the vector weight from 0.0 to 1.0."
+        },
+        "summary_reranker": {
+          "value": "重排器：{provider}",
+          "location": "Lance Studio → table view → Search tab → Options line (collapsed): entry shown when a post-fusion cross-encoder reranker is enabled; {provider} is the selected reranker provider label."
         }
+      },
+      "adhoc_provider_label": {
+        "value": "臨時嵌入器",
+        "location": "Lance Search → Question bar: label for the ad-hoc embedding provider selector shown when a vector column has no recorded embedding metadata."
+      },
+      "adhoc_model_label": {
+        "value": "模型",
+        "location": "Lance Search → Question bar: label for the model name input used with an ad-hoc query embedder."
+      },
+      "nprobes_label": {
+        "value": "nprobes",
+        "location": "Lance Search → Options → ANN tuning row: label for the nprobes input."
+      },
+      "refine_factor_label": {
+        "value": "refine_factor",
+        "location": "Lance Search → Options → ANN tuning row: label for the refine_factor input."
+      },
+      "ef_label": {
+        "value": "HNSW ef",
+        "location": "Lance Search → Options → ANN tuning row: label for the HNSW ef input."
+      },
+      "distance_min_label": {
+        "value": "最小距離",
+        "location": "Lance Search → Options → ANN tuning row: label for the lower distance_range bound input."
+      },
+      "distance_max_label": {
+        "value": "最大距離",
+        "location": "Lance Search → Options → ANN tuning row: label for the upper distance_range bound input."
+      },
+      "fast_search_label": {
+        "value": "快速搜尋（僅索引）",
+        "location": "Lance Search → Options → ANN tuning row: checkbox label enabling LanceDB fast_search (skip unindexed rows)."
+      },
+      "copy_python_button": {
+        "value": "複製 Python",
+        "location": "Lance Search → Action row: button that generates and copies runnable Python LanceDB code for the current search."
+      },
+      "copy_rust_button": {
+        "value": "複製 Rust",
+        "location": "Lance Search → Action row: button that generates and copies runnable Rust LanceDB code for the current search."
+      },
+      "copy_typescript_button": {
+        "value": "複製 TypeScript",
+        "location": "Lance Search → Action row: button that generates and copies runnable TypeScript LanceDB code for the current search."
+      },
+      "copied_code_status": {
+        "value": "已將 {language} 程式碼片段複製到剪貼簿。",
+        "location": "Lance Search → Action row: confirmation note shown after copying generated SDK code to the clipboard."
+      },
+      "adhoc_api_key_label": {
+        "value": "API 金鑰",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the masked API key input stored in the OS keyring."
+      },
+      "adhoc_api_key_placeholder": {
+        "value": "儲存在系統鑰匙圈中",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: placeholder inside the masked API key input."
+      },
+      "adhoc_dimensions_label": {
+        "value": "維度",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the optional embedding vector dimensions input."
+      },
+      "adhoc_dimensions_placeholder": {
+        "value": "1536",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: placeholder inside the embedding vector dimensions input."
+      },
+      "adhoc_endpoint_label": {
+        "value": "端點",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the embedding provider endpoint URL input."
+      },
+      "adhoc_endpoint_placeholder": {
+        "value": "https://api.openai.com/v1",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: placeholder inside the embedding provider endpoint URL input."
+      },
+      "embedding_profile_delete_button": {
+        "value": "刪除",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: button that deletes the selected saved embedding profile and its keyring secret."
+      },
+      "embedding_profile_deleted": {
+        "value": "已刪除嵌入設定檔。",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: confirmation message shown after deleting a saved embedding profile."
+      },
+      "embedding_profile_dimensions_invalid": {
+        "value": "維度必須為正整數。",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: validation error when the entered embedding dimensions value is not a positive integer."
+      },
+      "embedding_profile_keyring_badge": {
+        "value": "API 金鑰已存鑰匙圈",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: status badge indicating the selected saved profile has an API key stored in the OS keyring."
+      },
+      "embedding_profile_name_label": {
+        "value": "設定檔名稱",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the name input used when saving an embedding profile."
+      },
+      "embedding_profile_name_placeholder": {
+        "value": "我的 OpenAI 嵌入器",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: placeholder inside the saved embedding profile name input."
+      },
+      "embedding_profile_name_required": {
+        "value": "請輸入嵌入設定檔的名稱。",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: validation error when saving a profile without a name."
+      },
+      "embedding_profile_none": {
+        "value": "不使用已儲存設定檔（自訂）",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: first option in the saved embedding profiles dropdown for custom ad-hoc settings."
+      },
+      "embedding_profile_provider_required": {
+        "value": "儲存設定檔前請先選擇提供者。",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: validation error when saving a profile while Provider is set to None."
+      },
+      "embedding_profile_save_button": {
+        "value": "儲存設定檔",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: button that saves the current embedding provider settings and stores the API key in the OS keyring."
+      },
+      "embedding_profile_saved": {
+        "value": "已儲存嵌入設定檔「{name}」。",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: confirmation message shown after saving a named embedding profile."
+      },
+      "embedding_profile_select_label": {
+        "value": "已儲存的設定檔",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the dropdown of saved embedding provider profiles."
+      },
+      "hybrid": {
+        "custom_summary": {
+          "value": "混合搜尋在 {ms} 毫秒內傳回了 {rows} 列。",
+          "location": "Lance Search tab → Hybrid search results: summary line shown above results when custom hybrid fusion completes without reranking."
+        },
+        "fusion_linear": {
+          "value": "線性加權",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting weighted linear fusion of vector and full-text scores."
+        },
+        "fusion_rrf": {
+          "value": "RRF",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting Reciprocal Rank Fusion."
+        },
+        "fusion_strategy_label": {
+          "value": "融合方式",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the fusion strategy dropdown (RRF vs Linear)."
+        },
+        "reranked_summary": {
+          "value": "重排後的混合搜尋在 {ms} 毫秒內傳回了 {rows} 列。",
+          "location": "Lance Search tab → Hybrid search results: summary line shown above results when hybrid search with a reranker completes."
+        },
+        "reranker_api_key_label": {
+          "value": "重排器 API 金鑰",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the masked API key input for the post-fusion reranker."
+        },
+        "reranker_api_key_placeholder": {
+          "value": "選填 API 金鑰",
+          "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the masked reranker API key input."
+        },
+        "reranker_bge": {
+          "value": "BGE",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting the BGE HTTP reranker dialect."
+        },
+        "reranker_cohere": {
+          "value": "Cohere",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting the Cohere HTTP reranker dialect."
+        },
+        "reranker_cross_encoder": {
+          "value": "CrossEncoder",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting the CrossEncoder HTTP reranker dialect."
+        },
+        "reranker_endpoint_label": {
+          "value": "重排器端點",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the HTTP reranker endpoint URL input."
+        },
+        "reranker_endpoint_placeholder": {
+          "value": "https://api.cohere.com/v2/rerank",
+          "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the HTTP reranker endpoint URL input."
+        },
+        "reranker_jina": {
+          "value": "Jina",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting the Jina HTTP reranker dialect."
+        },
+        "reranker_label": {
+          "value": "重排器",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the post-fusion reranker provider dropdown."
+        },
+        "reranker_model_label": {
+          "value": "重排器模型",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the reranker model identifier input."
+        },
+        "reranker_model_placeholder": {
+          "value": "rerank-v3.5",
+          "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the reranker model identifier input."
+        },
+        "reranker_none": {
+          "value": "無",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option disabling post-fusion reranking."
+        },
+        "reranker_top_n_label": {
+          "value": "前 N 項",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the optional reranker top-N cutoff input."
+        },
+        "reranker_top_n_placeholder": {
+          "value": "10",
+          "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the optional reranker top-N cutoff input."
+        },
+        "rrf_k_label": {
+          "value": "RRF k",
+          "location": "Lance Search tab → Hybrid options: label above the Reciprocal Rank Fusion k constant input."
+        },
+        "running": {
+          "value": "正在執行混合搜尋…",
+          "location": "Lance Search tab → Hybrid search results: progress note shown while a custom hybrid or reranked search is executing."
+        },
+        "text_query_required": {
+          "value": "請輸入全文查詢並選取用於混合搜尋的文字欄。",
+          "location": "Lance Search tab → Hybrid search validation: error shown when running custom hybrid search without a text query or FTS column."
+        },
+        "vector_weight_label": {
+          "value": "向量權重（0–1）",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the linear fusion vector weight input."
+        }
+      },
+      "metric_selector_label": {
+        "value": "度量",
+        "location": "Lance Search tab → Options: label above the distance metric button group (L2, Cosine, Dot, Hamming)."
+      },
+      "vector_hint_binary": {
+        "value": "二進位向量（{bytes} 位元組）：輸入 [0..255]、以逗號分隔的位元組或十六進位（例如 0x0102ff）。",
+        "location": "Lance Search tab → Raw vector box: format hint shown beneath the textarea when a Binary vector column is selected."
+      },
+      "vector_hint_float16": {
+        "value": "Float16 向量：輸入 JSON 陣列或以逗號分隔的數字。",
+        "location": "Lance Search tab → Raw vector box: format hint shown beneath the textarea when a Float16 vector column is selected."
+      },
+      "vector_hint_float64": {
+        "value": "Float64 向量：輸入完整精確度的 JSON 陣列或以逗號分隔的數字。",
+        "location": "Lance Search tab → Raw vector box: format hint shown beneath the textarea when a Float64 vector column is selected."
+      },
+      "vector_hint_multi_vector": {
+        "value": "多向量（ColBERT/MaxSim，每個 token {dimensions} 維）：輸入二維 JSON 矩陣，例如 [[0.1, 0.2], [0.3, 0.4]]。",
+        "location": "Lance Search tab → Raw vector box: format hint shown beneath the textarea when a Multi-Vector column is selected."
+      },
+      "embedding_profile_api_key_label": {
+        "value": "API 金鑰",
+        "location": "Lance Search / Query embedding provider → Saved profile bar: label above the masked API key input stored in the OS keyring."
+      },
+      "adhoc_model_placeholder": {
+        "value": "text-embedding-3-small",
+        "location": "Lance Search → Question bar: placeholder inside the model name input used with an ad-hoc query embedder."
       }
     },
     "detective": {
@@ -86139,7 +88361,7 @@
           "location": "Lance Studio → Retrieval Detective → Diagnosis tab → evidence details: Caveat row when running the filter before or after the vector search gives different results."
         },
         "index_coverage_gap": {
-          "value": "索引中繼資料顯示有未編入索引的列或資料集版本不一致。引擎內部的候選清單仍然無法取得。",
+          "value": "索引中繼資料顯示有未編入索引的列。引擎內部的候選清單仍然無法取得。",
           "location": "Lance Studio → Retrieval Detective → Diagnosis tab → evidence details: Caveat row when the vector index does not cover every row or was built on another dataset version."
         },
         "no_vector_index": {
@@ -88964,6 +91186,46 @@
       "rates_store_newer_version": {
         "value": "成本費率檔案由較新版本的 SQLLY 寫入",
         "location": "Lance Studio → Search Lab → Trade-offs tab → Cost rates: error detail inserted into 'Rates could not be saved and last only for this session: {detail}' when lance-cost-rates.json has a newer format version."
+      },
+      "embedder_azure_openai": {
+        "value": "Azure OpenAI",
+        "location": "Lance Search & Search Lab → Embedding provider dropdown: option selecting the Azure OpenAI preset."
+      },
+      "embedder_vllm": {
+        "value": "vLLM",
+        "location": "Lance Search & Search Lab → Embedding provider dropdown: option selecting the vLLM preset."
+      },
+      "embedder_voyage": {
+        "value": "Voyage AI",
+        "location": "Lance Search & Search Lab → Embedding provider dropdown: option selecting the Voyage AI preset."
+      },
+      "invalid_linear_weight": {
+        "value": "向量權重必須是介於 0.0 與 1.0 之間的數字。",
+        "location": "Lance Search Lab → Setup tab validation: inline error shown when adding a Linear-fusion hybrid query with an out-of-range vector weight."
+      },
+      "code_copied": {
+        "value": "已將產生的程式碼複製到剪貼簿。",
+        "location": "Lance Studio → Search Lab → Export and promote: status message shown after clicking Copy code succeeds."
+      },
+      "copy_code_button": {
+        "value": "複製程式碼",
+        "location": "Lance Studio → Search Lab → Export and promote: button next to Export code that copies generated Python, Rust, or TypeScript retrieval code for the selected lane and query to the clipboard."
+      },
+      "hybrid_unavailable": {
+        "value": "請先將混合查詢加入此泳道，再變更混合融合或重排器設定。",
+        "location": "Lance Studio → Search Lab → Setup tab → lane controls: error shown when hybrid fusion or reranker settings are edited on a lane with no hybrid queries."
+      },
+      "score_note_hybrid_linear": {
+        "value": "{lane}：分數為線性融合（向量 {vector_pct}% / 全文 {fts_pct}%），文字欄位 {field}。各元件排名：{components}",
+        "location": "Lance Studio → Search Lab → Results tab: score note for a hybrid query lane configured with linear weighting; {lane} lane ID, {vector_pct} vector share, {fts_pct} full-text share, {field} text column, {components} measured component ranks or a not-measured note."
+      },
+      "score_note_reranker": {
+        "value": "重排器：{provider} ({model})",
+        "location": "Lance Studio → Search Lab → Results tab: suffix appended to a hybrid lane's score note when cross-encoder reranker metadata is attached; {provider} reranker provider name, {model} model identifier."
+      },
+      "embedder_openai": {
+        "value": "相容 OpenAI",
+        "location": "Lance Studio → Search Lab Setup tab and Retrieval Detective Query tab → query embedding panel, Provider selector: option for an OpenAI-compatible /v1/embeddings endpoint."
       }
     },
     "retrieval_backend": {

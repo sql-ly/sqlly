@@ -4,6 +4,7 @@
 //! permission-gated capability here only means "needs the write opt-in".
 
 use sqlly_lance::CapabilityState;
+use sqlly_lance::jobs::RemoteMaintenanceState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Availability {
@@ -65,10 +66,16 @@ impl CapabilityNotice {
 /// The connection's maintenance support, loaded once with the schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MaintenanceSupport {
-    /// Index create/drop and compaction need an embedded LanceDB catalog.
+    /// Index create/drop/optimize and compaction are available on local
+    /// embedded LanceDB tables and standalone raw `.lance` datasets.
     pub catalog_actions: bool,
     pub index_maintenance: Availability,
     pub version_cleanup: Availability,
+    /// Managed LanceDB Cloud / Enterprise connection where compaction and
+    /// index builds run on the server.
+    pub is_managed: bool,
+    /// Engine-provided guidance for remote or server-managed maintenance.
+    pub remote_guidance: Option<String>,
 }
 
 impl MaintenanceSupport {
@@ -79,6 +86,8 @@ impl MaintenanceSupport {
             catalog_actions,
             index_maintenance: Availability::supported(),
             version_cleanup: Availability::supported(),
+            is_managed: false,
+            remote_guidance: None,
         }
     }
 
@@ -86,6 +95,25 @@ impl MaintenanceSupport {
     /// deployments, so a server-managed index capability hides both.
     pub fn table_maintenance_is_local(&self) -> bool {
         !self.index_maintenance.server_managed()
+    }
+}
+
+/// Visual tone for the remote maintenance state banner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteStateTone {
+    Info,
+    Success,
+    Warning,
+}
+
+/// Localized key and tone for a [`RemoteMaintenanceState`].
+pub fn remote_state_tone(state: &RemoteMaintenanceState) -> RemoteStateTone {
+    match state {
+        RemoteMaintenanceState::ServerManaged => RemoteStateTone::Info,
+        RemoteMaintenanceState::Healthy => RemoteStateTone::Success,
+        RemoteMaintenanceState::IndexingInProgress { .. }
+        | RemoteMaintenanceState::CompactionRecommended { .. }
+        | RemoteMaintenanceState::Unavailable { .. } => RemoteStateTone::Warning,
     }
 }
 
@@ -130,5 +158,35 @@ mod tests {
         assert!(support.table_maintenance_is_local());
         support.index_maintenance = Availability::new(CapabilityState::ServerManaged, None);
         assert!(!support.table_maintenance_is_local());
+    }
+
+    #[test]
+    fn remote_state_tones_distinguish_healthy_managed_and_actionable() {
+        assert_eq!(
+            remote_state_tone(&RemoteMaintenanceState::ServerManaged),
+            RemoteStateTone::Info
+        );
+        assert_eq!(
+            remote_state_tone(&RemoteMaintenanceState::Healthy),
+            RemoteStateTone::Success
+        );
+        assert_eq!(
+            remote_state_tone(&RemoteMaintenanceState::IndexingInProgress { unindexed_rows: 42 }),
+            RemoteStateTone::Warning
+        );
+        assert_eq!(
+            remote_state_tone(&RemoteMaintenanceState::CompactionRecommended {
+                num_fragments: 20,
+                num_small_fragments: 15,
+                num_deleted_rows: Some(100),
+            }),
+            RemoteStateTone::Warning
+        );
+        assert_eq!(
+            remote_state_tone(&RemoteMaintenanceState::Unavailable {
+                reason: "not exposed".into(),
+            }),
+            RemoteStateTone::Warning
+        );
     }
 }

@@ -25,6 +25,7 @@ pub const NPROBES_SWEEP: [u32; 5] = [1, 2, 4, 8, 16];
 pub enum AnnLaneParameter {
     Nprobes,
     RefineFactor,
+    Ef,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +33,7 @@ pub struct AnnLaneDraft {
     pub id: String,
     pub nprobes: String,
     pub refine_factor: String,
+    pub ef: String,
 }
 
 impl AnnLaneDraft {
@@ -40,6 +42,7 @@ impl AnnLaneDraft {
             id: "ann_current".into(),
             nprobes: String::new(),
             refine_factor: String::new(),
+            ef: String::new(),
         }
     }
 
@@ -48,6 +51,7 @@ impl AnnLaneDraft {
             id: format!("ann_nprobes_{nprobes}"),
             nprobes: nprobes.to_string(),
             refine_factor: String::new(),
+            ef: String::new(),
         }
     }
 
@@ -64,6 +68,8 @@ impl AnnLaneDraft {
         Ok(AnnSweepParameters {
             nprobes: parse(AnnLaneParameter::Nprobes, &self.nprobes)?,
             refine_factor: parse(AnnLaneParameter::RefineFactor, &self.refine_factor)?,
+            ef: parse(AnnLaneParameter::Ef, &self.ef)?,
+            fast_search: false,
         })
     }
 }
@@ -191,6 +197,7 @@ impl IndexLabForm {
             id,
             nprobes: String::new(),
             refine_factor: String::new(),
+            ef: String::new(),
         });
         true
     }
@@ -396,15 +403,20 @@ pub struct SampleIssueRow {
 }
 
 pub fn tuning_text(configuration: &IndexLabConfiguration) -> String {
-    match (configuration.ann.nprobes, configuration.ann.refine_factor) {
-        (None, None) => String::new(),
-        (nprobes, refine) => match (nprobes, refine) {
-            (Some(nprobes), Some(refine)) => format!("nprobes={nprobes} refine={refine}"),
-            (Some(nprobes), None) => format!("nprobes={nprobes}"),
-            (None, Some(refine)) => format!("refine={refine}"),
-            (None, None) => String::new(),
-        },
+    let mut parts = Vec::new();
+    if let Some(nprobes) = configuration.ann.nprobes {
+        parts.push(format!("nprobes={nprobes}"));
     }
+    if let Some(refine) = configuration.ann.refine_factor {
+        parts.push(format!("refine={refine}"));
+    }
+    if let Some(ef) = configuration.ann.ef {
+        parts.push(format!("ef={ef}"));
+    }
+    if configuration.ann.fast_search {
+        parts.push("fast_search".to_owned());
+    }
+    parts.join(" ")
 }
 
 pub fn nanos_to_ms(nanos: f64) -> f64 {
@@ -774,10 +786,62 @@ pub fn selected_query<'a>(
         .find(|query| query.query_id == query_id)
 }
 
+/// Vector index family built on the disposable copy during a rehearsal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(clippy::enum_variant_names)]
+pub enum RehearsalIndexFamily {
+    #[default]
+    IvfFlat,
+    IvfPq,
+    IvfSq,
+    IvfHnswSq,
+    IvfHnswPq,
+}
+
+impl RehearsalIndexFamily {
+    pub const ALL: [Self; 5] = [
+        Self::IvfFlat,
+        Self::IvfPq,
+        Self::IvfSq,
+        Self::IvfHnswSq,
+        Self::IvfHnswPq,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::IvfFlat => "IVF_FLAT",
+            Self::IvfPq => "IVF_PQ",
+            Self::IvfSq => "IVF_SQ",
+            Self::IvfHnswSq => "IVF_HNSW_SQ",
+            Self::IvfHnswPq => "IVF_HNSW_PQ",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|f| *f == self).unwrap_or(0)
+    }
+
+    pub fn from_index(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
+    }
+
+    pub fn uses_sub_vectors(self) -> bool {
+        matches!(self, Self::IvfPq | Self::IvfHnswPq)
+    }
+
+    pub fn uses_hnsw(self) -> bool {
+        matches!(self, Self::IvfHnswSq | Self::IvfHnswPq)
+    }
+}
+
 /// Candidate index built on the disposable copy during a rehearsal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RehearsalForm {
+    pub family: RehearsalIndexFamily,
     pub num_partitions: String,
+    pub sub_vectors: String,
+    pub hnsw_m: String,
+    pub ef_construction: String,
     pub metric: DistanceMetric,
     pub index_name: String,
     pub copy_limit_mib: String,
@@ -786,7 +850,11 @@ pub struct RehearsalForm {
 impl Default for RehearsalForm {
     fn default() -> Self {
         Self {
+            family: RehearsalIndexFamily::IvfFlat,
             num_partitions: "16".into(),
+            sub_vectors: "16".into(),
+            hnsw_m: "20".into(),
+            ef_construction: "300".into(),
             metric: DistanceMetric::L2,
             index_name: String::new(),
             copy_limit_mib: "2048".into(),
@@ -814,13 +882,60 @@ impl RehearsalForm {
         {
             return Err(RehearsalValidation::IndexName);
         }
-        Ok(IndexCandidate {
-            column: column.into(),
-            name: (!name.is_empty()).then(|| name.to_owned()),
-            spec: IndexBuildSpec::IvfFlat {
+        let num_sub_vectors = self
+            .sub_vectors
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|v| *v >= 1)
+            .unwrap_or(16);
+        let m = self
+            .hnsw_m
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|v| *v >= 2)
+            .unwrap_or(20);
+        let ef_construction = self
+            .ef_construction
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|v| *v >= 1)
+            .unwrap_or(300);
+        let spec = match self.family {
+            RehearsalIndexFamily::IvfFlat => IndexBuildSpec::IvfFlat {
                 num_partitions,
                 metric: self.metric,
             },
+            RehearsalIndexFamily::IvfPq => IndexBuildSpec::IvfPq {
+                num_partitions,
+                num_sub_vectors,
+                num_bits: 8,
+                metric: self.metric,
+            },
+            RehearsalIndexFamily::IvfSq => IndexBuildSpec::IvfSq {
+                num_partitions,
+                metric: self.metric,
+            },
+            RehearsalIndexFamily::IvfHnswSq => IndexBuildSpec::IvfHnswSq {
+                num_partitions,
+                m,
+                ef_construction,
+                metric: self.metric,
+            },
+            RehearsalIndexFamily::IvfHnswPq => IndexBuildSpec::IvfHnswPq {
+                num_partitions,
+                num_sub_vectors,
+                m,
+                ef_construction,
+                metric: self.metric,
+            },
+        };
+        Ok(IndexCandidate {
+            column: column.into(),
+            name: (!name.is_empty()).then(|| name.to_owned()),
+            spec,
         })
     }
 

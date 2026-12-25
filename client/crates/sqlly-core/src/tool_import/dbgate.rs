@@ -197,6 +197,8 @@ pub(super) fn parse(contents: &str) -> Result<ToolImportPreview, String> {
             had_password: get("PASSWORD").is_some() || url_had_password,
             has_ssh_handler: use_ssh,
             ssh_tunnel,
+            entra: false,
+            group_color: None,
         });
     }
     Ok(preview)

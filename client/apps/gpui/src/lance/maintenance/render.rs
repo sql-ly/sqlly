@@ -1,5 +1,8 @@
 //! Maintenance header, status lines, action form and catalog review.
 
+use sqlly_lance::jobs::RemoteMaintenanceState;
+
+use super::capability_model::{RemoteStateTone, remote_state_tone};
 use super::*;
 use crate::lance::view_support::{DisabledWhy as _, reason, writes_off_key};
 
@@ -103,6 +106,129 @@ impl LanceMaintenanceView {
         output
     }
 
+    pub(super) fn render_remote_status(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.remote_status.is_none() && self.support.remote_guidance.is_none() {
+            return div().into_any_element();
+        }
+        let loading = self.operations.load.is_active();
+        let mut body: Vec<AnyElement> = Vec::new();
+        body.push(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(Theme::scaled(8.0)))
+                .child(section_title("lance.maintenance.remote_status_title"))
+                .child(
+                    Button::new("maintenance-refresh-remote")
+                        .disabled_why(reason(loading, "lance.disabled_reason.busy"))
+                        .label(crate::localization::text(
+                            "lance.maintenance.remote_refresh_button",
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                )
+                .into_any_element(),
+        );
+        if let Some(status) = &self.remote_status {
+            let color = match remote_state_tone(&status.state) {
+                RemoteStateTone::Info => Theme::info(),
+                RemoteStateTone::Success => Theme::success(),
+                RemoteStateTone::Warning => Theme::warning(),
+            };
+            let state_text = match &status.state {
+                RemoteMaintenanceState::ServerManaged => {
+                    crate::localization::text("lance.maintenance.remote_state_server_managed")
+                }
+                RemoteMaintenanceState::IndexingInProgress { unindexed_rows } => {
+                    crate::localization::format(
+                        "lance.maintenance.remote_state_indexing",
+                        &[("count", &unindexed_rows.to_string())],
+                    )
+                }
+                RemoteMaintenanceState::CompactionRecommended {
+                    num_fragments,
+                    num_small_fragments,
+                    ..
+                } => crate::localization::format(
+                    "lance.maintenance.remote_state_compaction_recommended",
+                    &[
+                        ("fragments", &num_fragments.to_string()),
+                        ("small_fragments", &num_small_fragments.to_string()),
+                    ],
+                ),
+                RemoteMaintenanceState::Healthy => {
+                    crate::localization::text("lance.maintenance.remote_state_healthy")
+                }
+                RemoteMaintenanceState::Unavailable { reason } => crate::localization::format(
+                    "lance.maintenance.remote_state_unavailable",
+                    &[("reason", reason.as_str())],
+                ),
+            };
+            body.push(div().text_color(color).child(state_text).into_any_element());
+            if !status.guidance.is_empty() {
+                body.push(note(status.guidance.clone()));
+            }
+            if status.compaction.num_fragments.is_some()
+                || status.compaction.num_deleted_rows.is_some()
+            {
+                let dash = |v: Option<u64>| v.map_or_else(|| "—".to_owned(), |n| n.to_string());
+                body.push(note(crate::localization::format(
+                    "lance.maintenance.remote_compaction_stats",
+                    &[
+                        ("fragments", &dash(status.compaction.num_fragments)),
+                        (
+                            "small_fragments",
+                            &dash(status.compaction.num_small_fragments),
+                        ),
+                        ("deleted_rows", &dash(status.compaction.num_deleted_rows)),
+                    ],
+                )));
+            }
+            for index in &status.indices {
+                let indexed = index
+                    .indexed_rows
+                    .map_or_else(|| "—".to_owned(), |n| n.to_string());
+                let line = if index.is_building {
+                    let unindexed = index
+                        .unindexed_rows
+                        .map_or_else(|| "—".to_owned(), |n| n.to_string());
+                    crate::localization::format(
+                        "lance.maintenance.remote_index_building",
+                        &[
+                            ("name", index.name.as_str()),
+                            ("index_type", index.index_type.as_str()),
+                            ("indexed", &indexed),
+                            ("unindexed", &unindexed),
+                        ],
+                    )
+                } else {
+                    crate::localization::format(
+                        "lance.maintenance.remote_index_ready",
+                        &[
+                            ("name", index.name.as_str()),
+                            ("index_type", index.index_type.as_str()),
+                            ("indexed", &indexed),
+                        ],
+                    )
+                };
+                body.push(note(line));
+            }
+        } else if let Some(guidance) = &self.support.remote_guidance {
+            body.push(note(guidance.clone()));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(Theme::scaled(6.0)))
+            .p(px(Theme::scaled(12.0)))
+            .border_1()
+            .border_color(Theme::border())
+            .rounded(px(Theme::scaled(6.0)))
+            .children(body)
+            .into_any_element()
+    }
+
     pub(super) fn render_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let disabled = self.operations.load.is_active()
             || self.operations.preview.is_active()
@@ -166,6 +292,90 @@ impl LanceMaintenanceView {
                         .into_any_element(),
                 ));
                 rows.push(second.into_any_element());
+                if self.form.index_type.is_full_text() {
+                    rows.push(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_end()
+                            .gap(px(Theme::scaled(12.0)))
+                            .child(field(
+                                "lance.maintenance.fts_language_label",
+                                Select::new(&self.controls.fts_language_select)
+                                    .disabled(disabled)
+                                    .into_any_element(),
+                            ))
+                            .child(field(
+                                "lance.maintenance.fts_tokenizer_label",
+                                Select::new(&self.controls.fts_tokenizer_select)
+                                    .disabled(disabled)
+                                    .into_any_element(),
+                            ))
+                            .into_any_element(),
+                    );
+                    rows.push(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(Theme::scaled(12.0)))
+                            .child(
+                                Checkbox::new("maintenance-fts-stem")
+                                    .label(crate::localization::text(
+                                        "lance.maintenance.fts_stem_label",
+                                    ))
+                                    .checked(self.form.fts.stem)
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(|this, enabled: &bool, _window, cx| {
+                                        this.form.fts.stem = *enabled;
+                                        this.drop_review();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Checkbox::new("maintenance-fts-with-position")
+                                    .label(crate::localization::text(
+                                        "lance.maintenance.fts_with_position_label",
+                                    ))
+                                    .checked(self.form.fts.with_position)
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(|this, enabled: &bool, _window, cx| {
+                                        this.form.fts.with_position = *enabled;
+                                        this.drop_review();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Checkbox::new("maintenance-fts-remove-stop-words")
+                                    .label(crate::localization::text(
+                                        "lance.maintenance.fts_remove_stop_words_label",
+                                    ))
+                                    .checked(self.form.fts.remove_stop_words)
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(|this, enabled: &bool, _window, cx| {
+                                        this.form.fts.remove_stop_words = *enabled;
+                                        this.drop_review();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Checkbox::new("maintenance-fts-ascii-folding")
+                                    .label(crate::localization::text(
+                                        "lance.maintenance.fts_ascii_folding_label",
+                                    ))
+                                    .checked(self.form.fts.ascii_folding)
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(|this, enabled: &bool, _window, cx| {
+                                        this.form.fts.ascii_folding = *enabled;
+                                        this.drop_review();
+                                        cx.notify();
+                                    })),
+                            )
+                            .into_any_element(),
+                    );
+                }
                 rows.push(self.render_estimate(disabled, cx));
             }
             MaintenanceAction::DropIndex => {
@@ -218,11 +428,13 @@ impl LanceMaintenanceView {
                 "lance.maintenance.historical_note",
             )));
         } else if !self.can_write {
-            rows.push(warning_text(crate::localization::text(if self.cloud {
-                "lance.disabled_reason.cloud_read_only"
-            } else {
-                "lance.maintenance.not_writable_note"
-            })));
+            if !self.support.is_managed {
+                rows.push(warning_text(crate::localization::text(if self.cloud {
+                    "lance.disabled_reason.cloud_read_only"
+                } else {
+                    "lance.maintenance.not_writable_note"
+                })));
+            }
         } else if !self.support.catalog_actions {
             rows.push(warning_text(crate::localization::text(
                 "lance.maintenance.catalog_needs_lancedb_note",

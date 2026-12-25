@@ -224,6 +224,8 @@ fn push(
         had_password: had_secret,
         has_ssh_handler: false,
         ssh_tunnel: None,
+        entra: false,
+        group_color: None,
     });
 }
 

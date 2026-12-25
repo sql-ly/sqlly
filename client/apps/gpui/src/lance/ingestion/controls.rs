@@ -13,6 +13,8 @@ fn affects_source(field: DraftField) -> bool {
     matches!(
         field,
         DraftField::FilePath
+            | DraftField::ParquetUri
+            | DraftField::ParquetBatchSize
             | DraftField::DocsRoot
             | DraftField::MaxRecords
             | DraftField::IdColumn
@@ -45,6 +47,13 @@ pub(super) fn relational_profiles() -> Vec<ConnectionProfile> {
         .collect()
 }
 
+/// Saved embedding provider profiles from the OS-keyring-backed store.
+pub(super) fn embedding_profiles() -> Vec<sqlly_services::embedding_profiles::EmbeddingProfile> {
+    sqlly_services::embedding_profiles::EmbeddingProfileStore::open_default()
+        .map(|store| store.list())
+        .unwrap_or_default()
+}
+
 pub(super) fn build_inputs(
     draft: &IngestionDraft,
     window: &mut Window,
@@ -58,8 +67,11 @@ pub(super) fn build_inputs(
         }
         let value = draft.get(field).to_owned();
         let placeholder = match field {
+            DraftField::ParquetUri => Some("lance.ingestion.parquet_uri_placeholder"),
             DraftField::TimestampColumn => Some("lance.ingestion.timestamp_column_placeholder"),
             DraftField::RedactColumns => Some("lance.ingestion.redact_columns_placeholder"),
+            DraftField::CheckpointPath => Some("lance.ingestion.checkpoint_path_placeholder"),
+            DraftField::BatchFlushRows => Some("lance.ingestion.batch_flush_rows_placeholder"),
             _ => None,
         };
         let input = cx.new(|cx| {
@@ -201,11 +213,37 @@ pub(super) fn build_selects(
                 this.invalidate_previews();
             }
         }),
+        embedding_profile: select(window, cx, subscriptions, |this, row| {
+            if row == 0 {
+                if this.draft.selected_embedding_profile_id.is_some() {
+                    this.draft.clear_embedding_profile();
+                    this.invalidate_plan();
+                }
+                return;
+            }
+            let Some(profile) = this.embedding_profiles.get(row - 1).cloned() else {
+                return;
+            };
+            this.draft.apply_embedding_profile(&profile);
+            this.pending_values.push((
+                DraftField::Model,
+                this.draft.get(DraftField::Model).to_owned(),
+            ));
+            this.pending_values.push((
+                DraftField::Dimensions,
+                this.draft.get(DraftField::Dimensions).to_owned(),
+            ));
+            this.controls_dirty = true;
+            this.metadata_index = None;
+            this.invalidate_plan();
+        }),
         provider: select(window, cx, subscriptions, |this, row| {
             if let Some(provider) = PROVIDERS.get(row)
                 && this.draft.provider != *provider
             {
                 this.draft.provider = *provider;
+                this.draft.clear_embedding_profile();
+                this.controls_dirty = true;
                 this.metadata_index = None;
                 this.invalidate_plan();
             }
@@ -286,7 +324,7 @@ impl IngestionLabView {
         self.controls_dirty = false;
         self.syncing_controls = true;
         let draft = &self.draft;
-        let entries: [SelectSync<'_>; 10] = [
+        let entries: [SelectSync<'_>; 11] = [
             (
                 &self.selects.source,
                 labels(SourceKind::ALL.map(SourceKind::key)),
@@ -327,6 +365,18 @@ impl IngestionLabView {
                     "lance.ingestion.tokenizer_chars",
                 ]),
                 Some(usize::from(draft.chars_per_token)),
+            ),
+            (
+                &self.selects.embedding_profile,
+                crate::lance::query_input_ui::saved_profile_labels(&self.embedding_profiles),
+                Some(
+                    draft
+                        .selected_embedding_profile_id
+                        .as_deref()
+                        .and_then(|id| self.embedding_profiles.iter().position(|p| p.id == id))
+                        .map(|index| index + 1)
+                        .unwrap_or(0),
+                ),
             ),
             (
                 &self.selects.provider,

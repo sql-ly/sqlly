@@ -26,12 +26,14 @@ use sqlly_lance::{
 };
 
 use super::IngestionError;
+use super::checkpoint::IngestionCheckpoint;
 use super::chunking::normalize_text;
 use super::config::{
     ConnectionRef, FieldMapping, FileFormat, PipelineConfig, SourceConfig, resolve,
 };
 use super::lineage::sha256_hex;
 use crate::query::{QueryEvent, QueryExecutor};
+use futures::StreamExt;
 
 pub const REDACTED: &str = "[REDACTED]";
 pub const MAX_DOCUMENT_BYTES: u64 = 8 * 1024 * 1024;
@@ -276,6 +278,7 @@ struct RecordBuilder<'a> {
     mapping: &'a FieldMapping,
     redacted: HashSet<&'a str>,
     max_records: usize,
+    accepted_count: usize,
     seen_ids: BTreeSet<String>,
     records: Vec<SourceRecord>,
     rejected: Vec<RejectedRecord>,
@@ -321,6 +324,7 @@ impl<'a> RecordBuilder<'a> {
             mapping,
             redacted,
             max_records,
+            accepted_count: 0,
             seen_ids: BTreeSet::new(),
             records: Vec::new(),
             rejected: Vec::new(),
@@ -328,6 +332,13 @@ impl<'a> RecordBuilder<'a> {
             position: 0,
             truncated: false,
         }
+    }
+
+    fn drain_records(&mut self) -> (Vec<SourceRecord>, Vec<RejectedRecord>, u64) {
+        let records = std::mem::take(&mut self.records);
+        let rejected = std::mem::take(&mut self.rejected);
+        let rejected_count = std::mem::take(&mut self.rejected_count);
+        (records, rejected, rejected_count)
     }
 
     fn reject(&mut self, source_id: Option<String>, reason: impl Into<String>) {
@@ -349,7 +360,7 @@ impl<'a> RecordBuilder<'a> {
         source_timestamp: Option<String>,
     ) -> bool {
         self.position += 1;
-        if self.records.len() >= self.max_records {
+        if self.accepted_count >= self.max_records {
             self.truncated = true;
             return false;
         }
@@ -373,6 +384,7 @@ impl<'a> RecordBuilder<'a> {
             return true;
         }
         let content_hash = content_hash(&text, &metadata);
+        self.accepted_count += 1;
         self.records.push(SourceRecord {
             source_id: id,
             text,
@@ -597,6 +609,129 @@ pub fn cell_to_json(cell: &CellValue) -> Value {
     }
 }
 
+/// Parsed and validated `s3://bucket/prefix` URI for S3 Parquet sources.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct S3ParquetUri {
+    pub bucket: String,
+    pub prefix: String,
+}
+
+impl S3ParquetUri {
+    pub fn is_s3_uri(uri: &str) -> bool {
+        uri.trim().starts_with("s3://")
+    }
+
+    pub fn parse(uri: &str) -> Result<Self, IngestionError> {
+        let trimmed = uri.trim();
+        let Some(rest) = trimmed.strip_prefix("s3://") else {
+            return Err(IngestionError::InvalidConfig(format!(
+                "expected an s3:// URI, got `{trimmed}`"
+            )));
+        };
+        let (bucket, raw_prefix) = match rest.split_once('/') {
+            Some((bucket, prefix)) => (bucket, prefix),
+            None => (rest, ""),
+        };
+        validate_s3_bucket(bucket)?;
+        let prefix = raw_prefix.trim_start_matches('/').to_owned();
+        if prefix.chars().any(|c| c.is_control()) {
+            return Err(IngestionError::InvalidConfig(format!(
+                "S3 prefix in `{trimmed}` contains control characters"
+            )));
+        }
+        if prefix.split('/').any(|seg| seg == "..") {
+            return Err(IngestionError::InvalidConfig(format!(
+                "S3 prefix in `{trimmed}` must not contain `..` traversal segments"
+            )));
+        }
+        Ok(Self {
+            bucket: bucket.to_owned(),
+            prefix,
+        })
+    }
+
+    pub fn canonical_uri(&self) -> String {
+        if self.prefix.is_empty() {
+            format!("s3://{}", self.bucket)
+        } else {
+            format!("s3://{}/{}", self.bucket, self.prefix)
+        }
+    }
+}
+
+fn validate_s3_bucket(bucket: &str) -> Result<(), IngestionError> {
+    if bucket.len() < 3 || bucket.len() > 63 {
+        return Err(IngestionError::InvalidConfig(format!(
+            "S3 bucket name `{bucket}` must be 3..=63 characters"
+        )));
+    }
+    if bucket.starts_with('.')
+        || bucket.ends_with('.')
+        || bucket.starts_with('-')
+        || bucket.ends_with('-')
+        || bucket.contains("..")
+    {
+        return Err(IngestionError::InvalidConfig(format!(
+            "S3 bucket name `{bucket}` has invalid leading, trailing, or consecutive punctuation"
+        )));
+    }
+    if !bucket
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+    {
+        return Err(IngestionError::InvalidConfig(format!(
+            "S3 bucket name `{bucket}` must use lowercase ASCII letters, digits, '-' or '.'"
+        )));
+    }
+    Ok(())
+}
+
+/// Metadata describing a single source file or object for checkpointing and
+/// incremental sync.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceFileMeta {
+    pub source_key: String,
+    pub mtime_unix_secs: Option<i64>,
+    pub size_bytes: Option<u64>,
+    pub content_hash: Option<String>,
+}
+
+/// A bounded batch of normalized records emitted by [`stream_source`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceBatch {
+    pub source_key: String,
+    pub source_meta: SourceFileMeta,
+    pub records: Vec<SourceRecord>,
+    /// Cumulative number of records emitted for `source_key` after this batch.
+    pub row_offset: u64,
+    pub is_final_for_source: bool,
+    pub rejected_count: u64,
+    pub rejected: Vec<RejectedRecord>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SourceStreamEvent {
+    /// A source file/object matched the checkpoint and was skipped without
+    /// reading or re-embedding.
+    SkippedUnchanged {
+        source_key: String,
+        previous_rows: u64,
+    },
+    /// Column classifications discovered once the source schema is inspected.
+    Columns(Vec<ColumnClassification>),
+    /// A bounded batch of records ready for chunking, embedding, and flushing.
+    Batch(SourceBatch),
+}
+
+pub struct SourceStreamInit {
+    pub kind: String,
+    pub identity: String,
+    pub snapshot_time: DateTime<Utc>,
+    pub read_only: Option<ReadOnlyEvidence>,
+    pub rx: tokio::sync::mpsc::Receiver<Result<SourceStreamEvent, IngestionError>>,
+}
+
 /// Inputs a source reader may need beyond the configuration.
 #[derive(Clone, Default)]
 pub struct SourceEnvironment {
@@ -695,6 +830,262 @@ pub async fn read_source(
             .map_err(|err| {
                 IngestionError::Source(format!("documents source worker failed: {err}"))
             })?
+        }
+        SourceConfig::Parquet {
+            uri,
+            batch_size,
+            max_records,
+        } => {
+            check_secret_columns(&config.mapping)?;
+            if S3ParquetUri::is_s3_uri(uri) {
+                return Err(IngestionError::ApprovalRequired(
+                    "reading s3:// Parquet sources requires streaming mode with network approval"
+                        .into(),
+                ));
+            }
+            let target = resolve(base_dir, Path::new(uri));
+            let batch_size = *batch_size;
+            let max_records = *max_records;
+            let mapping = config.mapping.clone();
+            let cancel = cancel.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut builder = RecordBuilder::new(&mapping, max_records);
+                let columns = read_local_parquet_path(&target, batch_size, &mut builder, &cancel)?;
+                Ok(finish(
+                    builder,
+                    "parquet",
+                    target.display().to_string(),
+                    snapshot_time,
+                    classify_columns(&columns, &mapping),
+                    None,
+                ))
+            })
+            .await
+            .map_err(|err| IngestionError::Source(format!("parquet source worker failed: {err}")))?
+        }
+    }
+}
+
+/// Streams records from any configured source in bounded batches of at most
+/// `batch_size` records so large corpora never have to fit in memory at once.
+/// When `skip_unchanged_sources` is true and `checkpoint` is provided, files
+/// or S3 objects whose metadata/content hash match a completed entry in the
+/// checkpoint are skipped without reading or downloading.
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_source(
+    config: &PipelineConfig,
+    base_dir: &Path,
+    env: &SourceEnvironment,
+    batch_size: usize,
+    checkpoint: Option<IngestionCheckpoint>,
+    skip_unchanged_sources: bool,
+    approve_network: bool,
+    cancel: &CancellationToken,
+) -> Result<SourceStreamInit, IngestionError> {
+    let batch_size = batch_size.max(1);
+    let snapshot_time = Utc::now();
+    // Bounded channel (capacity 4) applies backpressure so the producer cannot
+    // race ahead and accumulate unbounded batches in memory.
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+
+    match &config.source {
+        SourceConfig::Relational {
+            connection,
+            query,
+            max_records,
+        } => {
+            check_secret_columns(&config.mapping)?;
+            let queries = env.queries.clone().ok_or_else(|| {
+                IngestionError::InvalidConfig("relational sources need a query executor".into())
+            })?;
+            let profile = read_only_profile(connection, base_dir, env.saved_profile.as_ref())?;
+            let identity = connection.identity(base_dir);
+            let read_only = Some(read_only_evidence(profile.database_type));
+            let query = query.clone();
+            let max_records = *max_records;
+            let mapping = config.mapping.clone();
+            let cancel = cancel.clone();
+            let source_key = identity.clone();
+            tokio::spawn(async move {
+                let res = stream_relational(
+                    queries.as_ref(),
+                    &profile,
+                    &query,
+                    &source_key,
+                    &mapping,
+                    max_records,
+                    batch_size,
+                    &cancel,
+                    &tx,
+                )
+                .await;
+                if let Err(err) = res {
+                    let _ = tx.send(Err(err)).await;
+                }
+            });
+            Ok(SourceStreamInit {
+                kind: "relational".into(),
+                identity,
+                snapshot_time,
+                read_only,
+                rx,
+            })
+        }
+        SourceConfig::File {
+            root,
+            path,
+            format,
+            max_records,
+        } => {
+            check_secret_columns(&config.mapping)?;
+            let root = resolve(base_dir, root);
+            let full_path = root.join(path);
+            let identity = full_path.display().to_string();
+            let path = path.clone();
+            let format = *format;
+            let max_records = *max_records;
+            let mapping = config.mapping.clone();
+            let cancel = cancel.clone();
+            tokio::task::spawn_blocking(move || {
+                let res = if format == FileFormat::Parquet && full_path.is_dir() {
+                    stream_local_parquet_path(
+                        &full_path,
+                        batch_size,
+                        max_records,
+                        &mapping,
+                        checkpoint.as_ref(),
+                        skip_unchanged_sources,
+                        &cancel,
+                        &tx,
+                    )
+                } else {
+                    stream_single_file(
+                        &root,
+                        &path,
+                        format,
+                        batch_size,
+                        max_records,
+                        &mapping,
+                        checkpoint.as_ref(),
+                        skip_unchanged_sources,
+                        &cancel,
+                        &tx,
+                    )
+                };
+                if let Err(err) = res {
+                    let _ = tx.blocking_send(Err(err));
+                }
+            });
+            Ok(SourceStreamInit {
+                kind: "file".into(),
+                identity,
+                snapshot_time,
+                read_only: None,
+                rx,
+            })
+        }
+        SourceConfig::Documents {
+            root,
+            extensions,
+            max_records,
+        } => {
+            let root = resolve(base_dir, root);
+            let identity = root.display().to_string();
+            let extensions = extensions.clone();
+            let max_records = *max_records;
+            let cancel = cancel.clone();
+            tokio::task::spawn_blocking(move || {
+                let res = stream_documents(
+                    &root,
+                    &extensions,
+                    max_records,
+                    checkpoint.as_ref(),
+                    skip_unchanged_sources,
+                    &cancel,
+                    &tx,
+                );
+                if let Err(err) = res {
+                    let _ = tx.blocking_send(Err(err));
+                }
+            });
+            Ok(SourceStreamInit {
+                kind: "documents".into(),
+                identity,
+                snapshot_time,
+                read_only: None,
+                rx,
+            })
+        }
+        SourceConfig::Parquet {
+            uri,
+            batch_size: parquet_batch_size,
+            max_records,
+        } => {
+            check_secret_columns(&config.mapping)?;
+            let effective_batch = (*parquet_batch_size).min(batch_size).max(1);
+            if S3ParquetUri::is_s3_uri(uri) {
+                let parsed = S3ParquetUri::parse(uri)?;
+                if !approve_network {
+                    return Err(IngestionError::ApprovalRequired(
+                        "reading s3:// Parquet sources requires network approval".into(),
+                    ));
+                }
+                let identity = parsed.canonical_uri();
+                let max_records = *max_records;
+                let mapping = config.mapping.clone();
+                let cancel = cancel.clone();
+                tokio::spawn(async move {
+                    let res = stream_s3_parquet(
+                        parsed,
+                        effective_batch,
+                        max_records,
+                        &mapping,
+                        checkpoint.as_ref(),
+                        skip_unchanged_sources,
+                        &cancel,
+                        &tx,
+                    )
+                    .await;
+                    if let Err(err) = res {
+                        let _ = tx.send(Err(err)).await;
+                    }
+                });
+                Ok(SourceStreamInit {
+                    kind: "parquet".into(),
+                    identity,
+                    snapshot_time,
+                    read_only: None,
+                    rx,
+                })
+            } else {
+                let target = resolve(base_dir, Path::new(uri));
+                let identity = target.display().to_string();
+                let max_records = *max_records;
+                let mapping = config.mapping.clone();
+                let cancel = cancel.clone();
+                tokio::task::spawn_blocking(move || {
+                    let res = stream_local_parquet_path(
+                        &target,
+                        effective_batch,
+                        max_records,
+                        &mapping,
+                        checkpoint.as_ref(),
+                        skip_unchanged_sources,
+                        &cancel,
+                        &tx,
+                    );
+                    if let Err(err) = res {
+                        let _ = tx.blocking_send(Err(err));
+                    }
+                });
+                Ok(SourceStreamInit {
+                    kind: "parquet".into(),
+                    identity,
+                    snapshot_time,
+                    read_only: None,
+                    rx,
+                })
+            }
         }
     }
 }
@@ -896,6 +1287,25 @@ fn read_documents(
             builder.reject(Some(relative), "document exceeds the 8 MiB limit");
             continue;
         }
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext == "pdf" {
+            match extract_pdf_text(&path) {
+                Ok(text) => {
+                    row.insert("text".to_owned(), Value::String(text));
+                    if !builder.push(&row) {
+                        break;
+                    }
+                }
+                Err(reason) => {
+                    builder.position += 1;
+                    builder.reject(Some(relative), &reason);
+                }
+            }
+            continue;
+        }
         match std::fs::read_to_string(&path) {
             Ok(text) => {
                 row.insert("text".to_owned(), Value::String(text));
@@ -916,6 +1326,22 @@ fn read_documents(
         }
     }
     Ok(())
+}
+
+fn extract_pdf_text(path: &Path) -> Result<String, String> {
+    let doc = lopdf::Document::load(path).map_err(|e| format!("failed to parse PDF: {e}"))?;
+    let mut page_numbers: Vec<u32> = doc.get_pages().keys().copied().collect();
+    page_numbers.sort_unstable();
+    if page_numbers.is_empty() {
+        return Err("PDF has no pages".to_string());
+    }
+    let text = doc
+        .extract_text(&page_numbers)
+        .map_err(|e| format!("failed to extract PDF text: {e}"))?;
+    if text.trim().is_empty() {
+        return Err("PDF contains no extractable text (scanned image?)".to_string());
+    }
+    Ok(text)
 }
 
 fn collect_files(
@@ -961,6 +1387,981 @@ fn collect_files(
             out.push(path);
         }
     }
+    Ok(())
+}
+
+fn file_mtime_unix_secs(meta: &std::fs::Metadata) -> Option<i64> {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+}
+
+fn file_sha256_hex(path: &Path) -> Result<String, IngestionError> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)
+        .map_err(|error| IngestionError::Source(format!("{}: {error}", path.display())))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|error| IngestionError::Source(format!("{}: {error}", path.display())))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(crate::lance_util::encode_hex_lower(&hasher.finalize()))
+}
+
+fn collect_parquet_files(
+    target: &Path,
+    cancel: &CancellationToken,
+) -> Result<(PathBuf, Vec<PathBuf>), IngestionError> {
+    if cancel.is_cancelled() {
+        return Err(IngestionError::Cancelled);
+    }
+    let canonical = target
+        .canonicalize()
+        .map_err(|error| IngestionError::Source(format!("{}: {error}", target.display())))?;
+    if canonical.is_file() {
+        let root = canonical
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        return Ok((root, vec![canonical]));
+    }
+    if canonical.is_dir() {
+        let mut files = Vec::new();
+        let exts = vec!["parquet".to_owned()];
+        collect_files(&canonical, &exts, &mut files, usize::MAX, cancel)?;
+        files.sort();
+        return Ok((canonical, files));
+    }
+    Err(IngestionError::Source(format!(
+        "parquet source {} is neither a file nor a directory",
+        target.display()
+    )))
+}
+
+type ParquetFileBatches = (
+    Vec<String>,
+    Vec<RecordBatch>,
+    Vec<sqlly_lance::ImportRejection>,
+);
+
+fn read_parquet_file_batches(
+    root: &Path,
+    rel_path: &Path,
+    batch_rows: usize,
+    max_rows: u64,
+    cancel: &CancellationToken,
+) -> Result<ParquetFileBatches, IngestionError> {
+    let batch_rows = batch_rows.clamp(1, sqlly_lance::MAX_TRANSFER_BATCH_ROWS);
+    let inspection = inspect_import(
+        root,
+        rel_path,
+        TransferFormat::Parquet,
+        ImportInspectionOptions {
+            batch_rows,
+            ..ImportInspectionOptions::default()
+        },
+        cancel,
+        |_| {},
+    )?;
+    let schema = inspection.suggested_schema.clone();
+    let columns: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
+    let mapping = inspection.identity_mapping();
+    let reviewed = inspection.review(ImportReview {
+        table: "ingestion_source".into(),
+        schema,
+        mapping,
+        rejection_policy: RejectionPolicy::QuarantineRows,
+    })?;
+    let options = ImportOptions {
+        max_rows: max_rows.min(sqlly_lance::MAX_TRANSFER_ROWS),
+        batch_rows,
+        ..ImportOptions::default()
+    };
+    let (report, intent) = plan_import(&reviewed, options, cancel, |_| {})?.into_parts();
+    let Some(MutationIntent::Append { batches, .. }) = intent else {
+        if report.accepted_rows == 0 {
+            return Ok((columns, Vec::new(), report.rejections));
+        }
+        return Err(IngestionError::Source(format!(
+            "parquet import is not ready: {:?} {}",
+            report.status,
+            report.failure.unwrap_or_default()
+        )));
+    };
+    Ok((columns, batches, report.rejections))
+}
+
+fn read_local_parquet_path(
+    target: &Path,
+    batch_size: usize,
+    builder: &mut RecordBuilder<'_>,
+    cancel: &CancellationToken,
+) -> Result<Vec<String>, IngestionError> {
+    let (root, files) = collect_parquet_files(target, cancel)?;
+    let mut columns = Vec::new();
+    for file in files {
+        if cancel.is_cancelled() {
+            return Err(IngestionError::Cancelled);
+        }
+        let rel = file
+            .strip_prefix(&root)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|_| file.clone());
+        let remaining = (builder.max_records.saturating_sub(builder.accepted_count)) as u64 + 1;
+        let (file_cols, batches, rejections) =
+            read_parquet_file_batches(&root, &rel, batch_size, remaining, cancel)?;
+        if columns.is_empty() {
+            columns = file_cols;
+        }
+        for rejection in rejections {
+            builder.reject(None, rejection.message);
+        }
+        for batch in batches {
+            let indices =
+                MappedColumnIndices::from_schema(batch.schema().as_ref(), builder.mapping);
+            for row in 0..batch.num_rows() {
+                if !builder.push_arrow_row(&batch, row, &indices)? {
+                    return Ok(columns);
+                }
+            }
+        }
+    }
+    Ok(columns)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_local_parquet_path(
+    target: &Path,
+    batch_size: usize,
+    max_records: usize,
+    mapping: &FieldMapping,
+    checkpoint: Option<&IngestionCheckpoint>,
+    skip_unchanged_sources: bool,
+    cancel: &CancellationToken,
+    tx: &tokio::sync::mpsc::Sender<Result<SourceStreamEvent, IngestionError>>,
+) -> Result<(), IngestionError> {
+    let (root, files) = collect_parquet_files(target, cancel)?;
+    let mut builder = RecordBuilder::new(mapping, max_records);
+    let mut announced_columns = false;
+
+    for file in files {
+        if cancel.is_cancelled() {
+            return Err(IngestionError::Cancelled);
+        }
+        let rel = file
+            .strip_prefix(&root)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|_| file.clone());
+        let source_key = rel.to_string_lossy().replace('\\', "/");
+        let meta = std::fs::metadata(&file)
+            .map_err(|error| IngestionError::Source(format!("{}: {error}", file.display())))?;
+        let mtime = file_mtime_unix_secs(&meta);
+        let size = Some(meta.len());
+
+        if skip_unchanged_sources
+            && let Some(ckpt) = checkpoint
+            && ckpt.is_source_unchanged(&source_key, mtime, size, None)
+        {
+            let prev_rows = ckpt.source_row_offset(&source_key);
+            if tx
+                .blocking_send(Ok(SourceStreamEvent::SkippedUnchanged {
+                    source_key,
+                    previous_rows: prev_rows,
+                }))
+                .is_err()
+            {
+                return Ok(());
+            }
+            continue;
+        }
+
+        let content_hash = file_sha256_hex(&file)?;
+        if skip_unchanged_sources
+            && let Some(ckpt) = checkpoint
+            && ckpt.is_source_unchanged(&source_key, mtime, size, Some(&content_hash))
+        {
+            let prev_rows = ckpt.source_row_offset(&source_key);
+            if tx
+                .blocking_send(Ok(SourceStreamEvent::SkippedUnchanged {
+                    source_key,
+                    previous_rows: prev_rows,
+                }))
+                .is_err()
+            {
+                return Ok(());
+            }
+            continue;
+        }
+
+        let source_meta = SourceFileMeta {
+            source_key: source_key.clone(),
+            mtime_unix_secs: mtime,
+            size_bytes: size,
+            content_hash: Some(content_hash),
+        };
+        let remaining = (max_records.saturating_sub(builder.accepted_count)) as u64 + 1;
+        let (file_cols, batches, rejections) =
+            read_parquet_file_batches(&root, &rel, batch_size, remaining, cancel)?;
+        if !announced_columns && !file_cols.is_empty() {
+            announced_columns = true;
+            if tx
+                .blocking_send(Ok(SourceStreamEvent::Columns(classify_columns(
+                    &file_cols, mapping,
+                ))))
+                .is_err()
+            {
+                return Ok(());
+            }
+        }
+        for rejection in rejections {
+            builder.reject(None, rejection.message);
+        }
+
+        let mut source_row_offset = 0u64;
+        let mut hit_limit = false;
+        for batch in batches {
+            if cancel.is_cancelled() {
+                return Err(IngestionError::Cancelled);
+            }
+            let indices =
+                MappedColumnIndices::from_schema(batch.schema().as_ref(), builder.mapping);
+            for row in 0..batch.num_rows() {
+                if !builder.push_arrow_row(&batch, row, &indices)? {
+                    hit_limit = true;
+                    break;
+                }
+                if builder.records.len() >= batch_size {
+                    let (records, rejected, rejected_count) = builder.drain_records();
+                    source_row_offset += records.len() as u64;
+                    if tx
+                        .blocking_send(Ok(SourceStreamEvent::Batch(SourceBatch {
+                            source_key: source_key.clone(),
+                            source_meta: source_meta.clone(),
+                            records,
+                            row_offset: source_row_offset,
+                            is_final_for_source: false,
+                            rejected_count,
+                            rejected,
+                            truncated: builder.truncated,
+                        })))
+                        .is_err()
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+            if hit_limit {
+                break;
+            }
+        }
+
+        let (records, rejected, rejected_count) = builder.drain_records();
+        source_row_offset += records.len() as u64;
+        if tx
+            .blocking_send(Ok(SourceStreamEvent::Batch(SourceBatch {
+                source_key,
+                source_meta,
+                records,
+                row_offset: source_row_offset,
+                is_final_for_source: !hit_limit,
+                rejected_count,
+                rejected,
+                truncated: builder.truncated,
+            })))
+            .is_err()
+        {
+            return Ok(());
+        }
+        if hit_limit {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn stream_s3_parquet(
+    s3_uri: S3ParquetUri,
+    batch_size: usize,
+    max_records: usize,
+    mapping: &FieldMapping,
+    checkpoint: Option<&IngestionCheckpoint>,
+    skip_unchanged_sources: bool,
+    cancel: &CancellationToken,
+    tx: &tokio::sync::mpsc::Sender<Result<SourceStreamEvent, IngestionError>>,
+) -> Result<(), IngestionError> {
+    let canonical = s3_uri.canonical_uri();
+    let (store, base_path) = lance::io::ObjectStore::from_uri(&canonical)
+        .await
+        .map_err(|error| IngestionError::Source(format!("S3 open {canonical}: {error}")))?;
+
+    let mut objects = Vec::new();
+    if s3_uri.prefix.to_ascii_lowercase().ends_with(".parquet") {
+        let size = store
+            .size(&base_path)
+            .await
+            .map_err(|error| IngestionError::Source(format!("S3 stat {canonical}: {error}")))?;
+        objects.push((base_path.to_string(), base_path.clone(), size, None, None));
+    } else {
+        let mut list_stream = store.list(Some(base_path));
+        while let Some(item) = list_stream.next().await {
+            if cancel.is_cancelled() {
+                return Err(IngestionError::Cancelled);
+            }
+            let meta = item
+                .map_err(|error| IngestionError::Source(format!("S3 list {canonical}: {error}")))?;
+            let key = meta.location.to_string();
+            if key.to_ascii_lowercase().ends_with(".parquet") {
+                objects.push((
+                    key,
+                    meta.location,
+                    meta.size,
+                    Some(meta.last_modified.timestamp()),
+                    meta.e_tag,
+                ));
+            }
+        }
+        objects.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+
+    let mut remaining_records = max_records;
+    let mut announced_columns = false;
+
+    for (source_key, location, size_bytes, mtime_unix_secs, e_tag) in objects {
+        if cancel.is_cancelled() {
+            return Err(IngestionError::Cancelled);
+        }
+        if remaining_records == 0 {
+            break;
+        }
+        if skip_unchanged_sources
+            && let Some(ckpt) = checkpoint
+            && ckpt.is_source_unchanged(
+                &source_key,
+                mtime_unix_secs,
+                Some(size_bytes),
+                e_tag.as_deref(),
+            )
+        {
+            let prev_rows = ckpt.source_row_offset(&source_key);
+            if tx
+                .send(Ok(SourceStreamEvent::SkippedUnchanged {
+                    source_key,
+                    previous_rows: prev_rows,
+                }))
+                .await
+                .is_err()
+            {
+                return Ok(());
+            }
+            continue;
+        }
+
+        // Stream one S3 object at a time to a bounded tempfile on disk so we
+        // never hold multiple Parquet objects in memory simultaneously.
+        let reader = store
+            .open(&location)
+            .await
+            .map_err(|error| IngestionError::Source(format!("S3 get {source_key}: {error}")))?;
+        let mut byte_stream = reader
+            .get_stream()
+            .await
+            .map_err(|error| IngestionError::Source(format!("S3 stream {source_key}: {error}")))?;
+        let temp_dir = tempfile::tempdir()
+            .map_err(|error| IngestionError::Source(format!("tempdir for S3 parquet: {error}")))?;
+        let local_file = temp_dir.path().join("object.parquet");
+        let mut out_file = tokio::fs::File::create(&local_file)
+            .await
+            .map_err(|error| IngestionError::Source(format!("create temp parquet: {error}")))?;
+        let mut hasher = Sha256::new();
+        while let Some(chunk) = byte_stream.next().await {
+            if cancel.is_cancelled() {
+                return Err(IngestionError::Cancelled);
+            }
+            let bytes = chunk.map_err(|error| {
+                IngestionError::Source(format!("S3 read {source_key}: {error}"))
+            })?;
+            hasher.update(&bytes);
+            tokio::io::AsyncWriteExt::write_all(&mut out_file, &bytes)
+                .await
+                .map_err(|error| IngestionError::Source(format!("write temp parquet: {error}")))?;
+        }
+        tokio::io::AsyncWriteExt::flush(&mut out_file)
+            .await
+            .map_err(|error| IngestionError::Source(format!("flush temp parquet: {error}")))?;
+        drop(out_file);
+
+        let content_hash =
+            e_tag.unwrap_or_else(|| crate::lance_util::encode_hex_lower(&hasher.finalize()));
+        let source_meta = SourceFileMeta {
+            source_key: source_key.clone(),
+            mtime_unix_secs,
+            size_bytes: Some(size_bytes),
+            content_hash: Some(content_hash),
+        };
+        let mapping_clone = mapping.clone();
+        let cancel_clone = cancel.clone();
+        let temp_root = temp_dir.path().to_path_buf();
+        let rel = PathBuf::from("object.parquet");
+        let (file_cols, batches, rejections) = tokio::task::spawn_blocking(move || {
+            read_parquet_file_batches(
+                &temp_root,
+                &rel,
+                batch_size,
+                remaining_records as u64 + 1,
+                &cancel_clone,
+            )
+        })
+        .await
+        .map_err(|error| IngestionError::Source(format!("S3 parquet worker failed: {error}")))??;
+
+        if !announced_columns && !file_cols.is_empty() {
+            announced_columns = true;
+            if tx
+                .send(Ok(SourceStreamEvent::Columns(classify_columns(
+                    &file_cols,
+                    &mapping_clone,
+                ))))
+                .await
+                .is_err()
+            {
+                return Ok(());
+            }
+        }
+
+        let mut builder = RecordBuilder::new(&mapping_clone, remaining_records);
+        for rejection in rejections {
+            builder.reject(None, rejection.message);
+        }
+        let mut source_row_offset = 0u64;
+        let mut hit_limit = false;
+        for batch in batches {
+            let indices =
+                MappedColumnIndices::from_schema(batch.schema().as_ref(), builder.mapping);
+            for row in 0..batch.num_rows() {
+                if !builder.push_arrow_row(&batch, row, &indices)? {
+                    hit_limit = true;
+                    break;
+                }
+                if builder.records.len() >= batch_size {
+                    let (records, rejected, rejected_count) = builder.drain_records();
+                    source_row_offset += records.len() as u64;
+                    remaining_records = remaining_records.saturating_sub(records.len());
+                    if tx
+                        .send(Ok(SourceStreamEvent::Batch(SourceBatch {
+                            source_key: source_key.clone(),
+                            source_meta: source_meta.clone(),
+                            records,
+                            row_offset: source_row_offset,
+                            is_final_for_source: false,
+                            rejected_count,
+                            rejected,
+                            truncated: builder.truncated,
+                        })))
+                        .await
+                        .is_err()
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+            if hit_limit {
+                break;
+            }
+        }
+
+        let (records, rejected, rejected_count) = builder.drain_records();
+        source_row_offset += records.len() as u64;
+        remaining_records = remaining_records.saturating_sub(records.len());
+        if tx
+            .send(Ok(SourceStreamEvent::Batch(SourceBatch {
+                source_key,
+                source_meta,
+                records,
+                row_offset: source_row_offset,
+                is_final_for_source: !hit_limit,
+                rejected_count,
+                rejected,
+                truncated: builder.truncated,
+            })))
+            .await
+            .is_err()
+        {
+            return Ok(());
+        }
+        drop(temp_dir);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_single_file(
+    root: &Path,
+    path: &Path,
+    format: FileFormat,
+    batch_size: usize,
+    max_records: usize,
+    mapping: &FieldMapping,
+    checkpoint: Option<&IngestionCheckpoint>,
+    skip_unchanged_sources: bool,
+    cancel: &CancellationToken,
+    tx: &tokio::sync::mpsc::Sender<Result<SourceStreamEvent, IngestionError>>,
+) -> Result<(), IngestionError> {
+    let full_path = root.join(path);
+    let source_key = path.to_string_lossy().replace('\\', "/");
+    let meta = std::fs::metadata(&full_path)
+        .map_err(|error| IngestionError::Source(format!("{}: {error}", full_path.display())))?;
+    let mtime = file_mtime_unix_secs(&meta);
+    let size = Some(meta.len());
+
+    if skip_unchanged_sources
+        && let Some(ckpt) = checkpoint
+        && ckpt.is_source_unchanged(&source_key, mtime, size, None)
+    {
+        let prev_rows = ckpt.source_row_offset(&source_key);
+        let _ = tx.blocking_send(Ok(SourceStreamEvent::SkippedUnchanged {
+            source_key,
+            previous_rows: prev_rows,
+        }));
+        return Ok(());
+    }
+    let content_hash = file_sha256_hex(&full_path)?;
+    if skip_unchanged_sources
+        && let Some(ckpt) = checkpoint
+        && ckpt.is_source_unchanged(&source_key, mtime, size, Some(&content_hash))
+    {
+        let prev_rows = ckpt.source_row_offset(&source_key);
+        let _ = tx.blocking_send(Ok(SourceStreamEvent::SkippedUnchanged {
+            source_key,
+            previous_rows: prev_rows,
+        }));
+        return Ok(());
+    }
+
+    let source_meta = SourceFileMeta {
+        source_key: source_key.clone(),
+        mtime_unix_secs: mtime,
+        size_bytes: size,
+        content_hash: Some(content_hash),
+    };
+    let transfer_format = match format {
+        FileFormat::Csv => TransferFormat::Csv,
+        FileFormat::JsonLines => TransferFormat::JsonLines,
+        FileFormat::Parquet => TransferFormat::Parquet,
+    };
+    let batch_rows = batch_size.clamp(1, sqlly_lance::MAX_TRANSFER_BATCH_ROWS);
+    let inspection = inspect_import(
+        root,
+        path,
+        transfer_format,
+        ImportInspectionOptions {
+            batch_rows,
+            ..ImportInspectionOptions::default()
+        },
+        cancel,
+        |_| {},
+    )?;
+    let schema = inspection.suggested_schema.clone();
+    let columns: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
+    if tx
+        .blocking_send(Ok(SourceStreamEvent::Columns(classify_columns(
+            &columns, mapping,
+        ))))
+        .is_err()
+    {
+        return Ok(());
+    }
+    let identity_mapping = inspection.identity_mapping();
+    let reviewed = inspection.review(ImportReview {
+        table: "ingestion_source".into(),
+        schema,
+        mapping: identity_mapping,
+        rejection_policy: RejectionPolicy::QuarantineRows,
+    })?;
+    let options = ImportOptions {
+        max_rows: (max_records as u64 + 1).min(sqlly_lance::MAX_TRANSFER_ROWS),
+        batch_rows,
+        ..ImportOptions::default()
+    };
+    let (report, intent) = plan_import(&reviewed, options, cancel, |_| {})?.into_parts();
+    let mut builder = RecordBuilder::new(mapping, max_records);
+    for rejection in &report.rejections {
+        builder.reject(None, rejection.message.clone());
+    }
+    let Some(MutationIntent::Append { batches, .. }) = intent else {
+        if report.accepted_rows == 0 {
+            let (records, rejected, rejected_count) = builder.drain_records();
+            let _ = tx.blocking_send(Ok(SourceStreamEvent::Batch(SourceBatch {
+                source_key,
+                source_meta,
+                records,
+                row_offset: 0,
+                is_final_for_source: true,
+                rejected_count,
+                rejected,
+                truncated: false,
+            })));
+            return Ok(());
+        }
+        return Err(IngestionError::Source(format!(
+            "file import is not ready: {:?} {}",
+            report.status,
+            report.failure.unwrap_or_default()
+        )));
+    };
+    let mut row_offset = 0u64;
+    let mut hit_limit = false;
+    for batch in batches {
+        if cancel.is_cancelled() {
+            return Err(IngestionError::Cancelled);
+        }
+        let indices = MappedColumnIndices::from_schema(batch.schema().as_ref(), builder.mapping);
+        for row in 0..batch.num_rows() {
+            if !builder.push_arrow_row(&batch, row, &indices)? {
+                hit_limit = true;
+                break;
+            }
+            if builder.records.len() >= batch_size {
+                let (records, rejected, rejected_count) = builder.drain_records();
+                row_offset += records.len() as u64;
+                if tx
+                    .blocking_send(Ok(SourceStreamEvent::Batch(SourceBatch {
+                        source_key: source_key.clone(),
+                        source_meta: source_meta.clone(),
+                        records,
+                        row_offset,
+                        is_final_for_source: false,
+                        rejected_count,
+                        rejected,
+                        truncated: builder.truncated,
+                    })))
+                    .is_err()
+                {
+                    return Ok(());
+                }
+            }
+        }
+        if hit_limit {
+            break;
+        }
+    }
+    let (records, rejected, rejected_count) = builder.drain_records();
+    row_offset += records.len() as u64;
+    let _ = tx.blocking_send(Ok(SourceStreamEvent::Batch(SourceBatch {
+        source_key,
+        source_meta,
+        records,
+        row_offset,
+        is_final_for_source: !hit_limit,
+        rejected_count,
+        rejected,
+        truncated: builder.truncated,
+    })));
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_documents(
+    root: &Path,
+    extensions: &[String],
+    max_records: usize,
+    checkpoint: Option<&IngestionCheckpoint>,
+    skip_unchanged_sources: bool,
+    cancel: &CancellationToken,
+    tx: &tokio::sync::mpsc::Sender<Result<SourceStreamEvent, IngestionError>>,
+) -> Result<(), IngestionError> {
+    let root = root
+        .canonicalize()
+        .map_err(|error| IngestionError::Source(format!("{}: {error}", root.display())))?;
+    let mut files = Vec::new();
+    collect_files(&root, extensions, &mut files, max_records + 1, cancel)?;
+    files.sort();
+    let mapping = FieldMapping {
+        id_column: "path".into(),
+        text_columns: vec!["text".into()],
+        metadata_columns: vec!["path".into(), "extension".into(), "bytes".into()],
+        timestamp_column: Some("modified".into()),
+        ..FieldMapping::default()
+    };
+    let mut builder = RecordBuilder::new(&mapping, max_records);
+
+    for path in files {
+        if cancel.is_cancelled() {
+            return Err(IngestionError::Cancelled);
+        }
+        let relative = path
+            .strip_prefix(&root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        let metadata =
+            std::fs::metadata(&path).map_err(|error| IngestionError::Source(error.to_string()))?;
+        let mtime = file_mtime_unix_secs(&metadata);
+        let size = Some(metadata.len());
+
+        if skip_unchanged_sources
+            && let Some(ckpt) = checkpoint
+            && ckpt.is_source_unchanged(&relative, mtime, size, None)
+        {
+            let prev_rows = ckpt.source_row_offset(&relative).max(1);
+            if tx
+                .blocking_send(Ok(SourceStreamEvent::SkippedUnchanged {
+                    source_key: relative,
+                    previous_rows: prev_rows,
+                }))
+                .is_err()
+            {
+                return Ok(());
+            }
+            continue;
+        }
+
+        let mut row = BTreeMap::new();
+        row.insert("path".to_owned(), Value::String(relative.clone()));
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        row.insert("extension".to_owned(), Value::String(ext.clone()));
+        row.insert("bytes".to_owned(), Value::from(metadata.len()));
+        if let Ok(modified) = metadata.modified() {
+            row.insert(
+                "modified".to_owned(),
+                Value::String(DateTime::<Utc>::from(modified).to_rfc3339()),
+            );
+        }
+        if metadata.len() > MAX_DOCUMENT_BYTES {
+            builder.position += 1;
+            builder.reject(Some(relative.clone()), "document exceeds the 8 MiB limit");
+            let (records, rejected, rejected_count) = builder.drain_records();
+            let _ = tx.blocking_send(Ok(SourceStreamEvent::Batch(SourceBatch {
+                source_key: relative.clone(),
+                source_meta: SourceFileMeta {
+                    source_key: relative,
+                    mtime_unix_secs: mtime,
+                    size_bytes: size,
+                    content_hash: None,
+                },
+                records,
+                row_offset: 0,
+                is_final_for_source: true,
+                rejected_count,
+                rejected,
+                truncated: builder.truncated,
+            })));
+            continue;
+        }
+
+        let text_result = if ext == "pdf" {
+            extract_pdf_text(&path).map_err(Some)
+        } else {
+            match std::fs::read_to_string(&path) {
+                Ok(text) => Ok(text),
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                    Err(Some("document is not valid UTF-8 text".to_owned()))
+                }
+                Err(error) => {
+                    return Err(IngestionError::Source(format!(
+                        "{}: {error}",
+                        path.display()
+                    )));
+                }
+            }
+        };
+
+        let mut hit_limit = false;
+        let file_hash = match text_result {
+            Ok(text) => {
+                let hash = sha256_hex(text.as_bytes());
+                if skip_unchanged_sources
+                    && let Some(ckpt) = checkpoint
+                    && ckpt.is_source_unchanged(&relative, mtime, size, Some(&hash))
+                {
+                    let prev_rows = ckpt.source_row_offset(&relative).max(1);
+                    if tx
+                        .blocking_send(Ok(SourceStreamEvent::SkippedUnchanged {
+                            source_key: relative,
+                            previous_rows: prev_rows,
+                        }))
+                        .is_err()
+                    {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                row.insert("text".to_owned(), Value::String(text));
+                if !builder.push(&row) {
+                    hit_limit = true;
+                }
+                Some(hash)
+            }
+            Err(Some(reason)) => {
+                builder.position += 1;
+                builder.reject(Some(relative.clone()), reason);
+                None
+            }
+            Err(None) => None,
+        };
+
+        let (records, rejected, rejected_count) = builder.drain_records();
+        let row_offset = records.len() as u64;
+        if tx
+            .blocking_send(Ok(SourceStreamEvent::Batch(SourceBatch {
+                source_key: relative.clone(),
+                source_meta: SourceFileMeta {
+                    source_key: relative,
+                    mtime_unix_secs: mtime,
+                    size_bytes: size,
+                    content_hash: file_hash,
+                },
+                records,
+                row_offset,
+                is_final_for_source: !hit_limit,
+                rejected_count,
+                rejected,
+                truncated: builder.truncated,
+            })))
+            .is_err()
+        {
+            return Ok(());
+        }
+        if hit_limit {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn stream_relational(
+    queries: &dyn QueryExecutor,
+    profile: &ConnectionProfile,
+    query: &str,
+    source_key: &str,
+    mapping: &FieldMapping,
+    max_records: usize,
+    batch_size: usize,
+    cancel: &CancellationToken,
+    tx: &tokio::sync::mpsc::Sender<Result<SourceStreamEvent, IngestionError>>,
+) -> Result<(), IngestionError> {
+    let mut handle = queries
+        .execute_full_values(profile, None, query, 256)
+        .await
+        .map_err(|error| IngestionError::Source(error.to_string()))?;
+    let mut builder = RecordBuilder::new(mapping, max_records);
+    let mut columns: Vec<String> = Vec::new();
+    let mut indices: Option<MappedColumnIndices> = None;
+    let mut stopped = false;
+    let mut row_offset = 0u64;
+    let source_meta = SourceFileMeta {
+        source_key: source_key.to_owned(),
+        mtime_unix_secs: None,
+        size_bytes: None,
+        content_hash: None,
+    };
+
+    while let Some(event) = handle.events.recv().await {
+        if cancel.is_cancelled() && !stopped {
+            let _ = queries.cancel(&handle.task_id).await;
+            return Err(IngestionError::Cancelled);
+        }
+        match event {
+            QueryEvent::ResultSet {
+                index: 0,
+                columns: set,
+            } => {
+                columns = set.into_iter().map(|column| column.name).collect();
+                indices = Some(MappedColumnIndices::from_names(&columns, builder.mapping));
+                if tx
+                    .send(Ok(SourceStreamEvent::Columns(classify_columns(
+                        &columns, mapping,
+                    ))))
+                    .await
+                    .is_err()
+                {
+                    let _ = queries.cancel(&handle.task_id).await;
+                    return Ok(());
+                }
+            }
+            QueryEvent::Rows { index: 0, rows } if !stopped => {
+                let idx = indices.get_or_insert_with(|| {
+                    MappedColumnIndices::from_names(&columns, builder.mapping)
+                });
+                for row in rows {
+                    if !builder.push_cells(&row, idx) {
+                        stopped = true;
+                        let _ = queries.cancel(&handle.task_id).await;
+                        break;
+                    }
+                    if builder.records.len() >= batch_size {
+                        let (records, rejected, rejected_count) = builder.drain_records();
+                        row_offset += records.len() as u64;
+                        if tx
+                            .send(Ok(SourceStreamEvent::Batch(SourceBatch {
+                                source_key: source_key.to_owned(),
+                                source_meta: source_meta.clone(),
+                                records,
+                                row_offset,
+                                is_final_for_source: false,
+                                rejected_count,
+                                rejected,
+                                truncated: builder.truncated,
+                            })))
+                            .await
+                            .is_err()
+                        {
+                            let _ = queries.cancel(&handle.task_id).await;
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            QueryEvent::TruncatedCells { .. } | QueryEvent::SpillManifest { .. } => {
+                return Err(IngestionError::Source(
+                    "the query service cut or spilled values; ingestion needs full values".into(),
+                ));
+            }
+            QueryEvent::Error { message } => return Err(IngestionError::Source(message)),
+            QueryEvent::Completed { .. } => break,
+            QueryEvent::Cancelled => {
+                if stopped {
+                    break;
+                }
+                return Err(IngestionError::Cancelled);
+            }
+            _ => {}
+        }
+    }
+    let missing: Vec<&str> = mapped_columns(builder.mapping)
+        .into_iter()
+        .filter(|name| !columns.iter().any(|column| column == name))
+        .collect();
+    if !missing.is_empty() && !columns.is_empty() {
+        return Err(IngestionError::Source(format!(
+            "query result is missing mapped columns: {}",
+            missing.join(", ")
+        )));
+    }
+    let (records, rejected, rejected_count) = builder.drain_records();
+    row_offset += records.len() as u64;
+    let _ = tx
+        .send(Ok(SourceStreamEvent::Batch(SourceBatch {
+            source_key: source_key.to_owned(),
+            source_meta,
+            records,
+            row_offset,
+            is_final_for_source: !stopped,
+            rejected_count,
+            rejected,
+            truncated: builder.truncated,
+        })))
+        .await;
     Ok(())
 }
 
@@ -1043,5 +2444,42 @@ mod tests {
         assert!(first.text.contains(REDACTED));
         assert_eq!(first.metadata["notes"], Value::String(REDACTED.into()));
         assert_ne!(first.content_hash, builder.records[1].content_hash);
+    }
+
+    #[test]
+    fn s3_parquet_uri_parsing_and_validation() {
+        let parsed = S3ParquetUri::parse("s3://my-data.bucket/warehouse/2026/").unwrap();
+        assert_eq!(parsed.bucket, "my-data.bucket");
+        assert_eq!(parsed.prefix, "warehouse/2026/");
+        assert_eq!(
+            parsed.canonical_uri(),
+            "s3://my-data.bucket/warehouse/2026/"
+        );
+
+        let root_only = S3ParquetUri::parse("s3://my-bucket").unwrap();
+        assert_eq!(root_only.bucket, "my-bucket");
+        assert_eq!(root_only.prefix, "");
+        assert_eq!(root_only.canonical_uri(), "s3://my-bucket");
+
+        let single_file = S3ParquetUri::parse("s3://my-bucket/part-000.parquet").unwrap();
+        assert_eq!(single_file.prefix, "part-000.parquet");
+
+        for invalid in [
+            "http://bucket/path",
+            "s3://",
+            "s3://ab/path",
+            "s3://UpperCase/path",
+            "s3://-leading/path",
+            "s3://trailing-/path",
+            "s3://bad..dots/path",
+            "s3://my-bucket/../escape.parquet",
+            "s3://my-bucket/a/../../b.parquet",
+            "s3://my-bucket/bad\nkey.parquet",
+        ] {
+            assert!(
+                S3ParquetUri::parse(invalid).is_err(),
+                "expected `{invalid}` to be rejected"
+            );
+        }
     }
 }

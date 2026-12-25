@@ -100,6 +100,8 @@ pub(crate) fn step_for_field(field: DraftField) -> LabStep {
     match field {
         DraftField::Query
         | DraftField::FilePath
+        | DraftField::ParquetUri
+        | DraftField::ParquetBatchSize
         | DraftField::DocsRoot
         | DraftField::MaxRecords
         | DraftField::IdColumn
@@ -120,6 +122,8 @@ pub(crate) fn step_for_field(field: DraftField) -> LabStep {
         DraftField::Name
         | DraftField::TargetPath
         | DraftField::TargetTable
+        | DraftField::CheckpointPath
+        | DraftField::BatchFlushRows
         | DraftField::IndexPartitions
         | DraftField::SuitePath => LabStep::Destination,
         DraftField::JoinFields | DraftField::JoinSearchText => LabStep::Bridge,

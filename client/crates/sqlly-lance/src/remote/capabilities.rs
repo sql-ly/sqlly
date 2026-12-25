@@ -82,6 +82,34 @@ pub(crate) fn managed() -> Capabilities {
     capabilities
 }
 
+/// Human-readable guidance describing how maintenance (compaction, index
+/// builds/refreshes, version cleanup) behaves on a connection based on its
+/// negotiated capabilities.
+pub fn remote_maintenance_guidance(capabilities: &Capabilities, is_managed: bool) -> String {
+    if is_managed {
+        let index_reason = capabilities
+            .get(CapabilityKind::IndexMaintenance)
+            .and_then(|c| c.reason.as_deref())
+            .unwrap_or(
+                "LanceDB Cloud and Enterprise compact tables, refresh indices and clean up versions on the server",
+            );
+        format!(
+            "{index_reason}. Index builds and compaction run asynchronously on the server; refresh status to observe progress."
+        )
+    } else if capabilities
+        .get(CapabilityKind::CloudConnections)
+        .is_some_and(|c| c.state == CapabilityState::Supported)
+    {
+        capabilities
+            .get(CapabilityKind::IndexMaintenance)
+            .and_then(|c| c.reason.as_deref())
+            .unwrap_or(CLOUD_READ_ONLY)
+            .to_owned()
+    } else {
+        "Maintenance runs locally on writable connections.".to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

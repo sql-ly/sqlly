@@ -1,6 +1,6 @@
 [package]
 name = "sqlly-lance"
-version = "0.3.0"
+version = "0.4.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -12,6 +12,7 @@ workspace = true
 async-trait = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
+reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -47,7 +48,7 @@ loopback-http-tests = []
 
 [dev-dependencies]
 tempfile = "3"
-sqlly-lance = { path = ".", features = ["loopback-http-tests"], version = "0.3.0" }
+sqlly-lance = { path = ".", features = ["loopback-http-tests"], version = "0.4.0" }
 # The open-source LanceDB REST server (a namespace REST adapter over a local
 # directory) that the managed-LanceDB tests run against. Pinned to the lance
 # release above.

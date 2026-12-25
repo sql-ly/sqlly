@@ -38,6 +38,27 @@ pub enum DataSize {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ColumnStorageStat {
+    pub column: String,
+    pub bytes_on_disk: u64,
+    pub share_pct: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StorageSummary {
+    /// Total physical rows across all fragments before applying deletion files.
+    pub physical_rows: u64,
+    /// Deleted rows tracked in fragment deletion files (reclaimable by compaction).
+    pub deleted_rows: u64,
+    /// Total number of data files across all fragments at the resolved version.
+    pub data_file_count: u64,
+    /// Number of fragments carrying a deletion file.
+    pub deletion_file_count: u64,
+    /// Per-column compressed bytes on disk, sorted largest-first.
+    pub columns: Vec<ColumnStorageStat>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableOverview {
     pub table: String,
@@ -55,7 +76,17 @@ pub struct TableOverview {
     /// LanceDB reports fragment statistics for the latest version only).
     pub fragment_count: Option<u64>,
     pub index_count: Option<u64>,
+    /// Per-column storage breakdown and fragment deletion metrics when available.
+    pub storage_summary: Option<StorageSummary>,
     pub schema: SchemaMetadata,
+}
+
+impl TableOverview {
+    /// Typed descriptors for all single-vector (Float16, Float32, Float64, Binary/UInt8)
+    /// and multi-vector (`List`/`LargeList` of fixed-size float vectors) columns in the table.
+    pub fn vector_columns(&self) -> Vec<crate::model::VectorColumnDescriptor> {
+        self.schema.vector_column_descriptors()
+    }
 }
 
 impl LanceAdapter {
@@ -92,7 +123,9 @@ impl LanceAdapter {
                 reason: self.describe_error(&error),
             },
         };
-        let data_size = self.data_size(&dataset, &rows, cancellation).await?;
+        let (data_size, column_stats) = self
+            .data_size_and_columns(&dataset, &rows, cancellation)
+            .await?;
         let index_count = match self
             .indexes(table, Some(schema.resolved_version), cancellation)
             .await
@@ -102,6 +135,27 @@ impl LanceAdapter {
             Err(_) => None,
         };
         let manifest = dataset.manifest();
+        let mut physical_rows = 0u64;
+        let mut deleted_rows = 0u64;
+        let mut data_file_count = 0u64;
+        let mut deletion_file_count = 0u64;
+        for fragment in manifest.fragments.iter() {
+            physical_rows =
+                physical_rows.saturating_add(fragment.physical_rows.unwrap_or(0) as u64);
+            data_file_count = data_file_count.saturating_add(fragment.files.len() as u64);
+            if let Some(deletion) = &fragment.deletion_file {
+                deletion_file_count = deletion_file_count.saturating_add(1);
+                deleted_rows =
+                    deleted_rows.saturating_add(deletion.num_deleted_rows.unwrap_or(0) as u64);
+            }
+        }
+        let storage_summary = Some(StorageSummary {
+            physical_rows,
+            deleted_rows,
+            data_file_count,
+            deletion_file_count,
+            columns: column_stats,
+        });
         Ok(TableOverview {
             table: schema.table.clone(),
             backend: self.backend(),
@@ -113,6 +167,7 @@ impl LanceAdapter {
             format_version: Some(manifest.data_storage_format.version.to_string()),
             fragment_count: Some(manifest.fragments.len() as u64),
             index_count,
+            storage_summary,
             schema,
         })
     }
@@ -254,6 +309,7 @@ impl LanceAdapter {
             format_version: None,
             fragment_count,
             index_count,
+            storage_summary: None,
             schema,
         })
     }
@@ -340,12 +396,12 @@ impl LanceAdapter {
             },
         }
     }
-    async fn data_size(
+    async fn data_size_and_columns(
         &self,
         dataset: &Dataset,
         rows: &RowCount,
         cancellation: &CancellationToken,
-    ) -> Result<DataSize> {
+    ) -> Result<(DataSize, Vec<ColumnStorageStat>)> {
         let shared = Arc::new(dataset.clone());
         let stats = match cancellable(
             async {
@@ -361,9 +417,12 @@ impl LanceAdapter {
             Ok(stats) => stats,
             Err(LanceError::Cancelled) => return Err(LanceError::Cancelled),
             Err(error) => {
-                return Ok(DataSize::Unknown {
-                    reason: self.describe_error(&error),
-                });
+                return Ok((
+                    DataSize::Unknown {
+                        reason: self.describe_error(&error),
+                    },
+                    Vec::new(),
+                ));
             }
         };
         let bytes = stats
@@ -372,11 +431,49 @@ impl LanceAdapter {
             .map(|field| field.bytes_on_disk)
             .sum::<u64>();
         if bytes == 0 && matches!(rows, RowCount::Exact(count) if *count > 0) {
-            return Ok(DataSize::Unknown {
-                reason: "this storage format version does not report per-field sizes".to_owned(),
-            });
+            return Ok((
+                DataSize::Unknown {
+                    reason: "this storage format version does not report per-field sizes"
+                        .to_owned(),
+                },
+                Vec::new(),
+            ));
         }
-        Ok(DataSize::CurrentVersionDataFiles(bytes))
+        let lance_schema = dataset.schema();
+        let mut by_name: std::collections::BTreeMap<String, u64> =
+            std::collections::BTreeMap::new();
+        for field_stat in &stats.fields {
+            if field_stat.bytes_on_disk == 0 {
+                continue;
+            }
+            let col_name = i32::try_from(field_stat.id)
+                .ok()
+                .and_then(|id| lance_schema.field_by_id(id))
+                .map(|field| field.name.clone())
+                .unwrap_or_else(|| format!("#{}", field_stat.id));
+            *by_name.entry(col_name).or_insert(0) += field_stat.bytes_on_disk;
+        }
+        let mut columns: Vec<ColumnStorageStat> = by_name
+            .into_iter()
+            .map(|(column, col_bytes)| {
+                let share_pct = if bytes > 0 {
+                    (col_bytes as f64 / bytes as f64) * 100.0
+                } else {
+                    0.0
+                };
+                ColumnStorageStat {
+                    column,
+                    bytes_on_disk: col_bytes,
+                    share_pct,
+                }
+            })
+            .collect();
+        columns.sort_by(|a, b| {
+            b.bytes_on_disk
+                .cmp(&a.bytes_on_disk)
+                .then_with(|| a.column.cmp(&b.column))
+        });
+        Ok((DataSize::CurrentVersionDataFiles(bytes), columns))
     }
 }
 

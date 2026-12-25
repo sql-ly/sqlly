@@ -11143,6 +11143,10 @@
         "save_workspace_as": {
           "value": "ワークスペースに名前を付けて保存",
           "location": "Command Palette → File commands: command title that saves the current set of open tabs and layout as a new named workspace."
+        },
+        "move_from_azure_data_studio": {
+          "location": "Command palette → File commands → Move From Azure Data Studio…: command that opens the dialog bringing connections, snippets, shortcuts and settings over.",
+          "value": "Azure Data Studioから移行…"
         }
       },
       "graph": {
@@ -11793,6 +11797,14 @@
         "oracle_enterprise_studio": {
           "value": "Oracle Enterprise Studio…",
           "location": "Command Palette → Commands list → Tools category: command name for Oracle connections that opens Oracle Enterprise Studio."
+        },
+        "query_profiler": {
+          "location": "Command Palette → Tools commands: command title that opens the SQL Server Query Profiler.",
+          "value": "クエリ プロファイラー…"
+        },
+        "central_management_servers": {
+          "location": "Command Palette → Tools commands: command title that lists the servers registered on a SQL Server Central Management Server.",
+          "value": "中央管理サーバー…"
         }
       },
       "transaction": {
@@ -20612,6 +20624,26 @@
       "reason_oracle_enterprise_studio_unsupported": {
         "value": "Oracle Enterprise Studio は Oracle Database 接続でのみ利用できます。",
         "location": "Tools menu → Capabilities tooltip: shown when Oracle Enterprise Studio is requested on a non-Oracle connection."
+      },
+      "tool_query_profiler": {
+        "location": "Explorer → Tools and command palette: capability-gated command that opens the SQL Server Query Profiler.",
+        "value": "クエリ プロファイラー"
+      },
+      "reason_query_profiler_unsupported": {
+        "location": "Explorer → Tools and command palette: why the Query Profiler is unavailable on engines other than SQL Server.",
+        "value": "クエリ プロファイラーは SQL Server の拡張イベントを読み取りますが、このデータベースにはその機能がありません。"
+      },
+      "tool_central_management": {
+        "location": "Explorer → Tools and command palette: capability-gated command that opens Central Management Servers.",
+        "value": "中央管理サーバー"
+      },
+      "reason_central_management_unsupported": {
+        "location": "Explorer → Tools and command palette: why Central Management Servers is unavailable on this kind of database.",
+        "value": "中央管理サーバーにできるのは SQL Server インスタンスだけです。"
+      },
+      "reason_central_management_browser": {
+        "location": "Explorer → Tools and command palette: why Central Management Servers is unavailable in the browser version.",
+        "value": "中央管理サーバーを使うにはデスクトップ アプリが必要です。"
       }
     },
     "connection_health": {
@@ -24092,6 +24124,14 @@
       "clickhouse_storage_studio": {
         "value": "ClickHouse ストレージスタジオ…",
         "location": "Object Explorer → Server / Database / Table context menu → Tools submenu: item that opens ClickHouse Storage Studio scoped to the selected ClickHouse database or MergeTree table."
+      },
+      "tool_query_profiler": {
+        "location": "Explorer → SQL Server server or database context menu → Tools: command opening the Query Profiler.",
+        "value": "クエリ プロファイラー…"
+      },
+      "tool_central_management": {
+        "location": "Explorer → SQL Server server context menu → Tools: command opening Central Management Servers.",
+        "value": "中央管理サーバー…"
       }
     },
     "native_restore": {
@@ -30059,10 +30099,6 @@
         "value": "データベース",
         "location": "SQL Agent → Job step editor: database field label."
       },
-      "field_step_id": {
-        "value": "ステップID",
-        "location": "SQL Agent → Job step editor: step-ID field label."
-      },
       "field_step_name": {
         "value": "ステップ名",
         "location": "SQL Agent → Job step editor: step-name field label."
@@ -30222,6 +30258,514 @@
       "whole_number_required": {
         "value": "{label} は整数で入力してください",
         "location": "SQL Agent → Editor: validation for a numeric field."
+      },
+      "copy_detail_button": {
+        "location": "SQL Agent → History / Job steps → Detail panel: button copying the whole message or command to the clipboard.",
+        "value": "コピー"
+      },
+      "detail_cut": {
+        "location": "SQL Agent → History / Job steps → Detail panel: note after a very long message or command that is only partly drawn; {count} is a number of characters.",
+        "value": "最初の {count} 文字を表示しています。コピーでは全文がコピーされます。"
+      },
+      "flow_words": {
+        "go_to_step": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the job continues at another step; {step} is its number and {name} its name.",
+          "value": "ステップ {step} へ移動: {name}"
+        },
+        "missing_step": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the step points at a step number that does not exist; {step} is that number.",
+          "value": "ステップ {step} へ移動 (存在しません)"
+        },
+        "next_step": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the job continues with the following step.",
+          "value": "次のステップへ移動"
+        },
+        "quit_failure": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the job ends and counts as failed.",
+          "value": "失敗を報告してジョブを終了"
+        },
+        "quit_success": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the job ends and counts as succeeded.",
+          "value": "成功を報告してジョブを終了"
+        },
+        "unknown": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the server returned a setting SQLLY does not know.",
+          "value": "不明"
+        }
+      },
+      "grid_no": {
+        "location": "SQL Agent → Jobs, Job steps and Job schedules grids: a yes/no cell that is false, such as Enabled or Running now.",
+        "value": "いいえ"
+      },
+      "grid_yes": {
+        "location": "SQL Agent → Jobs, Job steps and Job schedules grids: a yes/no cell that is true, such as Enabled or Running now.",
+        "value": "はい"
+      },
+      "history_view": {
+        "all_jobs": {
+          "location": "SQL Agent → History → Bar above the grid: says the history covers every job.",
+          "value": "すべてのジョブの履歴"
+        },
+        "capped": {
+          "location": "SQL Agent → History → Note under the grid: only the newest rows were read; {count} is how many.",
+          "value": "最新の {count} 行を表示しています。それより古い行は省かれています。ジョブまたは結果を 1 つに絞ると、さらにさかのぼれます。"
+        },
+        "column_duration": {
+          "location": "SQL Agent → History grid: header of the column with how long the run or step took, as hours:minutes:seconds.",
+          "value": "実行時間"
+        },
+        "column_job": {
+          "location": "SQL Agent → History grid: header of the job name column.",
+          "value": "ジョブ"
+        },
+        "column_message": {
+          "location": "SQL Agent → History grid: header of the column with the message SQL Server Agent recorded.",
+          "value": "メッセージ"
+        },
+        "column_part": {
+          "location": "SQL Agent → History grid: header of the column telling a whole job's outcome row from its step rows.",
+          "value": "結果またはステップ"
+        },
+        "column_result": {
+          "location": "SQL Agent → History grid: header of the column saying whether the run succeeded or failed.",
+          "value": "結果"
+        },
+        "column_retries": {
+          "location": "SQL Agent → History grid: header of the column counting how often the step was retried.",
+          "value": "再試行回数"
+        },
+        "column_started": {
+          "location": "SQL Agent → History grid: header of the start time column; times are the server's own local time.",
+          "value": "開始 (サーバー時刻)"
+        },
+        "column_step_name": {
+          "location": "SQL Agent → History grid: header of the step name column.",
+          "value": "ステップ名"
+        },
+        "empty": {
+          "location": "SQL Agent → History: empty state when the server keeps no job history.",
+          "value": "ジョブの履歴はまだありません。"
+        },
+        "empty_filtered": {
+          "location": "SQL Agent → History: empty state when the chosen job or result filter matches nothing.",
+          "value": "このジョブと結果に一致する履歴はありません。"
+        },
+        "filter_all": {
+          "location": "SQL Agent → History → Result dropdown: option that shows every result.",
+          "value": "すべての結果"
+        },
+        "filter_canceled": {
+          "location": "SQL Agent → History → Result dropdown: option for runs somebody stopped.",
+          "value": "キャンセル"
+        },
+        "filter_failed": {
+          "location": "SQL Agent → History → Result dropdown: option for failed runs and steps.",
+          "value": "失敗"
+        },
+        "filter_in_progress": {
+          "location": "SQL Agent → History → Result dropdown: option for runs and steps still going on.",
+          "value": "進行中"
+        },
+        "filter_label": {
+          "location": "SQL Agent → History → Bar above the grid: label left of the dropdown that filters by result.",
+          "value": "結果:"
+        },
+        "filter_retry": {
+          "location": "SQL Agent → History → Result dropdown: option for step attempts that failed and were tried again.",
+          "value": "再試行"
+        },
+        "filter_succeeded": {
+          "location": "SQL Agent → History → Result dropdown: option for successful runs and steps.",
+          "value": "成功"
+        },
+        "job_outcome": {
+          "location": "SQL Agent → History grid → Outcome or step column: the row describing how the whole job ended.",
+          "value": "ジョブの結果"
+        },
+        "message_heading": {
+          "location": "SQL Agent → History → Detail panel: heading over the full message; {job} is the job name, {part} is Job outcome or a step number and {result} is the result word.",
+          "value": "{job} · {part} · {result}"
+        },
+        "one_job": {
+          "location": "SQL Agent → History → Bar above the grid: says the history covers one job; {job} is its name.",
+          "value": "{job} の履歴"
+        },
+        "select_row": {
+          "location": "SQL Agent → History → Detail panel: shown while no row is selected.",
+          "value": "行を選択すると、メッセージ全文を読めます。"
+        },
+        "show_all_button": {
+          "location": "SQL Agent → History → Bar above the grid: button that goes from one job's history to that of all jobs.",
+          "value": "すべてのジョブを表示"
+        },
+        "step_number": {
+          "location": "SQL Agent → History grid → Outcome or step column: the row is about one step; {step} is its number.",
+          "value": "ステップ {step}"
+        }
+      },
+      "jobs_view": {
+        "agent_stopped": {
+          "location": "SQL Agent → Jobs → Bar above the grid: warning that the SQL Server Agent service is not running.",
+          "value": "SQL Server エージェントが停止しているため、スケジュールどおりに実行されるジョブはありません。"
+        },
+        "back_button": {
+          "location": "SQL Agent → Job steps / Job schedules → Bar above the grid: button returning to the job list.",
+          "value": "ジョブに戻る"
+        },
+        "column_category": {
+          "location": "SQL Agent → Jobs grid: header of the job category column.",
+          "value": "カテゴリ"
+        },
+        "column_description": {
+          "location": "SQL Agent → Jobs grid: header of the job description column.",
+          "value": "説明"
+        },
+        "column_enabled": {
+          "location": "SQL Agent → Jobs grid: header of the yes/no column saying whether the job is enabled.",
+          "value": "有効"
+        },
+        "column_last_duration": {
+          "location": "SQL Agent → Jobs grid: header of the column with how long the last run took.",
+          "value": "前回の実行時間"
+        },
+        "column_last_result": {
+          "location": "SQL Agent → Jobs grid: header of the column saying how the last run ended.",
+          "value": "前回の結果"
+        },
+        "column_last_run": {
+          "location": "SQL Agent → Jobs grid: header of the column with the last run's start, in the server's local time.",
+          "value": "前回の実行 (サーバー時刻)"
+        },
+        "column_name": {
+          "location": "SQL Agent → Jobs grid: header of the job name column.",
+          "value": "ジョブ"
+        },
+        "column_next_run": {
+          "location": "SQL Agent → Jobs grid: header of the column with the next scheduled run, in the server's local time.",
+          "value": "次回の実行 (サーバー時刻)"
+        },
+        "column_owner": {
+          "location": "SQL Agent → Jobs grid: header of the column with the login that owns the job.",
+          "value": "所有者"
+        },
+        "column_running": {
+          "location": "SQL Agent → Jobs grid: header of the column saying whether the job is running at this moment.",
+          "value": "実行中"
+        },
+        "history_button": {
+          "location": "SQL Agent → Jobs → Bar above the grid: button opening the selected job's history.",
+          "value": "履歴"
+        },
+        "never_ran": {
+          "location": "SQL Agent → Jobs grid → Last result column: the job has never run.",
+          "value": "未実行"
+        },
+        "running_since": {
+          "location": "SQL Agent → Jobs grid → Running now column: the job is running; {time} is when it started, in server time.",
+          "value": "{time} から"
+        },
+        "schedules_button": {
+          "location": "SQL Agent → Jobs → Bar above the grid: button opening the schedules of the selected job, to attach or detach them.",
+          "value": "スケジュール"
+        },
+        "select_job": {
+          "location": "SQL Agent → Jobs: status when Steps, History or Schedules is chosen without a selected job.",
+          "value": "内容を見るジョブを選択してください。"
+        },
+        "steps_button": {
+          "location": "SQL Agent → Jobs → Bar above the grid: button opening the selected job's steps.",
+          "value": "ステップ"
+        }
+      },
+      "list_capped": {
+        "location": "SQL Agent → Jobs, Steps, Schedules, Operators and Alerts → Note under the grid: only part of the list was read; {count} is how many rows.",
+        "value": "最初の {count} 行だけを表示しています。"
+      },
+      "result": {
+        "canceled": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: somebody stopped the run.",
+          "value": "キャンセル"
+        },
+        "failed": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: the run or step failed.",
+          "value": "失敗"
+        },
+        "in_progress": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: the run or step has not finished.",
+          "value": "進行中"
+        },
+        "retry": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: this attempt failed and the step was tried again.",
+          "value": "再試行"
+        },
+        "succeeded": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: the run or step succeeded.",
+          "value": "成功"
+        },
+        "unknown": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: SQL Server recorded no result it can name.",
+          "value": "不明"
+        }
+      },
+      "role_view": {
+        "location": "SQL Agent → Note under the grid: the login cannot read msdb's tables, so the rows came from msdb's stored procedures.",
+        "value": "このログインは msdb のテーブルを読めないため、一覧は msdb の sp_help プロシージャから取得しています。ログインの SQLAgent ロールで見えるものだけが含まれ、ジョブの前回の実行時間はありません。"
+      },
+      "schedules_view": {
+        "attach_button": {
+          "location": "SQL Agent → Job schedules: button generating SQL that attaches the selected schedule to the job.",
+          "value": "アタッチ スクリプト"
+        },
+        "attach_scripted": {
+          "location": "SQL Agent → Job schedules: status after generating the attach SQL; {schedule} and {job} are names.",
+          "value": "{schedule} を {job} にアタッチするスクリプトを生成しました。実行前に確認してください。"
+        },
+        "column_attached": {
+          "location": "SQL Agent → Job schedules grid: header of the yes/no column saying whether the job uses this schedule.",
+          "value": "アタッチ済み"
+        },
+        "column_enabled": {
+          "location": "SQL Agent → Job schedules grid: header of the yes/no column saying whether the schedule is enabled.",
+          "value": "有効"
+        },
+        "column_id": {
+          "location": "SQL Agent → Job schedules grid: header of the schedule's number column.",
+          "value": "スケジュール ID"
+        },
+        "column_name": {
+          "location": "SQL Agent → Job schedules grid: header of the schedule name column.",
+          "value": "スケジュール"
+        },
+        "column_next_run": {
+          "location": "SQL Agent → Job schedules grid: header of the column with when this schedule next starts the job, in server time.",
+          "value": "次回の実行 (サーバー時刻)"
+        },
+        "column_recurrence": {
+          "location": "SQL Agent → Job schedules grid: header of the column describing the days and start time in words.",
+          "value": "繰り返し"
+        },
+        "column_repeats": {
+          "location": "SQL Agent → Job schedules grid: header of the column saying how often the schedule repeats within one day.",
+          "value": "1 日の中での繰り返し"
+        },
+        "detach_button": {
+          "location": "SQL Agent → Job schedules: button generating SQL that detaches the selected schedule from the job.",
+          "value": "デタッチ スクリプト"
+        },
+        "detach_scripted": {
+          "location": "SQL Agent → Job schedules: status after generating the detach SQL; {schedule} and {job} are names.",
+          "value": "{schedule} を {job} からデタッチするスクリプトを生成しました。実行前に確認してください。"
+        },
+        "empty": {
+          "location": "SQL Agent → Job schedules: empty state when the server has no schedule to attach.",
+          "value": "スケジュールはまだありません。[スケジュール] タブで作成してから、ここでアタッチしてください。"
+        },
+        "every_hours": {
+          "location": "SQL Agent → Job schedules grid → Repeats during the day column: interval in hours; {count} is a number.",
+          "value": "{count} 時間ごと"
+        },
+        "every_minutes": {
+          "location": "SQL Agent → Job schedules grid → Repeats during the day column: interval in minutes; {count} is a number.",
+          "value": "{count} 分ごと"
+        },
+        "every_seconds": {
+          "location": "SQL Agent → Job schedules grid → Repeats during the day column: interval in seconds; {count} is a number.",
+          "value": "{count} 秒ごと"
+        },
+        "heading": {
+          "location": "SQL Agent → Job schedules → Bar above the grid: names the job whose schedules are attached or detached; {job} is its name.",
+          "value": "{job} のスケジュール"
+        }
+      },
+      "step_editor": {
+        "add_title": {
+          "location": "SQL Agent → Step editor: title while adding a step; {job} is the job name.",
+          "value": "{job} にステップを追加"
+        },
+        "command": {
+          "location": "SQL Agent → Step editor: label of the multi-line box with the step's command.",
+          "value": "コマンド"
+        },
+        "database": {
+          "location": "SQL Agent → Step editor: label of the box with the database a T-SQL step runs in.",
+          "value": "データベース"
+        },
+        "edit_title": {
+          "location": "SQL Agent → Step editor: title while editing a step; {step} is its number and {job} the job name.",
+          "value": "{job} のステップ {step} を編集"
+        },
+        "name": {
+          "location": "SQL Agent → Step editor: label of the step name box.",
+          "value": "ステップ名"
+        },
+        "name_command_required": {
+          "location": "SQL Agent → Step editor: validation shown while the step name or the command is empty.",
+          "value": "ステップ名とコマンドを入力してください。"
+        },
+        "position": {
+          "location": "SQL Agent → Step editor: label of the optional box with the step number to insert the new step at.",
+          "value": "挿入位置のステップ番号 (空 = 最後)"
+        },
+        "position_invalid": {
+          "location": "SQL Agent → Step editor: validation for the insert position; {last} is the highest number allowed.",
+          "value": "挿入位置は 1 から {last} までの整数で指定してください。"
+        },
+        "retry_attempts": {
+          "location": "SQL Agent → Step editor: label of the box with how often a failed step is tried again.",
+          "value": "再試行回数"
+        },
+        "retry_interval": {
+          "location": "SQL Agent → Step editor: label of the box with the wait between retries, in minutes.",
+          "value": "再試行間隔 (分)"
+        },
+        "scripted": {
+          "location": "SQL Agent → Step editor: status after generating the SQL that adds or changes a step; {job} is the job name.",
+          "value": "{job} のステップ変更スクリプトを生成しました。実行前に確認してください。"
+        },
+        "subsystem": {
+          "location": "SQL Agent → Step editor: label of the box with the kind of step, such as TSQL, CmdExec or PowerShell.",
+          "value": "サブシステム"
+        },
+        "target_missing": {
+          "location": "SQL Agent → Step editor → warning in the preview: the step number to go to is not in this job; {label} is the dropdown's label and {step} the number.",
+          "value": "{label}: このジョブにステップ {step} はありません"
+        }
+      },
+      "steps_view": {
+        "add_button": {
+          "location": "SQL Agent → Job steps: button opening the editor for a new step.",
+          "value": "ステップを追加"
+        },
+        "column_command": {
+          "location": "SQL Agent → Job steps grid: header of the column with the step's command.",
+          "value": "コマンド"
+        },
+        "column_database": {
+          "location": "SQL Agent → Job steps grid: header of the column with the database the step runs in.",
+          "value": "データベース"
+        },
+        "column_last_result": {
+          "location": "SQL Agent → Job steps grid: header of the column saying how the step ended the last time.",
+          "value": "前回の結果"
+        },
+        "column_last_run": {
+          "location": "SQL Agent → Job steps grid: header of the column with when the step last started, in server time.",
+          "value": "前回の実行 (サーバー時刻)"
+        },
+        "column_name": {
+          "location": "SQL Agent → Job steps grid: header of the step name column.",
+          "value": "ステップ"
+        },
+        "column_number": {
+          "location": "SQL Agent → Job steps grid: header of the narrow column with the step's number.",
+          "value": "番号"
+        },
+        "column_on_failure": {
+          "location": "SQL Agent → Job steps grid: header of the column saying what the job does when the step fails.",
+          "value": "失敗時"
+        },
+        "column_on_success": {
+          "location": "SQL Agent → Job steps grid: header of the column saying what the job does when the step succeeds.",
+          "value": "成功時"
+        },
+        "column_retries": {
+          "location": "SQL Agent → Job steps grid: header of the column with the step's retry setting.",
+          "value": "再試行"
+        },
+        "column_subsystem": {
+          "location": "SQL Agent → Job steps grid: header of the column with the kind of step, such as TSQL or PowerShell.",
+          "value": "サブシステム"
+        },
+        "command_cut": {
+          "location": "SQL Agent → Job steps: status when Edit Step is chosen for a step whose command arrived shortened; {step} is its number.",
+          "value": "ステップ {step} のコマンドは長すぎて全体を読み込めないため、ここで編集すると内容が失われます。"
+        },
+        "command_heading": {
+          "location": "SQL Agent → Job steps → Detail panel: heading over the full command; {step} is the step number and {name} its name.",
+          "value": "ステップ {step} のコマンド: {name}"
+        },
+        "delete_button": {
+          "location": "SQL Agent → Job steps: button generating SQL that deletes the selected step.",
+          "value": "ステップ削除スクリプト"
+        },
+        "delete_scripted": {
+          "location": "SQL Agent → Job steps: status after generating the delete SQL; {step} is the step number and {job} the job name.",
+          "value": "{job} のステップ {step} を削除するスクリプトを生成しました。実行前に確認してください。"
+        },
+        "edit_button": {
+          "location": "SQL Agent → Job steps: button opening the selected step in the editor.",
+          "value": "ステップを編集"
+        },
+        "empty": {
+          "location": "SQL Agent → Job steps: empty state for a job without steps.",
+          "value": "このジョブにはまだステップがありません。"
+        },
+        "heading": {
+          "location": "SQL Agent → Job steps → Bar above the grid: names the job and the step it starts at; {job} is a name and {start_step} a step number.",
+          "value": "{job} のステップ · ステップ {start_step} から開始"
+        },
+        "never_ran": {
+          "location": "SQL Agent → Job steps grid → Last result column: the step has never run.",
+          "value": "未実行"
+        },
+        "no_retries": {
+          "location": "SQL Agent → Job steps grid → Retries column: a failed step is not tried again.",
+          "value": "なし"
+        },
+        "retries": {
+          "location": "SQL Agent → Job steps grid → Retries column: {count} is how many retries and {minutes} the wait between them in minutes.",
+          "value": "{count} 回、{minutes} 分間隔"
+        },
+        "select_row": {
+          "location": "SQL Agent → Job steps → Detail panel: shown while no step is selected.",
+          "value": "ステップを選択すると、コマンド全文を読めます。"
+        },
+        "start_button": {
+          "location": "SQL Agent → Job steps: button generating SQL that starts the job at the selected step.",
+          "value": "このステップから開始するスクリプト"
+        },
+        "start_scripted": {
+          "location": "SQL Agent → Job steps: status after generating the start SQL; {step} is the step number and {job} the job name.",
+          "value": "{job} をステップ {step} から開始するスクリプトを生成しました。実行前に確認してください。"
+        }
+      },
+      "unavailable_express": {
+        "location": "SQL Agent → Overview: message for a SQL Server Express connection.",
+        "value": "SQL Server Express には SQL Server エージェントが含まれていないため、実行できるジョブはありません。"
+      },
+      "unavailable_permission": {
+        "location": "SQL Agent → Overview: message when the server may have an Agent but this login has no rights in msdb.",
+        "value": "このログインからは SQL Server エージェントが見えません。msdb データベースの SQLAgentUserRole (自分のジョブ)、SQLAgentReaderRole (すべてのジョブ)、または SQLAgentOperatorRole を依頼してください。"
+      },
+      "flow_hint": {
+        "last": {
+          "location": "SQL Agent → Step editor → line under the On success / On failure dropdowns: what happens when they are left on the default for a step that comes last.",
+          "value": "既定値: ジョブはこのステップの後に終了し、成功を報告します。ステップが失敗すると、ジョブは終了し、失敗を報告します。"
+        },
+        "next": {
+          "location": "SQL Agent → Step editor → line under the On success / On failure dropdowns: what happens when they are left on the default for a step inserted before other steps.",
+          "value": "既定値: ジョブは次のステップに進みます。このステップが失敗すると、ジョブは終了し、失敗を報告します。"
+        },
+        "numbers": {
+          "location": "SQL Agent → Step editor → line under the flow dropdowns when a step is inserted and goes to a step number: which numbering that number uses.",
+          "value": "現在の一覧にあるステップ番号を使用してください。スクリプトが新しいステップに合わせて調整します。"
+        },
+        "previous": {
+          "location": "SQL Agent → Step editor → line under the flow dropdowns when a step is added at the end: the script also changes the step before it; {step} is its number and {name} its name.",
+          "value": "現在はステップ {step}「{name}」でジョブが終了します。スクリプトにより、新しいステップに進むようになります。"
+        }
+      },
+      "field_recurrence_factor": {
+        "location": "SQL Agent → Schedule editor → field label: a weekly or monthly schedule runs every this many weeks or months.",
+        "value": "何週または何か月ごと"
+      },
+      "field_relative_interval": {
+        "location": "SQL Agent → Schedule editor → field label: which week of the month frequency type 32 means, as the number SQL Server uses.",
+        "value": "月の第何週、種類 32 (1、2、4、8、16 = 最終)"
+      },
+      "name_too_long": {
+        "location": "SQL Agent → Job, step and schedule editors: validation shown while a name is longer than SQL Server Agent can store.",
+        "value": "名前は 128 文字までです。この名前は SQL Server によって切り詰められます。"
       }
     },
     "structure_editor": {
@@ -30662,6 +31206,514 @@
       "title": {
         "value": "拡張イベント — {connection} ({scope})",
         "location": "Extended Events → Dialog: main dialog title."
+      }
+    },
+    "query_profiler": {
+      "any_placeholder": {
+        "location": "Query Profiler → Setup: placeholder of an empty filter field, meaning no filter.",
+        "value": "すべて"
+      },
+      "bad_filter": {
+        "location": "Query Profiler → Setup: a filter's text cannot be used; field is that filter's label.",
+        "value": "「{field}」が長すぎるか、改行が含まれています。1 行 200 文字以内で入力してください。"
+      },
+      "bad_keep": {
+        "location": "Query Profiler → Setup: the number of events to keep is out of range.",
+        "value": "保持するイベント数は 100 ～ {max} で指定してください。"
+      },
+      "bad_min_duration": {
+        "location": "Query Profiler → Setup: the shortest-duration field is not a whole number.",
+        "value": "「最短実行時間」にはミリ秒を整数で入力してください。"
+      },
+      "bad_minutes": {
+        "location": "Query Profiler → Setup: the time limit is out of range.",
+        "value": "制限時間は 1 ～ {max} 分で指定してください。"
+      },
+      "clear_button": {
+        "location": "Query Profiler → Capture toolbar: button that empties the list.",
+        "value": "クリア"
+      },
+      "column_application": {
+        "location": "Query Profiler → Events: column showing the application name.",
+        "value": "アプリケーション"
+      },
+      "column_average": {
+        "location": "Query Profiler → Repeated Statements: column showing the average duration in milliseconds.",
+        "value": "平均 (ミリ秒)"
+      },
+      "column_burst": {
+        "location": "Query Profiler → Repeated Statements: column showing the most runs in a row by one session with under a second between them.",
+        "value": "最長の連続実行"
+      },
+      "column_cpu": {
+        "location": "Query Profiler → Events and Repeated Statements: column showing the CPU time in milliseconds.",
+        "value": "CPU (ミリ秒)"
+      },
+      "column_database": {
+        "location": "Query Profiler → Events: column showing the database name.",
+        "value": "データベース"
+      },
+      "column_duration": {
+        "location": "Query Profiler → Events: column showing the duration in milliseconds.",
+        "value": "実行時間 (ミリ秒)"
+      },
+      "column_event": {
+        "location": "Query Profiler → Events: column showing the event name.",
+        "value": "イベント"
+      },
+      "column_host": {
+        "location": "Query Profiler → Events: column showing the client computer name.",
+        "value": "コンピューター"
+      },
+      "column_login": {
+        "location": "Query Profiler → Events: column showing the login name.",
+        "value": "ログイン"
+      },
+      "column_longest": {
+        "location": "Query Profiler → Repeated Statements: column showing the longest duration in milliseconds.",
+        "value": "最長 (ミリ秒)"
+      },
+      "column_reads": {
+        "location": "Query Profiler → Events and Repeated Statements: column showing the logical reads.",
+        "value": "読み取り数"
+      },
+      "column_rows": {
+        "location": "Query Profiler → Events: column showing the row count.",
+        "value": "行数"
+      },
+      "column_runs": {
+        "location": "Query Profiler → Repeated Statements: column showing the times the statement ran.",
+        "value": "実行回数"
+      },
+      "column_session": {
+        "location": "Query Profiler → Events: column showing the SQL Server session number (SPID).",
+        "value": "セッション ID"
+      },
+      "column_session_name": {
+        "location": "Query Profiler → Setup: running-session list column, session name.",
+        "value": "セッション"
+      },
+      "column_started": {
+        "location": "Query Profiler → Setup: running-session list column, start time.",
+        "value": "開始日時"
+      },
+      "column_statement": {
+        "location": "Query Profiler → Events and Repeated Statements: column showing the statement text.",
+        "value": "ステートメント"
+      },
+      "column_time": {
+        "location": "Query Profiler → Events: column showing the local time of the event.",
+        "value": "時刻"
+      },
+      "column_total": {
+        "location": "Query Profiler → Repeated Statements: column showing the total duration in milliseconds.",
+        "value": "合計 (ミリ秒)"
+      },
+      "column_writes": {
+        "location": "Query Profiler → Events: column showing the writes.",
+        "value": "書き込み数"
+      },
+      "copy_script_button": {
+        "location": "Query Profiler → Setup: button that copies the script.",
+        "value": "スクリプトをコピー"
+      },
+      "copy_text_button": {
+        "location": "Query Profiler → Details: button that copies the whole captured text.",
+        "value": "テキストをコピー"
+      },
+      "count_events": {
+        "location": "Query Profiler → Capture status: number of events in the list.",
+        "value": "イベント: {count}"
+      },
+      "count_let_go": {
+        "location": "Query Profiler → Capture status: oldest events removed to stay within the limit.",
+        "value": "古いものから削除: {count}"
+      },
+      "count_missed": {
+        "location": "Query Profiler → Capture status: events the server discarded before they could be read.",
+        "value": "読み取り前にサーバーが上書き: {count}"
+      },
+      "count_shown": {
+        "location": "Query Profiler → Capture status: the live list shows only the newest matching rows.",
+        "value": "停止するまで {matched} 件中の最新 {shown} 件を表示"
+      },
+      "count_skipped": {
+        "location": "Query Profiler → Capture status: events that arrived while paused.",
+        "value": "一時停止中にスキップ: {count}"
+      },
+      "count_unreadable": {
+        "location": "Query Profiler → Capture status: events that could not be decoded.",
+        "value": "読み取れなかった件数: {count}"
+      },
+      "detail_cut": {
+        "location": "Query Profiler → Details: only the first part of a very long statement was kept.",
+        "value": "このステートメントは 64 KB を超えているため、先頭部分だけを保持しています。"
+      },
+      "detail_error": {
+        "location": "Query Profiler → Details: SQL Server error number.",
+        "value": "エラー {number}"
+      },
+      "detail_masked": {
+        "location": "Query Profiler → Details: SQL Server replaced the text because it handles a password.",
+        "value": "SQL Server は、パスワードを扱うステートメントのテキストを非表示にします。"
+      },
+      "detail_object": {
+        "location": "Query Profiler → Details: procedure or object the event belongs to.",
+        "value": "オブジェクト: {name}"
+      },
+      "empty_filtered": {
+        "location": "Query Profiler → Capture: events exist but none match the filter field.",
+        "value": "フィルターに一致するイベントはありません。"
+      },
+      "empty_finished": {
+        "location": "Query Profiler → Capture: the capture ended without any event.",
+        "value": "何もキャプチャされませんでした。"
+      },
+      "empty_waiting": {
+        "location": "Query Profiler → Capture: capturing but nothing has arrived yet.",
+        "value": "最初のイベントを待っています。アプリケーションで何か実行してください。"
+      },
+      "filter_application": {
+        "location": "Query Profiler → Setup: field limiting the capture to application names containing this text.",
+        "value": "アプリケーションに含まれる文字"
+      },
+      "filter_database": {
+        "location": "Query Profiler → Setup: field limiting the capture to one database, by exact name.",
+        "value": "データベース"
+      },
+      "filter_host": {
+        "location": "Query Profiler → Setup: field limiting the capture to client computer names containing this text.",
+        "value": "コンピューターに含まれる文字"
+      },
+      "filter_login": {
+        "location": "Query Profiler → Setup: field limiting the capture to login names containing this text.",
+        "value": "ログインに含まれる文字"
+      },
+      "filter_min_duration": {
+        "location": "Query Profiler → Setup: field for the shortest duration to capture, in milliseconds.",
+        "value": "最短実行時間 (ミリ秒)"
+      },
+      "filter_text": {
+        "location": "Query Profiler → Setup: field limiting the capture to statements containing this text.",
+        "value": "ステートメントに含まれる文字"
+      },
+      "keep_last": {
+        "location": "Query Profiler → Setup: field for the number of newest events kept in memory.",
+        "value": "保持する件数 (最新のイベント)"
+      },
+      "new_capture_button": {
+        "location": "Query Profiler → Finished: button that returns to setup for another capture.",
+        "value": "新しいキャプチャ"
+      },
+      "open_button": {
+        "location": "Query Profiler → Window: button that opens a saved capture file.",
+        "value": "キャプチャを開く…"
+      },
+      "open_editor_button": {
+        "location": "Query Profiler → Details: button that opens the statement in a query tab on its database.",
+        "value": "クエリ タブで開く"
+      },
+      "open_failed": {
+        "location": "Query Profiler → Window: the chosen capture file could not be read.",
+        "value": "ファイルを開けませんでした: {error}"
+      },
+      "open_newer": {
+        "location": "Query Profiler → Window: the capture file was written by a newer SQLLY.",
+        "value": "このキャプチャは新しいバージョンの SQLLY で保存されています。開くには SQLLY を更新してください。"
+      },
+      "open_not_a_capture": {
+        "location": "Query Profiler → Window: the chosen file is not a saved capture.",
+        "value": "クエリ プロファイラーで保存したキャプチャではありません。CSV ファイルは再度開けません。"
+      },
+      "open_prompt": {
+        "location": "Query Profiler → Window: confirm button of the file picker for a saved capture.",
+        "value": "開く"
+      },
+      "open_too_large": {
+        "location": "Query Profiler → Window: the chosen file is over the size limit.",
+        "value": "このファイルは 512 MB を超えており、キャプチャの上限を超えています。"
+      },
+      "pause_button": {
+        "location": "Query Profiler → Capture toolbar: button that stops adding events to the list.",
+        "value": "一時停止"
+      },
+      "permission_database": {
+        "location": "Query Profiler → Window: permissions a capture needs on Azure SQL Database.",
+        "value": "キャプチャには、このデータベースに対する ALTER ANY DATABASE EVENT SESSION と VIEW DATABASE STATE が必要です。実行中のセッションの監視に必要なのは VIEW DATABASE STATE だけです。"
+      },
+      "permission_server": {
+        "location": "Query Profiler → Window: permissions a capture needs on SQL Server.",
+        "value": "キャプチャには、このサーバーに対する ALTER ANY EVENT SESSION と VIEW SERVER STATE が必要です。実行中のセッションの監視に必要なのは VIEW SERVER STATE だけです。"
+      },
+      "production_locked": {
+        "location": "Query Profiler → Setup: Start refused because writes to this production connection are locked.",
+        "value": "これは本番環境の接続で、書き込みがロックされています。ステータス バーで書き込みのロックを解除してキャプチャを開始するか、実行中のセッションを監視してください。"
+      },
+      "quick_filter_placeholder": {
+        "location": "Query Profiler → Capture toolbar: placeholder of the field that filters captured events.",
+        "value": "テキスト、データベース、ログインでフィルター…"
+      },
+      "read_failed": {
+        "location": "Query Profiler → Capture: reading events failed several times in a row.",
+        "value": "イベントの読み取りに繰り返し失敗したため、キャプチャを停止しました: {error}"
+      },
+      "read_only_connection": {
+        "location": "Query Profiler → Setup: Start refused because the connection only allows SELECT.",
+        "value": "この接続では SELECT だけが許可されているため、キャプチャを開始できません。実行中のセッションの監視は可能です。"
+      },
+      "refresh_sessions_button": {
+        "location": "Query Profiler → Setup: button that reloads the list of running sessions.",
+        "value": "更新"
+      },
+      "remove_failed": {
+        "location": "Query Profiler → Capture: the session SQLLY created could not be removed.",
+        "value": "キャプチャは終了しましたが、セッションがサーバーに残っています: {error}"
+      },
+      "resume_button": {
+        "location": "Query Profiler → Capture toolbar: button that adds events to the list again.",
+        "value": "再開"
+      },
+      "save_button": {
+        "location": "Query Profiler → Window: button that saves the capture so it can be opened again.",
+        "value": "キャプチャを保存…"
+      },
+      "save_csv_button": {
+        "location": "Query Profiler → Window: button that saves the captured events as a CSV file.",
+        "value": "CSV として保存…"
+      },
+      "save_failed": {
+        "location": "Query Profiler → Window: the capture could not be written.",
+        "value": "{path} を保存できませんでした: {error}"
+      },
+      "save_hint": {
+        "location": "Query Profiler → Window: tooltip of the save buttons, warning about the content.",
+        "value": "キャプチャしたすべてのイベントを保存します。ステートメントは、含まれるパスワード、トークン、個人データも含めて送信されたとおりに保存されるため、共有する前にファイルを確認してください。"
+      },
+      "saved": {
+        "location": "Query Profiler → Window: the capture was written to a file.",
+        "value": "{path} に保存しました"
+      },
+      "script_heading": {
+        "location": "Query Profiler → Setup: heading above the script Start will run.",
+        "value": "[開始] で実行されるスクリプト"
+      },
+      "script_note": {
+        "location": "Query Profiler → Setup: note under the script about cleanup.",
+        "value": "停止したとき、このウィンドウを閉じたとき、または制限時間に達したときにセッションは削除されます。SQLLY がサーバーから切断された場合は、削除するまで下の一覧に残ります。"
+      },
+      "script_removal_button": {
+        "location": "Query Profiler → Window: button that opens a script removing an event session.",
+        "value": "削除スクリプトを作成…"
+      },
+      "script_removal_hint": {
+        "location": "Query Profiler → Setup: tooltip of the button that scripts removing a leftover profiler session.",
+        "value": "選択した SQLLY プロファイラー セッションを削除するスクリプトを開きます。ほかの人が使用していないことを確認してください。"
+      },
+      "session_ended": {
+        "location": "Query Profiler → Capture: someone stopped or removed the event session on the server.",
+        "value": "イベント セッションはサーバーで実行されていないため、これ以上イベントは届きません。"
+      },
+      "sessions_empty": {
+        "location": "Query Profiler → Setup: no running session has a ring buffer to watch.",
+        "value": "イベントをリング バッファーに保持している実行中のセッションはありません。"
+      },
+      "sessions_failed": {
+        "location": "Query Profiler → Setup: running sessions could not be listed.",
+        "value": "実行中のセッションを一覧表示できませんでした: {error}"
+      },
+      "sessions_heading": {
+        "location": "Query Profiler → Setup: heading of the list of event sessions already running.",
+        "value": "または実行中のセッションを監視"
+      },
+      "sessions_loading": {
+        "location": "Query Profiler → Setup: shown while running sessions load.",
+        "value": "実行中のセッションを検索しています…"
+      },
+      "start_button": {
+        "location": "Query Profiler → Setup: button that runs the script and starts capturing.",
+        "value": "開始"
+      },
+      "start_failed": {
+        "location": "Query Profiler → Setup: the capture could not start.",
+        "value": "キャプチャを開始できませんでした: {error}"
+      },
+      "starting_button": {
+        "location": "Query Profiler → Setup: Start button while the session is being created.",
+        "value": "開始しています…"
+      },
+      "status_finished": {
+        "location": "Query Profiler → Capture status: the capture has ended.",
+        "value": "停止しました"
+      },
+      "status_live": {
+        "location": "Query Profiler → Capture status: capturing; time is minutes and seconds left.",
+        "value": "キャプチャ中、残り {time}"
+      },
+      "status_opened": {
+        "location": "Query Profiler → Capture status: a saved capture is open; connection is where it was captured.",
+        "value": "{connection} の保存済みキャプチャ"
+      },
+      "status_paused": {
+        "location": "Query Profiler → Capture status: the capture is paused.",
+        "value": "一時停止中"
+      },
+      "status_retrying": {
+        "location": "Query Profiler → Capture status: the last read failed and is being tried again.",
+        "value": "サーバーが応答しないため再試行中"
+      },
+      "status_starting": {
+        "location": "Query Profiler → Capture status: the session is being created.",
+        "value": "開始中"
+      },
+      "status_stopping": {
+        "location": "Query Profiler → Capture status: collecting the final events before removing the session.",
+        "value": "最後のイベントを収集中"
+      },
+      "stop_after": {
+        "location": "Query Profiler → Setup: field for the minutes after which a capture stops itself.",
+        "value": "停止までの時間 (分)"
+      },
+      "stop_button": {
+        "location": "Query Profiler → Capture toolbar: button that ends the capture.",
+        "value": "停止"
+      },
+      "template_problems": {
+        "location": "Query Profiler → Setup: choice that captures errors, timeouts and deadlocks.",
+        "value": "エラーとデッドロック"
+      },
+      "template_problems_hint": {
+        "location": "Query Profiler → Setup: explains the Errors and Deadlocks choice.",
+        "value": "重大度 11 以上のエラー、キャンセルまたはタイムアウトした要求、デッドロック。フィルターはデッドロックには適用されません。"
+      },
+      "template_queries": {
+        "location": "Query Profiler → Setup: choice that captures finished batches and procedure calls.",
+        "value": "クエリ"
+      },
+      "template_queries_hint": {
+        "location": "Query Profiler → Setup: explains the Queries choice.",
+        "value": "アプリケーションが送信したすべてのバッチとプロシージャ呼び出し (完了後に表示)。"
+      },
+      "template_statements": {
+        "location": "Query Profiler → Setup: choice that also captures each statement inside batches and procedures.",
+        "value": "すべてのステートメント"
+      },
+      "template_statements_hint": {
+        "location": "Query Profiler → Setup: explains the Every Statement choice.",
+        "value": "クエリに加えて、バッチやプロシージャ内の各ステートメントも対象です。件数が大幅に増えるため、負荷の高いサーバーではフィルターを追加してください。"
+      },
+      "time_limit_reached": {
+        "location": "Query Profiler → Capture: the capture stopped itself at the time limit.",
+        "value": "制限時間に達したため、キャプチャを停止しました。"
+      },
+      "title": {
+        "location": "Query Profiler → Window: title naming the connection.",
+        "value": "クエリ プロファイラー — {connection}"
+      },
+      "view_events": {
+        "location": "Query Profiler → Capture toolbar: view listing each event.",
+        "value": "イベント"
+      },
+      "view_statements": {
+        "location": "Query Profiler → Capture toolbar: view grouping runs of the same statement.",
+        "value": "繰り返されたステートメント"
+      },
+      "watch_button": {
+        "location": "Query Profiler → Setup: button that watches the selected running session.",
+        "value": "監視"
+      },
+      "watch_note": {
+        "location": "Query Profiler → Setup: note under the list of running sessions.",
+        "value": "監視は読み取りだけなので、読み取り専用の接続でも使えます。フィルターはこのウィンドウではなく、そのセッションの設定に従います。"
+      }
+    },
+    "central_management": {
+      "column_description": {
+        "location": "Central Management Servers → List: column with the description.",
+        "value": "説明"
+      },
+      "column_group": {
+        "location": "Central Management Servers → List: column with the group path of each server.",
+        "value": "グループ"
+      },
+      "column_name": {
+        "location": "Central Management Servers → List: column with the registered name.",
+        "value": "名前"
+      },
+      "column_server": {
+        "location": "Central Management Servers → List: column with the server address.",
+        "value": "サーバー"
+      },
+      "empty": {
+        "location": "Central Management Servers → List: this server has no registered servers.",
+        "value": "ここにはサーバーが登録されていません。チームが中央管理サーバーとして使っているサーバーに接続してから、もう一度開いてください。"
+      },
+      "empty_filtered": {
+        "location": "Central Management Servers → List: no registered server matches the filter.",
+        "value": "フィルターに一致する登録済みサーバーはありません。"
+      },
+      "filter_placeholder": {
+        "location": "Central Management Servers → List: placeholder of the field filtering the list.",
+        "value": "グループ、名前、サーバーでフィルター…"
+      },
+      "load_failed": {
+        "location": "Central Management Servers → List: the list could not be read.",
+        "value": "登録済みサーバーを読み取れませんでした: {error}"
+      },
+      "loading": {
+        "location": "Central Management Servers → List: shown while the list loads.",
+        "value": "登録済みサーバーを読み取っています…"
+      },
+      "login_placeholder": {
+        "location": "Central Management Servers → List: placeholder of the login name used with SQL Server sign-in.",
+        "value": "ログイン名"
+      },
+      "permission": {
+        "location": "Central Management Servers → List: role needed to read the list.",
+        "value": "読み取るには、msdb の ServerGroupReaderRole ロールが必要です。"
+      },
+      "refresh_button": {
+        "location": "Central Management Servers → List: button that reads the list again.",
+        "value": "更新"
+      },
+      "save_all_button": {
+        "location": "Central Management Servers → List: button that saves every listed server as a connection.",
+        "value": "一覧のすべてを保存 ({count})"
+      },
+      "save_selected_button": {
+        "location": "Central Management Servers → List: button that saves the selected servers as connections.",
+        "value": "選択項目を接続として保存 ({count})"
+      },
+      "saved": {
+        "location": "Central Management Servers → List: result after saving connections.",
+        "value": "追加した接続: {added}。保存済み: {skipped}。"
+      },
+      "sign_in_entra": {
+        "location": "Central Management Servers → List: choice of Microsoft Entra sign-in.",
+        "value": "Microsoft Entra"
+      },
+      "sign_in_heading": {
+        "location": "Central Management Servers → List: label before the sign-in choices for the saved connections.",
+        "value": "サインイン方法"
+      },
+      "sign_in_note": {
+        "location": "Central Management Servers → List: note explaining what is saved and that passwords are not.",
+        "value": "管理サーバーにはサインイン方法が保存されていません。パスワードがコピーされることはなく、最初の接続時に SQLLY が入力を求めます。"
+      },
+      "sign_in_sql": {
+        "location": "Central Management Servers → List: choice of a SQL Server login and password.",
+        "value": "SQL ログイン"
+      },
+      "sign_in_windows": {
+        "location": "Central Management Servers → List: choice of Windows (Kerberos) sign-in.",
+        "value": "Windows"
+      },
+      "title": {
+        "location": "Central Management Servers → Window: title naming the management server's connection.",
+        "value": "{connection} に登録されているサーバー"
+      },
+      "truncated": {
+        "location": "Central Management Servers → List: the list was cut at the row limit.",
+        "value": "最初の {count} 件だけを読み取りました"
       }
     }
   },
@@ -32484,6 +33536,10 @@
       "diagram_library": {
         "value": "ダイアグラムライブラリ…",
         "location": "Menu bar → File menu: item that opens the Diagram Studio library modal to browse, create, rename, duplicate, delete, or restore saved diagrams."
+      },
+      "move_from_azure_data_studio": {
+        "location": "Menu bar → File → Move From Azure Data Studio…: menu item that opens the dialog bringing connections, snippets, shortcuts and settings over from Azure Data Studio.",
+        "value": "Azure Data Studioから移行…"
       }
     },
     "help": {
@@ -55669,6 +56725,10 @@
         "gcloud_adc_missing": {
           "location": "File menu → Discover Local Cloud Profiles → import preview: clause inserted as {reason} after “Skipped {name}:” when a BigQuery profile is found but gcloud Application Default Credentials are missing.",
           "value": "Application Default Credentials が見つかりません(`gcloud auth application-default login` を実行してください)"
+        },
+        "ads_listed_twice": {
+          "location": "Import from other tools / Move From Azure Data Studio → list of what stays behind: reason a connection was left out.",
+          "value": "同じサーバー、データベース、ログインがリストに複数回あります"
         }
       }
     },
@@ -57919,6 +58979,104 @@
         "key_pair_refused": {
           "value": "Snowflake がキーペアを拒否しました。Snowflake で DESC USER {user} を実行し、RSA_PUBLIC_KEY_FP を {fingerprint} と比較してください。アカウント ({account})、ユーザー名、このコンピューターの時計も確認してください。",
           "location": "Snowflake → Connect with key pair: the server refused the signed token"
+        }
+      }
+    },
+    "ads_profile": {
+      "note": {
+        "named_instance": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the connection names a SQL Server instance, {instance}, and SQLLY does not look up its port.",
+          "value": "接続は移行されますが、SQLLYは名前付きインスタンスのポートを検索しません。\\{instance} を除いたサーバー名と、インスタンス自身のポートを使うように編集してください"
+        },
+        "option": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the connection comes over, but one option of it does not; {option} is the option's name and {value} its value.",
+          "value": "接続は移行されますが、{option} = {value} は移行されません。SQLLYには該当する設定がありません"
+        },
+        "sign_in": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the connection comes over, but its Microsoft Entra sign-in method, {method}, does not.",
+          "value": "接続は移行されますが、{method} サインインは移行されません。SQLLYは代わりにブラウザーでサインインします"
+        }
+      },
+      "reason": {
+        "extensions": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: an installed Azure Data Studio extension.",
+          "value": "Azure Data Studioの拡張機能はSQLLYでは動作しません"
+        },
+        "file_invalid": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a profile file is damaged; {error} says where.",
+          "value": "有効なJSONではありません：{error}"
+        },
+        "file_too_large": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a profile file is over the size limit; {limit} is in megabytes.",
+          "value": "{limit} MBを超えるため読み込みませんでした"
+        },
+        "file_unexpected": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a profile file is valid JSON but not in Azure Data Studio’s layout.",
+          "value": "Azure Data Studioが書き込む形式ではありません"
+        },
+        "file_unreadable": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a profile file could not be opened; {error} is the system’s message.",
+          "value": "読み込めませんでした：{error}"
+        },
+        "setting_value": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the setting has a value SQLLY has no equivalent for; {value} is copied from the file.",
+          "value": "SQLLYが対応していない値です：{value}"
+        },
+        "settings_other": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: settings with no counterpart, listed together.",
+          "value": "SQLLYに対応する設定がありません"
+        },
+        "shortcut_command": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the Azure Data Studio command has no counterpart.",
+          "value": "SQLLYにはこれに対応するショートカット可能なコマンドがありません"
+        },
+        "shortcut_condition": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the shortcut has a “when” condition; {condition} is copied from the file.",
+          "value": "{condition}のときだけ有効ですが、SQLLYはこの条件を確認できません"
+        },
+        "shortcut_empty_slot": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the keys run a numbered query shortcut that has no query.",
+          "value": "このキーにクエリが設定されていません"
+        },
+        "shortcut_key": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the keys cannot be bound.",
+          "value": "SQLLYで割り当てられないキーまたはキーの並びを使っています"
+        },
+        "shortcut_plain_key": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the shortcut is a bare typing key.",
+          "value": "Ctrl、Alt、Commandキーがないため、入力の妨げになります"
+        },
+        "shortcut_removed": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the entry only turns off a default shortcut of Azure Data Studio.",
+          "value": "Azure Data Studioのショートカットを無効にするだけの項目です"
+        },
+        "shortcut_replaced": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a later line in keybindings.json reuses the keys.",
+          "value": "同じファイルの後のショートカットがこのキーを使っています"
+        },
+        "snippet_incomplete": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the snippet entry is missing a part it needs.",
+          "value": "トリガー文字列または本文がありません"
+        },
+        "snippet_language": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the snippet is scoped to another language.",
+          "value": "SQL以外の言語用です"
+        },
+        "snippet_prefix": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the snippet’s trigger text cannot be typed as one word.",
+          "value": "トリガー文字列に空白が含まれているか、長すぎます"
+        },
+        "snippet_repeated": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: two snippets in the file share a trigger text and this is the later one.",
+          "value": "ファイル内の別のスニペットが同じトリガー文字列を使っています"
+        },
+        "snippet_syntax": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the snippet uses VS Code syntax SQLLY cannot expand.",
+          "value": "選択肢や変数など、SQLLYにないスニペット機能を使っています"
+        },
+        "too_many": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the file holds more entries than are read; {limit} is the maximum.",
+          "value": "最初の{limit}件だけを読み込みました"
         }
       }
     }
@@ -68475,6 +69633,224 @@
         "value": "エラーの後で停止しました: スクリプトが :on error exit を設定しているため、以降のバッチは実行されませんでした。",
         "location": "Editor → Run in SQLCMD mode → Messages tab: notice after a batch failed under :on error exit and the batches after it were skipped."
       }
+    },
+    "ads_migration": {
+      "bring_over_button": {
+        "location": "Move From Azure Data Studio dialog → footer, right: main button that adds the ticked items to SQLLY.",
+        "value": "取り込む"
+      },
+      "done": {
+        "location": "Move From Azure Data Studio dialog → result: heading above the counts of what was added.",
+        "value": "取り込みました"
+      },
+      "done_count": {
+        "location": "Move From Azure Data Studio dialog → result: one line per section with the number of items added.",
+        "value": "{section}：{count}"
+      },
+      "done_left_heading": {
+        "location": "Move From Azure Data Studio dialog → result: heading of the ticked items that were left out after all, with reasons.",
+        "value": "取り込まなかったもの"
+      },
+      "done_nothing": {
+        "location": "Move From Azure Data Studio dialog → result: heading shown when none of the ticked items was added.",
+        "value": "何も取り込まれませんでした"
+      },
+      "done_passwords": {
+        "location": "Move From Azure Data Studio dialog → result: note shown when connections were added.",
+        "value": "SQLLYは最初の接続時にそれぞれのパスワードを尋ねます。"
+      },
+      "done_restart": {
+        "location": "Move From Azure Data Studio dialog → result: note shown when keyboard shortcuts were added.",
+        "value": "新しいキーボードショートカットはSQLLYの再起動後に有効になります。"
+      },
+      "encrypted": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: the connection to the server is encrypted.",
+        "value": "暗号化あり"
+      },
+      "error": {
+        "save_failed": {
+          "location": "Move From Azure Data Studio dialog → result: error shown when snippets or shortcuts could not be written; {error} is the system’s message.",
+          "value": "変更を保存できませんでした：{error}"
+        }
+      },
+      "found_in": {
+        "location": "Move From Azure Data Studio dialog → body, first line: the folder the listed items were read from; {path} is its full path.",
+        "value": "{path}で見つかりました。［取り込む］をクリックするまで何も変更されません。"
+      },
+      "left_heading": {
+        "location": "Move From Azure Data Studio dialog → body, below the sections: heading of the list of things that cannot or need not come over.",
+        "value": "取り込まれないもの"
+      },
+      "left_item": {
+        "location": "Move From Azure Data Studio dialog → Not Coming Over list: first line of an entry; {section} is Connections, Snippets and so on, {name} is the item. The reason follows on the next line.",
+        "value": "{section}：{name}"
+      },
+      "looking": {
+        "location": "Move From Azure Data Studio dialog → body: progress text beside the spinner while the Azure Data Studio profile is read.",
+        "value": "Azure Data Studioのプロファイルを読み込んでいます…"
+      },
+      "not_a_profile": {
+        "location": "Move From Azure Data Studio dialog → body: shown after the user picked a folder that holds no Azure Data Studio settings; {path} is that folder.",
+        "value": "{path}にAzure Data Studioの設定はありません。settings.jsonが入っているUserフォルダーを選んでください。"
+      },
+      "not_encrypted": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: the connection to the server is not encrypted.",
+        "value": "暗号化なし"
+      },
+      "not_found": {
+        "location": "Move From Azure Data Studio dialog → body: shown when no Azure Data Studio profile is in the usual places on this computer. Pick Folder… is the button below.",
+        "value": "このコンピューターにAzure Data Studioのプロファイルは見つかりませんでした。コピーがある場合は［フォルダーを選択…］をクリックし、settings.jsonが入っているUserフォルダーを選んでください。"
+      },
+      "nothing_new": {
+        "location": "Move From Azure Data Studio dialog → body: shown when the profile was read but has nothing that can come over.",
+        "value": "新しく取り込むものはありません。"
+      },
+      "passwords_note": {
+        "location": "Move From Azure Data Studio dialog → Connections section, under the heading: explains why no password comes over.",
+        "value": "Azure Data Studioはパスワードをこのフォルダーではなく、システムの資格情報ストアに保存しています。SQLLYは最初の接続時にそれぞれのパスワードを尋ねます。"
+      },
+      "pick_folder_button": {
+        "location": "Move From Azure Data Studio dialog → footer, left: button that opens the system folder picker to choose an Azure Data Studio User folder by hand.",
+        "value": "フォルダーを選択…"
+      },
+      "pick_folder_prompt": {
+        "location": "Move From Azure Data Studio dialog → Pick Folder… → system folder picker: confirmation button of the picker.",
+        "value": "このフォルダーを使用"
+      },
+      "quick_action_row": {
+        "location": "Move From Azure Data Studio dialog → Keyboard shortcuts section: name of a row that puts a query into a numbered quick action; {slot} is 1 to 9.",
+        "value": "クイックアクション{slot}"
+      },
+      "reason": {
+        "already_there": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: SQLLY already has the same item.",
+          "value": "すでにSQLLYにあります"
+        },
+        "font_missing": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: none of the fonts named in the setting is installed.",
+          "value": "このフォントはこのコンピューターにインストールされていません"
+        },
+        "keys_taken": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the same keys, or the start of them, already run {command} in SQLLY.",
+          "value": "このキーはSQLLYですでに「{command}」に使われています"
+        },
+        "no_quick_action": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the shortcut runs a quick action that was not brought over.",
+          "value": "実行するクエリが取り込まれていません"
+        },
+        "shortcuts_full": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a command can have three shortcuts and {command} has them all.",
+          "value": "「{command}」にはすでに上限の3つのショートカットがあります"
+        },
+        "slot_taken": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the user already has another query in quick action {slot}.",
+          "value": "クイックアクション{slot}には自分のクエリが設定されています"
+        },
+        "snippet_taken": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the user has a different snippet with the same trigger text.",
+          "value": "同じトリガー文字列の自分のスニペットがあります"
+        }
+      },
+      "section": {
+        "connections": {
+          "location": "Move From Azure Data Studio dialog → section heading: saved database connections.",
+          "value": "接続"
+        },
+        "extensions": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list: label before the name of an installed Azure Data Studio extension.",
+          "value": "拡張機能"
+        },
+        "settings": {
+          "location": "Move From Azure Data Studio dialog → section heading: editor settings such as font and tab size.",
+          "value": "エディターの設定"
+        },
+        "shortcuts": {
+          "location": "Move From Azure Data Studio dialog → section heading: keyboard shortcuts and the queries bound to them.",
+          "value": "キーボードショートカット"
+        },
+        "snippets": {
+          "location": "Move From Azure Data Studio dialog → section heading: SQL snippets the user wrote.",
+          "value": "スニペット"
+        }
+      },
+      "section_count": {
+        "location": "Move From Azure Data Studio dialog → section heading: checkbox that ticks the whole section; {section} is its name, {selected} of {total} items are ticked.",
+        "value": "{section}：{selected}/{total}"
+      },
+      "setting": {
+        "font": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: the editor’s font.",
+          "value": "エディターのフォント"
+        },
+        "font_size": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: the size of the editor’s font.",
+          "value": "エディターのフォントサイズ"
+        },
+        "format_on_save": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether SQL is formatted when a file is saved.",
+          "value": "保存時に整形"
+        },
+        "highlight_selection": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether other places with the selected word are highlighted.",
+          "value": "一致する単語を強調表示"
+        },
+        "hover": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether details show when the pointer rests on a name.",
+          "value": "ホバー時の詳細"
+        },
+        "insert_spaces": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether Tab inserts spaces instead of a tab character.",
+          "value": "スペースでインデント"
+        },
+        "line_numbers": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether line numbers are shown.",
+          "value": "行番号"
+        },
+        "parameter_hints": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether function parameters show while typing.",
+          "value": "パラメーターヒント"
+        },
+        "tab_size": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: how many spaces a tab stands for.",
+          "value": "タブ幅"
+        }
+      },
+      "setting_change": {
+        "location": "Move From Azure Data Studio dialog → Editor settings section, second line of a row: the value now in SQLLY and the one from Azure Data Studio.",
+        "value": "現在は{current}、変更後は{new}"
+      },
+      "setting_off": {
+        "location": "Move From Azure Data Studio dialog → Editor settings section, second line of a row: value of a setting that is switched off.",
+        "value": "オフ"
+      },
+      "setting_on": {
+        "location": "Move From Azure Data Studio dialog → Editor settings section, second line of a row: value of a setting that is switched on.",
+        "value": "オン"
+      },
+      "sign_in_entra": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: how the connection signs in.",
+        "value": "Microsoft Entra ID"
+      },
+      "sign_in_windows": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: the connection signs in with the user’s Windows account.",
+        "value": "Windowsサインイン"
+      },
+      "title": {
+        "location": "Move From Azure Data Studio dialog → title bar: title of the dialog that lists what can come over from Azure Data Studio.",
+        "value": "Azure Data Studioから移行"
+      },
+      "trusts_certificate": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: the server's certificate is accepted without being checked.",
+        "value": "証明書の確認なし"
+      },
+      "unavailable": {
+        "location": "Main window (browser) → status bar: subject of the “{what} is not available in the browser” message shown when Move From Azure Data Studio is chosen in the web version.",
+        "value": "Azure Data Studioからの移行"
+      },
+      "use_other_profile": {
+        "location": "Move From Azure Data Studio dialog → body, below the folder: button that lists another profile found on this computer instead; {name} is its folder name, such as azuredatastudio-insiders.",
+        "value": "代わりに{name}を使用"
+      }
     }
   },
   "sidebar": {
@@ -75802,6 +77178,58 @@
       "verdict_failed": {
         "value": "{table} への前回の実行は完了しませんでした。エラーと実行履歴を確認してください。",
         "location": "Lance Studio → Ingestion Lab: verdict line when the last run failed or was cancelled."
+      },
+      "provider_openai": {
+        "value": "OpenAI 互換 API",
+        "location": "Lance Ingestion Workbench → Embedding provider selector: option for OpenAI-compatible HTTP /v1/embeddings endpoints."
+      },
+      "source_parquet": {
+        "value": "Parquet データセット（ローカルまたは s3://）",
+        "location": "Lance Ingestion Lab → Source step → Source type dropdown: option for streaming a local Parquet file/folder or s3:// Parquet dataset."
+      },
+      "field_parquet_uri": {
+        "value": "Parquet パスまたは s3:// URI",
+        "location": "Lance Ingestion Lab → Source step → Parquet source: label above the input for a local Parquet path or s3://bucket/prefix URI."
+      },
+      "field_parquet_batch_size": {
+        "value": "Parquet バッチサイズ",
+        "location": "Lance Ingestion Lab → Source step → Parquet source: label above the numeric input controlling how many rows are read per Parquet RecordBatch."
+      },
+      "field_checkpoint_path": {
+        "value": "チェックポイントファイル",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint and streaming options: label above the optional checkpoint JSON file path input."
+      },
+      "field_batch_flush_rows": {
+        "value": "N 行ごとにフラッシュ",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint and streaming options: label above the optional numeric input for streaming batch flush row count."
+      },
+      "parquet_uri_placeholder": {
+        "value": "/path/to/data.parquet または s3://bucket/prefix",
+        "location": "Lance Ingestion Lab → Source step → Parquet path or s3:// URI input: placeholder example."
+      },
+      "checkpoint_path_placeholder": {
+        "value": "既定（<state_dir>/checkpoint.json）",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint file input: placeholder indicating the default checkpoint path when left blank."
+      },
+      "batch_flush_rows_placeholder": {
+        "value": "既定のバッチサイズ",
+        "location": "Lance Ingestion Lab → Destination step → Flush every N rows input: placeholder indicating the default streaming flush size when left blank."
+      },
+      "browse_parquet_button": {
+        "value": "参照…",
+        "location": "Lance Ingestion Lab → Source step → Parquet source: button beside the Parquet URI input to pick a local Parquet file."
+      },
+      "parquet_s3_note": {
+        "value": "ローカルの Parquet ファイルはオフラインで読み込まれます。リモートの s3:// URI には上記のネットワーク許可が必要です。",
+        "location": "Lance Ingestion Lab → Source step → Parquet source: helper note under the network approval checkbox."
+      },
+      "resume_checkpoint_label": {
+        "value": "チェックポイントから再開",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint and streaming options: checkbox to resume from an existing checkpoint without duplicating rows."
+      },
+      "incremental_label": {
+        "value": "増分同期",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint and streaming options: checkbox to skip already-committed unchanged source records."
       }
     },
     "overview": {
@@ -76152,6 +77580,58 @@
       "facts_heading": {
         "value": "テーブル",
         "location": "Lance Studio → table view → Overview tab: heading above the table facts."
+      },
+      "storage_heading": {
+        "value": "ストレージ内訳",
+        "location": "Lance Studio → table view → Overview tab → More details: heading above the physical storage and per-column disk usage breakdown."
+      },
+      "storage_physical_rows_label": {
+        "value": "物理行数",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for total physical rows across fragments including deleted rows."
+      },
+      "storage_deleted_rows_label": {
+        "value": "削除済み行数",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for soft-deleted rows waiting for compaction."
+      },
+      "storage_data_files_label": {
+        "value": "データファイル",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for the number of Lance data files in the current version."
+      },
+      "storage_deletion_files_label": {
+        "value": "削除ファイル",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for the number of deletion vector files in the current version."
+      },
+      "storage_top_columns_label": {
+        "value": "ディスク使用量が大きい列",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for the list of largest columns by bytes on disk."
+      },
+      "storage_column_entry": {
+        "value": "{column}: {size}（{share}%）",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: one column entry showing its name ({column}), formatted size ({size}), and share of table bytes ({share})."
+      },
+      "health_advisor_heading": {
+        "value": "テーブルの健全性",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: heading shown above fragment, compaction, and index coverage recommendations."
+      },
+      "health_deleted_rows": {
+        "value": "{physical} 件の物理行のうち {deleted} 件（{percent}%）が削除済みです。コンパクションを実行して領域を回収し、スキャン性能を維持してください。",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: warning shown when more than 10% of physical rows are deleted; {deleted} is the deleted row count, {physical} is the physical row count, and {percent} is the deleted percentage."
+      },
+      "health_small_fragments": {
+        "value": "{fragments} 個のフラグメント（平均 {avg_rows} 行）があります。コンパクションを実行して小さなフラグメントを統合し、スキャンを高速化してください。",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: warning shown when the table has many small fragments; {fragments} is the fragment count and {avg_rows} is the average rows per fragment."
+      },
+      "health_unindexed_rows": {
+        "value": "インデックス {index_name} に未インデックス行が {unindexed_rows} 件あります。メンテナンスでインデックスを更新して完全なカバー率を回復してください。",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: warning shown when an existing index has many unindexed tail rows; {index_name} is the index name and {unindexed_rows} is the unindexed row count."
+      },
+      "health_action_compact": {
+        "value": "メンテナンスでコンパクション",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: action button on compaction recommendations that opens the Maintenance tab."
+      },
+      "health_action_refresh_index": {
+        "value": "メンテナンスで更新",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: action button on unindexed-row recommendations that opens the Maintenance tab."
       }
     },
     "sql": {
@@ -76480,6 +77960,62 @@
       "find_close_button": {
         "value": "検索を閉じる",
         "location": "Lance Studio → table view → Data tab → find bar: button that closes the find bar and clears the search text and highlights."
+      },
+      "parquet_alias_duplicate": {
+        "value": "Parquet エイリアス「{alias}」はすでにアタッチされています。",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: validation error when attaching a Parquet table with an alias that is already in the list."
+      },
+      "parquet_alias_invalid": {
+        "value": "ドットを含まない単一の識別子エイリアスを入力してください。",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: validation error when the entered Parquet table alias is empty or contains a dot."
+      },
+      "parquet_alias_label": {
+        "value": "Parquet エイリアス",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: label above the external Parquet table alias text field."
+      },
+      "parquet_alias_placeholder": {
+        "value": "ext_table",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: placeholder inside the external Parquet table alias text field."
+      },
+      "parquet_attach_button": {
+        "value": "Parquet をアタッチ",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: button that adds the entered Parquet alias and file path to the attached tables list."
+      },
+      "parquet_path_label": {
+        "value": "Parquet ファイルパス",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: label above the local Parquet file path text field."
+      },
+      "parquet_path_placeholder": {
+        "value": "/path/to/data.parquet",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: placeholder inside the local Parquet file path text field."
+      },
+      "parquet_path_required": {
+        "value": "ローカルの Parquet ファイルへのパスを入力してください。",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: validation error when attaching a Parquet table with an empty file path."
+      },
+      "sql_joins_menu_item": {
+        "value": "Lance SQL と Parquet 結合",
+        "location": "Lance Data tab → More menu: menu item that toggles the inline Lance SQL and external Parquet joins bar."
+      },
+      "sql_query_label": {
+        "value": "Lance SQL",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: label above the DataFusion SQL query input."
+      },
+      "sql_query_placeholder": {
+        "value": "SELECT * FROM table LIMIT 50",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: placeholder inside the DataFusion SQL query input."
+      },
+      "sql_result_summary": {
+        "value": "{rows} 行 · {ms} ms",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: status line above the SQL result grid showing row count and execution time."
+      },
+      "sql_run_button": {
+        "value": "SQL を実行",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: primary button that executes the Lance SQL query with attached external Parquet tables."
+      },
+      "vector_udfs_label": {
+        "value": "ベクトル UDF:",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: label to the left of the quick-insert DataFusion vector similarity UDF buttons."
       }
     },
     "cloud_form": {
@@ -78254,6 +79790,170 @@
       "title": {
         "value": "メンテナンス",
         "location": "Lance Studio → table view → Indexes tab: subtab label and header title of the panel for creating or dropping indexes and compacting the table."
+      },
+      "type_ivf_pq": {
+        "value": "IVF_PQ（ベクトル・圧縮）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the IVF_PQ vector index."
+      },
+      "type_ivf_sq": {
+        "value": "IVF_SQ（ベクトル・スカラー量子化）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the IVF_SQ vector index."
+      },
+      "type_ivf_hnsw_sq": {
+        "value": "IVF_HNSW_SQ（ベクトル・グラフ + SQ）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the IVF_HNSW_SQ vector index."
+      },
+      "type_ivf_hnsw_pq": {
+        "value": "IVF_HNSW_PQ（ベクトル・グラフ + PQ）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the IVF_HNSW_PQ vector index."
+      },
+      "type_label_list": {
+        "value": "LabelList（リスト／タグスカラー）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the LabelList scalar index."
+      },
+      "type_help_ivf_pq": {
+        "value": "直積量子化ベクトルインデックス。大規模テーブルのメモリとディスク使用量を抑えます。",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when IVF_PQ is chosen."
+      },
+      "type_help_ivf_sq": {
+        "value": "スカラー量子化（8ビット）ベクトルインデックス。再現率とメモリ消費のバランスを取ります。",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when IVF_SQ is chosen."
+      },
+      "type_help_ivf_hnsw_sq": {
+        "value": "IVFパーティション上にスカラー量子化付き階層グラフを構築し、低遅延検索を実現します。",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when IVF_HNSW_SQ is chosen."
+      },
+      "type_help_ivf_hnsw_pq": {
+        "value": "IVFパーティション上に直積量子化付き階層グラフを構築し、大規模環境で低遅延検索を実現します。",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when IVF_HNSW_PQ is chosen."
+      },
+      "type_help_label_list": {
+        "value": "リスト／タグ列用の転置インデックス（array_has_any / array_has_all フィルタを高速化します）。",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when LabelList is chosen."
+      },
+      "metric_hamming": {
+        "value": "Hamming（バイナリ）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index → Distance metric select: option for Hamming distance on binary vectors."
+      },
+      "fts_language_label": {
+        "value": "言語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): label above the language selector."
+      },
+      "fts_language_default": {
+        "value": "既定（英語）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: engine default option."
+      },
+      "fts_language_english": {
+        "value": "英語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: English option."
+      },
+      "fts_language_spanish": {
+        "value": "スペイン語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Spanish option."
+      },
+      "fts_language_french": {
+        "value": "フランス語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: French option."
+      },
+      "fts_language_german": {
+        "value": "ドイツ語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: German option."
+      },
+      "fts_language_italian": {
+        "value": "イタリア語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Italian option."
+      },
+      "fts_language_portuguese": {
+        "value": "ポルトガル語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Portuguese option."
+      },
+      "fts_language_dutch": {
+        "value": "オランダ語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Dutch option."
+      },
+      "fts_language_russian": {
+        "value": "ロシア語",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Russian option."
+      },
+      "fts_tokenizer_label": {
+        "value": "トークナイザー",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): label above the base tokenizer selector."
+      },
+      "fts_tokenizer_default": {
+        "value": "既定（simple）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: engine default option."
+      },
+      "fts_tokenizer_simple": {
+        "value": "Simple",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: simple tokenizer option."
+      },
+      "fts_tokenizer_raw": {
+        "value": "Raw",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: raw tokenizer option."
+      },
+      "fts_tokenizer_whitespace": {
+        "value": "空白区切り（whitespace）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: whitespace tokenizer option."
+      },
+      "fts_tokenizer_ngram": {
+        "value": "N-gram",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: n-gram tokenizer option."
+      },
+      "fts_stem_label": {
+        "value": "ステミングを有効にする",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): checkbox enabling word stemming."
+      },
+      "fts_with_position_label": {
+        "value": "位置情報を保存（フレーズ検索）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): checkbox storing token positions for phrase queries."
+      },
+      "fts_remove_stop_words_label": {
+        "value": "ストップワードを除外",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): checkbox enabling stop-word removal."
+      },
+      "fts_ascii_folding_label": {
+        "value": "ASCII フォールディング",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): checkbox enabling ASCII folding of accented characters."
+      },
+      "remote_status_title": {
+        "value": "リモートメンテナンス状態",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: heading for LanceDB Cloud and Enterprise status."
+      },
+      "remote_refresh_button": {
+        "value": "状態を更新",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: button to reload server-side index and compaction status."
+      },
+      "remote_state_server_managed": {
+        "value": "サーバー管理メンテナンス",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label when maintenance is owned by the server."
+      },
+      "remote_state_indexing": {
+        "value": "インデックス作成中（未インデックス {count} 行）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label while remote indices still have unindexed rows; {count} is the unindexed row count."
+      },
+      "remote_state_compaction_recommended": {
+        "value": "コンパクション推奨（フラグメント {fragments}、小フラグメント {small_fragments}）",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label when remote fragment counts indicate compaction is recommended; {fragments} is total fragments and {small_fragments} is small fragments."
+      },
+      "remote_state_healthy": {
+        "value": "インデックスとフラグメントは最新です",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label when remote indices and fragments are up to date."
+      },
+      "remote_state_unavailable": {
+        "value": "リモート状態を取得できません：{reason}",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label when the remote server did not expose maintenance metrics; {reason} is the engine explanation."
+      },
+      "remote_compaction_stats": {
+        "value": "フラグメント: {fragments}（小 {small_fragments}）、削除済み行: {deleted_rows}",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: fragment and deletion statistics summary; {fragments}, {small_fragments}, and {deleted_rows} are counts or dashes."
+      },
+      "remote_index_building": {
+        "value": "{name}（{index_type}）：作成中 — インデックス済み {indexed}、未インデックス {unindexed}",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: per-index line when an index is still building; {name}, {index_type}, {indexed}, and {unindexed} are substituted."
+      },
+      "remote_index_ready": {
+        "value": "{name}（{index_type}）：完了 — インデックス済み {indexed}",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: per-index line when an index is up to date; {name}, {index_type}, and {indexed} are substituted."
       }
     },
     "media": {
@@ -79510,6 +81210,10 @@
       "query_image_empty": {
         "value": "クエリ画像ファイルが空です。",
         "location": "Lance Studio → Media Explorer → Search tab: error shown when the chosen query image file has zero bytes."
+      },
+      "metric_hamming": {
+        "value": "Hamming",
+        "location": "Lance Studio → Media Explorer → Gallery tab → Distance metric select: option for Hamming distance on binary vectors."
       }
     },
     "index_lab": {
@@ -80942,6 +82646,58 @@
       "validation_lane_refine_factor": {
         "value": "リファイン係数は 0 より大きい整数である必要があります",
         "location": "Lance Studio → Index Autopsy → Setup tab → validation warning: detail inserted into 'Lane {lane}: {message}' when a lane's refine factor input is not a positive whole number."
+      },
+      "ef_column": {
+        "value": "ef",
+        "location": "Lance Studio → table view → Indexes tab → Index Autopsy subtab → ANN sweep lanes: label above the HNSW ef parameter input."
+      },
+      "validation_lane_ef": {
+        "value": "ef は正の整数である必要があります。",
+        "location": "Lance Studio → table view → Indexes tab → Index Autopsy subtab: inline validation error when an ANN sweep lane's HNSW ef value is not a positive integer."
+      },
+      "family_label": {
+        "value": "インデックス種別",
+        "location": "Lance Index Autopsy → Rehearsal candidate form: label for the vector index family dropdown (IVF_FLAT, IVF_PQ, IVF_SQ, IVF_HNSW_SQ, IVF_HNSW_PQ)."
+      },
+      "sub_vectors_label": {
+        "value": "サブベクトル数",
+        "location": "Lance Index Autopsy → Rehearsal candidate form: label for the PQ num_sub_vectors input."
+      },
+      "hnsw_m_label": {
+        "value": "HNSW M",
+        "location": "Lance Index Autopsy → Rehearsal candidate form: label for the HNSW graph degree M input."
+      },
+      "ef_construction_label": {
+        "value": "ef_construction",
+        "location": "Lance Index Autopsy → Rehearsal candidate form: label for the HNSW ef_construction input."
+      },
+      "index_size_column": {
+        "value": "インデックスサイズ",
+        "location": "Lance Index Autopsy → Rehearsal outcomes grid: column header showing the measured disk size of the built candidate index."
+      },
+      "context_backend_raw": {
+        "value": "Raw Lance データセット",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: value in the Backend row when the benchmark ran against a raw Lance dataset."
+      },
+      "context_backend_embedded": {
+        "value": "組み込み LanceDB",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: value in the Backend row when the benchmark ran against embedded LanceDB."
+      },
+      "context_query_set_value": {
+        "value": "{count}（シード {seed}）",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: value in the Sampled queries row; {count} is the number of sampled queries and {seed} is the random sampling seed."
+      },
+      "context_sdk_value": {
+        "value": "Arrow {arrow} · DataFusion {datafusion} · Lance {lance} · LanceDB {lancedb}",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: formatted SDK versions value listing Arrow, DataFusion, Lance, and LanceDB versions."
+      },
+      "context_captured_at_value": {
+        "value": "{timestamp}（{source}）",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: formatted timestamp and source in the Captured at row."
+      },
+      "context_sdk_not_built": {
+        "value": "未ビルド",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: fallback shown in the SDK versions row when the LanceDB library was not built into this binary."
       }
     },
     "import": {
@@ -82954,6 +84710,110 @@
       "show_all_checks_toggle": {
         "value": "すべてのチェックを表示",
         "location": "Lance Studio → Embedding Observatory → Profile tab → Anomalies: disclosure that lists every anomaly check, including the ones that found nothing."
+      },
+      "project_query_button": {
+        "value": "クエリを投影",
+        "location": "Lance Embedding Observatory → Scatter tab: button that projects the entered query vector onto the 2D PCA map and highlights Exact vs ANN neighbors."
+      },
+      "clear_overlay_button": {
+        "value": "オーバーレイをクリア",
+        "location": "Lance Embedding Observatory → Scatter tab: button that clears the projected query vector and neighbor rings from the scatter plot."
+      },
+      "select_missed_button": {
+        "value": "見逃しを選択 ({count})",
+        "location": "Lance Embedding Observatory → Scatter tab: button that selects Exact-only neighbors missed by ANN in the points grid."
+      },
+      "query_overlay_summary": {
+        "value": "両方: {both} · ANN見逃し: {exact_only} · ANNのみ: {ann_only}",
+        "location": "Lance Embedding Observatory → Scatter tab: summary counts for the projected query overlay showing Both, Exact-only, and ANN-only neighbor counts."
+      },
+      "query_overlay_invalid_vector": {
+        "value": "{dimensions} 次元の JSON 数値配列を入力してください。",
+        "location": "Lance Embedding Observatory → Scatter tab: validation error when the query overlay input is not a JSON array matching the projection's dimension."
+      },
+      "version_overlay_toggle": {
+        "value": "バージョン差分を表示（v{base} → v{compare}）",
+        "location": "Lance → Embedding Observatory → Scatter: checkbox toggling the Version A vs Version B displacement overlay on the 2D scatter plot."
+      },
+      "version_overlay_summary": {
+        "value": "{moved} 件移動 · 平均 {mean} · 最大 {max}",
+        "location": "Lance → Embedding Observatory → Scatter: summary stats next to the version-diff overlay toggle showing moved point count and mean/max 2D displacement."
+      },
+      "version_overlay_legend_label": {
+        "value": "バージョン差分",
+        "location": "Lance → Embedding Observatory → Scatter: heading above the Version A vs Version B status legend beside the 2D scatter plot."
+      },
+      "version_status_moved": {
+        "value": "移動",
+        "location": "Lance → Embedding Observatory → Scatter: version-diff legend label for points whose vectors moved between Version A and Version B."
+      },
+      "version_status_added": {
+        "value": "v{version} で追加",
+        "location": "Lance → Embedding Observatory → Scatter: version-diff legend label for points present only in the compare version."
+      },
+      "version_status_removed": {
+        "value": "v{version} から削除",
+        "location": "Lance → Embedding Observatory → Scatter: version-diff legend label for points present only in the base version."
+      },
+      "version_status_unchanged": {
+        "value": "変更なし",
+        "location": "Lance → Embedding Observatory → Scatter: version-diff legend label for points whose vectors did not change between versions."
+      },
+      "point_category_missed_by_ann": {
+        "value": "ANN で見逃し",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for an exact top-K neighbor missed by approximate search."
+      },
+      "point_category_outlier": {
+        "value": "外れ値",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for a suspicious norm outlier point."
+      },
+      "point_category_duplicate": {
+        "value": "重複",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for a point that shares an identical vector with another record."
+      },
+      "point_category_version_drift": {
+        "value": "バージョンドリフト",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for a point that moved, was added, or was removed between versions."
+      },
+      "point_category_normal": {
+        "value": "ポイント",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for a regular sampled point."
+      },
+      "selected_point_id": {
+        "value": "ID {id}",
+        "location": "Lance → Embedding Observatory → Scatter: record identifier shown in the clicked-point inspection bar below the 2D scatter plot."
+      },
+      "selected_point_coords": {
+        "value": "({x}, {y})",
+        "location": "Lance → Embedding Observatory → Scatter: 2D PCA coordinates shown in the clicked-point inspection bar."
+      },
+      "selected_point_norm": {
+        "value": "ノルム {norm}",
+        "location": "Lance → Embedding Observatory → Scatter: L2 vector norm shown in the clicked-point inspection bar."
+      },
+      "selected_point_displacement": {
+        "value": "変位 {displacement}",
+        "location": "Lance → Embedding Observatory → Scatter: 2D version-diff displacement distance shown in the clicked-point inspection bar for a moved point."
+      },
+      "selected_point_duplicate_partner": {
+        "value": "{partner_id} の重複",
+        "location": "Lance → Embedding Observatory → Scatter: partner record ID shown in the clicked-point inspection bar for a duplicate vector point."
+      },
+      "inspect_in_data_button": {
+        "value": "データで調査",
+        "location": "Lance → Embedding Observatory → Scatter: action button in the clicked-point inspection bar that jumps to the selected record in the Data tab."
+      },
+      "open_in_media_button": {
+        "value": "メディアで開く",
+        "location": "Lance → Embedding Observatory → Scatter: action button in the clicked-point inspection bar that opens the Media Explorer tab for tables with media columns."
+      },
+      "send_to_detective_button": {
+        "value": "Detective に送信",
+        "location": "Lance → Embedding Observatory → Scatter: action button in the clicked-point inspection bar that opens Retrieval Detective with the selected record as the expected target."
+      },
+      "dismiss_point_button": {
+        "value": "閉じる",
+        "location": "Lance → Embedding Observatory → Scatter: button in the clicked-point inspection bar that clears the currently inspected point."
       }
     },
     "time_machine": {
@@ -85032,6 +86892,62 @@
       "menu_compare_with_current": {
         "value": "現在のバージョンと比較 (Time Machine)",
         "location": "Explorer → right-click menu on an older Lance dataset version row: opens the table's Time Machine comparing the current version with this one."
+      },
+      "namespaces_folder": {
+        "value": "名前空間",
+        "location": "Server Explorer → LanceDB connection: expandable folder listing child namespaces."
+      },
+      "menu_create_namespace": {
+        "value": "名前空間を作成…",
+        "location": "Server Explorer → LanceDB namespace context menu: action to create a new child namespace."
+      },
+      "no_namespaces": {
+        "value": "名前空間がありません",
+        "location": "Server Explorer → LanceDB Namespaces folder: empty-state row shown when the database has no child namespaces."
+      },
+      "namespace_empty": {
+        "value": "空の名前空間",
+        "location": "Server Explorer → LanceDB namespace folder: empty-state row shown when a namespace has no child namespaces or tables."
+      },
+      "create_namespace_title": {
+        "value": "新しい名前空間",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: modal window title when creating a new namespace."
+      },
+      "create_namespace_label": {
+        "value": "名前空間名",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: field label above the namespace name input when creating a top-level namespace."
+      },
+      "create_namespace_in_parent_label": {
+        "value": "{parent_namespace} 配下の子名前空間名",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: field label above the namespace name input when creating a nested namespace; {parent_namespace} is the parent namespace path."
+      },
+      "create_namespace_placeholder": {
+        "value": "例: analytics または analytics/staging",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: placeholder text inside the namespace name input."
+      },
+      "create_namespace_confirm": {
+        "value": "作成",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: primary confirmation button that creates the namespace."
+      },
+      "create_namespace_cancel": {
+        "value": "キャンセル",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: secondary button that closes the dialog without creating a namespace."
+      },
+      "namespace_name_required": {
+        "value": "名前空間名を入力してください。",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: inline validation error shown when Create is clicked with an empty namespace name."
+      },
+      "creating_namespace": {
+        "value": "名前空間 {namespace_name} を作成しています…",
+        "location": "Main window → Status bar: progress message shown while a new LanceDB namespace is being created; {namespace_name} is the namespace path."
+      },
+      "namespace_created": {
+        "value": "名前空間 {namespace_name} を作成しました。",
+        "location": "Main window → Status bar: success message shown after a LanceDB namespace is created and the schema tree refreshes; {namespace_name} is the namespace path."
+      },
+      "namespace_create_failed": {
+        "value": "名前空間 {namespace_name} を作成できませんでした: {error}",
+        "location": "Main window → Status bar: error message shown when creating a LanceDB namespace fails; {namespace_name} is the namespace path and {error} is the engine error."
       }
     },
     "table": {
@@ -85368,6 +87284,22 @@
       "no_versions": {
         "value": "このテーブルにはバージョンがありません。",
         "location": "Lance Studio → table view → Versions tab: empty state used only when metadata loaded successfully and the table has no recorded versions."
+      },
+      "version_column": {
+        "value": "バージョン",
+        "location": "Lance Studio → table view → Versions tab: header of the column showing each dataset version number."
+      },
+      "timestamp_column": {
+        "value": "タイムスタンプ",
+        "location": "Lance Studio → table view → Versions tab: header of the column showing when each dataset version was committed."
+      },
+      "manifest_size_column": {
+        "value": "マニフェストサイズ（バイト）",
+        "location": "Lance Studio → table view → Versions tab: header of the column showing the manifest file size in bytes for each version."
+      },
+      "metadata_column": {
+        "value": "メタデータ",
+        "location": "Lance Studio → table view → Versions tab: header of the column showing JSON metadata attached to each dataset version."
       }
     },
     "metadata": {
@@ -85939,6 +87871,34 @@
         "mode_label": {
           "value": "クエリモード",
           "location": "Lance table tab → Search section → search playground: label above the query mode dropdown (vector, filtered vector, full-text, hybrid)."
+        },
+        "error_linear_weight": {
+          "value": "ベクトルの重みには 0.0 から 1.0 の数値を入力してください。",
+          "location": "Lance table tab → Search section → search playground: validation error when the hybrid linear vector weight is not a finite number between 0.0 and 1.0."
+        },
+        "error_reranker_api_key": {
+          "value": "リランカーの API キーを入力するか、プロバイダーの環境変数を設定してください。",
+          "location": "Lance table tab → Search section → search playground: validation error when a hosted reranker (Cohere or Jina) is selected without an API key in the input or environment."
+        },
+        "error_reranker_endpoint": {
+          "value": "有効な http:// または https:// のリランカーエンドポイント URL を入力してください。",
+          "location": "Lance table tab → Search section → search playground: validation error when the reranker endpoint URL does not start with http:// or https://."
+        },
+        "error_reranker_model": {
+          "value": "リランカーのモデル名を入力してください。",
+          "location": "Lance table tab → Search section → search playground: validation error when the reranker model input is empty."
+        },
+        "linear_weight_split": {
+          "value": "ベクトル {vector_pct}% / 全文 {fts_pct}%",
+          "location": "Lance table tab → Search section → search playground (and Search Lab Setup): inline note next to the linear vector weight control showing the percentage split between vector similarity ({vector_pct}) and full-text BM25 ({fts_pct})."
+        },
+        "result_hybrid_linear": {
+          "value": "線形重み付けで統合されました（ベクトル {vector_pct}% / 全文 {fts_pct}%）。`{score_column}` は算出値で、高いほど良好です。ベクトル部分: {vector_execution}、`{column}` 上の全文インデックス `{index}`。",
+          "location": "Lance table tab → Search section → search playground: provenance line above linear-weighted hybrid results describing the weight split, score column, vector execution mode, and full-text index."
+        },
+        "result_reranked": {
+          "value": "`{model}` でリランク済み（`_rerank_score`: 高いほど良好）。",
+          "location": "Lance table tab → Search section → search playground: provenance line shown above hybrid results when post-fusion cross-encoder reranking ran; {model} is the reranker model name."
         }
       },
       "execution_hybrid_rrf": {
@@ -86004,6 +87964,18 @@
       "raw_vector_placeholder": {
         "value": "ベクトルを貼り付け（例: [0.1, 0.2, …]）",
         "location": "Lance Studio → table view → Search tab → query vector editor: placeholder showing the required JSON array syntax; the numeric example is illustrative."
+      },
+      "auto_placeholder": {
+        "value": "自動",
+        "location": "Lance Studio → table view → Search tab → probe count, refine factor and ef fields: placeholder shown while a field is empty, meaning LanceDB picks the value."
+      },
+      "distance_min_placeholder": {
+        "value": "最小",
+        "location": "Lance Studio → table view → Search tab → distance range: placeholder in the empty lower bound field."
+      },
+      "distance_max_placeholder": {
+        "value": "最大",
+        "location": "Lance Studio → table view → Search tab → distance range: placeholder in the empty upper bound field."
       },
       "vector_column_label": {
         "value": "ベクトル列",
@@ -86085,7 +88057,257 @@
         "summary_post_filter": {
           "value": "検索後にフィルター",
           "location": "Lance Studio → table view → Search tab → Options line (collapsed): entry shown when the filter stage is set to run the filter after the search instead of before it."
+        },
+        "summary_linear_weight": {
+          "value": "線形重み {weight}",
+          "location": "Lance Studio → table view → Search tab → Options line (collapsed): entry shown when the hybrid search uses linear score fusion; {weight} is the vector weight from 0.0 to 1.0."
+        },
+        "summary_reranker": {
+          "value": "リランカー: {provider}",
+          "location": "Lance Studio → table view → Search tab → Options line (collapsed): entry shown when a post-fusion cross-encoder reranker is enabled; {provider} is the selected reranker provider label."
         }
+      },
+      "adhoc_provider_label": {
+        "value": "アドホック埋め込み",
+        "location": "Lance Search → Question bar: label for the ad-hoc embedding provider selector shown when a vector column has no recorded embedding metadata."
+      },
+      "adhoc_model_label": {
+        "value": "モデル",
+        "location": "Lance Search → Question bar: label for the model name input used with an ad-hoc query embedder."
+      },
+      "nprobes_label": {
+        "value": "nprobes",
+        "location": "Lance Search → Options → ANN tuning row: label for the nprobes input."
+      },
+      "refine_factor_label": {
+        "value": "refine_factor",
+        "location": "Lance Search → Options → ANN tuning row: label for the refine_factor input."
+      },
+      "ef_label": {
+        "value": "HNSW ef",
+        "location": "Lance Search → Options → ANN tuning row: label for the HNSW ef input."
+      },
+      "distance_min_label": {
+        "value": "最小距離",
+        "location": "Lance Search → Options → ANN tuning row: label for the lower distance_range bound input."
+      },
+      "distance_max_label": {
+        "value": "最大距離",
+        "location": "Lance Search → Options → ANN tuning row: label for the upper distance_range bound input."
+      },
+      "fast_search_label": {
+        "value": "高速検索 (インデックスのみ)",
+        "location": "Lance Search → Options → ANN tuning row: checkbox label enabling LanceDB fast_search (skip unindexed rows)."
+      },
+      "copy_python_button": {
+        "value": "Python をコピー",
+        "location": "Lance Search → Action row: button that generates and copies runnable Python LanceDB code for the current search."
+      },
+      "copy_rust_button": {
+        "value": "Rust をコピー",
+        "location": "Lance Search → Action row: button that generates and copies runnable Rust LanceDB code for the current search."
+      },
+      "copy_typescript_button": {
+        "value": "TypeScript をコピー",
+        "location": "Lance Search → Action row: button that generates and copies runnable TypeScript LanceDB code for the current search."
+      },
+      "copied_code_status": {
+        "value": "{language} スニペットをクリップボードにコピーしました。",
+        "location": "Lance Search → Action row: confirmation note shown after copying generated SDK code to the clipboard."
+      },
+      "adhoc_api_key_label": {
+        "value": "API キー",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the masked API key input stored in the OS keyring."
+      },
+      "adhoc_api_key_placeholder": {
+        "value": "OS キーリングに保存",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: placeholder inside the masked API key input."
+      },
+      "adhoc_dimensions_label": {
+        "value": "次元数",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the optional embedding vector dimensions input."
+      },
+      "adhoc_dimensions_placeholder": {
+        "value": "1536",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: placeholder inside the embedding vector dimensions input."
+      },
+      "adhoc_endpoint_label": {
+        "value": "エンドポイント",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the embedding provider endpoint URL input."
+      },
+      "adhoc_endpoint_placeholder": {
+        "value": "https://api.openai.com/v1",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: placeholder inside the embedding provider endpoint URL input."
+      },
+      "embedding_profile_delete_button": {
+        "value": "削除",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: button that deletes the selected saved embedding profile and its keyring secret."
+      },
+      "embedding_profile_deleted": {
+        "value": "埋め込みプロファイルを削除しました。",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: confirmation message shown after deleting a saved embedding profile."
+      },
+      "embedding_profile_dimensions_invalid": {
+        "value": "次元数は正の整数である必要があります。",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: validation error when the entered embedding dimensions value is not a positive integer."
+      },
+      "embedding_profile_keyring_badge": {
+        "value": "キーリングに API キーあり",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: status badge indicating the selected saved profile has an API key stored in the OS keyring."
+      },
+      "embedding_profile_name_label": {
+        "value": "プロファイル名",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the name input used when saving an embedding profile."
+      },
+      "embedding_profile_name_placeholder": {
+        "value": "マイ OpenAI 埋め込み",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: placeholder inside the saved embedding profile name input."
+      },
+      "embedding_profile_name_required": {
+        "value": "埋め込みプロファイルの名前を入力してください。",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: validation error when saving a profile without a name."
+      },
+      "embedding_profile_none": {
+        "value": "保存済みプロファイルなし（カスタム）",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: first option in the saved embedding profiles dropdown for custom ad-hoc settings."
+      },
+      "embedding_profile_provider_required": {
+        "value": "プロファイルを保存する前にプロバイダーを選択してください。",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: validation error when saving a profile while Provider is set to None."
+      },
+      "embedding_profile_save_button": {
+        "value": "プロファイルを保存",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: button that saves the current embedding provider settings and stores the API key in the OS keyring."
+      },
+      "embedding_profile_saved": {
+        "value": "埋め込みプロファイル「{name}」を保存しました。",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: confirmation message shown after saving a named embedding profile."
+      },
+      "embedding_profile_select_label": {
+        "value": "保存済みプロファイル",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the dropdown of saved embedding provider profiles."
+      },
+      "hybrid": {
+        "custom_summary": {
+          "value": "ハイブリッド検索により {rows} 行が {ms} ms で返されました。",
+          "location": "Lance Search tab → Hybrid search results: summary line shown above results when custom hybrid fusion completes without reranking."
+        },
+        "fusion_linear": {
+          "value": "線形重み付け",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting weighted linear fusion of vector and full-text scores."
+        },
+        "fusion_rrf": {
+          "value": "RRF",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting Reciprocal Rank Fusion."
+        },
+        "fusion_strategy_label": {
+          "value": "融合方式",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the fusion strategy dropdown (RRF vs Linear)."
+        },
+        "reranked_summary": {
+          "value": "リランク付きハイブリッド検索により {rows} 行が {ms} ms で返されました。",
+          "location": "Lance Search tab → Hybrid search results: summary line shown above results when hybrid search with a reranker completes."
+        },
+        "reranker_api_key_label": {
+          "value": "リランカー API キー",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the masked API key input for the post-fusion reranker."
+        },
+        "reranker_api_key_placeholder": {
+          "value": "任意の API キー",
+          "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the masked reranker API key input."
+        },
+        "reranker_bge": {
+          "value": "BGE",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting the BGE HTTP reranker dialect."
+        },
+        "reranker_cohere": {
+          "value": "Cohere",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting the Cohere HTTP reranker dialect."
+        },
+        "reranker_cross_encoder": {
+          "value": "CrossEncoder",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting the CrossEncoder HTTP reranker dialect."
+        },
+        "reranker_endpoint_label": {
+          "value": "リランカーエンドポイント",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the HTTP reranker endpoint URL input."
+        },
+        "reranker_endpoint_placeholder": {
+          "value": "https://api.cohere.com/v2/rerank",
+          "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the HTTP reranker endpoint URL input."
+        },
+        "reranker_jina": {
+          "value": "Jina",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting the Jina HTTP reranker dialect."
+        },
+        "reranker_label": {
+          "value": "リランカー",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the post-fusion reranker provider dropdown."
+        },
+        "reranker_model_label": {
+          "value": "リランカーモデル",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the reranker model identifier input."
+        },
+        "reranker_model_placeholder": {
+          "value": "rerank-v3.5",
+          "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the reranker model identifier input."
+        },
+        "reranker_none": {
+          "value": "なし",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option disabling post-fusion reranking."
+        },
+        "reranker_top_n_label": {
+          "value": "上位 N 件",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the optional reranker top-N cutoff input."
+        },
+        "reranker_top_n_placeholder": {
+          "value": "10",
+          "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the optional reranker top-N cutoff input."
+        },
+        "rrf_k_label": {
+          "value": "RRF k",
+          "location": "Lance Search tab → Hybrid options: label above the Reciprocal Rank Fusion k constant input."
+        },
+        "running": {
+          "value": "ハイブリッド検索を実行中…",
+          "location": "Lance Search tab → Hybrid search results: progress note shown while a custom hybrid or reranked search is executing."
+        },
+        "text_query_required": {
+          "value": "ハイブリッド検索を行うには、全文クエリを入力してテキスト列を選択してください。",
+          "location": "Lance Search tab → Hybrid search validation: error shown when running custom hybrid search without a text query or FTS column."
+        },
+        "vector_weight_label": {
+          "value": "ベクトル重み（0–1）",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the linear fusion vector weight input."
+        }
+      },
+      "metric_selector_label": {
+        "value": "メトリック",
+        "location": "Lance Search tab → Options: label above the distance metric button group (L2, Cosine, Dot, Hamming)."
+      },
+      "vector_hint_binary": {
+        "value": "バイナリベクトル（{bytes} バイト）: [0..255]、カンマ区切りのバイト、または 16 進数（例: 0x0102ff）を入力してください。",
+        "location": "Lance Search tab → Raw vector box: format hint shown beneath the textarea when a Binary vector column is selected."
+      },
+      "vector_hint_float16": {
+        "value": "Float16 ベクトル: JSON 配列またはカンマ区切りの数値を入力してください。",
+        "location": "Lance Search tab → Raw vector box: format hint shown beneath the textarea when a Float16 vector column is selected."
+      },
+      "vector_hint_float64": {
+        "value": "Float64 ベクトル: 倍精度の JSON 配列またはカンマ区切りの数値を入力してください。",
+        "location": "Lance Search tab → Raw vector box: format hint shown beneath the textarea when a Float64 vector column is selected."
+      },
+      "vector_hint_multi_vector": {
+        "value": "マルチベクトル（ColBERT/MaxSim、トークンあたり {dimensions} 次元）: [[0.1, 0.2], [0.3, 0.4]] のような 2 次元 JSON 行列を入力してください。",
+        "location": "Lance Search tab → Raw vector box: format hint shown beneath the textarea when a Multi-Vector column is selected."
+      },
+      "embedding_profile_api_key_label": {
+        "value": "API キー",
+        "location": "Lance Search / Query embedding provider → Saved profile bar: label above the masked API key input stored in the OS keyring."
+      },
+      "adhoc_model_placeholder": {
+        "value": "text-embedding-3-small",
+        "location": "Lance Search → Question bar: placeholder inside the model name input used with an ad-hoc query embedder."
       }
     },
     "detective": {
@@ -86139,7 +88361,7 @@
           "location": "Lance Studio → Retrieval Detective → Diagnosis tab → evidence details: Caveat row when running the filter before or after the vector search gives different results."
         },
         "index_coverage_gap": {
-          "value": "インデックスのメタデータに、未インデックスの行またはデータセットバージョンの不一致があります。エンジン内部の候補リストは引き続き参照できません。",
+          "value": "インデックスのメタデータに、未インデックスの行があります。エンジン内部の候補リストは引き続き参照できません。",
           "location": "Lance Studio → Retrieval Detective → Diagnosis tab → evidence details: Caveat row when the vector index does not cover every row or was built on another dataset version."
         },
         "no_vector_index": {
@@ -88964,6 +91186,46 @@
       "rates_store_newer_version": {
         "value": "コスト単価ファイルはより新しいバージョンの SQLLY によって作成されました",
         "location": "Lance Studio → Search Lab → Trade-offs tab → Cost rates: error detail inserted into 'Rates could not be saved and last only for this session: {detail}' when lance-cost-rates.json has a newer format version."
+      },
+      "embedder_azure_openai": {
+        "value": "Azure OpenAI",
+        "location": "Lance Search & Search Lab → Embedding provider dropdown: option selecting the Azure OpenAI preset."
+      },
+      "embedder_vllm": {
+        "value": "vLLM",
+        "location": "Lance Search & Search Lab → Embedding provider dropdown: option selecting the vLLM preset."
+      },
+      "embedder_voyage": {
+        "value": "Voyage AI",
+        "location": "Lance Search & Search Lab → Embedding provider dropdown: option selecting the Voyage AI preset."
+      },
+      "invalid_linear_weight": {
+        "value": "ベクトル重みは 0.0 から 1.0 の間の数値である必要があります。",
+        "location": "Lance Search Lab → Setup tab validation: inline error shown when adding a Linear-fusion hybrid query with an out-of-range vector weight."
+      },
+      "code_copied": {
+        "value": "生成されたコードをクリップボードにコピーしました。",
+        "location": "Lance Studio → Search Lab → Export and promote: status message shown after clicking Copy code succeeds."
+      },
+      "copy_code_button": {
+        "value": "コードをコピー",
+        "location": "Lance Studio → Search Lab → Export and promote: button next to Export code that copies generated Python, Rust, or TypeScript retrieval code for the selected lane and query to the clipboard."
+      },
+      "hybrid_unavailable": {
+        "value": "ハイブリッド統合やリランカーの設定を変更する前に、このレーンにハイブリッドクエリを追加してください。",
+        "location": "Lance Studio → Search Lab → Setup tab → lane controls: error shown when hybrid fusion or reranker settings are edited on a lane with no hybrid queries."
+      },
+      "score_note_hybrid_linear": {
+        "value": "{lane}: スコアは線形統合（ベクトル {vector_pct}% / 全文 {fts_pct}%）、テキストフィールド {field}。コンポーネント順位: {components}",
+        "location": "Lance Studio → Search Lab → Results tab: score note for a hybrid query lane configured with linear weighting; {lane} lane ID, {vector_pct} vector share, {fts_pct} full-text share, {field} text column, {components} measured component ranks or a not-measured note."
+      },
+      "score_note_reranker": {
+        "value": "リランカー: {provider} ({model})",
+        "location": "Lance Studio → Search Lab → Results tab: suffix appended to a hybrid lane's score note when cross-encoder reranker metadata is attached; {provider} reranker provider name, {model} model identifier."
+      },
+      "embedder_openai": {
+        "value": "OpenAI 互換",
+        "location": "Lance Studio → Search Lab Setup tab and Retrieval Detective Query tab → query embedding panel, Provider selector: option for an OpenAI-compatible /v1/embeddings endpoint."
       }
     },
     "retrieval_backend": {

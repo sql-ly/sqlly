@@ -375,6 +375,42 @@ impl FusionConfig {
     }
 }
 
+/// Strategy used to combine vector and full-text scores in hybrid search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HybridFusionStrategy {
+    Rrf,
+    Linear,
+}
+
+/// Optional cross-encoder reranker metadata for lane display and Python/TypeScript codegen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RerankerMetadata {
+    pub provider: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_n: Option<usize>,
+}
+
+impl RerankerMetadata {
+    pub fn validate(&self) -> Result<()> {
+        validate_nonempty(&self.provider, "reranker metadata provider")?;
+        validate_nonempty(&self.model, "reranker metadata model")?;
+        if let Some(endpoint) = &self.endpoint {
+            validate_nonempty(endpoint, "reranker metadata endpoint")?;
+        }
+        if self.top_n == Some(0) {
+            return Err(RetrievalError::InvalidDomain(
+                "reranker top_n must be greater than zero".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RerankerConfig {
@@ -414,6 +450,17 @@ pub struct SearchIntent {
     pub fts_fields: Vec<String>,
     pub fusion: Option<FusionConfig>,
     pub reranker: Option<RerankerConfig>,
+    /// Optional hybrid fusion strategy (`rrf` or `linear`). When `None`,
+    /// falls back to `fusion` (`ReciprocalRankFusion`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fusion_strategy: Option<HybridFusionStrategy>,
+    /// Optional vector weight in `0.0..=1.0` for linear hybrid fusion
+    /// (FTS weight is `1.0 - linear_weight`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linear_weight: Option<f32>,
+    /// Optional cross-encoder reranker metadata for export and lane annotations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reranker_metadata: Option<RerankerMetadata>,
     /// Similar-to-row only: drop the source row from its own results.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exclude_source_row: bool,
@@ -438,8 +485,34 @@ impl SearchIntent {
             fts_fields: Vec::new(),
             fusion: None,
             reranker: None,
+            fusion_strategy: None,
+            linear_weight: None,
+            reranker_metadata: None,
             exclude_source_row: false,
         }
+    }
+
+    /// Configure linear hybrid score fusion with `vector_weight` in `0.0..=1.0`.
+    pub fn with_linear_fusion(mut self, vector_weight: f32) -> Self {
+        self.fusion_strategy = Some(HybridFusionStrategy::Linear);
+        self.linear_weight = Some(vector_weight);
+        self
+    }
+
+    /// Attach optional cross-encoder reranker metadata for lane display and codegen.
+    pub fn with_reranker_metadata(mut self, metadata: RerankerMetadata) -> Self {
+        self.reranker_metadata = Some(metadata);
+        self
+    }
+
+    /// Effective hybrid fusion strategy (defaults to RRF when unspecified).
+    pub fn effective_fusion_strategy(&self) -> HybridFusionStrategy {
+        self.fusion_strategy.unwrap_or(HybridFusionStrategy::Rrf)
+    }
+
+    /// Effective vector weight for linear fusion (defaults to `0.5` when unspecified).
+    pub fn effective_linear_weight(&self) -> f32 {
+        self.linear_weight.unwrap_or(0.5)
     }
 
     pub fn raw_vector(
@@ -545,8 +618,18 @@ impl SearchIntent {
         if let Some(fusion) = &self.fusion {
             fusion.validate()?;
         }
+        if let Some(weight) = self.linear_weight
+            && (!weight.is_finite() || !(0.0..=1.0).contains(&weight))
+        {
+            return Err(RetrievalError::InvalidDomain(
+                "linear fusion weight must be a finite value in 0.0..=1.0".into(),
+            ));
+        }
         if let Some(reranker) = &self.reranker {
             reranker.validate()?;
+        }
+        if let Some(metadata) = &self.reranker_metadata {
+            metadata.validate()?;
         }
 
         match self.mode {
@@ -587,7 +670,9 @@ impl SearchIntent {
                 if let Some(vector) = vector {
                     self.validate_query_dimensions(vector)?;
                 }
-                if self.fusion.is_none() {
+                if self.fusion.is_none()
+                    && self.fusion_strategy != Some(HybridFusionStrategy::Linear)
+                {
                     return Err(RetrievalError::InvalidDomain(
                         "hybrid search requires an explicit fusion configuration".into(),
                     ));

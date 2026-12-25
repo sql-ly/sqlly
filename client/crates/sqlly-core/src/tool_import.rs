@@ -7,7 +7,7 @@
 //! `ServerAddress`, `ServerPort`, `ServerUser`, `usePrivateKey`,
 //! `ServerPrivateKeyName`, `DatabasePassword`, `ServerPassword`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Cursor;
 
 use plist::Value as PlistValue;
@@ -50,6 +50,7 @@ pub enum ToolFileKind {
     KustoExplorerUserConnectionsXml,
 }
 
+pub mod ads_profile;
 pub mod azure_data_studio;
 pub mod dbgate;
 pub mod kusto_explorer;
@@ -67,6 +68,99 @@ pub struct ImportedConnection {
     pub had_password: bool,
     pub has_ssh_handler: bool,
     pub ssh_tunnel: Option<ExportedSshTunnel>,
+    /// The source signs in with Microsoft Entra ID, so there is no password
+    /// and no SQL login to carry over.
+    pub entra: bool,
+    /// `#RRGGBB` color of `group` in the source tool.
+    pub group_color: Option<String>,
+}
+
+impl ImportedConnection {
+    /// The [`dedupe_key`] of this connection, with the engine's default port
+    /// filled in.
+    pub fn dedupe_key(&self) -> String {
+        dedupe_key(
+            self.parsed.engine,
+            &self.parsed.server,
+            self.parsed
+                .port
+                .unwrap_or_else(|| default_port(self.parsed.engine)),
+            self.parsed.database.as_deref(),
+        )
+    }
+
+    /// Whether the saved connection will be encrypted.
+    pub fn encrypts(&self) -> bool {
+        self.parsed
+            .encrypt
+            .unwrap_or(self.parsed.engine.is_cloud_warehouse())
+    }
+
+    /// Who signs in, or `None` when the source file does not say.
+    fn login_identity(&self) -> Option<String> {
+        if self.entra {
+            Some("entra".to_string())
+        } else if self.parsed.integrated_security {
+            Some("integrated".to_string())
+        } else {
+            self.parsed.username.as_deref().and_then(login_name)
+        }
+    }
+}
+
+fn login_name(user: &str) -> Option<String> {
+    let user = user.trim();
+    (!user.is_empty()).then(|| format!("login:{}", user.to_lowercase()))
+}
+
+/// The servers and logins already read from one source. Two logins on the
+/// same server and database are two connections; an entry that does not name
+/// its login repeats whichever one came first.
+#[derive(Debug, Clone, Default)]
+pub struct SeenLogins(HashMap<String, Vec<Option<String>>>);
+
+impl SeenLogins {
+    /// Count a saved connection as already seen.
+    pub fn add_saved(&mut self, profile: &crate::connection::ConnectionProfile) {
+        use crate::connection::AuthenticationType;
+        let login = match &profile.authentication {
+            AuthenticationType::SqlLogin { username, .. } => login_name(username),
+            AuthenticationType::Integrated => Some("integrated".to_string()),
+            AuthenticationType::EntraBrowser | AuthenticationType::EntraDeviceCode => {
+                Some("entra".to_string())
+            }
+            _ => None,
+        };
+        self.0
+            .entry(dedupe_key(
+                profile.database_type,
+                &profile.server,
+                profile.port,
+                profile.database.as_deref(),
+            ))
+            .or_default()
+            .push(login);
+    }
+
+    pub fn contains(&self, connection: &ImportedConnection) -> bool {
+        let login = connection.login_identity();
+        self.0.get(&connection.dedupe_key()).is_some_and(|seen| {
+            seen.iter()
+                .any(|other| *other == login || other.is_none() || login.is_none())
+        })
+    }
+
+    /// `false` when `connection` repeats one already seen.
+    fn insert(&mut self, connection: &ImportedConnection) -> bool {
+        if self.contains(connection) {
+            return false;
+        }
+        self.0
+            .entry(connection.dedupe_key())
+            .or_default()
+            .push(connection.login_identity());
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +241,9 @@ pub struct ToolImportPreview {
     pub kind: Option<ToolFileKind>,
     pub connections: Vec<ImportedConnection>,
     pub skipped: Vec<SkippedConnection>,
+    /// Connections in `connections` that do not come over whole, and what
+    /// they lose.
+    pub notes: Vec<SkippedConnection>,
 }
 
 fn default_port(engine: DatabaseType) -> u16 {
@@ -171,6 +268,29 @@ fn tls_mode_encrypts(mode: crate::connection::TlsMode) -> bool {
         mode,
         crate::connection::TlsMode::Disable | crate::connection::TlsMode::Legacy
     )
+}
+
+/// Drops from `bundle` every project the user already has (project names match
+/// in any letter case), so importing never replaces the color, image or safety
+/// settings they gave it. The connections still land in that project.
+pub fn keep_existing_projects<'a>(
+    bundle: &mut ProfileExportBundle,
+    existing: impl IntoIterator<Item = &'a str>,
+) {
+    let existing: HashMap<String, &str> = existing
+        .into_iter()
+        .map(|name| (name.to_ascii_lowercase(), name))
+        .collect();
+    bundle
+        .projects
+        .retain(|project| !existing.contains_key(&project.name.to_ascii_lowercase()));
+    for profile in &mut bundle.profiles {
+        if let Some(project) = &mut profile.project
+            && let Some(name) = existing.get(&project.to_ascii_lowercase())
+        {
+            *project = (*name).to_string();
+        }
+    }
 }
 
 /// Key used for duplicate detection: (engine, lowercase host, effective port, lowercase database).
@@ -647,6 +767,8 @@ fn tableplus_record_to_connection(
         had_password: rec.had_password,
         has_ssh_handler,
         ssh_tunnel,
+        entra: false,
+        group_color: None,
     })
 }
 
@@ -993,6 +1115,8 @@ fn parse_navicat_ncx(contents: &str) -> Result<ToolImportPreview, String> {
             had_password,
             has_ssh_handler,
             ssh_tunnel,
+            entra: false,
+            group_color: None,
         });
     }
 
@@ -1135,6 +1259,12 @@ fn parse_jetbrains_xml(contents: &str) -> Result<ToolImportPreview, String> {
                 if parsed.username.is_none() {
                     parsed.username = user_name;
                 }
+                // Microsoft's driver encrypts unless told not to (10.2+).
+                if parsed.engine == DatabaseType::SqlServer
+                    && url.to_ascii_lowercase().starts_with("jdbc:sqlserver:")
+                {
+                    parsed.encrypt = parsed.encrypt.or(Some(true));
+                }
                 preview.connections.push(ImportedConnection {
                     name,
                     parsed,
@@ -1144,6 +1274,8 @@ fn parse_jetbrains_xml(contents: &str) -> Result<ToolImportPreview, String> {
                     had_password,
                     has_ssh_handler: false,
                     ssh_tunnel: None,
+                    entra: false,
+                    group_color: None,
                 });
             }
             Err(ParseUrlError::UnsupportedEngine(engine)) => {
@@ -1323,6 +1455,8 @@ fn parse_dbeaver_json(contents: &str) -> Result<ToolImportPreview, String> {
                     had_password: had_password || url_had_password,
                     has_ssh_handler,
                     ssh_tunnel,
+                    entra: false,
+                    group_color: None,
                 });
             }
             Err(reason) => {
@@ -1347,8 +1481,9 @@ pub fn preview_to_bundle(
         sql_auth_accounts: Vec::new(),
     };
     let mut skipped = preview.skipped.clone();
-    let mut seen = existing.clone();
-    let mut project_names = BTreeSet::new();
+    let mut seen = SeenLogins::default();
+    // Project names match in any letter case; the first spelling wins.
+    let mut projects: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
 
     let mut connections = preview.connections.clone();
     connections.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1358,13 +1493,7 @@ pub fn preview_to_bundle(
             .parsed
             .port
             .unwrap_or_else(|| default_port(conn.parsed.engine));
-        let key = dedupe_key(
-            conn.parsed.engine,
-            &conn.parsed.server,
-            port,
-            conn.parsed.database.as_deref(),
-        );
-        if seen.contains(&key) {
+        if existing.contains(&conn.dedupe_key()) || !seen.insert(conn) {
             skipped.push(SkippedConnection {
                 name: conn.name.clone(),
                 reason: skip_reason(
@@ -1374,15 +1503,20 @@ pub fn preview_to_bundle(
             });
             continue;
         }
-        seen.insert(key);
 
-        if let Some(group) = &conn.group {
-            project_names.insert(group.clone());
-        }
+        let project = conn.group.as_ref().map(|group| {
+            let (name, color) = projects
+                .entry(group.to_ascii_lowercase())
+                .or_insert_with(|| (group.clone(), None));
+            if color.is_none() {
+                color.clone_from(&conn.group_color);
+            }
+            name.clone()
+        });
 
         // Azure Data Explorer signs in with a Microsoft Entra account; no
         // source tool's saved secret (app key, token) is carried over.
-        let authentication = if conn.parsed.engine == DatabaseType::Kusto {
+        let authentication = if conn.entra || conn.parsed.engine == DatabaseType::Kusto {
             ExportedAuthentication::EntraBrowser
         } else if conn.parsed.integrated_security {
             ExportedAuthentication::Integrated
@@ -1409,12 +1543,9 @@ pub fn preview_to_bundle(
             database: conn.parsed.database.clone(),
             environment: conn.environment,
             client: None,
-            project: conn.group.clone(),
+            project,
             authentication,
-            encrypt: conn
-                .parsed
-                .encrypt
-                .unwrap_or(conn.parsed.engine.is_cloud_warehouse()),
+            encrypt: conn.encrypts(),
             trust_server_certificate: conn.parsed.trust_server_certificate.unwrap_or(false),
             timeout_seconds: 30,
             application_name: "SQLLY".to_string(),
@@ -1454,11 +1585,11 @@ pub fn preview_to_bundle(
         });
     }
 
-    bundle.projects = project_names
-        .into_iter()
-        .map(|name| ExportedProjectEntity {
+    bundle.projects = projects
+        .into_values()
+        .map(|(name, color_hex)| ExportedProjectEntity {
             name,
-            color_hex: None,
+            color_hex,
             image_path: None,
             safety: ExportedSafetyFeatures::default(),
         })

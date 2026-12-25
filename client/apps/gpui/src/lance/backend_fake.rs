@@ -352,6 +352,7 @@ pub fn overview_data() -> OverviewData {
             format_version: Some("2.0".into()),
             fragment_count: Some(1),
             index_count: Some(1),
+            storage_summary: None,
             schema: schema_metadata(),
         },
         remote: None,

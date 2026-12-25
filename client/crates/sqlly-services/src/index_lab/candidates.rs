@@ -83,6 +83,8 @@ pub struct CandidateOutcome {
     pub copy_root: PathBuf,
     pub copy_seconds: f64,
     pub build_seconds: Option<f64>,
+    #[serde(default)]
+    pub index_size_bytes: Option<u64>,
     pub receipt: Option<CatalogReceipt>,
     pub report: Option<IndexLabReport>,
     pub error: Option<String>,
@@ -356,6 +358,7 @@ async fn run_candidate(
         copy_root: copy_root.to_path_buf(),
         copy_seconds: 0.0,
         build_seconds: None,
+        index_size_bytes: None,
         receipt: None,
         report: None,
         error: None,
@@ -406,6 +409,12 @@ async fn run_candidate(
     };
     outcome.receipt = Some(receipt);
     outcome.build_seconds = Some(build_seconds);
+    let indices_dir = copy_root
+        .join(format!("{}.lance", request.table))
+        .join("_indices");
+    outcome.index_size_bytes = blocking(move || measure_directory_bytes(&indices_dir))
+        .await
+        .ok();
     let reader = match LanceAdapter::open_embedded(copy_root).await {
         Ok(reader) => reader,
         Err(err) => {
@@ -420,6 +429,30 @@ async fn run_candidate(
         Err(err) => outcome.error = Some(err.to_string()),
     }
     outcome
+}
+
+fn measure_directory_bytes(dir: &Path) -> u64 {
+    if !dir.exists() {
+        return 0;
+    }
+    let mut total = 0u64;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_dir() {
+                    stack.push(entry_path);
+                } else {
+                    total = total.saturating_add(meta.len());
+                }
+            }
+        }
+    }
+    total
 }
 
 fn copy_directory(

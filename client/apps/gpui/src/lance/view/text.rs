@@ -110,5 +110,6 @@ pub(super) fn search_validation_text(error: &SearchValidationError) -> String {
         SearchValidationError::Vector(_) => {
             crate::localization::text("lance.search.invalid_vector_json")
         }
+        SearchValidationError::TuningParam(message) => message.clone(),
     }
 }

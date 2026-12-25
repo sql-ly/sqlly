@@ -97,6 +97,10 @@ pub struct CostRates {
 }
 
 impl CostRates {
+    pub fn is_empty(&self) -> bool {
+        self.rates.is_empty()
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.validated_index().map(|_| ())
     }

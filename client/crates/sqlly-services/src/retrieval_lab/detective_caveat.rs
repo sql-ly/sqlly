@@ -91,7 +91,7 @@ impl DetectiveCaveat {
                 "moving the same metadata expression between prefilter and postfilter changes the counterfactual outcome"
             }
             Self::IndexCoverageGap => {
-                "index metadata reports unindexed rows or a dataset-version mismatch; internal candidate evidence is still unavailable"
+                "index metadata reports unindexed rows; internal candidate evidence is still unavailable"
             }
             Self::NoVectorIndex => {
                 "no vector index is declared; this does not expose internal ANN candidates or prove why the original run omitted a row"

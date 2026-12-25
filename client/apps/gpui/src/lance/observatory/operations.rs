@@ -83,6 +83,9 @@ impl ObservatoryView {
     pub(super) fn clear_result_grids(&mut self) {
         self.points.clear();
         self.selected_ids.clear();
+        self.selected_point = None;
+        self.query_overlay = None;
+        self.query_overlay_vector = None;
         self.lasso.clear();
         self.color_indices.clear();
         self.scatter_points_cache = None;
@@ -167,13 +170,18 @@ impl ObservatoryView {
     pub(super) fn apply_run(&mut self, run: EmbeddingObservatoryRun, cx: &mut Context<Self>) {
         let report = Arc::new(run.profile.clone());
         self.selected_ids.clear();
+        self.selected_point = None;
+        self.query_overlay = None;
+        self.query_overlay_vector = None;
+        self.show_version_overlay = run.version_overlay.is_some();
         self.lasso.clear();
         self.scatter_points_cache = None;
         self.repair.clear();
         self.review_grid = None;
         if let Some(pca) = &report.pca {
             self.points = pca.points.clone();
-            self.scatter_scale = ScatterScale::fit(&pca.points);
+            self.scatter_scale =
+                ScatterScale::fit_with_overlay(&pca.points, run.version_overlay.as_ref());
             self.color_indices = label_color_indices(&pca.points);
         } else {
             self.points.clear();
@@ -392,6 +400,7 @@ impl ObservatoryView {
 
     pub(super) fn clear_selection(&mut self, cx: &mut Context<Self>) {
         self.selected_ids.clear();
+        self.selected_point = None;
         self.lasso.clear();
         self.scatter_points_cache = None;
         self.rebuild_points_grid(cx);

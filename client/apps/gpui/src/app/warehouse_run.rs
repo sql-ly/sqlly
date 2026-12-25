@@ -409,9 +409,8 @@ impl AppView {
             return;
         }
         let preview = sqlly_core::ToolImportPreview {
-            kind: None,
             connections,
-            skipped: Vec::new(),
+            ..Default::default()
         };
         let store = crate::connection::ConnectionStore::global();
         let existing: std::collections::HashSet<String> = store
@@ -421,7 +420,12 @@ impl AppView {
                 sqlly_core::dedupe_key(p.database_type, &p.server, p.port, p.database.as_deref())
             })
             .collect();
-        let (bundle, skipped) = sqlly_core::preview_to_bundle(&preview, &existing);
+        let (mut bundle, skipped) = sqlly_core::preview_to_bundle(&preview, &existing);
+        let projects = store.projects();
+        sqlly_core::tool_import::keep_existing_projects(
+            &mut bundle,
+            projects.iter().map(|project| project.name.as_str()),
+        );
         let imported = store.import_bundle(&bundle);
         let skipped_count = skipped.len();
         if imported > 0 {

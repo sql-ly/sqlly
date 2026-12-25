@@ -238,12 +238,7 @@ pub(super) fn versions_grid(
     versions: &VersionList,
     cx: &mut gpui::App,
 ) -> Option<Entity<SqllyDataTable>> {
-    let columns = vec![
-        text_column("version", "UInt64"),
-        text_column("timestamp", "Timestamp"),
-        text_column("manifest_size", "UInt64"),
-        text_column("metadata", "Utf8"),
-    ];
+    let columns = versions_columns();
     let date_format = crate::preferences::ResultFormattingPreferences::load()
         .defaults
         .date_format;
@@ -260,6 +255,27 @@ pub(super) fn versions_grid(
         })
         .collect();
     metadata_grid(columns, rows, cx)
+}
+
+pub(super) fn versions_columns() -> Vec<ResultColumn> {
+    vec![
+        text_column(
+            &crate::localization::text("lance.versions.version_column"),
+            "UInt64",
+        ),
+        text_column(
+            &crate::localization::text("lance.versions.timestamp_column"),
+            "Timestamp",
+        ),
+        text_column(
+            &crate::localization::text("lance.versions.manifest_size_column"),
+            "UInt64",
+        ),
+        text_column(
+            &crate::localization::text("lance.versions.metadata_column"),
+            "Utf8",
+        ),
+    ]
 }
 
 /// The Role cell: the vector evidence for a candidate, "role unknown" only
@@ -342,6 +358,7 @@ mod schema_column_tests {
             resolved_version: 1,
             fields: rows,
             search_vectors: Vec::new(),
+            vector_descriptors: Vec::new(),
         }
     }
 
@@ -410,6 +427,20 @@ mod index_grid_tests {
         assert_eq!(
             engine_details(&fts).as_deref(),
             Some("id: 5a228d0a; type_url: /lance.table.InvertedIndexDetails; index_versions: [2]")
+        );
+    }
+
+    #[test]
+    fn versions_grid_headers_use_catalog_entries() {
+        let names: Vec<String> = versions_columns().into_iter().map(|col| col.name).collect();
+        assert_eq!(
+            names,
+            vec![
+                crate::localization::text("lance.versions.version_column"),
+                crate::localization::text("lance.versions.timestamp_column"),
+                crate::localization::text("lance.versions.manifest_size_column"),
+                crate::localization::text("lance.versions.metadata_column"),
+            ]
         );
     }
 }

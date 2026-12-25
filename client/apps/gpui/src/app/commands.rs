@@ -148,7 +148,7 @@ impl AppView {
     /// capability governs it, so the in-window menu bar and the command
     /// palette share one capability matrix (`capabilities::command_capability`)
     /// instead of maintaining parallel lists that can drift.
-    pub(super) fn engine_gated_action_commands() -> [(&'static str, &'static str); 23] {
+    pub(super) fn engine_gated_action_commands() -> [(&'static str, &'static str); 25] {
         use gpui::Action;
         [
             (DiskUsageTool::name_for_type(), "tools.diskUsage"),
@@ -184,6 +184,11 @@ impl AppView {
             (DataTransfer::name_for_type(), "tools.dataTransfer"),
             (QueryStore::name_for_type(), "tools.queryStore"),
             (ExtendedEvents::name_for_type(), "tools.extendedEvents"),
+            (QueryProfiler::name_for_type(), "tools.queryProfiler"),
+            (
+                CentralManagementServers::name_for_type(),
+                "tools.centralManagementServers",
+            ),
             (ExecutionPlanViewer::name_for_type(), "query.explainPlan"),
             (
                 EstimatedPlanViewer::name_for_type(),
@@ -894,6 +899,9 @@ impl AppView {
             "file.importConnectionsFromTools" => {
                 self.handle_import_connections_from_tools(&ImportConnectionsFromTools, window, cx)
             }
+            "file.moveFromAzureDataStudio" => {
+                self.handle_move_from_azure_data_studio(&MoveFromAzureDataStudio, window, cx)
+            }
             "file.exportForPgAdmin" => {
                 self.handle_export_for_pg_admin(&ExportForPgAdmin, window, cx)
             }
@@ -1075,6 +1083,10 @@ impl AppView {
                 self.handle_explain_query_access(&ExplainQueryAccess, window, cx)
             }
             "tools.extendedEvents" => self.handle_extended_events(&ExtendedEvents, window, cx),
+            "tools.queryProfiler" => self.handle_query_profiler(&QueryProfiler, window, cx),
+            "tools.centralManagementServers" => {
+                self.handle_central_management(&CentralManagementServers, window, cx)
+            }
             "tools.azureSqlConnection" => {
                 self.handle_azure_sql_connection(&AzureSqlConnection, window, cx)
             }
@@ -1403,6 +1415,7 @@ impl AppView {
         "file.exportCredentials",
         "file.importConnections",
         "file.importConnectionsFromTools",
+        "file.moveFromAzureDataStudio",
         "file.exportForPgAdmin",
         "file.exportForAzureDataStudio",
         "file.exportForPgService",
@@ -1533,6 +1546,8 @@ impl AppView {
         "tools.exportSchemaDocs",
         "tools.tenantScoping",
         "tools.extendedEvents",
+        "tools.queryProfiler",
+        "tools.centralManagementServers",
         "tools.azureSqlConnection",
         "tools.addFirewallRule",
         "window.nextEditorTab",
@@ -3096,6 +3111,7 @@ mod menu_gating_tests {
             super::SqlAgent::name_for_type(),
             super::Security::name_for_type(),
             super::ExtendedEvents::name_for_type(),
+            super::QueryProfiler::name_for_type(),
             super::ExecutionPlanViewer::name_for_type(),
         ] {
             assert!(disabled.contains_key(action), "{action} should be gated");

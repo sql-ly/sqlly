@@ -21,6 +21,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub use capabilities::remote_maintenance_guidance;
 pub use location::{ObjectStoreProvider, RemoteLocation, is_remote_uri, parse_remote_uri};
 pub use open::{RemoteAccess, RemoteOpenRequest};
 pub use options::{

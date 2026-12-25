@@ -73,6 +73,10 @@ pub enum AdminTool {
     DataCompare,
     QueryInsights,
     ExtendedEvents,
+    /// Live statements over Extended Events.
+    QueryProfiler,
+    /// Servers registered in this server's msdb.
+    CentralManagementServers,
     DiskUsage,
     ObjectBrowser,
     IndexAnalyzer,
@@ -122,6 +126,8 @@ impl AdminTool {
             "tools.dataCompare" => Some(Self::DataCompare),
             "tools.queryStore" => Some(Self::QueryInsights),
             "tools.extendedEvents" => Some(Self::ExtendedEvents),
+            "tools.queryProfiler" => Some(Self::QueryProfiler),
+            "tools.centralManagementServers" => Some(Self::CentralManagementServers),
             "tools.diskUsage" => Some(Self::DiskUsage),
             "tools.objectBrowser" => Some(Self::ObjectBrowser),
             "tools.indexAnalyzer" => Some(Self::IndexAnalyzer),
@@ -155,6 +161,8 @@ impl AdminTool {
             Self::DataCompare => "explorer.capabilities.tool_data_compare",
             Self::QueryInsights => "explorer.capabilities.tool_query_insights",
             Self::ExtendedEvents => "explorer.capabilities.tool_extended_events",
+            Self::QueryProfiler => "explorer.capabilities.tool_query_profiler",
+            Self::CentralManagementServers => "explorer.capabilities.tool_central_management",
             Self::DiskUsage => "explorer.capabilities.tool_disk_usage",
             Self::ObjectBrowser => "explorer.capabilities.tool_object_browser",
             Self::IndexAnalyzer => "explorer.capabilities.tool_index_analyzer",
@@ -857,6 +865,21 @@ pub fn admin_tool(db: DatabaseType, tool: AdminTool) -> Capability {
             }
             _ => Capability::Unavailable("explorer.capabilities.reason_structure_unsupported"),
         },
+        CentralManagementServers => {
+            if cfg!(target_arch = "wasm32") {
+                Capability::Unavailable("explorer.capabilities.reason_central_management_browser")
+            } else if db == DatabaseType::SqlServer {
+                Capability::Available
+            } else {
+                Capability::Unavailable(
+                    "explorer.capabilities.reason_central_management_unsupported",
+                )
+            }
+        }
+        QueryProfiler => match db.connection_kind() {
+            ConnectionKind::Tds => Capability::Available,
+            _ => Capability::Unavailable("explorer.capabilities.reason_query_profiler_unsupported"),
+        },
         Security | Designers | ExtendedEvents => {
             if tool == AdminTool::Security
                 && sqlly_services::tool_dialects::security_dialect(db).is_some()
@@ -1051,6 +1074,8 @@ mod tests {
             DataCompare,
             QueryInsights,
             ExtendedEvents,
+            QueryProfiler,
+            CentralManagementServers,
             DiskUsage,
             ObjectBrowser,
             IndexAnalyzer,
@@ -1124,6 +1149,8 @@ mod tests {
                 DataCompare,
                 QueryInsights,
                 ExtendedEvents,
+                QueryProfiler,
+                CentralManagementServers,
                 DiskUsage,
                 ObjectBrowser,
                 IndexAnalyzer,
@@ -2016,6 +2043,8 @@ mod tests {
             AdminTool::SqlAgent,
             AdminTool::Designers,
             AdminTool::ExtendedEvents,
+            AdminTool::QueryProfiler,
+            AdminTool::CentralManagementServers,
         ] {
             assert!(admin_tool(db, tool).reason().is_some(), "{tool:?}");
         }

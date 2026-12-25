@@ -343,6 +343,12 @@ impl LanceAdapter {
             cancellation,
         )
         .await?;
+        if let crate::adapter::Inner::Raw {
+            dataset: shared, ..
+        } = &self.inner
+        {
+            crate::adapter::replace_dataset(shared, dataset.clone());
+        }
         let receipt = CleanupReceipt {
             table: record.table,
             head_version: dataset.version_id(),

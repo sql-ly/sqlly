@@ -41,11 +41,41 @@ impl IndexLabView {
                     .items_end()
                     .gap(px(Theme::scaled(8.0)))
                     .child(field(
+                        "lance.index_lab.family_label",
+                        Select::new(&self.rehearsal_family_select)
+                            .w(px(Theme::scaled(145.0)))
+                            .into_any_element(),
+                    ))
+                    .child(field(
                         "lance.index_lab.partitions_label",
                         TextInput::new(&self.partitions_input)
                             .w(px(Theme::scaled(90.0)))
                             .into_any_element(),
                     ))
+                    .children(self.rehearsal_form.family.uses_sub_vectors().then(|| {
+                        field(
+                            "lance.index_lab.sub_vectors_label",
+                            TextInput::new(&self.sub_vectors_input)
+                                .w(px(Theme::scaled(88.0)))
+                                .into_any_element(),
+                        )
+                    }))
+                    .children(self.rehearsal_form.family.uses_hnsw().then(|| {
+                        field(
+                            "lance.index_lab.hnsw_m_label",
+                            TextInput::new(&self.hnsw_m_input)
+                                .w(px(Theme::scaled(72.0)))
+                                .into_any_element(),
+                        )
+                    }))
+                    .children(self.rehearsal_form.family.uses_hnsw().then(|| {
+                        field(
+                            "lance.index_lab.ef_construction_label",
+                            TextInput::new(&self.ef_construction_input)
+                                .w(px(Theme::scaled(104.0)))
+                                .into_any_element(),
+                        )
+                    }))
                     .child(field(
                         "lance.index_lab.metric_label",
                         Select::new(&self.rehearsal_metric_select)

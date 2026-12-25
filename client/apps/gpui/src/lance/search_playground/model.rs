@@ -4,7 +4,13 @@
 //! RRF settings, and the mapping to and from named saved searches. No window
 //! is needed, so every rule is unit tested.
 
-use sqlly_lance::search_modes::{FullTextSearchRequest, HybridSearchRequest, ReciprocalRankFusion};
+use sqlly_ai::rerank::{
+    DEFAULT_RERANK_TIMEOUT_SECS, RerankConfig as AiRerankConfig,
+    RerankerProvider as AiRerankerProvider,
+};
+use sqlly_lance::search_modes::{
+    FullTextSearchRequest, FusionStrategy, HybridSearchRequest, ReciprocalRankFusion,
+};
 use sqlly_lance::{DistanceMetric, IndexList, IndexMetadata, SearchMode, SearchRequest};
 use sqlly_services::retrieval_lab::saved_search::{
     SavedFilterStage, SavedSearch, SavedSearchConfig, SavedSearchInputs, SavedSearchMode,
@@ -13,6 +19,87 @@ use sqlly_services::retrieval_lab::saved_search::{
 pub use sqlly_lance::search_modes::DEFAULT_RRF_RANK_CONSTANT;
 pub type PlaygroundMode = SavedSearchMode;
 pub type FilterStage = SavedFilterStage;
+
+pub const DEFAULT_LINEAR_VECTOR_WEIGHT: f32 = 0.5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlaygroundFusionStrategy {
+    #[default]
+    Rrf,
+    Linear,
+}
+
+pub const PLAYGROUND_FUSION_STRATEGIES: [PlaygroundFusionStrategy; 2] = [
+    PlaygroundFusionStrategy::Rrf,
+    PlaygroundFusionStrategy::Linear,
+];
+
+impl PlaygroundFusionStrategy {
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Rrf => "lance.search.hybrid.fusion_rrf",
+            Self::Linear => "lance.search.hybrid.fusion_linear",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlaygroundRerankerProvider {
+    #[default]
+    None,
+    Cohere,
+    Jina,
+    BgeLocal,
+    CrossEncoderCompatible,
+}
+
+pub const PLAYGROUND_RERANKER_PROVIDERS: [PlaygroundRerankerProvider; 5] = [
+    PlaygroundRerankerProvider::None,
+    PlaygroundRerankerProvider::Cohere,
+    PlaygroundRerankerProvider::Jina,
+    PlaygroundRerankerProvider::BgeLocal,
+    PlaygroundRerankerProvider::CrossEncoderCompatible,
+];
+
+impl PlaygroundRerankerProvider {
+    pub fn ai_provider(self) -> Option<AiRerankerProvider> {
+        match self {
+            Self::None => None,
+            Self::Cohere => Some(AiRerankerProvider::Cohere),
+            Self::Jina => Some(AiRerankerProvider::Jina),
+            Self::BgeLocal => Some(AiRerankerProvider::BgeLocal),
+            Self::CrossEncoderCompatible => Some(AiRerankerProvider::CrossEncoderCompatible),
+        }
+    }
+
+    pub fn default_model(self) -> &'static str {
+        self.ai_provider()
+            .map_or("", AiRerankerProvider::default_model)
+    }
+
+    pub fn default_endpoint(self) -> &'static str {
+        self.ai_provider()
+            .map_or("", AiRerankerProvider::default_endpoint)
+    }
+
+    pub fn env_api_key_name(self) -> Option<&'static str> {
+        match self {
+            Self::Cohere => Some("COHERE_API_KEY"),
+            Self::Jina => Some("JINA_API_KEY"),
+            Self::None | Self::BgeLocal | Self::CrossEncoderCompatible => None,
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::None => "lance.search.hybrid.reranker_none",
+            Self::Cohere => "lance.search.hybrid.reranker_cohere",
+            Self::Jina => "lance.search.hybrid.reranker_jina",
+            Self::BgeLocal => "lance.search.hybrid.reranker_bge",
+            Self::CrossEncoderCompatible => "lance.search.hybrid.reranker_cross_encoder",
+        }
+    }
+}
 
 pub const PLAYGROUND_MODES: [PlaygroundMode; 4] = [
     PlaygroundMode::Vector,
@@ -45,7 +132,7 @@ pub struct BestMatch {
 }
 
 /// The score a search ranked by, in the order a result carries them.
-const PRIMARY_SCORES: [&str; 3] = ["_relevance_score", "_distance", "_score"];
+const PRIMARY_SCORES: [&str; 4] = ["_rerank_score", "_relevance_score", "_distance", "_score"];
 
 /// The first row's ID (from `id_column`) and its primary score, or `None`
 /// when there are no rows, no such ID column or no numeric score.
@@ -112,7 +199,7 @@ pub fn search_verdict_text(
     if let Some(best) = best {
         let key = match best.score_column.as_str() {
             "_distance" => "lance.search.verdict_best_distance",
-            "_relevance_score" => "lance.search.verdict_best_relevance",
+            "_relevance_score" | "_rerank_score" => "lance.search.verdict_best_relevance",
             _ => "lance.search.verdict_best_score",
         };
         parts.push(crate::localization::format(
@@ -158,6 +245,7 @@ pub fn metric_label(metric: DistanceMetric) -> &'static str {
         DistanceMetric::L2 => "L2",
         DistanceMetric::Cosine => "Cosine",
         DistanceMetric::Dot => "Dot",
+        DistanceMetric::Hamming => "Hamming",
     }
 }
 
@@ -346,6 +434,10 @@ pub enum PlaygroundError {
     FilterRequired,
     Filter,
     RankConstant,
+    LinearWeight,
+    RerankerEndpoint,
+    RerankerModel,
+    RerankerApiKey,
 }
 
 impl PlaygroundError {
@@ -357,6 +449,10 @@ impl PlaygroundError {
             Self::FilterRequired => "lance.search.playground.error_filter_required",
             Self::Filter => "lance.search.playground.error_filter",
             Self::RankConstant => "lance.search.playground.error_rank_constant",
+            Self::LinearWeight => "lance.search.playground.error_linear_weight",
+            Self::RerankerEndpoint => "lance.search.playground.error_reranker_endpoint",
+            Self::RerankerModel => "lance.search.playground.error_reranker_model",
+            Self::RerankerApiKey => "lance.search.playground.error_reranker_api_key",
         }
     }
 }
@@ -369,7 +465,14 @@ pub struct PlaygroundDraft {
     pub text_column: Option<String>,
     pub filter: String,
     pub stage: FilterStage,
+    pub fusion_strategy: PlaygroundFusionStrategy,
     pub rank_constant: String,
+    pub vector_weight: String,
+    pub reranker_provider: PlaygroundRerankerProvider,
+    pub reranker_model: String,
+    pub reranker_endpoint: String,
+    /// Session-only reranker API key; never persisted in saved search JSON.
+    pub reranker_api_key: String,
 }
 
 impl Default for PlaygroundDraft {
@@ -380,7 +483,13 @@ impl Default for PlaygroundDraft {
             text_column: None,
             filter: String::new(),
             stage: FilterStage::PreFilter,
+            fusion_strategy: PlaygroundFusionStrategy::Rrf,
             rank_constant: DEFAULT_RRF_RANK_CONSTANT.to_string(),
+            vector_weight: format!("{DEFAULT_LINEAR_VECTOR_WEIGHT:.1}"),
+            reranker_provider: PlaygroundRerankerProvider::None,
+            reranker_model: String::new(),
+            reranker_endpoint: String::new(),
+            reranker_api_key: String::new(),
         }
     }
 }
@@ -434,6 +543,86 @@ impl PlaygroundDraft {
             .ok_or(PlaygroundError::RankConstant)
     }
 
+    pub fn linear_vector_weight(&self) -> Result<f32, PlaygroundError> {
+        self.vector_weight
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
+            .ok_or(PlaygroundError::LinearWeight)
+    }
+
+    /// Vector vs full-text percentage split for display when linear weight is valid.
+    pub fn weight_split_percentages(&self) -> Option<(u32, u32)> {
+        let weight = self.linear_vector_weight().ok()?;
+        let vector_pct = (weight * 100.0).round() as u32;
+        Some((vector_pct, 100u32.saturating_sub(vector_pct)))
+    }
+
+    pub fn fusion(&self) -> Result<FusionStrategy, PlaygroundError> {
+        match self.fusion_strategy {
+            PlaygroundFusionStrategy::Rrf => Ok(FusionStrategy::Rrf {
+                k: self.rank_constant()? as f32,
+            }),
+            PlaygroundFusionStrategy::Linear => Ok(FusionStrategy::Linear {
+                vector_weight: self.linear_vector_weight()?,
+            }),
+        }
+    }
+
+    /// Builds an `sqlly_ai::rerank::RerankConfig` when a reranker provider is
+    /// selected. Falls back to the provider's standard environment variable
+    /// (`COHERE_API_KEY` / `JINA_API_KEY`) when the masked input is blank.
+    pub fn rerank_config(&self) -> Result<Option<AiRerankConfig>, PlaygroundError> {
+        let Some(provider) = self.reranker_provider.ai_provider() else {
+            return Ok(None);
+        };
+        let endpoint = {
+            let trimmed = self.reranker_endpoint.trim();
+            if trimmed.is_empty() {
+                provider.default_endpoint().to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        };
+        if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
+            return Err(PlaygroundError::RerankerEndpoint);
+        }
+        let model = {
+            let trimmed = self.reranker_model.trim();
+            if trimmed.is_empty() {
+                provider.default_model().to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        };
+        if model.is_empty() {
+            return Err(PlaygroundError::RerankerModel);
+        }
+        let api_key = {
+            let trimmed = self.reranker_api_key.trim();
+            if !trimmed.is_empty() {
+                Some(trimmed.to_owned())
+            } else {
+                self.reranker_provider
+                    .env_api_key_name()
+                    .and_then(|var| std::env::var(var).ok())
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty())
+            }
+        };
+        if provider.requires_api_key() && api_key.is_none() {
+            return Err(PlaygroundError::RerankerApiKey);
+        }
+        Ok(Some(AiRerankConfig {
+            provider,
+            endpoint,
+            model,
+            api_key,
+            timeout_secs: DEFAULT_RERANK_TIMEOUT_SECS,
+        }))
+    }
+
     fn text(&self, full_text_columns: &[String]) -> Result<(String, String), PlaygroundError> {
         if full_text_columns.is_empty() {
             return Err(PlaygroundError::NoFullTextIndex);
@@ -481,9 +670,13 @@ impl PlaygroundDraft {
         full_text_columns: &[String],
     ) -> Result<HybridSearchRequest, PlaygroundError> {
         let (column, text) = self.text(full_text_columns)?;
-        let rank_constant = self.rank_constant()?;
-        let mut request = HybridSearchRequest::new(vector, column, text);
-        request.rrf = ReciprocalRankFusion { rank_constant };
+        let fusion = self.fusion()?;
+        let mut request = HybridSearchRequest::new(vector, column, text).with_fusion(fusion);
+        if let FusionStrategy::Rrf { k } = fusion {
+            request.rrf = ReciprocalRankFusion {
+                rank_constant: (k.round() as u32).max(1),
+            };
+        }
         Ok(request)
     }
 }
@@ -576,6 +769,7 @@ pub fn load_saved(search: &SavedSearch, rerun: RerunVersion) -> LoadedSearch {
             .rrf_rank_constant
             .unwrap_or(DEFAULT_RRF_RANK_CONSTANT)
             .to_string(),
+        ..PlaygroundDraft::default()
     };
     let vector_json = inputs
         .and_then(|inputs| inputs.vector.as_ref())
@@ -611,6 +805,10 @@ pub struct OptionOverrides {
     pub text_column: Option<String>,
     /// An RRF k other than the default.
     pub rank_constant: Option<String>,
+    /// Linear fusion vector weight when Linear strategy is selected.
+    pub linear_weight: Option<String>,
+    /// Reranker provider when post-fusion reranking is enabled.
+    pub reranker: Option<PlaygroundRerankerProvider>,
     pub filter_set: bool,
     pub post_filter: bool,
 }
@@ -628,6 +826,7 @@ impl OptionOverrides {
     ) -> Self {
         let vector = mode.uses_vector();
         let rank = draft.rank_constant.trim();
+        let weight = draft.vector_weight.trim();
         Self {
             vector_column: vector.then_some(vector_column).flatten(),
             approximate: vector && approximate,
@@ -638,9 +837,17 @@ impl OptionOverrides {
                 .flatten()
                 .filter(|column| full_text_columns.first() != Some(column)),
             rank_constant: (mode == PlaygroundMode::Hybrid
+                && draft.fusion_strategy == PlaygroundFusionStrategy::Rrf
                 && !rank.is_empty()
                 && rank != DEFAULT_RRF_RANK_CONSTANT.to_string())
             .then(|| rank.to_string()),
+            linear_weight: (mode == PlaygroundMode::Hybrid
+                && draft.fusion_strategy == PlaygroundFusionStrategy::Linear
+                && !weight.is_empty())
+            .then(|| weight.to_string()),
+            reranker: (mode == PlaygroundMode::Hybrid
+                && draft.reranker_provider != PlaygroundRerankerProvider::None)
+                .then_some(draft.reranker_provider),
             // A filtered-vector search shows its required filter up front.
             filter_set: mode.uses_filter()
                 && mode != PlaygroundMode::FilteredVector
@@ -680,6 +887,19 @@ impl OptionOverrides {
             parts.push(crate::localization::format(
                 "lance.search.options.summary_rank_constant",
                 &[("k", rank)],
+            ));
+        }
+        if let Some(weight) = &self.linear_weight {
+            parts.push(crate::localization::format(
+                "lance.search.options.summary_linear_weight",
+                &[("weight", weight)],
+            ));
+        }
+        if let Some(provider) = self.reranker {
+            let name = crate::localization::text(provider.label_key());
+            parts.push(crate::localization::format(
+                "lance.search.options.summary_reranker",
+                &[("provider", name.as_str())],
             ));
         }
         if self.filter_set {

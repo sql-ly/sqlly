@@ -436,6 +436,35 @@ impl SearchLabView {
         );
     }
 
+    pub(super) fn copy_code(&mut self, cx: &mut Context<Self>) {
+        let (Some(result), Some(candidate), Some(query)) = (
+            self.history.selected_arc(),
+            self.selected_candidate.clone(),
+            self.selected_query.clone(),
+        ) else {
+            self.judgment_status = Some("lance.search_lab.result_required");
+            cx.notify();
+            return;
+        };
+        let request = LabExportRequest::Code {
+            result,
+            lane_id: candidate,
+            query_id: query,
+            language: self.export_language,
+        };
+        match lab_export_body(request) {
+            Ok(code) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(code));
+                self.export_error = None;
+                self.judgment_status = Some("lance.search_lab.code_copied");
+            }
+            Err(error) => {
+                self.export_error = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn start_export(&mut self, request: LabExportRequest, cx: &mut Context<Self>) {
         let (filename, replay) = match &request {
             LabExportRequest::Replay { .. } => ("sqlly-search-lab-replay.json", true),

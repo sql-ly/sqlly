@@ -16,3 +16,7 @@ pub mod jev;
 pub mod mlx;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ollama;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod openai_embed;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod rerank;

@@ -1557,6 +1557,151 @@ impl AppView {
         cx.notify();
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn handle_central_management(
+        &mut self,
+        _action: &CentralManagementServers,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The capability says why; this only shows it.
+        self.require_admin_tool(crate::capabilities::AdminTool::CentralManagementServers, cx);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn handle_central_management(
+        &mut self,
+        _action: &CentralManagementServers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::central_management::{CentralManagementEvent, CentralManagementPane};
+        let Some(profile) =
+            self.require_admin_tool(crate::capabilities::AdminTool::CentralManagementServers, cx)
+        else {
+            return;
+        };
+        if self.overlays.central_management_pane.is_none() {
+            let context = crate::tool_dialog::ToolDialogContext::new(
+                profile.clone(),
+                self.services_for_profile(&profile),
+            );
+            let pane = cx.new(|cx| CentralManagementPane::new(context, window, cx));
+            cx.subscribe(&pane, |app, _, event, cx| match event {
+                CentralManagementEvent::Close => {
+                    app.overlays.central_management_pane = None;
+                    app.restore_editor_focus(cx);
+                    cx.notify();
+                }
+                CentralManagementEvent::Save(bundle) => {
+                    let store = crate::connection::ConnectionStore::global();
+                    if store.import_bundle(bundle) > 0 {
+                        app.connections_imported(cx);
+                    }
+                }
+            })
+            .detach();
+            self.overlays.central_management_pane = Some(pane);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn handle_query_profiler(
+        &mut self,
+        _action: &QueryProfiler,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_query_profiler(ToolScope::Server, window, cx);
+    }
+
+    /// Open the profiler in a window of its own, so the workbench stays
+    /// usable while a capture runs; in a browser it opens over the workbench.
+    pub(super) fn open_query_profiler(
+        &mut self,
+        scope: ToolScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) =
+            self.require_admin_tool(crate::capabilities::AdminTool::QueryProfiler, cx)
+        else {
+            return;
+        };
+        if self.overlays.query_profiler_pane.is_some() {
+            return;
+        }
+        let context = crate::tool_dialog::ToolDialogContext::new(
+            profile.clone(),
+            self.services_for_profile(&profile),
+        );
+        // Opened on a database, the capture starts out limited to it.
+        let database = matches!(scope, ToolScope::Database)
+            .then(|| profile.database.clone())
+            .flatten();
+        let app = cx.weak_entity();
+        let refusal: crate::query_profiler::StartRefusal = std::rc::Rc::new(move |profile, cx| {
+            let safety = crate::mutation_review::SafetyFeatures::effective_for_profile(
+                profile,
+                crate::connection::ConnectionStore::global(),
+            );
+            if safety.only_allow_select {
+                return Some(crate::localization::text(
+                    "explorer.query_profiler.read_only_connection",
+                ));
+            }
+            // Without the app there is no lock to read: refuse.
+            app.upgrade()
+                .is_none_or(|app| app.read(cx).production_writes_locked(profile))
+                .then(|| crate::localization::text("explorer.query_profiler.production_locked"))
+        });
+        let name = profile.name.clone();
+        let title = move || {
+            crate::localization::format("explorer.query_profiler.title", &[("connection", &name)])
+        };
+        let detached = {
+            let (context, refusal, database) = (context.clone(), refusal.clone(), database.clone());
+            crate::dialog::open_detached(
+                crate::dialog::DetachedOptions::localized_with(
+                    title,
+                    Theme::scaled(1180.0),
+                    Theme::scaled(740.0),
+                ),
+                Some(window),
+                cx,
+                move |window, cx| {
+                    cx.new(|cx| {
+                        let mut pane = crate::query_profiler::QueryProfilerPane::new(
+                            context, refusal, database, window, cx,
+                        );
+                        pane.set_windowed();
+                        pane
+                    })
+                },
+            )
+        };
+        if let Some(pane) = detached {
+            cx.subscribe(&pane, |app, _, event, cx| {
+                app.apply_tool_dialog_event_saying(event, "shell.tools.scripted_new_tab", cx);
+            })
+            .detach();
+            return;
+        }
+        let pane = cx.new(|cx| {
+            crate::query_profiler::QueryProfilerPane::new(context, refusal, database, window, cx)
+        });
+        cx.subscribe(&pane, |app, _, event, cx| {
+            if app.apply_tool_dialog_event_saying(event, "shell.tools.scripted_new_tab", cx) {
+                app.overlays.query_profiler_pane = None;
+                app.restore_editor_focus(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.overlays.query_profiler_pane = Some(pane);
+        cx.notify();
+    }
+
     pub(super) fn handle_xevents_event(
         &mut self,
         _view: Entity<crate::xevents::ExtendedEventsPane>,
@@ -2046,6 +2191,17 @@ impl AppView {
         event: &crate::tool_dialog::ToolDialogEvent,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.apply_tool_dialog_event_saying(event, "shell.tools.scripted_comparison_target", cx)
+    }
+
+    /// [`Self::apply_tool_dialog_event`] for tools whose target is not the far
+    /// side of a comparison: `opened` is the status shown instead.
+    pub(super) fn apply_tool_dialog_event_saying(
+        &mut self,
+        event: &crate::tool_dialog::ToolDialogEvent,
+        opened: &'static str,
+        cx: &mut Context<Self>,
+    ) -> bool {
         match event {
             crate::tool_dialog::ToolDialogEvent::ScriptToEditor { sql } => {
                 self.new_tab(cx, Some(sql.clone()));
@@ -2063,10 +2219,7 @@ impl AppView {
                     cx,
                     move |app, cx| {
                         app.new_tab(cx, Some(sql));
-                        app.set_status(
-                            StatusLevel::Info,
-                            crate::localization::text("shell.tools.scripted_comparison_target"),
-                        );
+                        app.set_status(StatusLevel::Info, crate::localization::text(opened));
                         cx.notify();
                     },
                 );

@@ -744,6 +744,9 @@ pub fn default_bindings() -> HashMap<String, Vec<KeyBinding>> {
             },
         )],
     );
+    // No default chord, but a shortcut brought over from Azure Data Studio
+    // (or set by hand) must reach the command.
+    m.insert("query.explainEstimated".into(), Vec::new());
     // Empty defaults so a user override for a configured slot still resolves
     // through `runtime_binding_specs` without shipping a default chord.
     for slot in 1u8..=9 {
@@ -990,7 +993,7 @@ pub fn detect_conflicts(bindings: &HashMap<String, Vec<KeyBinding>>) -> Vec<Keyb
     conflicts
 }
 
-fn gpui_chord(binding: &KeyBinding) -> Option<String> {
+pub(crate) fn gpui_chord(binding: &KeyBinding) -> Option<String> {
     // The gpui chord is platform-specific (command â Cmd on macOS, Ctrl
     // elsewhere), unlike the canonical persisted descriptor.
     let chord = binding.gpui_descriptor_string().replace('+', "-");
@@ -1204,6 +1207,9 @@ pub fn register_app_keybindings_from(settings: &KeybindingSettings, cx: &mut App
             }
             "transaction.toggleMode" => {
                 load_binding(&stroke, crate::app::ToggleTransactionMode, ctx, cx)
+            }
+            "query.explainEstimated" => {
+                load_binding(&stroke, crate::app::EstimatedPlanViewer, ctx, cx)
             }
             "query.runOnTargets" => load_binding(&stroke, crate::app::RunOnTargets, ctx, cx),
             "query.validate" => load_binding(&stroke, crate::app::ValidateActiveQuery, ctx, cx),
@@ -1631,6 +1637,48 @@ pub fn load_keybinding_settings_with(known: &HashSet<String>, path: &Path) -> Ke
         profile: config.profile,
         overrides,
     }
+}
+
+/// Why the shortcut file at `path` must not be written over: it exists but
+/// cannot be read, and loading it falls back to the defaults.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn keybinding_file_problem(path: &Path) -> Option<sqlly_core::DisplayMessage> {
+    match crate::fs_safe::load_json_store::<KeyBindingConfigFile>(path) {
+        crate::fs_safe::StoreLoad::Corrupt { error } => Some(error),
+        _ => None,
+    }
+}
+
+/// An Azure Data Studio shortcut as an app binding: Control there is the
+/// primary modifier here, except on the Mac, where Command is.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn binding_from_ads(
+    strokes: &[sqlly_core::tool_import::ads_profile::AdsStroke],
+) -> Option<KeyBinding> {
+    let mac = cfg!(target_os = "macos");
+    let tokens: Vec<String> = strokes
+        .iter()
+        .map(|stroke| {
+            let (command, control) = if mac {
+                (stroke.meta, stroke.ctrl)
+            } else {
+                (stroke.ctrl, false)
+            };
+            let mut token = String::new();
+            for (held, name) in [
+                (command, "cmd+"),
+                (stroke.shift, "shift+"),
+                (stroke.alt, "option+"),
+                (control, "ctrl+"),
+            ] {
+                if held {
+                    token.push_str(name);
+                }
+            }
+            token + &stroke.key
+        })
+        .collect();
+    parse_descriptor(&tokens.join(" "))
 }
 
 pub fn save_keybinding_settings(settings: &KeybindingSettings, path: &Path) -> std::io::Result<()> {
@@ -2129,6 +2177,36 @@ mod tests {
         assert_eq!(ShortcutProfile::MacOSNative.label(), "Platform Native");
         assert_eq!(ShortcutProfile::Ssms.label(), "SSMS");
         assert_eq!(ShortcutProfile::Custom.label(), "Custom");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn ads_strokes_become_platform_bindings() {
+        use sqlly_core::tool_import::ads_profile::AdsStroke;
+        let stroke = |key: &str| AdsStroke {
+            ctrl: !cfg!(target_os = "macos"),
+            meta: cfg!(target_os = "macos"),
+            shift: false,
+            alt: false,
+            key: key.to_string(),
+        };
+        let chord = binding_from_ads(&[stroke("k"), stroke("c")]).unwrap();
+        assert_eq!(chord.strokes.len(), 2);
+        assert_eq!(chord.descriptor_string(), "cmd+k cmd+c");
+        assert_eq!(
+            gpui_chord(&chord).unwrap(),
+            format!("{PRIMARY_STROKE}-k {PRIMARY_STROKE}-c")
+        );
+        for key in ["pageup", "home", "f12", "enter", "space", "-", "\\", ";"] {
+            let binding = binding_from_ads(&[stroke(key)]).unwrap_or_else(|| panic!("{key}"));
+            assert!(gpui_chord(&binding).is_some(), "{key}");
+            assert_eq!(
+                parse_descriptor(&binding.descriptor_string()),
+                Some(binding),
+                "{key} survives a save"
+            );
+        }
+        assert_eq!(binding_from_ads(&[]), None);
     }
 
     // default_bindings / ssms_overrides

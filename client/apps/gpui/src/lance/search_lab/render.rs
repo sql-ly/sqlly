@@ -52,6 +52,7 @@ impl SearchLabView {
                         VectorMetric::Euclidean => 0,
                         VectorMetric::Cosine => 1,
                         VectorMetric::DotProduct => 2,
+                        VectorMetric::Hamming => 3,
                     })),
                     window,
                     cx,
@@ -67,6 +68,9 @@ impl SearchLabView {
                     cx,
                 );
             });
+            if let Some(settings) = self.draft.lane_hybrid_settings(self.selected_lane) {
+                self.lane_hybrid.sync_from(&settings, window, cx);
+            }
         }
         let own = self.draft.resolved_dataset.version;
         let version_options = self.lane_version_options();
@@ -342,6 +346,14 @@ impl SearchLabView {
                             "lance.search_lab.export_code_button",
                         ))
                         .on_click(cx.listener(|this, _, _, cx| this.export_code(cx))),
+                    ))
+                    .child(beside_inputs(
+                        disabled_because(Button::new("search-lab-copy-code"), needs_result.clone())
+                            .disabled_edged(self.history.selected().is_none())
+                            .label(crate::localization::text(
+                                "lance.search_lab.copy_code_button",
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_code(cx))),
                     )),
             )
             .children(self.export_outcome())
@@ -556,6 +568,7 @@ impl SearchLabView {
                             .on_click(cx.listener(|this, _, _, cx| this.remove_candidate(cx))),
                     )),
             )
+            .children(self.render_lane_hybrid_controls(cx))
             .children(self.render_metric_mismatch(cx))
             .child(
                 div()
@@ -586,6 +599,96 @@ impl SearchLabView {
                     )),
             )
             .into_any_element()
+    }
+
+    /// Per-lane hybrid fusion (RRF vs Linear) and optional RerankerMetadata
+    /// controls, shown whenever the selected lane has Hybrid queries so users
+    /// can compare RRF vs Linear vs Reranked lanes side-by-side.
+    fn render_lane_hybrid_controls(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let settings = self.draft.lane_hybrid_settings(self.selected_lane)?;
+        let reranker_enabled = self
+            .lane_hybrid
+            .reranker_select
+            .read(cx)
+            .selected_index(cx)
+            .is_some_and(|idx| idx.row > 0);
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_end()
+            .gap(px(Theme::scaled(8.0)))
+            .child(field(
+                "lance.search.hybrid.fusion_strategy_label",
+                Select::new(&self.lane_hybrid.fusion_select)
+                    .w(px(Theme::scaled(165.0)))
+                    .into_any_element(),
+            ))
+            .child(match settings.fusion_strategy {
+                sqlly_retrieval::HybridFusionStrategy::Rrf => field(
+                    "lance.search_lab.rank_constant_label",
+                    Input::new(&self.lane_hybrid.rank_constant_input)
+                        .w(px(Theme::scaled(84.0)))
+                        .into_any_element(),
+                ),
+                sqlly_retrieval::HybridFusionStrategy::Linear => {
+                    let vector_pct = (settings.linear_weight * 100.0).round() as u32;
+                    let fts_pct = 100u32.saturating_sub(vector_pct);
+                    field(
+                        "lance.search.hybrid.vector_weight_label",
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(Theme::scaled(6.0)))
+                            .child(
+                                Input::new(&self.lane_hybrid.linear_weight_input)
+                                    .w(px(Theme::scaled(84.0))),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(Theme::font_size_ratio(0.8)))
+                                    .text_color(Theme::text_dim())
+                                    .child(crate::localization::format(
+                                        "lance.search.playground.linear_weight_split",
+                                        &[
+                                            ("vector_pct", &vector_pct.to_string()),
+                                            ("fts_pct", &fts_pct.to_string()),
+                                        ],
+                                    )),
+                            )
+                            .into_any_element(),
+                    )
+                }
+            })
+            .child(field(
+                "lance.search.hybrid.reranker_label",
+                Select::new(&self.lane_hybrid.reranker_select)
+                    .w(px(Theme::scaled(165.0)))
+                    .into_any_element(),
+            ));
+        if reranker_enabled {
+            row = row
+                .child(field(
+                    "lance.search.hybrid.reranker_model_label",
+                    Input::new(&self.lane_hybrid.reranker_model_input)
+                        .w(px(Theme::scaled(185.0)))
+                        .into_any_element(),
+                ))
+                .child(field(
+                    "lance.search.hybrid.reranker_endpoint_label",
+                    Input::new(&self.lane_hybrid.reranker_endpoint_input)
+                        .w(px(Theme::scaled(210.0)))
+                        .into_any_element(),
+                ))
+                .child(field(
+                    "lance.search.hybrid.reranker_top_n_label",
+                    Input::new(&self.lane_hybrid.reranker_top_n_input)
+                        .w(px(Theme::scaled(80.0)))
+                        .into_any_element(),
+                ));
+        }
+        Some(row.into_any_element())
     }
 
     /// The selected lane asks ANN for a metric the column's vector index
@@ -902,6 +1005,7 @@ fn metric_label(metric: VectorMetric) -> &'static str {
         VectorMetric::Euclidean => "L2",
         VectorMetric::Cosine => "Cosine",
         VectorMetric::DotProduct => "Dot",
+        VectorMetric::Hamming => "Hamming",
     }
 }
 

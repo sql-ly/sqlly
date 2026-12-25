@@ -312,6 +312,8 @@ async fn tuned_sweep_parameters_execute_and_are_audited_without_writes() {
         IndexLabConfiguration::approximate("ann_tuned").with_ann_parameters(AnnSweepParameters {
             nprobes: Some(8),
             refine_factor: Some(2),
+            ef: None,
+            fast_search: false,
         }),
     );
     let report = audit(&fixture.root, &before, async {

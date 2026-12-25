@@ -35,7 +35,7 @@ use super::backend::{BackendError, BackendResult};
 use super::op_host::{self, ExportHost, ExportSlots, ExportSuccess};
 use super::view_model::{LanceErrorKind, OperationPhase, OperationState};
 use super::view_support::{column, field, status_detail, status_line, tab_bar_status};
-use controls::LabInputs;
+use controls::{LabInputs, LaneHybridControls};
 use lab_cost_model::{
     CostRateDraft, LaneExecution, LaneSummaryRow, TradeoffExclusion, TradeoffPoint,
 };
@@ -251,6 +251,7 @@ pub struct SearchLabView {
     preset_name_input: Entity<InputState>,
     export_language_select: Entity<SelectState<Vec<String>>>,
     export_language: RetrievalCodeLanguage,
+    lane_hybrid: LaneHybridControls,
     inputs: LabInputs,
     query_draft: QueryDraft,
     embedder_draft: EmbedderDraft,
@@ -331,7 +332,7 @@ impl SearchLabView {
         });
         let lane_metric_select = cx.new(|cx| {
             SelectState::new(
-                vec!["L2".into(), "Cosine".into(), "Dot".into()],
+                vec!["L2".into(), "Cosine".into(), "Dot".into(), "Hamming".into()],
                 Some(IndexPath::new(0)),
                 window,
                 cx,
@@ -407,6 +408,7 @@ impl SearchLabView {
             )
         });
         let mut subscriptions = Vec::new();
+        let lane_hybrid = LaneHybridControls::new(window, cx, &mut subscriptions);
         let inputs = LabInputs::new(window, cx, &mut subscriptions);
         let rate_profile = draft
             .lanes
@@ -461,6 +463,7 @@ impl SearchLabView {
                     0 => VectorMetric::Euclidean,
                     1 => VectorMetric::Cosine,
                     2 => VectorMetric::DotProduct,
+                    3 => VectorMetric::Hamming,
                     _ => return,
                 };
                 if let Err(error) = this.draft.set_metric(this.selected_lane, metric) {
@@ -623,6 +626,7 @@ impl SearchLabView {
             preset_name_input,
             export_language_select,
             export_language: RetrievalCodeLanguage::Python,
+            lane_hybrid,
             inputs,
             query_draft: QueryDraft::default(),
             embedder_draft: EmbedderDraft::default(),

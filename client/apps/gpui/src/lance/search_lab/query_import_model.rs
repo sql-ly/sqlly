@@ -135,6 +135,7 @@ fn parse_line(text: &str) -> Result<(String, QueryDraft), LineIssue> {
                 .rank_constant
                 .map_or(defaults.rank_constant, |constant| constant.to_string()),
             filter: line.filter.unwrap_or_default(),
+            ..Default::default()
         },
     ))
 }
@@ -142,6 +143,7 @@ fn parse_line(text: &str) -> Result<(String, QueryDraft), LineIssue> {
 /// One non-empty line of a JSON Lines query file, parsed off the UI thread
 /// before being merged into the draft on the UI thread.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum ParsedQueryLine {
     Valid {
         line: usize,

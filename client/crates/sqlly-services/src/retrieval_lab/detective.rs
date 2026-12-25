@@ -358,24 +358,54 @@ impl<'a> RetrievalDetective<'a> {
             VectorMetric::Euclidean => DistanceMetric::L2,
             VectorMetric::Cosine => DistanceMetric::Cosine,
             VectorMetric::DotProduct => DistanceMetric::Dot,
+            VectorMetric::Hamming => DistanceMetric::Hamming,
         };
-        if config.execution == ExecutionMode::Approximate {
-            // Reproduce the original ANN knobs so a counterfactual ANN run
-            // probes what the original request probed.
-            for (name, value) in &config.index_params {
-                let value = value
-                    .as_u64()
-                    .and_then(|value| u32::try_from(value).ok())
-                    .filter(|value| *value > 0)
-                    .ok_or_else(|| {
-                        format!("index parameter `{name}` must be a positive integer")
-                    })?;
-                match name.as_str() {
-                    "nprobes" => request.nprobes = Some(value),
-                    "refine_factor" => request.refine_factor = Some(value),
-                    other => return Err(format!("unsupported index parameter `{other}`")),
+        let mut distance_lower: Option<f32> = None;
+        let mut distance_upper: Option<f32> = None;
+        for (name, value) in &config.index_params {
+            match name.as_str() {
+                "distance_lower_bound" | "distance_upper_bound" => {
+                    let parsed = value
+                        .as_f64()
+                        .map(|v| v as f32)
+                        .filter(|v| v.is_finite())
+                        .ok_or_else(|| {
+                            format!("index parameter `{name}` must be a finite number")
+                        })?;
+                    if name == "distance_lower_bound" {
+                        distance_lower = Some(parsed);
+                    } else {
+                        distance_upper = Some(parsed);
+                    }
                 }
+                "nprobes" | "refine_factor" | "ef"
+                    if config.execution == ExecutionMode::Approximate =>
+                {
+                    let parsed = value
+                        .as_u64()
+                        .and_then(|value| u32::try_from(value).ok())
+                        .filter(|value| *value > 0)
+                        .ok_or_else(|| {
+                            format!("index parameter `{name}` must be a positive integer")
+                        })?;
+                    match name.as_str() {
+                        "nprobes" => request.nprobes = Some(parsed),
+                        "refine_factor" => request.refine_factor = Some(parsed),
+                        "ef" => request.ef = Some(parsed),
+                        _ => unreachable!(),
+                    }
+                }
+                "fast_search" if config.execution == ExecutionMode::Approximate => {
+                    request.fast_search = value.as_bool().ok_or_else(|| {
+                        "index parameter `fast_search` must be a boolean".to_owned()
+                    })?;
+                }
+                "nprobes" | "refine_factor" | "ef" | "fast_search" => {}
+                other => return Err(format!("unsupported index parameter `{other}`")),
             }
+        }
+        if distance_lower.is_some() || distance_upper.is_some() {
+            request.distance_range = Some((distance_lower, distance_upper));
         }
         request.projection = vec![case.target().id_column.clone()];
         if config.execution == ExecutionMode::Exact {

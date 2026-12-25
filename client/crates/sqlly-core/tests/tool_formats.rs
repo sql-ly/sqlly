@@ -7,8 +7,10 @@ use std::collections::HashSet;
 use sqlly_core::connection::TlsMode;
 use sqlly_core::connection_url::parse_connection_url;
 use sqlly_core::profile_store::{
-    ExportedProfile, ExportedSshAuth, ExportedSshHop, ExportedSshTunnel,
+    ExportedAuthentication, ExportedProfile, ExportedSshAuth, ExportedSshHop, ExportedSshTunnel,
 };
+use sqlly_core::tool_import::ads_profile::{AdsMigrationPlan, AdsRoots, AdsSetting, read_profile};
+use sqlly_core::tool_import::keep_existing_projects;
 use sqlly_core::{
     ConnectionEnvironment, DatabaseType, ImportedConnection, ToolExportFormat, ToolFileKind,
     ToolImportPreview, detect_kind, export_for_tool, parse_tool_file, preview_to_bundle,
@@ -227,8 +229,11 @@ fn profile(
             had_password: true,
             has_ssh_handler: false,
             ssh_tunnel: None,
+            entra: false,
+            group_color: None,
         }],
         skipped: Vec::new(),
+        notes: Vec::new(),
     };
     let (bundle, _) = preview_to_bundle(&preview, &HashSet::new());
     let mut profile = bundle.profiles.into_iter().next().unwrap();
@@ -497,4 +502,301 @@ fn azure_data_studio_export_writes_sql_server_port_the_sql_server_way() {
         value["mssql.connections"][0]["server"],
         "sql01.acme.internal,14330"
     );
+}
+
+// ---------------------------------------------------------------------------
+// A whole Azure Data Studio profile
+
+fn ads_roots(dir: &std::path::Path) -> AdsRoots {
+    AdsRoots {
+        config: Some(dir.join("config")),
+        home: Some(dir.join("home")),
+    }
+}
+
+fn ads_fixture_plan() -> AdsMigrationPlan {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ads_profile");
+    let profile = read_profile(&dir, &ads_roots(&dir));
+    assert!(
+        profile.dir.ends_with("User"),
+        "the folder above User is accepted"
+    );
+    profile.plan(false)
+}
+
+fn ads_reason<'a>(plan: &'a AdsMigrationPlan, name: &str) -> &'a str {
+    plan.left_behind
+        .iter()
+        .find(|item| item.name.contains(name))
+        .unwrap_or_else(|| panic!("{name} is not in {:?}", plan.left_behind))
+        .reason
+        .fallback()
+}
+
+#[test]
+fn ads_profile_connections_keep_groups_colors_and_sign_ins() {
+    let plan = ads_fixture_plan();
+    let names: Vec<&str> = plan.connections.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Orders", "Orders (admin)", "Billing", "Workstation"]
+    );
+    assert!(ads_reason(&plan, "Orders again").contains("more than once"));
+    assert!(ads_reason(&plan, "Cosmos").contains("COSMOSDB_MONGO"));
+
+    let preview = ToolImportPreview {
+        connections: plan.connections.clone(),
+        ..Default::default()
+    };
+    let (mut bundle, skipped) = preview_to_bundle(&preview, &HashSet::new());
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let profile = |name: &str| bundle.profiles.iter().find(|p| p.name == name).unwrap();
+    assert_eq!(
+        profile("Billing").authentication,
+        ExportedAuthentication::EntraBrowser
+    );
+    assert!(profile("Billing").encrypt);
+    assert_eq!(
+        profile("Workstation").authentication,
+        ExportedAuthentication::Integrated
+    );
+    assert_eq!(
+        profile("Orders").authentication,
+        ExportedAuthentication::SqlLogin {
+            username: "orders_reader".into()
+        }
+    );
+    assert_eq!(
+        profile("Orders").project.as_deref(),
+        Some("Northwind / Prod")
+    );
+    assert_eq!(
+        profile("Billing").project.as_deref(),
+        Some("Contoso / Prod")
+    );
+    assert_eq!(
+        profile("Workstation").project.as_deref(),
+        Some("Loop B / Loop A")
+    );
+    let colors: Vec<(&str, Option<&str>)> = bundle
+        .projects
+        .iter()
+        .map(|p| (p.name.as_str(), p.color_hex.as_deref()))
+        .collect();
+    assert_eq!(
+        colors,
+        [
+            ("Contoso / Prod", Some("#515151")),
+            ("Loop B / Loop A", None),
+            ("Northwind / Prod", Some("#A1634D")),
+        ]
+    );
+
+    // A saved connection only counts for the login it signs in with.
+    let orders = preview
+        .connections
+        .iter()
+        .find(|c| c.name == "Orders")
+        .unwrap();
+    let mut saved = sqlly_core::ConnectionProfile::sql_login(
+        "Mine",
+        "sql01.northwind.example",
+        "Orders_Reader",
+        sqlly_core::SecretRef {
+            provider: sqlly_core::SecretProvider::InMemory,
+            key: "k".into(),
+        },
+    );
+    saved.port = 14330;
+    saved.database = Some("Orders".into());
+    let mut seen = sqlly_core::tool_import::SeenLogins::default();
+    seen.add_saved(&saved);
+    assert!(seen.contains(orders));
+    let admin = preview
+        .connections
+        .iter()
+        .find(|c| c.name == "Orders (admin)")
+        .unwrap();
+    assert!(!seen.contains(admin));
+
+    // A project the user already has keeps its own color and safety settings.
+    keep_existing_projects(&mut bundle, ["northwind / prod"]);
+    assert_eq!(bundle.projects.len(), 2);
+    let orders = bundle.profiles.iter().find(|p| p.name == "Orders").unwrap();
+    assert_eq!(orders.project.as_deref(), Some("northwind / prod"));
+}
+
+#[test]
+fn a_second_ads_import_adds_nothing() {
+    let preview = ToolImportPreview {
+        connections: ads_fixture_plan().connections,
+        ..Default::default()
+    };
+    let existing: HashSet<String> = preview.connections.iter().map(|c| c.dedupe_key()).collect();
+    let (bundle, skipped) = preview_to_bundle(&preview, &existing);
+    assert!(bundle.profiles.is_empty());
+    assert!(bundle.projects.is_empty());
+    assert_eq!(skipped.len(), preview.connections.len());
+}
+
+#[test]
+fn ads_profile_snippets_shortcuts_and_settings() {
+    let plan = ads_fixture_plan();
+    let prefixes: Vec<&str> = plan.snippets.iter().map(|s| s.prefix.as_str()).collect();
+    assert_eq!(prefixes, ["toprows"]);
+    assert_eq!(
+        plan.snippets[0].body.replace("\r\n", "\n"),
+        "SELECT TOP (${1:100}) *\nFROM ${2:dbo.Orders};\n$0"
+    );
+    assert!(ads_reason(&plan, "Header").contains("snippet features"));
+    assert!(ads_reason(&plan, "Join").contains("snippet features"));
+    assert!(ads_reason(&plan, "two words").contains("spaces"));
+
+    let targets: Vec<&str> = plan.shortcuts.iter().map(|s| s.target.id()).collect();
+    assert_eq!(
+        targets,
+        [
+            "query.execute",
+            "view.toggleResultsPane",
+            "AddLineComment",
+            "quickAction.slot4"
+        ]
+    );
+    assert_eq!(plan.shortcuts[2].strokes.len(), 2, "chords come over");
+    assert_eq!(plan.query_shortcuts.len(), 1);
+    assert_eq!(plan.query_shortcuts[0].body, "sp_helptext '${selection}'");
+    assert!(ads_reason(&plan, "toggleTerminal").contains("no command"));
+    assert!(ads_reason(&plan, "ctrl+alt+u").contains("resultsGridFocussed"));
+    assert!(ads_reason(&plan, "enter (").contains("typing"));
+    assert!(ads_reason(&plan, "f5").contains("switches off"));
+
+    assert_eq!(
+        plan.settings,
+        [
+            AdsSetting::FontFamily(vec!["Fira Code".into(), "Menlo".into(), "monospace".into()]),
+            AdsSetting::FontSize(14.0),
+            AdsSetting::LineNumbers(false),
+            AdsSetting::TabSize(2),
+            AdsSetting::InsertSpaces(true),
+            AdsSetting::FormatOnSave(true),
+        ]
+    );
+    let others = ads_reason(&plan, "editor.minimap.enabled");
+    assert!(others.contains("no matching setting"));
+    assert_eq!(plan.item_count(), 4 + 1 + 1 + 4 + 6);
+}
+
+#[test]
+fn ads_profiles_are_found_with_their_extensions_and_missing_files() {
+    let dir = std::env::temp_dir().join(format!("sqlly-ads-{}", uuid::Uuid::new_v4()));
+    let roots = ads_roots(&dir);
+    assert!(roots.find_profiles().is_empty());
+    let insiders = dir.join("config/azuredatastudio-insiders/User");
+    std::fs::create_dir_all(&insiders).unwrap();
+    std::fs::create_dir_all(
+        dir.join("home/.azuredatastudio-insiders/extensions/contoso.sample-pack-1.2.0"),
+    )
+    .unwrap();
+    assert_eq!(
+        roots.find_profiles(),
+        [dir.join("config")
+            .join("azuredatastudio-insiders")
+            .join("User")]
+    );
+
+    let empty = read_profile(&insiders, &roots);
+    assert!(empty.is_empty());
+    let plan = empty.plan(false);
+    assert_eq!(plan.item_count(), 0);
+    assert!(ads_reason(&plan, "contoso.sample-pack").contains("extensions"));
+
+    std::fs::write(insiders.join("settings.json"), "\u{feff}{}").unwrap();
+    let profile = read_profile(&insiders, &roots);
+    assert!(!profile.is_empty());
+    assert_eq!(profile.plan(false).item_count(), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Azure Data Studio 1.40 and later, and VS Code's MSSQL extension, encrypt
+/// unless told not to. A missing value must not turn that off.
+#[test]
+fn sql_server_entries_without_encrypt_import_as_encrypted() {
+    let preview = parse_tool_file(
+        ToolFileKind::AzureDataStudioSettingsJson,
+        r#"{"datasource.connections":[
+            {"providerName":"MSSQL","options":{"connectionName":"unset","server":"a","user":"u","authenticationType":"SqlLogin"}},
+            {"providerName":"MSSQL","options":{"connectionName":"blank","server":"b","user":"u","encrypt":""}},
+            {"providerName":"MSSQL","options":{"connectionName":"off","server":"c","user":"u","encrypt":"false"}},
+            {"providerName":"MSSQL","options":{"connectionName":"text","server":"d","user":"u","encrypt":"true","trustServerCertificate":"true"}},
+            {"providerName":"PGSQL","options":{"connectionName":"pg","server":"e","user":"u"}}],
+          "mssql.connections":[{"profileName":"code","server":"f","user":"u"}]}"#,
+    )
+    .unwrap();
+    let (bundle, _) = preview_to_bundle(&preview, &HashSet::new());
+    let profile = |name: &str| {
+        bundle
+            .profiles
+            .iter()
+            .find(|profile| profile.name == name)
+            .unwrap()
+    };
+    for name in ["unset", "blank", "text", "code"] {
+        assert!(profile(name).encrypt, "{name}");
+    }
+    assert!(!profile("off").encrypt);
+    assert!(!profile("pg").encrypt);
+    assert!(profile("text").trust_server_certificate);
+    assert!(!profile("unset").trust_server_certificate);
+}
+
+/// Microsoft's JDBC driver encrypts by default since version 10.2.
+#[test]
+fn a_sql_server_jdbc_url_without_encrypt_imports_as_encrypted() {
+    let preview = parse_tool_file(
+        ToolFileKind::JetBrainsDataSourcesXml,
+        r#"<project><component name="DataSourceManagerImpl">
+            <data-source name="unset"><jdbc-url>jdbc:sqlserver://a:1433;databaseName=x</jdbc-url></data-source>
+            <data-source name="off"><jdbc-url>jdbc:sqlserver://b:1433;databaseName=x;encrypt=false</jdbc-url></data-source>
+            <data-source name="pg"><jdbc-url>jdbc:postgresql://c:5432/x</jdbc-url></data-source>
+        </component></project>"#,
+    )
+    .unwrap();
+    let (bundle, _) = preview_to_bundle(&preview, &HashSet::new());
+    let encrypted: Vec<_> = bundle
+        .profiles
+        .iter()
+        .map(|profile| (profile.name.as_str(), profile.encrypt))
+        .collect();
+    assert_eq!(encrypted, [("off", false), ("pg", false), ("unset", true)]);
+}
+
+/// What a connection loses on the way is listed, not dropped.
+#[test]
+fn settings_without_a_counterpart_are_reported() {
+    let preview = parse_tool_file(
+        ToolFileKind::AzureDataStudioSettingsJson,
+        r#"{"datasource.connections":[
+            {"providerName":"MSSQL","options":{"connectionName":"robot","server":"a","user":"app-id","authenticationType":"ActiveDirectoryServicePrincipal"}},
+            {"providerName":"MSSQL","options":{"connectionName":"replica","server":"b","user":"u","applicationIntent":"ReadOnly","hostNameInCertificate":"*.corp.example"}},
+            {"providerName":"MSSQL","options":{"connectionName":"instance","server":"c\\DEV","user":"u"}},
+            {"providerName":"MSSQL","options":{"connectionName":"instance and port","server":"c\\DEV","port":1445,"user":"u"}},
+            {"providerName":"MSSQL","options":{"connectionName":"plain","server":"d","user":"u","applicationIntent":"ReadWrite","authenticationType":"AzureMFA"}}]}"#,
+    )
+    .unwrap();
+    assert_eq!(preview.connections.len(), 5);
+    let notes: Vec<_> = preview
+        .notes
+        .iter()
+        .map(|note| (note.name.as_str(), note.reason.fallback()))
+        .collect();
+    assert_eq!(notes.len(), 5, "{notes:?}");
+    assert!(notes[0].0 == "robot" && notes[0].1.contains("ActiveDirectoryServicePrincipal"));
+    assert!(
+        notes[1]
+            .1
+            .contains("hostNameInCertificate = *.corp.example")
+    );
+    assert!(notes[2].1.contains("applicationIntent = ReadOnly"));
+    assert!(notes[3].0 == "instance" && notes[3].1.contains("\\DEV"));
+    assert!(notes[4].0 == "instance and port" && notes[4].1.contains("\\DEV"));
 }

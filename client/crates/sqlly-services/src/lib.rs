@@ -50,6 +50,8 @@ pub mod dump_catalog;
 pub mod dump_render;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod embedding_lab;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod embedding_profiles;
 pub mod fakedb;
 pub mod graph_catalog;
 pub mod identifier_quoting;

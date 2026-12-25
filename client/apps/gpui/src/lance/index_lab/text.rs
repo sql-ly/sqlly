@@ -194,6 +194,7 @@ pub(super) fn validation_text(error: &IndexLabValidation) -> String {
             let message = crate::localization::text(match parameter {
                 AnnLaneParameter::Nprobes => "lance.index_lab.validation_lane_nprobes",
                 AnnLaneParameter::RefineFactor => "lance.index_lab.validation_lane_refine_factor",
+                AnnLaneParameter::Ef => "lance.index_lab.validation_lane_ef",
             });
             crate::localization::format(
                 "lance.index_lab.validation_lane_parameter",

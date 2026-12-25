@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 
 use sqlly_core::ConnectionProfile;
 use sqlly_lance::{DistanceMetric, IndexBuildSpec};
+use sqlly_services::embedding_profiles::EmbeddingProfile;
 use sqlly_services::ingestion::config::{
     BudgetConfig, CostConfig, DEFAULT_COMMIT_EVERY_RECORDS, DEFAULT_MAX_RECORDS,
-    PIPELINE_CONFIG_SCHEMA_VERSION, RetryConfig,
+    DEFAULT_PARQUET_BATCH_SIZE, PIPELINE_CONFIG_SCHEMA_VERSION, RetryConfig,
 };
 use sqlly_services::ingestion::{
     ChunkingConfig, ConnectionRef, CostEstimate, DeletePolicy, EmbeddingConfig, FieldMapping,
@@ -27,18 +28,26 @@ const PREVIEW_ONLY_CHUNK_SIZE: &str = "512";
 pub(crate) enum SourceKind {
     Relational,
     File,
+    Parquet,
     Documents,
     /// Listed so the user sees it is not available, never selectable.
     Pdf,
 }
 
 impl SourceKind {
-    pub const ALL: [Self; 4] = [Self::Relational, Self::File, Self::Documents, Self::Pdf];
+    pub const ALL: [Self; 5] = [
+        Self::Relational,
+        Self::File,
+        Self::Parquet,
+        Self::Documents,
+        Self::Pdf,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Relational => "lance.ingestion.source_relational",
             Self::File => "lance.ingestion.source_file",
+            Self::Parquet => "lance.ingestion.source_parquet",
             Self::Documents => "lance.ingestion.source_documents",
             Self::Pdf => "lance.ingestion.source_pdf",
         }
@@ -81,10 +90,11 @@ impl StrategyKind {
     }
 }
 
-pub(crate) const PROVIDERS: [ProviderKind; 3] = [
+pub(crate) const PROVIDERS: [ProviderKind; 4] = [
     ProviderKind::Fixture,
     ProviderKind::Ollama,
     ProviderKind::Mlx,
+    ProviderKind::OpenAi,
 ];
 pub(crate) const FORMATS: [FileFormat; 3] =
     [FileFormat::Csv, FileFormat::JsonLines, FileFormat::Parquet];
@@ -132,6 +142,8 @@ pub(crate) enum DraftField {
     Name,
     Query,
     FilePath,
+    ParquetUri,
+    ParquetBatchSize,
     DocsRoot,
     MaxRecords,
     IdColumn,
@@ -151,6 +163,8 @@ pub(crate) enum DraftField {
     BudgetTokens,
     TargetPath,
     TargetTable,
+    CheckpointPath,
+    BatchFlushRows,
     JoinFields,
     IndexPartitions,
     SuitePath,
@@ -171,13 +185,18 @@ impl DraftField {
     /// Fields that name the source itself (not how its columns map): a
     /// change makes the previewed column list stale.
     pub fn identifies_source(self) -> bool {
-        matches!(self, Self::Query | Self::FilePath | Self::DocsRoot)
+        matches!(
+            self,
+            Self::Query | Self::FilePath | Self::ParquetUri | Self::DocsRoot
+        )
     }
 
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 30] = [
         Self::Name,
         Self::Query,
         Self::FilePath,
+        Self::ParquetUri,
+        Self::ParquetBatchSize,
         Self::DocsRoot,
         Self::MaxRecords,
         Self::IdColumn,
@@ -197,6 +216,8 @@ impl DraftField {
         Self::BudgetTokens,
         Self::TargetPath,
         Self::TargetTable,
+        Self::CheckpointPath,
+        Self::BatchFlushRows,
         Self::JoinFields,
         Self::IndexPartitions,
         Self::SuitePath,
@@ -223,10 +244,16 @@ pub(crate) struct IngestionDraft {
     pub strategy: StrategyKind,
     pub chars_per_token: bool,
     pub provider: ProviderKind,
+    /// Optional saved embedding provider profile ID selected in the Embedding step.
+    pub selected_embedding_profile_id: Option<String>,
     pub isolation: TargetIsolation,
     pub delete_policy: DeletePolicy,
     pub approved_secret_columns: BTreeSet<String>,
     pub approvals: Approvals,
+    /// Resume from the checkpoint file if present without duplicating rows.
+    pub resume_checkpoint: bool,
+    /// Incremental sync mode: skip already-committed unchanged source records.
+    pub incremental: bool,
     pub index: IndexChoice,
     /// Judged record IDs in the suite name chunks (`chunk_id`) rather than
     /// source records (`source_id`).
@@ -242,6 +269,10 @@ impl IngestionDraft {
         for (field, value) in [
             (DraftField::Name, "ingestion".to_owned()),
             (DraftField::MaxRecords, DEFAULT_MAX_RECORDS.to_string()),
+            (
+                DraftField::ParquetBatchSize,
+                DEFAULT_PARQUET_BATCH_SIZE.to_string(),
+            ),
             (DraftField::ChunkOverlap, "0".to_owned()),
             (DraftField::CharsPerToken, "4".to_owned()),
             (DraftField::Model, "fixture".to_owned()),
@@ -263,14 +294,45 @@ impl IngestionDraft {
             strategy: StrategyKind::FixedTokens,
             chars_per_token: false,
             provider: ProviderKind::Fixture,
+            selected_embedding_profile_id: None,
             isolation: TargetIsolation::TestDataset,
             delete_policy: DeletePolicy::Retain,
             approved_secret_columns: BTreeSet::new(),
             approvals: Approvals::default(),
+            resume_checkpoint: false,
+            incremental: false,
             index: IndexChoice::None,
             judge_chunks: false,
             values,
         }
+    }
+
+    /// Populate the embedding step from a saved [`EmbeddingProfile`] (API keys
+    /// stay in the OS keyring and are never copied into the draft).
+    pub fn apply_embedding_profile(&mut self, profile: &EmbeddingProfile) {
+        self.selected_embedding_profile_id = Some(profile.id.clone());
+        self.provider = profile.provider.ingestion_provider_kind();
+        if !profile.model.trim().is_empty() {
+            self.set(DraftField::Model, profile.model.trim());
+        }
+        if let Some(dimensions) = profile.dimensions {
+            self.set(DraftField::Dimensions, &dimensions.to_string());
+        }
+    }
+
+    pub fn clear_embedding_profile(&mut self) {
+        self.selected_embedding_profile_id = None;
+    }
+
+    /// Whether the current Parquet source points at a remote `s3://` URI.
+    #[allow(dead_code)]
+    pub fn is_remote_parquet(&self) -> bool {
+        self.source == SourceKind::Parquet
+            && self
+                .get(DraftField::ParquetUri)
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("s3://")
     }
 
     pub fn get(&self, field: DraftField) -> &str {
@@ -389,11 +451,23 @@ impl IngestionDraft {
                     max_records,
                 })
             }
-            SourceKind::Documents => Ok(SourceConfig::Documents {
-                root: PathBuf::from(self.required(DraftField::DocsRoot)?),
-                extensions: vec!["md".into(), "markdown".into(), "txt".into()],
+            SourceKind::Parquet => Ok(SourceConfig::Parquet {
+                uri: self.required(DraftField::ParquetUri)?,
+                batch_size: self.number(DraftField::ParquetBatchSize)?,
                 max_records,
             }),
+            SourceKind::Documents => Ok(SourceConfig::Documents {
+                root: PathBuf::from(self.required(DraftField::DocsRoot)?),
+                extensions: vec!["md".into(), "markdown".into(), "txt".into(), "pdf".into()],
+                max_records,
+            }),
+        }
+    }
+
+    fn batch_flush_rows(&self) -> Result<Option<usize>, DraftError> {
+        match self.optional_number::<usize>(DraftField::BatchFlushRows)? {
+            Some(0) => Err(DraftError::NotANumber(DraftField::BatchFlushRows)),
+            other => Ok(other),
         }
     }
 
@@ -402,6 +476,7 @@ impl IngestionDraft {
     pub fn to_config(&self) -> Result<PipelineConfig, DraftError> {
         let max_records = self.number(DraftField::MaxRecords)?;
         let (size, overlap) = self.chunk_size()?;
+        self.batch_flush_rows()?;
         let config = PipelineConfig {
             schema_version: PIPELINE_CONFIG_SCHEMA_VERSION,
             name: self.required(DraftField::Name)?,
@@ -472,6 +547,7 @@ impl IngestionDraft {
                     self.required(DraftField::Name)?;
                     self.required(DraftField::TargetPath)?;
                     self.required(DraftField::TargetTable)?;
+                    self.batch_flush_rows()?;
                     self.index_steps().map(|_| ())
                 }
                 LabStep::History | LabStep::Export | LabStep::Bridge => Ok(()),
@@ -506,7 +582,8 @@ impl IngestionDraft {
         match &mut config.source {
             SourceConfig::Relational { max_records, .. }
             | SourceConfig::File { max_records, .. }
-            | SourceConfig::Documents { max_records, .. } => *max_records = limit,
+            | SourceConfig::Documents { max_records, .. }
+            | SourceConfig::Parquet { max_records, .. } => *max_records = limit,
         }
         Ok(config)
     }
@@ -522,11 +599,19 @@ impl IngestionDraft {
     }
 
     pub fn run_options(&self, write: bool) -> sqlly_services::ingestion::RunOptions {
+        let checkpoint_path = Some(self.get(DraftField::CheckpointPath).trim())
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        let batch_flush_rows = self.batch_flush_rows().ok().flatten();
         sqlly_services::ingestion::RunOptions {
             allow_target_write: write && self.approvals.target_write,
             allow_production_write: write && self.approvals.production_write,
             approve_paid_calls: self.approvals.paid_calls,
             approve_network: self.approvals.network,
+            checkpoint_path,
+            resume: self.resume_checkpoint,
+            incremental: self.incremental,
+            batch_flush_rows,
         }
     }
 }

@@ -129,3 +129,177 @@ fn a_json_export_reports_the_directory() {
         "{value}"
     );
 }
+
+#[test]
+fn watch_mode_runs_bounded_cycles_and_skips_unchanged_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_pipeline(dir.path());
+    let ckpt = dir.path().join("watch-checkpoint.json");
+    let output = ingest(
+        dir.path(),
+        &[
+            "--json",
+            "--config",
+            config.to_str().unwrap(),
+            "--write",
+            "--watch",
+            "--interval",
+            "0",
+            "--max-cycles",
+            "2",
+            "--checkpoint",
+            ckpt.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let value = envelope(&output);
+    assert_eq!(value["ok"], true, "{value}");
+    assert_eq!(value["data"]["cycles_completed"], 2, "{value}");
+    assert!(ckpt.is_file(), "checkpoint file should be created");
+
+    let cycles = value["data"]["cycles"].as_array().unwrap();
+    assert_eq!(cycles.len(), 2);
+    // Cycle 1: ingests both documents.
+    assert_eq!(cycles[0]["cycle"], 1);
+    assert_eq!(cycles[0]["status"], "completed", "{value}");
+    assert_eq!(cycles[0]["processed"], 2);
+    assert_eq!(cycles[0]["skipped_unchanged"], 0);
+    assert_eq!(cycles[0]["run"]["counts"]["chunks_written"], 2);
+    // Cycle 2: nothing changed, skips both as NoOp.
+    assert_eq!(cycles[1]["cycle"], 2);
+    assert_eq!(cycles[1]["status"], "no_op", "{value}");
+    assert_eq!(cycles[1]["processed"], 0);
+    assert_eq!(cycles[1]["skipped_unchanged"], 2);
+    assert_eq!(cycles[1]["run"]["counts"]["chunks_written"], 0);
+}
+
+#[test]
+fn watch_mode_without_json_prints_readable_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_pipeline(dir.path());
+    let output = ingest(
+        dir.path(),
+        &[
+            "--config",
+            config.to_str().unwrap(),
+            "--write",
+            "--watch",
+            "--interval",
+            "0",
+            "--max-cycles",
+            "1",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    assert!(stdout.contains("Watch completed 1 cycle(s)"), "{stdout}");
+    assert!(stdout.contains("Cycle 1:"), "{stdout}");
+}
+
+#[test]
+fn resume_with_checkpoint_skips_committed_and_ingests_newly_added_doc() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_pipeline(dir.path());
+    let ckpt = dir.path().join("resume-ckpt.json");
+
+    // First write run creates the checkpoint.
+    let first = ingest(
+        dir.path(),
+        &[
+            "--json",
+            "--config",
+            config.to_str().unwrap(),
+            "--write",
+            "--checkpoint",
+            ckpt.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    let v1 = envelope(&first);
+    assert_eq!(v1["ok"], true, "{v1}");
+    assert_eq!(v1["data"]["status"], "completed", "{v1}");
+    assert_eq!(v1["data"]["counts"]["chunks_written"], 2, "{v1}");
+
+    // Second run with --resume skips both unchanged documents.
+    let second = ingest(
+        dir.path(),
+        &[
+            "--json",
+            "--config",
+            config.to_str().unwrap(),
+            "--write",
+            "--resume",
+            "--checkpoint",
+            ckpt.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(second.status.code(), Some(0), "{second:?}");
+    let v2 = envelope(&second);
+    assert_eq!(v2["ok"], true, "{v2}");
+    assert_eq!(v2["data"]["status"], "no_op", "{v2}");
+    assert_eq!(v2["data"]["counts"]["skipped_unchanged"], 2, "{v2}");
+    assert_eq!(v2["data"]["counts"]["chunks_written"], 0, "{v2}");
+
+    // Add a 3rd document and resume: only the new document is embedded & written.
+    std::fs::write(
+        dir.path().join("docs").join("shipping.md"),
+        "# Shipping\n\nOrders ship within two business days.\n",
+    )
+    .unwrap();
+    let third = ingest(
+        dir.path(),
+        &[
+            "--json",
+            "--config",
+            config.to_str().unwrap(),
+            "--write",
+            "--resume",
+            "--checkpoint",
+            ckpt.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(third.status.code(), Some(0), "{third:?}");
+    let v3 = envelope(&third);
+    assert_eq!(v3["ok"], true, "{v3}");
+    assert_eq!(v3["data"]["status"], "completed", "{v3}");
+    assert_eq!(v3["data"]["counts"]["skipped_unchanged"], 2, "{v3}");
+    assert_eq!(v3["data"]["counts"]["sources_processed"], 1, "{v3}");
+    assert_eq!(v3["data"]["counts"]["chunks_written"], 1, "{v3}");
+}
+
+#[test]
+fn watch_rejects_zero_max_cycles_and_export_combination() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_pipeline(dir.path());
+
+    let zero_cycles = ingest(
+        dir.path(),
+        &[
+            "--json",
+            "--config",
+            config.to_str().unwrap(),
+            "--watch",
+            "--max-cycles",
+            "0",
+        ],
+    );
+    assert_eq!(zero_cycles.status.code(), Some(2), "{zero_cycles:?}");
+    let v = envelope(&zero_cycles);
+    assert_eq!(v["error"]["code"], "usage", "{v}");
+
+    let out = dir.path().join("exp");
+    let with_export = ingest(
+        dir.path(),
+        &[
+            "--json",
+            "--config",
+            config.to_str().unwrap(),
+            "--watch",
+            "--export",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(with_export.status.code(), Some(2), "{with_export:?}");
+    let v = envelope(&with_export);
+    assert_eq!(v["error"]["code"], "usage", "{v}");
+}

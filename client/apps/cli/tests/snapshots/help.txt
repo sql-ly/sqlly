@@ -6,6 +6,7 @@ Commands:
   query          Run SQL against a saved connection and print the results
   fabric         Inspect Microsoft Fabric workspaces, capacities, folders, Git status, shortcuts, OneLake files, table health, runs, schedules, lineage, and Query Insights
   ingest         Run a Lance ingestion pipeline config (dry run unless --write)
+  lance          Inspect, search, explain, and compact Lance datasets and LanceDB directories
   retrieval      Replay retrieval suites, import qrels, inspect RAG traces and validate retrieval projects
   schema         Inspect schema objects on a saved connection
   context        Export LLM-ready schema context from the cached catalog
@@ -20,6 +21,8 @@ Commands:
   restore-file   Restore a PostgreSQL custom/tar archive through pg_restore. Plain-SQL files (any engine) belong to `run-file` and are refused with a hint
   notebook       Run, check, compare, schedule and export notebooks (.sqllynb, .sqlnb.json, .ipynb)
   security-sim   Explain database permissions, run multi-tenant policy scenarios, and export redacted security reviews
+  migrate-ads    Show what would come over from Azure Data Studio, and what would not. Reads only
+  profiler       Watch the statements a SQL Server is running, and read saved captures
   mcp            Model Context Protocol server over stdio or Streamable HTTP/SSE for external coding agents (Claude Code, Cursor, …). Read-only by default; policy file under Settings ▸ AI ▸ MCP. Never prints secrets; logs go to stderr only
   help           Print this message or the help of the given subcommand(s)
 

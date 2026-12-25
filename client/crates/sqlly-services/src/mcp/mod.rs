@@ -36,6 +36,8 @@ pub mod installer;
 #[cfg(not(target_arch = "wasm32"))]
 mod investigate;
 #[cfg(not(target_arch = "wasm32"))]
+mod lance;
+#[cfg(not(target_arch = "wasm32"))]
 mod memory;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod presence;
@@ -54,3 +56,7 @@ pub mod workspace;
 pub use explore::ConnectionFilter;
 #[cfg(not(target_arch = "wasm32"))]
 pub use investigate::{ChangeQuestion, Trace};
+#[cfg(not(target_arch = "wasm32"))]
+pub use lance::{
+    LanceDiagnoseHit, LanceDiagnoseMissInput, LanceDiagnoseMissResult, diagnose_lance_miss,
+};

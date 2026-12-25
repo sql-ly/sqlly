@@ -13,6 +13,7 @@ mod engine_error;
 mod fs_atomic;
 mod ingest_cmd;
 pub mod intellisense_cmd;
+mod lance_cmd;
 mod retrieval_project_cmd;
 mod retrieval_qrels_cmd;
 
@@ -129,25 +130,11 @@ enum Commands {
     /// Inspect Microsoft Fabric workspaces, capacities, folders, Git status, shortcuts, OneLake files, table health, runs, schedules, lineage, and Query Insights.
     Fabric(Box<fabric_cmd::FabricArgs>),
     /// Run a Lance ingestion pipeline config (dry run unless --write).
-    Ingest {
-        /// Pipeline configuration JSON; relative paths resolve against its directory.
-        #[arg(long)]
-        config: std::path::PathBuf,
-        /// Write the target table (the isolated test table unless the config says production).
-        #[arg(long)]
-        write: bool,
-        /// Also required when the config targets the production table.
-        #[arg(long)]
-        allow_production_write: bool,
-        /// Allow embedding calls whose configured price makes the estimate nonzero.
-        #[arg(long)]
-        approve_paid_calls: bool,
-        /// Allow sending text to an embedding endpoint that is not on this machine.
-        #[arg(long)]
-        approve_network: bool,
-        /// Write the config, a run script and a lineage-inspection example here instead of running.
-        #[arg(long)]
-        export: Option<std::path::PathBuf>,
+    Ingest(ingest_cmd::IngestArgs),
+    /// Inspect, search, explain, and compact Lance datasets and LanceDB directories.
+    Lance {
+        #[command(subcommand)]
+        action: lance_cmd::LanceAction,
     },
     /// Replay retrieval suites, import qrels, inspect RAG traces and validate retrieval projects.
     Retrieval {
@@ -352,6 +339,13 @@ enum Commands {
     SecuritySim {
         #[command(subcommand)]
         action: agent::security_sim::SecuritySimAction,
+    },
+    /// Show what would come over from Azure Data Studio, and what would not. Reads only.
+    MigrateAds(agent::ads_migration::MigrateAdsArgs),
+    /// Watch the statements a SQL Server is running, and read saved captures.
+    Profiler {
+        #[command(subcommand)]
+        action: agent::profiler::ProfilerAction,
     },
     /// Persistent framed IPC engine used by the macOS app for low-latency queries.
     #[command(hide = true)]
@@ -1100,23 +1094,14 @@ async fn run_legacy(command: Commands, json: bool) -> anyhow::Result<std::proces
                 u8::try_from(code).unwrap_or(1),
             ));
         }
-        Commands::Ingest {
-            config,
-            write,
-            allow_production_write,
-            approve_paid_calls,
-            approve_network,
-            export,
-        } => {
-            let args = ingest_cmd::IngestArgs {
-                config,
-                write,
-                allow_production_write,
-                approve_paid_calls,
-                approve_network,
-                export,
-            };
+        Commands::Ingest(args) => {
             let code = ingest_cmd::run(args, json).await?;
+            return Ok(std::process::ExitCode::from(
+                u8::try_from(code).unwrap_or(1),
+            ));
+        }
+        Commands::Lance { action } => {
+            let code = lance_cmd::run(action, json).await?;
             return Ok(std::process::ExitCode::from(
                 u8::try_from(code).unwrap_or(1),
             ));

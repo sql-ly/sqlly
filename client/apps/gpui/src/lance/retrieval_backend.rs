@@ -299,6 +299,9 @@ impl SearchLabBackend for NativeRetrievalBackend {
                         sqlly_lance::DistanceMetric::Dot => {
                             sqlly_retrieval::VectorMetric::DotProduct
                         }
+                        sqlly_lance::DistanceMetric::Hamming => {
+                            sqlly_retrieval::VectorMetric::Hamming
+                        }
                     },
                 )),
                 IndexMetric::Other(_) | IndexMetric::Unreported => None,
@@ -320,26 +323,115 @@ pub fn embedding_endpoint(kind: EmbedderKind) -> Option<EmbeddingEndpoint> {
         EmbedderKind::None => return None,
         EmbedderKind::Ollama => sqlly_ai::ollama::OllamaConfig::from_env().base_url,
         EmbedderKind::Mlx => sqlly_ai::mlx::MlxSidecarConfig::from_env().base_url,
+        EmbedderKind::OpenAi => sqlly_ai::openai_embed::OpenAiEmbedConfig::from_env().base_url,
+        EmbedderKind::AzureOpenAi => {
+            sqlly_services::embedding_profiles::EmbeddingProviderKind::AzureOpenAi
+                .default_base_url()
+                .to_owned()
+        }
+        EmbedderKind::Voyage => sqlly_services::embedding_profiles::EmbeddingProviderKind::Voyage
+            .default_base_url()
+            .to_owned(),
+        EmbedderKind::Vllm => sqlly_services::embedding_profiles::EmbeddingProviderKind::Vllm
+            .default_base_url()
+            .to_owned(),
     };
+    Some(endpoint_from_url(base_url))
+}
+
+pub fn endpoint_from_url(base_url: String) -> EmbeddingEndpoint {
     let host = url::Url::parse(&base_url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
         .unwrap_or_default();
     let local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
-    Some(EmbeddingEndpoint { base_url, local })
+    EmbeddingEndpoint { base_url, local }
 }
 
-/// Connect the configured provider for the frozen query model. A remote
-/// endpoint is refused before any connection unless the user opted in.
+pub fn embedding_endpoint_for_settings(settings: &EmbedderSettings) -> Option<EmbeddingEndpoint> {
+    if let Some(url) = settings
+        .endpoint_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    {
+        return Some(endpoint_from_url(url.to_owned()));
+    }
+    embedding_endpoint(settings.kind)
+}
+
 /// Connect the configured provider for the frozen query model. A remote
 /// endpoint is refused before any connection unless the user opted in.
 /// Returns the provider and whether it runs on this machine.
 async fn connect_query_provider(
     settings: &EmbedderSettings,
 ) -> BackendResult<(sqlly_ai::catalog::DynEmbeddingProvider, bool)> {
+    if let Some(profile_id) = settings.profile_id.as_deref() {
+        let store = sqlly_services::embedding_profiles::EmbeddingProfileStore::open_default()
+            .map_err(|error| BackendError::new(LanceErrorKind::Failed, error.to_string()))?;
+        let profile = store.get(profile_id).ok_or_else(|| {
+            BackendError::new(
+                LanceErrorKind::Failed,
+                format!("Saved embedding profile `{profile_id}` was not found."),
+            )
+        })?;
+        let local = profile.is_local_endpoint();
+        if !local && !settings.network_opt_in {
+            return Err(BackendError::deferred(
+                LanceErrorKind::PermissionDenied,
+                crate::localization::deferred(
+                    "lance.retrieval_backend.remote_endpoint_blocked",
+                    &[("endpoint", &profile.endpoint)],
+                ),
+            ));
+        }
+        let provider = store
+            .resolve_provider(profile_id, settings.network_opt_in)
+            .await
+            .map_err(|error| BackendError::new(LanceErrorKind::Failed, error.to_string()))?;
+        return Ok((provider, local));
+    }
+    if let Some(provider_kind) = settings.kind.to_provider_kind()
+        && let Some(endpoint_url) = settings
+            .endpoint_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+    {
+        let endpoint = endpoint_from_url(endpoint_url.to_owned());
+        if !endpoint.local && !settings.network_opt_in {
+            return Err(BackendError::deferred(
+                LanceErrorKind::PermissionDenied,
+                crate::localization::deferred(
+                    "lance.retrieval_backend.remote_endpoint_blocked",
+                    &[("endpoint", &endpoint.base_url)],
+                ),
+            ));
+        }
+        let mut profile = sqlly_services::embedding_profiles::EmbeddingProfile::from_preset(
+            provider_kind,
+            "adhoc",
+        );
+        profile.endpoint = endpoint_url.to_owned();
+        profile.model = settings.model.provider_model_id.clone();
+        profile.dimensions = Some(settings.model.dimensions);
+        let provider = profile
+            .to_resolved_embedder_config(None)
+            .connect()
+            .await
+            .map_err(|error| BackendError::new(LanceErrorKind::Failed, error.to_string()))?;
+        return Ok((provider, endpoint.local));
+    }
     let (provider, endpoint) = match (settings.kind, embedding_endpoint(settings.kind)) {
         (EmbedderKind::Ollama, Some(endpoint)) => (ProviderKind::Ollama, endpoint),
         (EmbedderKind::Mlx, Some(endpoint)) => (ProviderKind::Mlx, endpoint),
+        (
+            EmbedderKind::OpenAi
+            | EmbedderKind::AzureOpenAi
+            | EmbedderKind::Voyage
+            | EmbedderKind::Vllm,
+            Some(endpoint),
+        ) => (ProviderKind::OpenAi, endpoint),
         _ => {
             return Err(BackendError::deferred(
                 LanceErrorKind::Unsupported,
@@ -395,7 +487,10 @@ pub async fn embed_text(
 ) -> BackendResult<(Vec<f32>, bool)> {
     let model = &settings.model;
     let (provider, local) = connect_query_provider(settings).await?;
-    if provider.provider_id() != model.provider {
+    if settings.profile_id.is_none()
+        && model.revision != "adhoc"
+        && provider.provider_id() != model.provider
+    {
         return Err(BackendError::deferred(
             LanceErrorKind::Failed,
             crate::localization::deferred(

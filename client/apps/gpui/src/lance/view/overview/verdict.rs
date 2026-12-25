@@ -173,6 +173,145 @@ fn is_write(kind: CapabilityKind) -> bool {
     )
 }
 
+/// Deleted-row ratio above which compaction is recommended.
+pub(in crate::lance::view) const DELETED_RATIO_THRESHOLD: f64 = 0.10;
+/// Minimum fragment count before small-fragment bloat is flagged.
+pub(in crate::lance::view) const MIN_BLOAT_FRAGMENTS: u64 = 20;
+/// Average rows per fragment below which many fragments are considered bloated.
+pub(in crate::lance::view) const SMALL_FRAGMENT_AVG_ROWS_THRESHOLD: u64 = 1_000;
+/// Unindexed tail row count that always flags an index refresh.
+pub(in crate::lance::view) const MIN_UNINDEXED_ROWS: u64 = 1_000;
+/// Smaller unindexed tail count that still flags a refresh when over 10% of the index.
+pub(in crate::lance::view) const UNINDEXED_RATIO_MIN_ROWS: u64 = 100;
+/// Unindexed share above which a smaller tail still flags an index refresh.
+pub(in crate::lance::view) const UNINDEXED_RATIO_THRESHOLD: f64 = 0.10;
+
+/// Which Maintenance action fixes a flagged Table Overview health finding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::lance::view) enum HealthAction {
+    CompactTable,
+    OptimizeIndex { index_name: String },
+}
+
+/// Category of a Table Overview health finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::lance::view) enum HealthIssueKind {
+    HighDeletedRatio,
+    SmallFragmentBloat,
+    LargeUnindexedTail,
+}
+
+/// One actionable health recommendation shown on the Table Overview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::lance::view) struct HealthFinding {
+    pub kind: HealthIssueKind,
+    pub message: String,
+    pub action: HealthAction,
+    pub action_label: String,
+}
+
+/// Evaluates fragment, deletion, and index-coverage stats for actionable
+/// maintenance recommendations on Table Overview.
+pub(in crate::lance::view) fn health_findings(
+    overview: &sqlly_lance::TableOverview,
+    indexes: Option<&sqlly_lance::IndexList>,
+) -> Vec<HealthFinding> {
+    let mut findings = Vec::new();
+
+    if let Some(summary) = overview.storage_summary.as_ref()
+        && summary.physical_rows > 0
+        && summary.deleted_rows > 0
+    {
+        let ratio = summary.deleted_rows as f64 / summary.physical_rows as f64;
+        if ratio > DELETED_RATIO_THRESHOLD {
+            let percent = format!("{:.1}", ratio * 100.0);
+            findings.push(HealthFinding {
+                kind: HealthIssueKind::HighDeletedRatio,
+                message: crate::localization::format(
+                    "lance.overview.health_deleted_rows",
+                    &[
+                        ("deleted", &crate::localization::count(summary.deleted_rows)),
+                        (
+                            "physical",
+                            &crate::localization::count(summary.physical_rows),
+                        ),
+                        ("percent", &percent),
+                    ],
+                ),
+                action: HealthAction::CompactTable,
+                action_label: crate::localization::text("lance.overview.health_action_compact"),
+            });
+        }
+    }
+
+    if let Some(fragments) = overview.fragment_count
+        && fragments >= MIN_BLOAT_FRAGMENTS
+    {
+        let total_rows = match overview.rows {
+            sqlly_lance::RowCount::Exact(count) => Some(count),
+            sqlly_lance::RowCount::Unknown { .. } => overview
+                .storage_summary
+                .as_ref()
+                .map(|summary| summary.physical_rows),
+        };
+        if let Some(total_rows) = total_rows {
+            let avg_rows = total_rows / fragments;
+            if avg_rows < SMALL_FRAGMENT_AVG_ROWS_THRESHOLD {
+                findings.push(HealthFinding {
+                    kind: HealthIssueKind::SmallFragmentBloat,
+                    message: crate::localization::format(
+                        "lance.overview.health_small_fragments",
+                        &[
+                            ("fragments", &crate::localization::count(fragments)),
+                            ("avg_rows", &crate::localization::count(avg_rows)),
+                        ],
+                    ),
+                    action: HealthAction::CompactTable,
+                    action_label: crate::localization::text("lance.overview.health_action_compact"),
+                });
+            }
+        }
+    }
+
+    if let Some(index_list) = indexes {
+        let worst = index_list
+            .indices
+            .iter()
+            .filter_map(|index| {
+                let unindexed = index.unindexed_rows?;
+                let indexed = index.indexed_rows.unwrap_or(0);
+                let total = indexed.saturating_add(unindexed);
+                let high_count = unindexed >= MIN_UNINDEXED_ROWS;
+                let high_ratio = total > 0
+                    && unindexed >= UNINDEXED_RATIO_MIN_ROWS
+                    && (unindexed as f64 / total as f64) > UNINDEXED_RATIO_THRESHOLD;
+                (high_count || high_ratio).then_some((index, unindexed))
+            })
+            .max_by_key(|(_, unindexed)| *unindexed);
+
+        if let Some((index, unindexed)) = worst {
+            findings.push(HealthFinding {
+                kind: HealthIssueKind::LargeUnindexedTail,
+                message: crate::localization::format(
+                    "lance.overview.health_unindexed_rows",
+                    &[
+                        ("index_name", &index.name),
+                        ("unindexed_rows", &crate::localization::count(unindexed)),
+                    ],
+                ),
+                action: HealthAction::OptimizeIndex {
+                    index_name: index.name.clone(),
+                },
+                action_label: crate::localization::text(
+                    "lance.overview.health_action_refresh_index",
+                ),
+            });
+        }
+    }
+
+    findings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,5 +455,142 @@ mod tests {
             "sql_select": {"state": "supported", "reason": null}
         }));
         assert!(capability_groups(&all, false).is_empty());
+    }
+
+    fn sample_overview(
+        rows: u64,
+        fragments: Option<u64>,
+        physical_rows: u64,
+        deleted_rows: u64,
+    ) -> sqlly_lance::TableOverview {
+        let mut overview = crate::lance::backend::fake::overview_data().overview;
+        overview.rows = sqlly_lance::RowCount::Exact(rows);
+        overview.fragment_count = fragments;
+        overview.storage_summary = Some(sqlly_lance::StorageSummary {
+            physical_rows,
+            deleted_rows,
+            data_file_count: fragments.unwrap_or(1),
+            deletion_file_count: u64::from(deleted_rows > 0),
+            columns: Vec::new(),
+        });
+        overview
+    }
+
+    fn sample_index(
+        name: &str,
+        indexed: Option<u64>,
+        unindexed: Option<u64>,
+    ) -> sqlly_lance::IndexMetadata {
+        sqlly_lance::IndexMetadata {
+            id: None,
+            name: name.into(),
+            index_type: "IVF_PQ".into(),
+            type_url: None,
+            columns: vec!["vector".into()],
+            field_ids: None,
+            dataset_versions: None,
+            index_versions: None,
+            created_at: None,
+            indexed_rows: indexed,
+            unindexed_rows: unindexed,
+            size_bytes: None,
+            segment_count: None,
+            details: None,
+        }
+    }
+
+    #[test]
+    fn healthy_table_produces_no_health_findings() {
+        let overview = sample_overview(50_000, Some(5), 52_000, 2_000);
+        let indexes = sqlly_lance::IndexList {
+            table: "chunks".into(),
+            resolved_version: 1,
+            indices: vec![sample_index("vec_idx", Some(50_000), Some(50))],
+        };
+        assert!(health_findings(&overview, Some(&indexes)).is_empty());
+    }
+
+    #[test]
+    fn high_deleted_ratio_flags_compaction_above_ten_percent() {
+        // Exactly 10% does not trigger (> 10% threshold).
+        let boundary = sample_overview(9_000, Some(4), 10_000, 1_000);
+        assert!(health_findings(&boundary, None).is_empty());
+
+        // Above 10% triggers compaction.
+        let bloated = sample_overview(8_500, Some(4), 10_000, 1_500);
+        let findings = health_findings(&bloated, None);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].kind, HealthIssueKind::HighDeletedRatio);
+        assert_eq!(findings[0].action, HealthAction::CompactTable);
+        assert!(
+            findings[0].message.contains("15.0%"),
+            "{}",
+            findings[0].message
+        );
+    }
+
+    #[test]
+    fn small_fragment_bloat_requires_many_fragments_and_low_average_rows() {
+        // Few fragments with few rows: not bloated.
+        let small_table = sample_overview(500, Some(5), 500, 0);
+        assert!(health_findings(&small_table, None).is_empty());
+
+        // Many fragments with plenty of rows each: not bloated.
+        let large_table = sample_overview(50_000, Some(25), 50_000, 0);
+        assert!(health_findings(&large_table, None).is_empty());
+
+        // Many fragments with low average rows: flags compaction.
+        let fragmented = sample_overview(4_000, Some(25), 4_000, 0);
+        let findings = health_findings(&fragmented, None);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].kind, HealthIssueKind::SmallFragmentBloat);
+        assert_eq!(findings[0].action, HealthAction::CompactTable);
+    }
+
+    #[test]
+    fn large_unindexed_tail_flags_worst_index_for_refresh() {
+        let overview = sample_overview(50_000, Some(4), 50_000, 0);
+        let indexes = sqlly_lance::IndexList {
+            table: "chunks".into(),
+            resolved_version: 1,
+            indices: vec![
+                sample_index("id_idx", Some(48_500), Some(1_500)),
+                sample_index("vec_idx", Some(45_000), Some(5_000)),
+            ],
+        };
+        let findings = health_findings(&overview, Some(&indexes));
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].kind, HealthIssueKind::LargeUnindexedTail);
+        assert_eq!(
+            findings[0].action,
+            HealthAction::OptimizeIndex {
+                index_name: "vec_idx".into(),
+            }
+        );
+        assert!(
+            findings[0].message.contains("vec_idx"),
+            "{}",
+            findings[0].message
+        );
+    }
+
+    #[test]
+    fn all_three_health_issues_report_together_in_order() {
+        let overview = sample_overview(4_000, Some(25), 5_000, 1_000);
+        let indexes = sqlly_lance::IndexList {
+            table: "chunks".into(),
+            resolved_version: 1,
+            indices: vec![sample_index("vec_idx", Some(2_500), Some(1_500))],
+        };
+        let findings = health_findings(&overview, Some(&indexes));
+        let kinds: Vec<HealthIssueKind> = findings.iter().map(|f| f.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                HealthIssueKind::HighDeletedRatio,
+                HealthIssueKind::SmallFragmentBloat,
+                HealthIssueKind::LargeUnindexedTail,
+            ]
+        );
     }
 }

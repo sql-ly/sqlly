@@ -262,6 +262,13 @@ pub(super) struct OverlayHost {
     pub(super) pending_manage_accounts: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) pending_open_mcp_activity: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) central_management_pane:
+        Option<Entity<crate::central_management::CentralManagementPane>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) ads_migration_dialog: Option<Entity<crate::ads_migration::AdsMigrationDialog>>,
+    /// The Query Profiler where it cannot have a window of its own.
+    pub(super) query_profiler_pane: Option<Entity<crate::query_profiler::QueryProfilerPane>>,
     pub(super) xevents_pane: Option<Entity<crate::xevents::ExtendedEventsPane>>,
     pub(super) designer_dialog: Option<Entity<crate::designer::DesignerDialog>>,
     pub(super) structure_editor: Option<Entity<crate::structure_editor::StructureEditorDialog>>,

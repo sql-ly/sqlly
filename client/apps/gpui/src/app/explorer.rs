@@ -4033,6 +4033,10 @@ impl AppView {
                 self.handle_show_query_history(&ShowQueryHistory, window, cx)
             }
             ExplorerTool::ExtendedEvents => self.open_extended_events(scope, window, cx),
+            ExplorerTool::CentralManagementServers => {
+                self.handle_central_management(&CentralManagementServers, window, cx)
+            }
+            ExplorerTool::QueryProfiler => self.open_query_profiler(scope, window, cx),
             ExplorerTool::RedisProfiler => {
                 self.open_redis_live_tab(crate::activity_monitor::ActivityTab::Profiler, window, cx)
             }

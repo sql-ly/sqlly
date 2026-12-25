@@ -819,3 +819,169 @@ mod tests {
         assert!(request.directives().is_err());
     }
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LanceTableRequest {
+    /// Connection name or id from list_connections (must be a Lance / LanceDB connection).
+    pub connection: String,
+    /// Table name inside the LanceDB database (or `.lance` dataset name).
+    pub table: String,
+    /// Optional dataset version to inspect (defaults to latest).
+    pub version: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LanceVersionsRequest {
+    pub connection: String,
+    pub table: String,
+    /// Max versions to return (1..=200, default 50).
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LanceVectorSearchRequest {
+    pub connection: String,
+    pub table: String,
+    /// Query vector as an array of floats matching the target vector column's dimensionality.
+    pub vector: Vec<f32>,
+    /// Target vector column name (optional when the table has a single vector column).
+    pub column: Option<String>,
+    /// Top-K results to return (1..=100, default 10).
+    pub limit: Option<usize>,
+    /// Distance metric: `l2`, `cosine`, or `dot` (default `l2`).
+    pub metric: Option<String>,
+    /// Optional SQL WHERE filter expression.
+    pub filter: Option<String>,
+    /// Apply `filter` before vector search (default true).
+    pub prefilter: Option<bool>,
+    /// Bypass ANN indexes for an exact brute-force scan (default false).
+    pub exact: Option<bool>,
+    /// IVF partitions to probe (`nprobes`, ANN mode only).
+    pub nprobes: Option<u32>,
+    /// Reranking multiplier (`refine_factor`, ANN mode only).
+    pub refine_factor: Option<u32>,
+    /// HNSW search beam width (`ef`, ANN mode only).
+    pub ef: Option<u32>,
+    /// Skip unindexed delta rows (`fast_search`, ANN mode only).
+    pub fast_search: Option<bool>,
+    /// Optional inclusive lower distance bound.
+    pub distance_min: Option<f32>,
+    /// Optional exclusive upper distance bound.
+    pub distance_max: Option<f32>,
+    /// Optional pinned dataset version.
+    pub version: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LanceFtsSearchRequest {
+    pub connection: String,
+    pub table: String,
+    /// Full-text search query string.
+    pub query: String,
+    /// Optional indexed text column name.
+    pub column: Option<String>,
+    /// Max rows to return (1..=100, default 10).
+    pub limit: Option<usize>,
+    /// Optional SQL WHERE filter expression.
+    pub filter: Option<String>,
+    /// Optional pinned dataset version.
+    pub version: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LanceExplainSearchRequest {
+    pub connection: String,
+    pub table: String,
+    pub vector: Vec<f32>,
+    pub column: Option<String>,
+    pub limit: Option<usize>,
+    pub metric: Option<String>,
+    pub filter: Option<String>,
+    pub prefilter: Option<bool>,
+    pub exact: Option<bool>,
+    pub nprobes: Option<u32>,
+    pub refine_factor: Option<u32>,
+    pub ef: Option<u32>,
+    /// When true, execute the query to collect runtime metrics (`EXPLAIN ANALYZE`).
+    pub analyze: Option<bool>,
+    pub version: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LanceHybridSearchRequest {
+    /// Connection name or id from list_connections (must be a Lance / LanceDB connection).
+    pub connection: String,
+    pub table: String,
+    /// Query vector as an array of floats matching the target vector column's dimensionality.
+    pub vector: Vec<f32>,
+    /// Full-text search query string.
+    pub query: String,
+    /// Target vector column name (optional when the table has a single vector column).
+    pub vector_column: Option<String>,
+    /// FTS-indexed text column name (optional when the table has a single FTS index).
+    pub text_column: Option<String>,
+    /// Top-K fused results to return (1..=100, default 10).
+    pub limit: Option<usize>,
+    /// Distance metric for the vector leg: `l2`, `cosine`, `dot`, or `hamming` (default `l2`).
+    pub metric: Option<String>,
+    /// RRF rank constant k (default 60). Ignored when `vector_weight` is set.
+    pub rrf_k: Option<u32>,
+    /// Use weighted linear fusion instead of RRF, with vector weight in 0.0..=1.0 (FTS weight = 1 - vector_weight).
+    pub vector_weight: Option<f32>,
+    /// Optional SQL WHERE filter expression.
+    pub filter: Option<String>,
+    /// Apply `filter` before search (default true).
+    pub prefilter: Option<bool>,
+    /// Bypass ANN indexes for an exact brute-force scan on the vector leg (default false).
+    pub exact: Option<bool>,
+    pub nprobes: Option<u32>,
+    pub refine_factor: Option<u32>,
+    pub ef: Option<u32>,
+    pub fast_search: Option<bool>,
+    /// Optional pinned dataset version.
+    pub version: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LanceDiagnoseMissRequest {
+    /// Connection name or id from list_connections (must be a Lance / LanceDB connection).
+    pub connection: String,
+    pub table: String,
+    /// Query vector as an array of floats matching the target vector column's dimensionality.
+    pub vector: Vec<f32>,
+    /// Column holding the stable record ID.
+    pub id_column: String,
+    /// Expected record ID that was missing from (or demoted in) top-K results.
+    pub expected_id: String,
+    /// Target vector column name (optional when the table has a single vector column).
+    pub vector_column: Option<String>,
+    /// Optional text column name to inspect for null/empty text and duplicate crowding.
+    pub text_column: Option<String>,
+    /// Top-K cutoff to diagnose (1..=100, default 10).
+    pub limit: Option<usize>,
+    /// Distance metric: `l2`, `cosine`, `dot`, or `hamming` (default `l2`).
+    pub metric: Option<String>,
+    /// Optional SQL WHERE filter expression that was applied to the search.
+    pub filter: Option<String>,
+    /// Whether `filter` ran as a prefilter (default true) or postfilter (false).
+    pub prefilter: Option<bool>,
+    /// Whether the search ran in exact mode (default false = ANN).
+    pub exact: Option<bool>,
+    pub nprobes: Option<u32>,
+    pub refine_factor: Option<u32>,
+    pub ef: Option<u32>,
+    /// Optional pinned dataset version.
+    pub version: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LanceSqlRequest {
+    /// Connection name or id from list_connections (must be a Lance / LanceDB connection).
+    pub connection: String,
+    /// A single read-only DataFusion SELECT (or WITH … SELECT / EXPLAIN SELECT) query. Mutations and DDL are refused. Supports vector UDFs: `cosine_distance`, `l2_distance`, `dot_product`, `hamming_distance`.
+    pub sql: String,
+    /// Max rows to return (1..=100, policy may lower it; default 50).
+    pub limit: Option<usize>,
+    /// Optional pinned dataset version applied to referenced tables.
+    pub version: Option<u64>,
+}

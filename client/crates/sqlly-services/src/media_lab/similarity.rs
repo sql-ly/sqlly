@@ -21,6 +21,27 @@ fn read_finite_distance(distances: Option<&Float32Array>, row: usize) -> Option<
     value.is_finite().then_some(value)
 }
 
+fn fallback_distance_for_metric(metric: DistanceMetric) -> f32 {
+    match metric {
+        // Cosine/dot distance of 1.0 corresponds to zero/undefined similarity.
+        DistanceMetric::Cosine | DistanceMetric::Dot => 1.0,
+        // L2/Hamming distance is unbounded; use a finite sentinel so JSON never sees NaN/Inf.
+        DistanceMetric::L2 | DistanceMetric::Hamming => f32::MAX,
+    }
+}
+
+fn resolve_hit_distance(
+    distances: Option<&Float32Array>,
+    row: usize,
+    metric: DistanceMetric,
+) -> (Option<f32>, f32) {
+    let finite = read_finite_distance(distances, row);
+    (
+        finite,
+        finite.unwrap_or_else(|| fallback_distance_for_metric(metric)),
+    )
+}
+
 fn classify_similarity_relation(
     anchor_id: &str,
     anchor_sha256: Option<&str>,
@@ -69,6 +90,11 @@ pub async fn find_similar_media_items(
             "anchor item `{anchor_id}` does not have a valid vector in `{vector_column}`"
         ))
     })?;
+    if query_vector.is_empty() || query_vector.iter().any(|v| !v.is_finite()) {
+        return Err(MediaLabError::InvalidInput(format!(
+            "anchor item `{anchor_id}` does not have a valid finite vector in `{vector_column}`"
+        )));
+    }
     if let Some(threshold) = near_duplicate_threshold
         && (!threshold.is_finite() || threshold < 0.0)
     {
@@ -104,8 +130,7 @@ pub async fn find_similar_media_items(
                 continue;
             };
             rank += 1;
-            let finite_distance = read_finite_distance(distances, row);
-            let distance = finite_distance.unwrap_or(f32::NAN);
+            let (finite_distance, distance) = resolve_hit_distance(distances, row, metric);
             let known = known_by_id.get(hit_id.as_str()).copied();
             let hit_sha = known.and_then(|k| k.sha256.clone());
             let relation = classify_similarity_relation(
@@ -342,5 +367,214 @@ mod tests {
                 distance_milli: 42,
             }
         );
+    }
+
+    #[test]
+    fn resolve_hit_distance_replaces_null_and_non_finite_with_finite_fallback_and_serializes_to_json()
+     {
+        let arr = Float32Array::from(vec![
+            None,
+            Some(f32::NAN),
+            Some(f32::INFINITY),
+            Some(f32::NEG_INFINITY),
+            Some(0.25),
+        ]);
+        for metric in [
+            DistanceMetric::Cosine,
+            DistanceMetric::Dot,
+            DistanceMetric::L2,
+        ] {
+            let mut hits = Vec::new();
+            for row in 0..arr.len() {
+                let (finite, distance) = resolve_hit_distance(Some(&arr), row, metric);
+                assert!(
+                    distance.is_finite(),
+                    "fallback distance for {metric:?} row {row} must be finite, got {distance}"
+                );
+                if row < 4 {
+                    assert_eq!(finite, None);
+                } else {
+                    assert_eq!(finite, Some(0.25));
+                    assert_eq!(distance, 0.25);
+                }
+                let relation = classify_similarity_relation(
+                    "anchor",
+                    None,
+                    &format!("hit-{row}"),
+                    None,
+                    finite,
+                    Some(0.1),
+                );
+                hits.push(SimilarMediaHit {
+                    rank: row + 1,
+                    id: format!("hit-{row}"),
+                    distance,
+                    relation,
+                    label: None,
+                    sha256: None,
+                });
+            }
+            let report = MediaSimilarityReport {
+                anchor_id: "anchor".into(),
+                resolved_version: 1,
+                metric,
+                near_duplicate_threshold: Some(0.1),
+                hits,
+            };
+            let json = serde_json::to_string(&report).expect("report serializes to JSON");
+            assert!(
+                !json.contains("NaN") && !json.contains("Infinity"),
+                "serialized JSON must not contain non-finite tokens: {json}"
+            );
+            let roundtrip: MediaSimilarityReport =
+                serde_json::from_str(&json).expect("serialized JSON round-trips into f32 fields");
+            assert_eq!(roundtrip, report);
+        }
+    }
+
+    #[tokio::test]
+    async fn find_similar_media_items_handles_zero_norm_and_nan_vectors_with_finite_json() {
+        use std::sync::Arc;
+
+        use arrow_array::{
+            FixedSizeListArray, RecordBatch, RecordBatchIterator, RecordBatchReader, StringArray,
+        };
+        use arrow_schema::{DataType, Field, Schema};
+
+        let dir = tempfile::tempdir().unwrap();
+        let conn = lancedb::connect(dir.path().to_str().unwrap())
+            .execute()
+            .await
+            .unwrap();
+
+        let item_field = Arc::new(Field::new("item", DataType::Float32, false));
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new(
+                "vec",
+                DataType::FixedSizeList(Arc::clone(&item_field), 3),
+                false,
+            ),
+        ]));
+        let ids = StringArray::from(vec!["unit", "zero", "nan_vec"]);
+        let values = Float32Array::from(vec![
+            1.0_f32,
+            0.0,
+            0.0, // unit
+            0.0,
+            0.0,
+            0.0, // zero-norm (cosine distance is 0/0 = NaN in LanceDB)
+            f32::NAN,
+            1.0,
+            0.0, // NaN-containing vector
+        ]);
+        let vecs = FixedSizeListArray::new(item_field, 3, Arc::new(values), None);
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(ids), Arc::new(vecs)]).unwrap();
+        let reader: Box<dyn RecordBatchReader + Send> = Box::new(RecordBatchIterator::new(
+            vec![Ok(batch.clone())].into_iter(),
+            batch.schema(),
+        ));
+        conn.create_table("media", reader).execute().await.unwrap();
+        let adapter = LanceAdapter::open_embedded(dir.path()).await.unwrap();
+        let cancel = CancellationToken::new();
+
+        let make_item = |id: &str, vec: Vec<f32>| MediaItemSummary {
+            id: id.into(),
+            source_reference: None,
+            status: MediaItemStatus::Valid,
+            descriptor: None,
+            sha256: None,
+            label: None,
+            expected_label: None,
+            label_mismatch: false,
+            vector: Some(vec),
+            preview_bytes: None,
+        };
+        let gallery = MediaGalleryReport {
+            table: "media".into(),
+            resolved_version: 1,
+            items: vec![
+                make_item("unit", vec![1.0, 0.0, 0.0]),
+                make_item("zero", vec![0.0, 0.0, 0.0]),
+                make_item("nan_vec", vec![f32::NAN, 1.0, 0.0]),
+            ],
+            exact_duplicate_groups: Vec::new(),
+            label_mismatch_ids: Vec::new(),
+            corrupt_or_blocked_ids: Vec::new(),
+            preview_bytes_retained: 0,
+            preview_budget_exhausted: false,
+        };
+
+        // 1. Valid anchor against table containing zero-norm and NaN vectors.
+        let report = find_similar_media_items(
+            &adapter,
+            &gallery,
+            "unit",
+            "vec",
+            "id",
+            DistanceMetric::Cosine,
+            10,
+            None,
+            Some(0.1),
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert!(!report.hits.is_empty());
+        for hit in &report.hits {
+            assert!(
+                hit.distance.is_finite(),
+                "hit `{}` had non-finite distance {}",
+                hit.id,
+                hit.distance
+            );
+        }
+        let json = serde_json::to_string(&report).unwrap();
+        let roundtrip: MediaSimilarityReport = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip, report);
+
+        // 2. Zero-norm anchor under cosine distance produces finite fallback distances.
+        let zero_report = find_similar_media_items(
+            &adapter,
+            &gallery,
+            "zero",
+            "vec",
+            "id",
+            DistanceMetric::Cosine,
+            10,
+            None,
+            Some(0.1),
+            &cancel,
+        )
+        .await
+        .unwrap();
+        for hit in &zero_report.hits {
+            assert!(
+                hit.distance.is_finite(),
+                "zero-norm query hit `{}` had non-finite distance {}",
+                hit.id,
+                hit.distance
+            );
+        }
+        let zero_json = serde_json::to_string(&zero_report).unwrap();
+        let zero_roundtrip: MediaSimilarityReport = serde_json::from_str(&zero_json).unwrap();
+        assert_eq!(zero_roundtrip, zero_report);
+
+        // 3. NaN-containing anchor is rejected with InvalidInput.
+        let nan_err = find_similar_media_items(
+            &adapter,
+            &gallery,
+            "nan_vec",
+            "vec",
+            "id",
+            DistanceMetric::Cosine,
+            10,
+            None,
+            Some(0.1),
+            &cancel,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(nan_err, MediaLabError::InvalidInput(_)));
     }
 }

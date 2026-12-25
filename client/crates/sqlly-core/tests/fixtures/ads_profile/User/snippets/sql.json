@@ -1,0 +1,15 @@
+{
+    // User snippets for SQL
+    "Top rows": {
+        "prefix": "toprows",
+        "body": ["SELECT TOP (${1:100}) *", "FROM ${2:dbo.Orders};", "$0"],
+        "description": "First rows of a table",
+    },
+    "Header": {
+        "prefix": "hdr",
+        "body": "-- $CURRENT_YEAR",
+        "description": "Uses a variable"
+    },
+    "Join": { "prefix": ["ij", "lj"], "body": "${1|INNER,LEFT|} JOIN $2" },
+    "Two words": { "prefix": "two words", "body": "SELECT 1" },
+}

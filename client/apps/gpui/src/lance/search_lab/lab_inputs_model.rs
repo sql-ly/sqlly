@@ -8,14 +8,16 @@ use std::collections::BTreeMap;
 use sqlly_lance::IndexList;
 use sqlly_retrieval::lab::{ExperimentBudgets, ExperimentResult};
 use sqlly_retrieval::{
-    DEFAULT_RRF_RANK_CONSTANT, ExecutionMode, FilterSpec, FilterStage, FusionConfig, JudgedQuery,
-    ModelRef, QueryId, RecordId, SearchConfig, SearchInput, SearchMode,
+    DEFAULT_RRF_RANK_CONSTANT, ExecutionMode, FilterSpec, FilterStage, FusionConfig,
+    HybridFusionStrategy, JudgedQuery, ModelRef, QueryId, RecordId, RerankerMetadata, SearchConfig,
+    SearchInput, SearchMode,
 };
 
 use super::search_lab_model::{LabValidation, MAX_LAB_QUERIES, SearchLabDraft};
 pub use crate::lance::query_input_model::{
     EmbedderDraft, EmbedderIssue, EmbedderKind, EmbedderSettings, QueryInputMode,
 };
+use crate::lance::view_model::{HybridFusionKind, RerankerKind};
 
 pub const MAX_QUERY_TEXT_CHARS: usize = 4_096;
 /// Longest query ID an imported query file may give.
@@ -89,8 +91,18 @@ pub struct QueryDraft {
     pub fts_field: Option<String>,
     /// Hybrid and raw vector: the query vector as a JSON array.
     pub vector_json: String,
+    /// Hybrid: fusion strategy (`RRF` vs `Linear`).
+    pub fusion_kind: HybridFusionKind,
     /// Hybrid: the reciprocal rank fusion constant `k` in `1 / (k + rank)`.
     pub rank_constant: String,
+    /// Hybrid: linear vector weight in `0.0..=1.0`.
+    pub linear_weight: String,
+    /// Hybrid: optional post-fusion reranker provider.
+    pub reranker_kind: RerankerKind,
+    pub reranker_endpoint: String,
+    pub reranker_model: String,
+    pub reranker_top_n: String,
+    pub reranker_api_key: String,
     /// A filter expression for this query only (imported queries); empty
     /// keeps each lane's own filter.
     pub filter: String,
@@ -105,7 +117,14 @@ impl Default for QueryDraft {
             exclude_source_row: true,
             fts_field: None,
             vector_json: String::new(),
+            fusion_kind: HybridFusionKind::Rrf,
             rank_constant: DEFAULT_RRF_RANK_CONSTANT.to_string(),
+            linear_weight: "0.5".to_string(),
+            reranker_kind: RerankerKind::None,
+            reranker_endpoint: String::new(),
+            reranker_model: String::new(),
+            reranker_top_n: String::new(),
+            reranker_api_key: String::new(),
             filter: String::new(),
         }
     }
@@ -238,18 +257,78 @@ impl SearchLabDraft {
                 }
             }
         };
-        let fusion = if draft.mode == LabQueryMode::Hybrid {
-            let rank_constant = draft
-                .rank_constant
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .filter(|value| *value > 0)
-                .ok_or(LabValidation::RankConstant)?;
-            Some(FusionConfig::ReciprocalRankFusion { rank_constant })
-        } else {
-            None
-        };
+        let (fusion, fusion_strategy, linear_weight, reranker_metadata) =
+            if draft.mode == LabQueryMode::Hybrid {
+                let (fusion, strategy, weight) = match draft.fusion_kind {
+                    HybridFusionKind::Rrf => {
+                        let rank_constant = draft
+                            .rank_constant
+                            .trim()
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|value| *value > 0)
+                            .ok_or(LabValidation::RankConstant)?;
+                        (
+                            Some(FusionConfig::ReciprocalRankFusion { rank_constant }),
+                            Some(HybridFusionStrategy::Rrf),
+                            None,
+                        )
+                    }
+                    HybridFusionKind::Linear => {
+                        let weight = draft
+                            .linear_weight
+                            .trim()
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
+                            .ok_or(LabValidation::LinearWeight)?;
+                        (
+                            Some(FusionConfig::ReciprocalRankFusion {
+                                rank_constant: DEFAULT_RRF_RANK_CONSTANT,
+                            }),
+                            Some(HybridFusionStrategy::Linear),
+                            Some(weight),
+                        )
+                    }
+                };
+                let reranker = if let Some(provider) = draft.reranker_kind.provider_name() {
+                    let model = draft.reranker_model.trim().to_owned();
+                    if model.is_empty() {
+                        return Err(LabValidation::Reranker(
+                            "Reranker model must not be empty".to_string(),
+                        ));
+                    }
+                    let endpoint = (!draft.reranker_endpoint.trim().is_empty())
+                        .then(|| draft.reranker_endpoint.trim().to_owned());
+                    let top_n = if draft.reranker_top_n.trim().is_empty() {
+                        None
+                    } else {
+                        let n = draft
+                            .reranker_top_n
+                            .trim()
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|v| *v > 0)
+                            .ok_or_else(|| {
+                                LabValidation::Reranker(
+                                    "Reranker top-N must be a positive integer".to_string(),
+                                )
+                            })?;
+                        Some(n)
+                    };
+                    Some(RerankerMetadata {
+                        provider: provider.to_owned(),
+                        model,
+                        endpoint,
+                        top_n,
+                    })
+                } else {
+                    None
+                };
+                (fusion, strategy, weight, reranker)
+            } else {
+                (None, None, None, None)
+            };
         let exclude_source_row =
             draft.mode == LabQueryMode::SimilarToRow && draft.exclude_source_row;
         let fts_fields: Vec<String> = fts_field.iter().cloned().collect();
@@ -315,6 +394,9 @@ impl SearchLabDraft {
                     if draft.mode == LabQueryMode::Hybrid {
                         config.fts_fields = fts_fields.clone();
                         config.fusion = fusion;
+                        config.fusion_strategy = fusion_strategy;
+                        config.linear_weight = linear_weight;
+                        config.reranker_metadata = reranker_metadata.clone();
                         config
                             .validate()
                             .map_err(|error| LabValidation::Spec(error.to_string()))?;
@@ -455,7 +537,7 @@ pub fn query_vector_source<'a>(
 /// How to read one lane's scores for one query. Vector modes need no note;
 /// full-text scores are the index's native BM25; hybrid scores are RRF that
 /// SQLLY derived from independently run components.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LaneScoreNote {
     FullTextBm25 {
         field: String,
@@ -463,6 +545,15 @@ pub enum LaneScoreNote {
     HybridRrf {
         rank_constant: u32,
         field: String,
+        reranker: Option<RerankerMetadata>,
+        /// Per fused hit, the component ranks the runner measured; empty
+        /// when the run recorded no component evidence.
+        components: Vec<HybridComponentRanks>,
+    },
+    HybridLinear {
+        vector_weight: f32,
+        field: String,
+        reranker: Option<RerankerMetadata>,
         /// Per fused hit, the component ranks the runner measured; empty
         /// when the run recorded no component evidence.
         components: Vec<HybridComponentRanks>,
@@ -492,10 +583,6 @@ pub fn lane_score_note(
     match config.mode {
         SearchMode::FullText => Some(LaneScoreNote::FullTextBm25 { field }),
         SearchMode::Hybrid => {
-            let rank_constant = match config.fusion {
-                Some(FusionConfig::ReciprocalRankFusion { rank_constant }) => rank_constant,
-                None => return None,
-            };
             let components = run
                 .diagnostics()
                 .iter()
@@ -508,11 +595,27 @@ pub fn lane_score_note(
                 .and_then(|hits| hits.as_array())
                 .map(|hits| hits.iter().filter_map(component_ranks).collect())
                 .unwrap_or_default();
-            Some(LaneScoreNote::HybridRrf {
-                rank_constant,
-                field,
-                components,
-            })
+            let reranker = config.reranker_metadata.clone();
+            match config.effective_fusion_strategy() {
+                HybridFusionStrategy::Linear => Some(LaneScoreNote::HybridLinear {
+                    vector_weight: config.effective_linear_weight(),
+                    field,
+                    reranker,
+                    components,
+                }),
+                HybridFusionStrategy::Rrf => {
+                    let rank_constant = match config.fusion {
+                        Some(FusionConfig::ReciprocalRankFusion { rank_constant }) => rank_constant,
+                        None => DEFAULT_RRF_RANK_CONSTANT,
+                    };
+                    Some(LaneScoreNote::HybridRrf {
+                        rank_constant,
+                        field,
+                        reranker,
+                        components,
+                    })
+                }
+            }
         }
         _ => None,
     }

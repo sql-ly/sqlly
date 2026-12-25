@@ -1,6 +1,6 @@
 [package]
 name = "sqlly-services"
-version = "1.66.0"
+version = "1.70.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -37,6 +37,9 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 itoa = "1"
 ryu = "1"
 memchr = "2"
+# Publish profiles (.publish.xml) and Extended Events; pure Rust, the same
+# version sqlly-core already uses.
+roxmltree = "0.21"
 
 # Database sockets, spill-to-disk, the data-dir spill/catalog roots, the
 # cloud-credential providers, and the remote-engine client are all native-only;
@@ -65,8 +68,6 @@ dirs = "7"
 # Codex's MCP config is TOML; edits keep the user's comments and layout.
 toml_edit = { version = "0.25", features = ["serde"] }
 tempfile = "3"
-# Publish profiles (.publish.xml); the same version sqlly-core already uses.
-roxmltree = "0.21"
 # DACPAC components fetched after consent: .nupkg and the Windows .NET archive
 # are zips, the macOS/Linux .NET archive a .tar.gz (both already in Cargo.lock).
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
@@ -95,6 +96,7 @@ resvg = { workspace = true }
 # Notebook result cache: the encryption key lives in the OS credential store.
 keyring = { workspace = true }
 chacha20poly1305 = { workspace = true }
+lopdf = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # chrono's clock reads via JS on wasm (Utc::now panics otherwise).

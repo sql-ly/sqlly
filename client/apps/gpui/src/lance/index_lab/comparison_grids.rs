@@ -58,6 +58,7 @@ pub(super) fn outcome_grid(rows: &[OutcomeRow], cx: &mut App) -> Option<Entity<S
         column("lance.index_lab.outcome_status_column", "Utf8"),
         column("lance.index_lab.copy_seconds_column", "Float64"),
         column("lance.index_lab.build_seconds_column", "Float64"),
+        column("lance.index_lab.index_size_column", "Utf8"),
         column("lance.index_lab.outcome_configurations_column", "UInt64"),
     ];
     if any_error {
@@ -68,6 +69,18 @@ pub(super) fn outcome_grid(rows: &[OutcomeRow], cx: &mut App) -> Option<Entity<S
     let rows = rows
         .iter()
         .map(|row| {
+            let size_label = row
+                .index_size_bytes
+                .map(|bytes| {
+                    if bytes >= 1024 * 1024 {
+                        format!("{:.2} MiB", bytes as f64 / (1024.0 * 1024.0))
+                    } else if bytes >= 1024 {
+                        format!("{:.1} KiB", bytes as f64 / 1024.0)
+                    } else {
+                        format!("{bytes} B")
+                    }
+                })
+                .unwrap_or_else(|| "—".to_string());
             let mut cells = vec![
                 CellValue::String(row.id.clone()),
                 CellValue::String(row.spec.clone()),
@@ -78,6 +91,7 @@ pub(super) fn outcome_grid(rows: &[OutcomeRow], cx: &mut App) -> Option<Entity<S
                 }),
                 CellValue::F64(hundredths(row.copy_seconds)),
                 optional_f64(row.build_seconds.map(hundredths)),
+                CellValue::String(size_label),
                 CellValue::I64(row.configurations as i64),
             ];
             if any_error {

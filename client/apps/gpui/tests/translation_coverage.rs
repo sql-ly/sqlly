@@ -2317,6 +2317,11 @@ fn scanner_handles_raw_strings_named_placeholders_and_test_modules() {
 /// unresolved call site, so the list only shrinks.
 const FORMAT_CONTRACT_UNRESOLVED: &[(&str, &str, &str)] = &[
     (
+        "src/app/lance.rs",
+        "open_create_namespace_dialog",
+        "the name error is a brace-free &'static str key returned by build_child_namespace_path, read through text()",
+    ),
+    (
         "src/oracle_enterprise_studio.rs",
         "render",
         "tab and view names are brace-free oracle_studio.tabs.* / oracle_studio.views.* keys from sqlly-services' i18n_key(), read through text()",
@@ -2440,11 +2445,6 @@ const FORMAT_CONTRACT_UNRESOLVED: &[(&str, &str, &str)] = &[
         "src/self_update.rs",
         "localized_error",
         "re-resolves an UpdateError DisplayMessage's own key and arguments",
-    ),
-    (
-        "src/sql_agent.rs",
-        "render_editor",
-        "field label keys come from the editor's field table and are read through text()",
     ),
     (
         "src/workspace_session.rs",

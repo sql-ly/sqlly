@@ -306,24 +306,62 @@ pub(super) fn vector_request(
         VectorMetric::Euclidean => DistanceMetric::L2,
         VectorMetric::Cosine => DistanceMetric::Cosine,
         VectorMetric::DotProduct => DistanceMetric::Dot,
+        VectorMetric::Hamming => DistanceMetric::Hamming,
     };
     native.projection = vec![id_column.to_owned()];
+    let mut distance_lower: Option<f32> = None;
+    let mut distance_upper: Option<f32> = None;
     for (name, value) in &config.index_params {
-        let target = match name.as_str() {
-            "nprobes" => &mut native.nprobes,
-            "refine_factor" => &mut native.refine_factor,
+        match name.as_str() {
+            "nprobes" | "refine_factor" | "ef" => {
+                let parsed = value
+                    .as_u64()
+                    .and_then(|value| u32::try_from(value).ok())
+                    .filter(|value| *value > 0)
+                    .ok_or_else(|| {
+                        RetrievalError::InvalidDomain(format!(
+                            "index parameter `{name}` must be a positive 32-bit integer"
+                        ))
+                    })?;
+                match name.as_str() {
+                    "nprobes" => native.nprobes = Some(parsed),
+                    "refine_factor" => native.refine_factor = Some(parsed),
+                    "ef" => native.ef = Some(parsed),
+                    _ => unreachable!(),
+                }
+            }
+            "fast_search" => {
+                native.fast_search = value.as_bool().ok_or_else(|| {
+                    RetrievalError::InvalidDomain(
+                        "index parameter `fast_search` must be a boolean".into(),
+                    )
+                })?;
+            }
+            "distance_lower_bound" | "distance_upper_bound" => {
+                let parsed = value
+                    .as_f64()
+                    .map(|v| v as f32)
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| {
+                        RetrievalError::InvalidDomain(format!(
+                            "index parameter `{name}` must be a finite number"
+                        ))
+                    })?;
+                if name == "distance_lower_bound" {
+                    distance_lower = Some(parsed);
+                } else {
+                    distance_upper = Some(parsed);
+                }
+            }
             _ => {
                 return Err(RetrievalError::InvalidDomain(format!(
                     "native Search Lab does not support index parameter `{name}`"
                 )));
             }
-        };
-        let value = value.as_u64().and_then(|value| u32::try_from(value).ok());
-        *target = Some(value.filter(|value| *value > 0).ok_or_else(|| {
-            RetrievalError::InvalidDomain(format!(
-                "index parameter `{name}` must be a positive 32-bit integer"
-            ))
-        })?);
+        }
+    }
+    if distance_lower.is_some() || distance_upper.is_some() {
+        native.distance_range = Some((distance_lower, distance_upper));
     }
     let (filter, prefilter) = native_filters(config)?;
     native.filter = filter;

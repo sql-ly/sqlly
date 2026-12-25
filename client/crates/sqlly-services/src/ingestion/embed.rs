@@ -108,6 +108,7 @@ pub fn lineage_for(config: &EmbeddingConfig) -> ModelLineage {
             ProviderKind::Fixture => "fixture".into(),
             ProviderKind::Ollama => "ollama".into(),
             ProviderKind::Mlx => "mlx".into(),
+            ProviderKind::OpenAi => "openai".into(),
         },
         model_id: config.model.clone(),
         revision: config.revision.clone(),
@@ -139,6 +140,18 @@ pub async fn resolve_embedder(
                 sqlly_ai::mlx::MlxSidecarEmbeddingProvider::connect(&mlx, config.model.clone())
                     .await
                     .map_err(|error| IngestionError::Provider(format!("MLX: {error}")))?,
+            )
+        }
+        ProviderKind::OpenAi => {
+            let openai = sqlly_ai::openai_embed::OpenAiEmbedConfig::from_env();
+            require_local_or_approved(&openai.base_url, approve_network)?;
+            Arc::new(
+                sqlly_ai::openai_embed::OpenAiEmbeddingProvider::connect(
+                    &openai,
+                    config.model.clone(),
+                )
+                .await
+                .map_err(|error| IngestionError::Provider(format!("OpenAI-compatible: {error}")))?,
             )
         }
     };

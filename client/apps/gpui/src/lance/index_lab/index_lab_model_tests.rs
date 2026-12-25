@@ -179,6 +179,7 @@ fn request_builds_one_exact_lane_plus_every_ann_lane() {
         id: "ann_fast".into(),
         nprobes: " 4 ".into(),
         refine_factor: "2".into(),
+        ef: "64".into(),
     });
     let request = form.request("items", None, &schema()).unwrap();
     assert_eq!(request.sample.table, "items");
@@ -190,6 +191,7 @@ fn request_builds_one_exact_lane_plus_every_ann_lane() {
     assert_eq!(request.configurations[0].mode, IndexLabMode::Exact);
     assert_eq!(request.configurations[2].ann.nprobes, Some(4));
     assert_eq!(request.configurations[2].ann.refine_factor, Some(2));
+    assert_eq!(request.configurations[2].ann.ef, Some(64));
     assert_eq!(request.exact_scan_budget.max_scans, 75);
     assert!(request.filter.is_none());
 }

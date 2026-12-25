@@ -169,7 +169,7 @@ impl LanceAdapter {
         cancellation: &CancellationToken,
     ) -> Result<DatasetRefs> {
         self.capabilities()
-            .require(CapabilityKind::VersionRefs, "list tags and branches")?;
+            .require_read(CapabilityKind::VersionRefs, "list tags and branches")?;
         let dataset = self.ref_dataset(table, cancellation).await?;
         let (tags, branches) = cancellable(
             async {
@@ -358,7 +358,7 @@ impl LanceAdapter {
         cancellation: &CancellationToken,
     ) -> Result<RefCheckout> {
         self.capabilities()
-            .require(CapabilityKind::VersionRefs, "check out reference")?;
+            .require_read(CapabilityKind::VersionRefs, "check out reference")?;
         reference.validate()?;
         let base = self.ref_dataset(table, cancellation).await?;
         let checked_out = cancellable(

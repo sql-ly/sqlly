@@ -282,6 +282,7 @@ actions!(
         ExportCredentials,
         ImportConnections,
         ImportConnectionsFromTools,
+        MoveFromAzureDataStudio,
         ExportForPgAdmin,
         ExportForAzureDataStudio,
         ExportForPgService,
@@ -327,6 +328,8 @@ actions!(
         QueryStore,
         ShowQueryHistory,
         ExtendedEvents,
+        QueryProfiler,
+        CentralManagementServers,
         SchemaCompare,
         DacpacTool,
         SchemaHistory,
@@ -2767,6 +2770,7 @@ impl AppView {
             ImportConnectionsFromTools,
             handle_import_connections_from_tools
         );
+        g!(MoveFromAzureDataStudio, handle_move_from_azure_data_studio);
         g!(ExportForPgAdmin, handle_export_for_pg_admin);
         g!(
             ExportForAzureDataStudio,
@@ -2838,6 +2842,8 @@ impl AppView {
         g!(QueryBuilder, handle_query_builder);
         g!(ShowQueryHistory, handle_show_query_history);
         g!(ExtendedEvents, handle_extended_events);
+        g!(QueryProfiler, handle_query_profiler);
+        g!(CentralManagementServers, handle_central_management);
         g!(SchemaCompare, handle_schema_compare);
         #[cfg(not(target_arch = "wasm32"))]
         g!(DacpacTool, handle_dacpac);
@@ -9365,6 +9371,11 @@ impl Render for AppView {
         #[cfg(not(target_arch = "wasm32"))]
         let data_transfer_pane = self.overlays.data_transfer_pane.clone();
         let xevents_pane = self.overlays.xevents_pane.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let central_management_pane = self.overlays.central_management_pane.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let ads_migration_dialog = self.overlays.ads_migration_dialog.clone();
+        let query_profiler_pane = self.overlays.query_profiler_pane.clone();
         let designer_dialog = self.overlays.designer_dialog.clone();
         let structure_editor = self.overlays.structure_editor.clone();
         let multi_target_dialog = self.overlays.multi_target_dialog.clone();
@@ -10151,6 +10162,8 @@ impl Render for AppView {
             .on_action(cx.listener(Self::handle_export_schema_docs))
             .on_action(cx.listener(Self::handle_tenant_scoping))
             .on_action(cx.listener(Self::handle_extended_events))
+            .on_action(cx.listener(Self::handle_query_profiler))
+            .on_action(cx.listener(Self::handle_central_management))
             .on_action(cx.listener(Self::handle_schema_compare))
             .on_action(cx.listener(Self::handle_schema_history))
             .on_action(cx.listener(Self::handle_save_schema_snapshot))
@@ -10376,6 +10389,17 @@ impl Render for AppView {
         }
         if let Some(xep) = xevents_pane {
             stack = stack.child(xep);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pane) = central_management_pane {
+            stack = stack.child(pane);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dialog) = ads_migration_dialog {
+            stack = stack.child(dialog);
+        }
+        if let Some(pane) = query_profiler_pane {
+            stack = stack.child(pane);
         }
         if let Some(dsg) = designer_dialog {
             stack = stack.child(dsg);

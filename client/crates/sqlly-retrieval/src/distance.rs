@@ -13,6 +13,7 @@ pub enum VectorMetric {
     Euclidean,
     Cosine,
     DotProduct,
+    Hamming,
 }
 
 impl VectorMetric {
@@ -21,19 +22,22 @@ impl VectorMetric {
             Self::Euclidean => euclidean_distance(left, right),
             Self::Cosine => cosine_distance(left, right),
             Self::DotProduct => dot_product(left, right),
+            Self::Hamming => hamming_distance_f64(left, right),
         }
     }
 
     fn compare(self, left: f64, right: f64) -> Ordering {
         match self {
-            Self::Euclidean | Self::Cosine => left.total_cmp(&right),
+            Self::Euclidean | Self::Cosine | Self::Hamming => left.total_cmp(&right),
             Self::DotProduct => right.total_cmp(&left),
         }
     }
 
     fn is_at_least_as_good(self, value: f64, cutoff: f64) -> bool {
         match self {
-            Self::Euclidean | Self::Cosine => value.total_cmp(&cutoff) != Ordering::Greater,
+            Self::Euclidean | Self::Cosine | Self::Hamming => {
+                value.total_cmp(&cutoff) != Ordering::Greater
+            }
             Self::DotProduct => value.total_cmp(&cutoff) != Ordering::Less,
         }
     }
@@ -249,6 +253,142 @@ fn cosine_distance_slow(left: &[f64], right: &[f64]) -> std::result::Result<f64,
         return Err(VectorError::NonFiniteComputation);
     }
     Ok(distance)
+}
+
+pub fn hamming_distance(left: &[u8], right: &[u8]) -> std::result::Result<u64, VectorError> {
+    if left.is_empty() || right.is_empty() {
+        return Err(VectorError::EmptyVector);
+    }
+    if left.len() != right.len() {
+        return Err(VectorError::DimensionMismatch {
+            left: left.len(),
+            right: right.len(),
+        });
+    }
+    let bits: u64 = left
+        .iter()
+        .zip(right)
+        .map(|(&a, &b)| u64::from((a ^ b).count_ones()))
+        .sum();
+    Ok(bits)
+}
+
+pub fn hamming_distance_f64(left: &[f64], right: &[f64]) -> std::result::Result<f64, VectorError> {
+    validate_pair(left, right)?;
+    let mut bits = 0_u64;
+    for (&l, &r) in left.iter().zip(right) {
+        if !(0.0..=255.0).contains(&l)
+            || l.fract() != 0.0
+            || !(0.0..=255.0).contains(&r)
+            || r.fract() != 0.0
+        {
+            return Err(VectorError::NonFiniteComputation);
+        }
+        bits += u64::from(((l as u8) ^ (r as u8)).count_ones());
+    }
+    Ok(bits as f64)
+}
+
+pub fn exact_binary_neighbors(
+    query: &[u8],
+    corpus: &BTreeMap<RecordId, Vec<u8>>,
+    top_k: usize,
+) -> Result<Vec<ExactNeighbor>> {
+    if top_k == 0 {
+        return Err(RetrievalError::ZeroK);
+    }
+    if query.is_empty() {
+        return Err(VectorError::EmptyVector.into());
+    }
+    let mut scored = Vec::with_capacity(corpus.len());
+    for (record_id, vector) in corpus {
+        record_id.validate("corpus record ID")?;
+        let distance = hamming_distance(query, vector)? as f64;
+        scored.push((record_id, distance));
+    }
+    let cmp = |left: &(&RecordId, f64), right: &(&RecordId, f64)| {
+        left.1.total_cmp(&right.1).then_with(|| left.0.cmp(right.0))
+    };
+    if scored.len() > top_k {
+        scored.select_nth_unstable_by(top_k, cmp);
+        scored.truncate(top_k);
+    }
+    scored.sort_unstable_by(cmp);
+    Ok(scored
+        .into_iter()
+        .map(|(record_id, metric_value)| ExactNeighbor {
+            record_id: record_id.clone(),
+            metric_value,
+        })
+        .collect())
+}
+
+/// ColBERT MaxSim exact similarity score: `sum_i max_j sim(q_i, d_j)`.
+/// Higher is always better:
+/// - `DotProduct`: `dot(q_i, d_j)`
+/// - `Cosine`: `1.0 - cosine_distance(q_i, d_j)` (cosine similarity)
+/// - `Euclidean` / `Hamming`: `-distance(q_i, d_j)`
+pub fn maxsim_score(
+    query_vectors: &[Vec<f64>],
+    doc_vectors: &[Vec<f64>],
+    metric: VectorMetric,
+) -> std::result::Result<f64, VectorError> {
+    if query_vectors.is_empty() || doc_vectors.is_empty() {
+        return Err(VectorError::EmptyVector);
+    }
+    let mut total = 0.0_f64;
+    for q in query_vectors {
+        let mut best = f64::NEG_INFINITY;
+        for d in doc_vectors {
+            let sim = match metric {
+                VectorMetric::DotProduct => dot_product(q, d)?,
+                VectorMetric::Cosine => 1.0 - cosine_distance(q, d)?,
+                VectorMetric::Euclidean => -euclidean_distance(q, d)?,
+                VectorMetric::Hamming => -hamming_distance_f64(q, d)?,
+            };
+            if sim > best {
+                best = sim;
+            }
+        }
+        total += best;
+    }
+    if !total.is_finite() {
+        return Err(VectorError::NonFiniteComputation);
+    }
+    Ok(total)
+}
+
+/// Multi-vector distance matching Lance's multivector distance semantics:
+/// `sum_i min_j dist(q_i, d_j)` (smaller is better).
+/// For `DotProduct`, `dist(q_i, d_j) = 1.0 - dot(q_i, d_j)`.
+pub fn maxsim_distance(
+    query_vectors: &[Vec<f64>],
+    doc_vectors: &[Vec<f64>],
+    metric: VectorMetric,
+) -> std::result::Result<f64, VectorError> {
+    if query_vectors.is_empty() || doc_vectors.is_empty() {
+        return Err(VectorError::EmptyVector);
+    }
+    let mut total = 0.0_f64;
+    for q in query_vectors {
+        let mut best = f64::INFINITY;
+        for d in doc_vectors {
+            let dist = match metric {
+                VectorMetric::Euclidean => euclidean_distance(q, d)?,
+                VectorMetric::Cosine => cosine_distance(q, d)?,
+                VectorMetric::DotProduct => 1.0 - dot_product(q, d)?,
+                VectorMetric::Hamming => hamming_distance_f64(q, d)?,
+            };
+            if dist < best {
+                best = dist;
+            }
+        }
+        total += best;
+    }
+    if !total.is_finite() {
+        return Err(VectorError::NonFiniteComputation);
+    }
+    Ok(total)
 }
 
 fn max_abs(vector: &[f64]) -> f64 {
@@ -490,4 +630,88 @@ pub fn reciprocal_rank_fusion(
             .then_with(|| left.record_id.cmp(&right.record_id))
     });
     Ok(fused)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hamming_distance_counts_differing_bits_and_validates_inputs() {
+        assert_eq!(hamming_distance(&[0b0000_0000], &[0b1111_1111]).unwrap(), 8);
+        assert_eq!(
+            hamming_distance(&[0b1010_0101, 0b0000_1111], &[0b1010_0101, 0b1111_1111]).unwrap(),
+            4
+        );
+        assert_eq!(hamming_distance(&[0xAA, 0x55], &[0xAA, 0x55]).unwrap(), 0);
+        assert_eq!(
+            hamming_distance(&[], &[]).unwrap_err(),
+            VectorError::EmptyVector
+        );
+        assert_eq!(
+            hamming_distance(&[1], &[1, 2]).unwrap_err(),
+            VectorError::DimensionMismatch { left: 1, right: 2 }
+        );
+    }
+
+    #[test]
+    fn hamming_metric_f64_and_exact_binary_neighbors_rank_ascending() {
+        assert_eq!(
+            VectorMetric::Hamming
+                .evaluate(&[0.0, 255.0], &[1.0, 254.0])
+                .unwrap(),
+            2.0
+        );
+        assert!(VectorMetric::Hamming.evaluate(&[256.0], &[0.0]).is_err());
+        assert!(VectorMetric::Hamming.evaluate(&[1.5], &[1.0]).is_err());
+
+        let mut corpus = BTreeMap::new();
+        corpus.insert(RecordId::from("far"), vec![0xFF, 0xFF]);
+        corpus.insert(RecordId::from("exact"), vec![0x00, 0x00]);
+        corpus.insert(RecordId::from("close"), vec![0x00, 0x03]); // 2 bits different
+
+        let ranked = exact_binary_neighbors(&[0x00, 0x00], &corpus, 3).unwrap();
+        let ids: Vec<&str> = ranked.iter().map(|n| n.record_id.as_str()).collect();
+        assert_eq!(ids, ["exact", "close", "far"]);
+        assert_eq!(ranked[0].metric_value, 0.0);
+        assert_eq!(ranked[1].metric_value, 2.0);
+        assert_eq!(ranked[2].metric_value, 16.0);
+    }
+
+    #[test]
+    fn maxsim_score_and_distance_match_colbert_late_interaction() {
+        let query = vec![vec![1.0, 0.0], vec![0.0, 1.0]];
+        let doc_a = vec![vec![1.0, 0.0], vec![0.0, 1.0]];
+        let doc_b = vec![vec![1.0, 0.0], vec![1.0, 0.0]];
+
+        // Dot product MaxSim:
+        // doc_a: max(1, 0) + max(0, 1) = 2.0
+        // doc_b: max(1, 1) + max(0, 0) = 1.0
+        assert_eq!(
+            maxsim_score(&query, &doc_a, VectorMetric::DotProduct).unwrap(),
+            2.0
+        );
+        assert_eq!(
+            maxsim_score(&query, &doc_b, VectorMetric::DotProduct).unwrap(),
+            1.0
+        );
+
+        // Cosine MaxSim:
+        assert!((maxsim_score(&query, &doc_a, VectorMetric::Cosine).unwrap() - 2.0).abs() < 1e-12);
+        assert!(
+            (maxsim_distance(&query, &doc_a, VectorMetric::Cosine).unwrap() - 0.0).abs() < 1e-12
+        );
+        assert!(
+            (maxsim_distance(&query, &doc_b, VectorMetric::Cosine).unwrap() - 1.0).abs() < 1e-12
+        );
+
+        assert_eq!(
+            maxsim_score(&[], &doc_a, VectorMetric::Cosine).unwrap_err(),
+            VectorError::EmptyVector
+        );
+        assert_eq!(
+            maxsim_distance(&query, &[], VectorMetric::Cosine).unwrap_err(),
+            VectorError::EmptyVector
+        );
+    }
 }

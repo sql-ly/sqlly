@@ -564,6 +564,7 @@ fn index_distance_metric(index: &sqlly_lance::IndexMetadata) -> Option<DistanceM
         "L2" | "EUCLIDEAN" => Some(DistanceMetric::L2),
         "COSINE" => Some(DistanceMetric::Cosine),
         "DOT" => Some(DistanceMetric::Dot),
+        "HAMMING" => Some(DistanceMetric::Hamming),
         _ => None,
     }
 }
@@ -573,6 +574,7 @@ fn metric_name(metric: DistanceMetric) -> &'static str {
         DistanceMetric::L2 => "L2",
         DistanceMetric::Cosine => "cosine",
         DistanceMetric::Dot => "dot",
+        DistanceMetric::Hamming => "hamming",
     }
 }
 

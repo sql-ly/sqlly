@@ -1,0 +1,98 @@
+{
+    // Azure Data Studio user settings, with the comments and trailing commas it allows
+    "editor.fontFamily": "'Fira Code', Menlo, monospace",
+    "editor.fontSize": 14,
+    "editor.tabSize": 4,
+    "[sql]": {
+        "editor.tabSize": 2,
+        "editor.insertSpaces": true,
+    },
+    "editor.lineNumbers": "off",
+    "editor.formatOnSave": true, /* block comment */
+    "editor.minimap.enabled": false,
+    "workbench.colorTheme": "Default Dark Azure Data Studio",
+    "sql.query.shortcut4": "sp_helptext",
+    "datasource.connectionGroups": [
+        { "name": "ROOT", "id": "C777F06B-202E-4480-B475-FA416154D458" },
+        { "name": "Northwind", "id": "g-nw", "parentId": "C777F06B-202E-4480-B475-FA416154D458", "color": "#2A6DB0", "description": "" },
+        { "name": "Prod", "id": "g-nw-prod", "parentId": "g-nw", "color": "#A1634D" },
+        { "name": "Contoso", "id": "g-co", "parentId": "C777F06B-202E-4480-B475-FA416154D458", "color": "javascript:alert(1)" },
+        { "name": "Prod", "id": "g-co-prod", "parentId": "g-co", "color": "#515151" },
+        { "name": "Loop A", "id": "g-loop-a", "parentId": "g-loop-b" },
+        { "name": "Loop B", "id": "g-loop-b", "parentId": "g-loop-a" },
+        { "name": "Lost", "id": "g-lost", "parentId": "g-deleted" },
+    ],
+    "datasource.connections": [
+        {
+            "options": {
+                "connectionName": "Orders",
+                "server": "tcp:sql01.northwind.example,14330",
+                "database": "Orders",
+                "authenticationType": "SqlLogin",
+                "user": "orders_reader",
+                "password": "",
+                "applicationName": "azdata",
+                "encrypt": "Mandatory",
+                "trustServerCertificate": false
+            },
+            "groupId": "g-nw-prod",
+            "providerName": "MSSQL",
+            "savePassword": true,
+            "id": "0001"
+        },
+        {
+            "options": {
+                "connectionName": "Orders (admin)",
+                "server": "sql01.northwind.example,14330",
+                "database": "Orders",
+                "authenticationType": "SqlLogin",
+                "user": "orders_admin",
+                "password": ""
+            },
+            "groupId": "g-nw-prod",
+            "providerName": "MSSQL",
+            "id": "0002"
+        },
+        {
+            "options": {
+                "connectionName": "Billing",
+                "server": "contoso-billing.database.windows.net",
+                "database": "Billing",
+                "authenticationType": "AzureMFA",
+                "user": "Sample Person - sample@contoso.example",
+                "azureAccount": "00000000-0000-0000-0000-000000000000"
+            },
+            "groupId": "g-co-prod",
+            "providerName": "MSSQL",
+            "id": "0003"
+        },
+        {
+            "options": {
+                "connectionName": "Workstation",
+                "server": "DEV01\\SQLEXPRESS",
+                "database": "master",
+                "authenticationType": "Integrated"
+            },
+            "groupId": "g-loop-a",
+            "providerName": "MSSQL",
+            "id": "0004"
+        },
+        {
+            "options": {
+                "connectionName": "Orders again",
+                "server": "sql01.northwind.example,14330",
+                "database": "Orders",
+                "authenticationType": "SqlLogin",
+                "user": "orders_reader"
+            },
+            "groupId": "g-lost",
+            "providerName": "MSSQL",
+            "id": "0005"
+        },
+        {
+            "options": { "connectionName": "Cosmos", "server": "https://contoso.documents.example" },
+            "providerName": "COSMOSDB_MONGO",
+            "id": "0006"
+        },
+    ],
+}

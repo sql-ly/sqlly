@@ -1392,7 +1392,7 @@ fn http_sse_transport_auth_and_tools_work() {
             .await
             .unwrap();
         let tools = list_resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 73);
+        assert_eq!(tools.len(), 82);
 
         // Every listed tool can be called. The arguments are malformed so that
         // tools which take any stop before doing something.
@@ -1872,4 +1872,301 @@ fn memory_is_kept_per_connection() {
         .call("recall", serde_json::json!({ "connection": "careful" }))
         .unwrap();
     assert!(other.contains("nothing saved"), "{other}");
+}
+
+#[tokio::test]
+async fn lance_hybrid_diagnose_miss_and_sql_over_stdio() {
+    let home = tempfile::tempdir().unwrap();
+    let docs = home.path().join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(
+        docs.join("refunds.md"),
+        "# Refunds\n\nRefunds take five business days.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        docs.join("returns.md"),
+        "# Returns\n\nReturns require a receipt.\n",
+    )
+    .unwrap();
+
+    let config = home.path().join("pipeline.json");
+    std::fs::write(
+        &config,
+        r#"{
+  "schema_version": 1,
+  "name": "mcp-lance-fixture",
+  "source": { "kind": "documents", "root": "docs" },
+  "chunking": { "strategy": "heading_aware", "max_tokens": 40, "overlap_tokens": 4 },
+  "tokenizer": { "kind": "whitespace" },
+  "embedding": { "provider": "fixture", "model": "fixture-v1", "dimensions": 8, "batch_size": 4 },
+  "target": { "path": "lance", "table": "docs" }
+}
+"#,
+    )
+    .unwrap();
+
+    let ingest = Command::new(env!("CARGO_BIN_EXE_sqlly-cli"))
+        .args([
+            "--json",
+            "ingest",
+            "--config",
+            config.to_str().unwrap(),
+            "--write",
+        ])
+        .env("HOME", home.path())
+        .env("XDG_DATA_HOME", home.path().join("data"))
+        .env("SQLLY_LANCE_AUDIT_DIR", home.path().join("audit"))
+        .output()
+        .expect("run ingest");
+    assert!(
+        ingest.status.success(),
+        "ingest failed: {}",
+        String::from_utf8_lossy(&ingest.stderr)
+    );
+    let ingest_json: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&ingest.stdout).trim()).unwrap();
+    let table = ingest_json["data"]["target"]["table"]
+        .as_str()
+        .expect("table name")
+        .to_owned();
+    let lance_dir = home.path().join("lance");
+
+    // Build an FTS index on `text` for `lance_hybrid_search`.
+    let cancel = sqlly_lance::CancellationToken::new();
+    let adapter = sqlly_lance::LanceAdapter::open_writable_embedded(&lance_dir, true)
+        .await
+        .expect("open writable lance");
+    let preview = adapter
+        .preview_catalog_action(
+            sqlly_lance::ddl::CatalogIntent::CreateIndex {
+                table: table.clone(),
+                column: "text".to_owned(),
+                name: None,
+                spec: sqlly_lance::ddl::IndexBuildSpec::FullText,
+            },
+            &cancel,
+        )
+        .await
+        .expect("preview FTS index");
+    adapter
+        .commit_catalog_action(
+            sqlly_lance::ddl::ApprovedCatalogAction {
+                preview_id: preview.preview_id,
+                operation_hash: preview.operation_hash,
+            },
+            &cancel,
+        )
+        .await
+        .expect("commit FTS index");
+
+    // Write a connections.json containing the LanceDB profile.
+    let profile = sqlly_core::ConnectionProfile::lance_local(
+        "lance_dev",
+        lance_dir.to_string_lossy().as_ref(),
+        sqlly_core::DatabaseType::LanceDb,
+    )
+    .expect("lance_local profile");
+    let store_json = serde_json::json!({
+        "version": 1,
+        "profiles": [profile],
+        "environments": []
+    })
+    .to_string();
+    let config_dir = home.path().join("config").join("SQLLY");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(config_dir.join("connections.json"), store_json).unwrap();
+
+    let (mut child, rx) = spawn_mcp(&home, None);
+    handshake(&mut child, &rx);
+
+    // 1. lance_sql
+    let sql_resp = call_tool(
+        &mut child,
+        &rx,
+        10,
+        "lance_sql",
+        serde_json::json!({
+            "connection": "lance_dev",
+            "sql": format!("SELECT chunk_id, source_id FROM {table} ORDER BY chunk_id"),
+            "limit": 5
+        }),
+    );
+    assert_eq!(sql_resp["result"]["isError"], false, "sql_resp={sql_resp}");
+    let sql_payload: serde_json::Value =
+        serde_json::from_str(sql_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let rows = sql_payload["rows"].as_array().expect("sql rows");
+    assert!(!rows.is_empty());
+    let expected_id = rows[0]["chunk_id"].as_str().unwrap().to_owned();
+
+    // 2. lance_hybrid_search
+    let hybrid_resp = call_tool(
+        &mut child,
+        &rx,
+        11,
+        "lance_hybrid_search",
+        serde_json::json!({
+            "connection": "lance_dev",
+            "table": table,
+            "vector": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8],
+            "query": "refunds",
+            "vector_column": "vector",
+            "text_column": "text",
+            "limit": 3,
+            "rrf_k": 60,
+            "metric": "cosine"
+        }),
+    );
+    assert_eq!(
+        hybrid_resp["result"]["isError"], false,
+        "hybrid_resp={hybrid_resp}"
+    );
+    let hybrid_payload: serde_json::Value = serde_json::from_str(
+        hybrid_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(hybrid_payload["row_count"].as_u64().unwrap_or(0) > 0);
+
+    // 3. lance_diagnose_miss
+    let diag_resp = call_tool(
+        &mut child,
+        &rx,
+        12,
+        "lance_diagnose_miss",
+        serde_json::json!({
+            "connection": "lance_dev",
+            "table": table,
+            "vector": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8],
+            "id_column": "chunk_id",
+            "expected_id": expected_id,
+            "vector_column": "vector",
+            "limit": 5,
+            "metric": "l2",
+            "filter": "chunk_ordinal = 9999"
+        }),
+    );
+    assert_eq!(
+        diag_resp["result"]["isError"], false,
+        "diag_resp={diag_resp}"
+    );
+    let diag_payload: serde_json::Value =
+        serde_json::from_str(diag_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(diag_payload["expected_id"], expected_id);
+    assert!(
+        diag_payload["verdict"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+    );
+
+    // 4. lance_sql refuses mutations over stdio
+    let mut_resp = call_tool(
+        &mut child,
+        &rx,
+        13,
+        "lance_sql",
+        serde_json::json!({
+            "connection": "lance_dev",
+            "sql": format!("DELETE FROM {table}")
+        }),
+    );
+    assert_eq!(mut_resp["result"]["isError"], true, "mut_resp={mut_resp}");
+
+    let _ = child.kill();
+
+    // 5. CLI subcommands: `sqlly lance hybrid`, `sqlly lance diagnose-miss`, `sqlly lance sql`
+    let lance_uri = lance_dir.to_string_lossy().into_owned();
+    let cli_hybrid = Command::new(env!("CARGO_BIN_EXE_sqlly-cli"))
+        .args([
+            "--json",
+            "lance",
+            "hybrid",
+            &lance_uri,
+            "--table",
+            &table,
+            "--vector",
+            "[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]",
+            "--query",
+            "refunds",
+            "--rrf-k",
+            "60",
+            "--k",
+            "3",
+        ])
+        .output()
+        .expect("run lance hybrid");
+    assert!(
+        cli_hybrid.status.success(),
+        "lance hybrid failed: {}",
+        String::from_utf8_lossy(&cli_hybrid.stderr)
+    );
+    let cli_hybrid_rows: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&cli_hybrid.stdout)).unwrap();
+    assert!(!cli_hybrid_rows.as_array().unwrap().is_empty());
+
+    let cli_diag = Command::new(env!("CARGO_BIN_EXE_sqlly-cli"))
+        .args([
+            "--json",
+            "lance",
+            "diagnose-miss",
+            &lance_uri,
+            "--table",
+            &table,
+            "--vector",
+            "[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]",
+            "--id-column",
+            "chunk_id",
+            "--expected-id",
+            &expected_id,
+            "--filter",
+            "chunk_ordinal = 9999",
+            "--limit",
+            "5",
+        ])
+        .output()
+        .expect("run lance diagnose-miss");
+    assert!(
+        cli_diag.status.success(),
+        "lance diagnose-miss failed: {}",
+        String::from_utf8_lossy(&cli_diag.stderr)
+    );
+    let cli_diag_json: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&cli_diag.stdout)).unwrap();
+    assert_eq!(cli_diag_json["expected_id"], expected_id);
+    assert!(cli_diag_json["verdict"].as_str().is_some());
+
+    let cli_sql = Command::new(env!("CARGO_BIN_EXE_sqlly-cli"))
+        .args([
+            "--json",
+            "lance",
+            "sql",
+            &lance_uri,
+            "--query",
+            &format!("SELECT chunk_id FROM {table} ORDER BY chunk_id"),
+            "--limit",
+            "5",
+        ])
+        .output()
+        .expect("run lance sql");
+    assert!(
+        cli_sql.status.success(),
+        "lance sql failed: {}",
+        String::from_utf8_lossy(&cli_sql.stderr)
+    );
+    let cli_sql_rows: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&cli_sql.stdout)).unwrap();
+    assert!(!cli_sql_rows.as_array().unwrap().is_empty());
+
+    let cli_sql_mut = Command::new(env!("CARGO_BIN_EXE_sqlly-cli"))
+        .args([
+            "lance",
+            "sql",
+            &lance_uri,
+            "--query",
+            &format!("DELETE FROM {table}"),
+        ])
+        .output()
+        .expect("run lance sql mutation");
+    assert!(!cli_sql_mut.status.success());
 }

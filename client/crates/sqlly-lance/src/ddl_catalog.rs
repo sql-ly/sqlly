@@ -83,13 +83,14 @@ impl LanceAdapter {
                     ));
                 }
                 let schema = self.schema(table, None, cancellation).await?;
-                if schema.arrow_schema.field_with_name(column).is_err() {
-                    return Err(LanceError::UnknownColumn {
+                let field = schema.arrow_schema.field_with_name(column).map_err(|_| {
+                    LanceError::UnknownColumn {
                         table: table.clone(),
                         column: column.clone(),
-                    });
-                }
+                    }
+                })?;
                 validate_index_spec(spec)?;
+                validate_index_column_compatibility(column, field.data_type(), spec)?;
                 let label = name.as_deref().unwrap_or("<default>");
                 (
                     Some(schema.resolved_version),
@@ -231,6 +232,7 @@ impl LanceAdapter {
             }
         };
 
+        let mut details: Option<String> = None;
         let new_version = match &preview.intent {
             CatalogIntent::CreateTable {
                 table,
@@ -314,8 +316,7 @@ impl LanceAdapter {
                     cancellation,
                 )
                 .await?;
-                let refreshed = open_embedded_table(&connection, table, cancellation).await?;
-                Some(table_version(&refreshed, cancellation).await?)
+                Some(table_version(&handle, cancellation).await?)
             }
             CatalogIntent::DropIndex { table, index_name } => {
                 let expected = preview.observed_version.unwrap_or(0);
@@ -338,8 +339,7 @@ impl LanceAdapter {
                     cancellation,
                 )
                 .await?;
-                let refreshed = open_embedded_table(&connection, table, cancellation).await?;
-                Some(table_version(&refreshed, cancellation).await?)
+                Some(table_version(&handle, cancellation).await?)
             }
             CatalogIntent::CompactTable { table } => {
                 let expected = preview.observed_version.unwrap_or(0);
@@ -348,7 +348,7 @@ impl LanceAdapter {
                 if actual != expected {
                     return Err(LanceError::StaleHead { expected, actual });
                 }
-                cancellable(
+                let stats = cancellable(
                     {
                         let handle = handle.clone();
                         async move {
@@ -364,8 +364,16 @@ impl LanceAdapter {
                     cancellation,
                 )
                 .await?;
-                let refreshed = open_embedded_table(&connection, table, cancellation).await?;
-                Some(table_version(&refreshed, cancellation).await?)
+                if let Some(compaction) = stats.compaction {
+                    details = Some(format!(
+                        "fragments_removed={}, fragments_added={}, files_removed={}, files_added={}",
+                        compaction.fragments_removed,
+                        compaction.fragments_added,
+                        compaction.files_removed,
+                        compaction.files_added
+                    ));
+                }
+                Some(table_version(&handle, cancellation).await?)
             }
             CatalogIntent::OptimizeIndices {
                 table,
@@ -394,8 +402,7 @@ impl LanceAdapter {
                     cancellation,
                 )
                 .await?;
-                let refreshed = open_embedded_table(&connection, table, cancellation).await?;
-                Some(table_version(&refreshed, cancellation).await?)
+                Some(table_version(&handle, cancellation).await?)
             }
             CatalogIntent::RenameTable { .. } => {
                 return Err(LanceError::unsupported(
@@ -411,6 +418,7 @@ impl LanceAdapter {
             new_version,
             operation_hash: preview.operation_hash,
             summary: preview.summary,
+            details,
             committed_at: Utc::now(),
         })
     }
@@ -429,14 +437,181 @@ pub(super) fn require_catalog_capability(
     adapter.capabilities().require(kind, operation)
 }
 
+fn map_distance(metric: &DistanceMetric) -> LanceDbDistanceType {
+    match metric {
+        DistanceMetric::L2 => LanceDbDistanceType::L2,
+        DistanceMetric::Cosine => LanceDbDistanceType::Cosine,
+        DistanceMetric::Dot => LanceDbDistanceType::Dot,
+        DistanceMetric::Hamming => LanceDbDistanceType::Hamming,
+    }
+}
+
+fn index_vector_metric(spec: &IndexBuildSpec) -> Option<DistanceMetric> {
+    match spec {
+        IndexBuildSpec::IvfFlat { metric, .. }
+        | IndexBuildSpec::IvfPq { metric, .. }
+        | IndexBuildSpec::IvfSq { metric, .. }
+        | IndexBuildSpec::IvfHnswSq { metric, .. }
+        | IndexBuildSpec::IvfHnswPq { metric, .. } => Some(*metric),
+        IndexBuildSpec::BTree
+        | IndexBuildSpec::Bitmap
+        | IndexBuildSpec::LabelList
+        | IndexBuildSpec::FullText
+        | IndexBuildSpec::FullTextConfigured { .. } => None,
+    }
+}
+
+fn validate_index_column_compatibility(
+    column: &str,
+    data_type: &DataType,
+    spec: &IndexBuildSpec,
+) -> Result<()> {
+    let Some(metric) = index_vector_metric(spec) else {
+        return Ok(());
+    };
+    let element_type = match data_type {
+        DataType::FixedSizeList(element, _) => Some(element.data_type()),
+        DataType::List(inner) => match inner.data_type() {
+            DataType::FixedSizeList(element, _) => Some(element.data_type()),
+            _ => None,
+        },
+        _ => None,
+    };
+    match element_type {
+        Some(DataType::UInt8) => {
+            if metric != DistanceMetric::Hamming {
+                return Err(LanceError::invalid_input(
+                    "metric",
+                    format!(
+                        "binary UInt8 vector column `{column}` requires DistanceMetric::Hamming"
+                    ),
+                ));
+            }
+            if !matches!(
+                spec,
+                IndexBuildSpec::IvfFlat { .. } | IndexBuildSpec::IvfHnswSq { .. }
+            ) {
+                return Err(LanceError::invalid_input(
+                    "spec",
+                    format!(
+                        "binary UInt8 vector column `{column}` supports IVF_FLAT and IVF_HNSW_SQ indices"
+                    ),
+                ));
+            }
+        }
+        Some(DataType::Float16 | DataType::Float32 | DataType::Float64)
+            if metric == DistanceMetric::Hamming =>
+        {
+            return Err(LanceError::invalid_input(
+                "metric",
+                format!(
+                    "DistanceMetric::Hamming is only valid for UInt8 binary vector columns, not `{column}`"
+                ),
+            ));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_index_spec(spec: &IndexBuildSpec) -> Result<()> {
-    if let IndexBuildSpec::IvfFlat { num_partitions, .. } = spec
-        && (*num_partitions == 0 || *num_partitions > 4_096)
-    {
-        return Err(LanceError::invalid_input(
-            "num_partitions",
-            "IVF_FLAT partition count must be in 1..=4096",
-        ));
+    match spec {
+        IndexBuildSpec::IvfFlat { num_partitions, .. }
+        | IndexBuildSpec::IvfSq { num_partitions, .. } => {
+            if *num_partitions == 0 || *num_partitions > 4_096 {
+                return Err(LanceError::invalid_input(
+                    "num_partitions",
+                    "IVF partition count must be in 1..=4096",
+                ));
+            }
+        }
+        IndexBuildSpec::IvfPq {
+            num_partitions,
+            num_sub_vectors,
+            num_bits,
+            ..
+        } => {
+            if *num_partitions == 0 || *num_partitions > 4_096 {
+                return Err(LanceError::invalid_input(
+                    "num_partitions",
+                    "IVF_PQ partition count must be in 1..=4096",
+                ));
+            }
+            if *num_sub_vectors == 0 || *num_sub_vectors > 1_024 {
+                return Err(LanceError::invalid_input(
+                    "num_sub_vectors",
+                    "IVF_PQ sub-vector count must be in 1..=1024",
+                ));
+            }
+            if !matches!(*num_bits, 4 | 8) {
+                return Err(LanceError::invalid_input(
+                    "num_bits",
+                    "IVF_PQ num_bits must be 4 or 8",
+                ));
+            }
+        }
+        IndexBuildSpec::IvfHnswSq {
+            num_partitions,
+            m,
+            ef_construction,
+            ..
+        } => {
+            if *num_partitions == 0 || *num_partitions > 4_096 {
+                return Err(LanceError::invalid_input(
+                    "num_partitions",
+                    "IVF_HNSW_SQ partition count must be in 1..=4096",
+                ));
+            }
+            if *m == 0 || *m > 256 {
+                return Err(LanceError::invalid_input(
+                    "m",
+                    "HNSW m (edges per node) must be in 1..=256",
+                ));
+            }
+            if *ef_construction == 0 || *ef_construction > 4_096 {
+                return Err(LanceError::invalid_input(
+                    "ef_construction",
+                    "HNSW ef_construction must be in 1..=4096",
+                ));
+            }
+        }
+        IndexBuildSpec::IvfHnswPq {
+            num_partitions,
+            num_sub_vectors,
+            m,
+            ef_construction,
+            ..
+        } => {
+            if *num_partitions == 0 || *num_partitions > 4_096 {
+                return Err(LanceError::invalid_input(
+                    "num_partitions",
+                    "IVF_HNSW_PQ partition count must be in 1..=4096",
+                ));
+            }
+            if *num_sub_vectors == 0 || *num_sub_vectors > 1_024 {
+                return Err(LanceError::invalid_input(
+                    "num_sub_vectors",
+                    "IVF_HNSW_PQ sub-vector count must be in 1..=1024",
+                ));
+            }
+            if *m == 0 || *m > 256 {
+                return Err(LanceError::invalid_input(
+                    "m",
+                    "HNSW m (edges per node) must be in 1..=256",
+                ));
+            }
+            if *ef_construction == 0 || *ef_construction > 4_096 {
+                return Err(LanceError::invalid_input(
+                    "ef_construction",
+                    "HNSW ef_construction must be in 1..=4096",
+                ));
+            }
+        }
+        IndexBuildSpec::BTree
+        | IndexBuildSpec::Bitmap
+        | IndexBuildSpec::LabelList
+        | IndexBuildSpec::FullText
+        | IndexBuildSpec::FullTextConfigured { .. } => {}
     }
     Ok(())
 }
@@ -447,21 +622,88 @@ pub(crate) fn build_lancedb_index(spec: &IndexBuildSpec) -> Result<Index> {
         IndexBuildSpec::IvfFlat {
             num_partitions,
             metric,
-        } => {
-            let distance = match metric {
-                DistanceMetric::L2 => LanceDbDistanceType::L2,
-                DistanceMetric::Cosine => LanceDbDistanceType::Cosine,
-                DistanceMetric::Dot => LanceDbDistanceType::Dot,
-            };
-            Index::IvfFlat(
-                IvfFlatIndexBuilder::default()
-                    .num_partitions(*num_partitions)
-                    .distance_type(distance),
-            )
-        }
+        } => Index::IvfFlat(
+            IvfFlatIndexBuilder::default()
+                .num_partitions(*num_partitions)
+                .distance_type(map_distance(metric)),
+        ),
+        IndexBuildSpec::IvfPq {
+            num_partitions,
+            num_sub_vectors,
+            num_bits,
+            metric,
+        } => Index::IvfPq(
+            IvfPqIndexBuilder::default()
+                .num_partitions(*num_partitions)
+                .num_sub_vectors(*num_sub_vectors)
+                .num_bits(*num_bits)
+                .distance_type(map_distance(metric)),
+        ),
+        IndexBuildSpec::IvfSq {
+            num_partitions,
+            metric,
+        } => Index::IvfSq(
+            IvfSqIndexBuilder::default()
+                .num_partitions(*num_partitions)
+                .distance_type(map_distance(metric)),
+        ),
+        IndexBuildSpec::IvfHnswSq {
+            num_partitions,
+            m,
+            ef_construction,
+            metric,
+        } => Index::IvfHnswSq(
+            IvfHnswSqIndexBuilder::default()
+                .num_partitions(*num_partitions)
+                .num_edges(*m)
+                .ef_construction(*ef_construction)
+                .distance_type(map_distance(metric)),
+        ),
+        IndexBuildSpec::IvfHnswPq {
+            num_partitions,
+            num_sub_vectors,
+            m,
+            ef_construction,
+            metric,
+        } => Index::IvfHnswPq(
+            IvfHnswPqIndexBuilder::default()
+                .num_partitions(*num_partitions)
+                .num_sub_vectors(*num_sub_vectors)
+                .num_edges(*m)
+                .ef_construction(*ef_construction)
+                .distance_type(map_distance(metric)),
+        ),
         IndexBuildSpec::BTree => Index::BTree(BTreeIndexBuilder::default()),
         IndexBuildSpec::Bitmap => Index::Bitmap(BitmapIndexBuilder::default()),
+        IndexBuildSpec::LabelList => Index::LabelList(LabelListIndexBuilder::default()),
         IndexBuildSpec::FullText => Index::FTS(FtsIndexBuilder::default()),
+        IndexBuildSpec::FullTextConfigured {
+            with_position,
+            language,
+            stem,
+            remove_stop_words,
+            ascii_folding,
+            base_tokenizer,
+        } => {
+            let mut builder = FtsIndexBuilder::default()
+                .with_position(*with_position)
+                .stem(*stem)
+                .remove_stop_words(*remove_stop_words)
+                .ascii_folding(*ascii_folding);
+            if let Some(lang) = language.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                builder = builder
+                    .language(lang)
+                    .map_err(|e| LanceError::invalid_input("language", e.to_string()))?;
+            }
+            if let Some(tok) = base_tokenizer
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                builder = builder.base_tokenizer(tok.to_owned());
+            }
+            Index::FTS(builder)
+        }
     })
 }
 

@@ -591,6 +591,10 @@ impl NodeKind {
             NodeKind::ProgrammabilityFolder => "explorer.schema_tree.programmability_folder",
             NodeKind::IndexesFolder { .. } => "explorer.schema_tree.indexes_folder",
             NodeKind::VersionsFolder { .. } => "lance.explorer.versions_folder",
+            NodeKind::LanceFolder {
+                table,
+                content: super::lance_menu::LanceFolderContent::Namespaces,
+            } if !table.is_empty() => return None,
             NodeKind::LanceFolder { content, .. } => content.title_key(),
             NodeKind::StatisticsFolder { .. } => "explorer.schema_tree.statistics_folder",
             NodeKind::ForeignKeysFolder { .. } => "explorer.schema_tree.foreign_keys_folder",

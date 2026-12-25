@@ -30,9 +30,10 @@ use gpui_component::{Disableable as _, IndexPath};
 use sqlly_core::{CellValue, ConnectionProfile};
 use sqlly_datatable::SqllyDataTable;
 use sqlly_services::embedding_lab::{
-    DensityOptions, EmbeddingObservatoryRun, EmbeddingProfileReport, MAX_PROFILE_ROW_BUDGET,
-    NormHistogramBin, ObservatoryOptions, PcaPoint2d, ProjectionAlgorithm, RetrievalDriftReport,
-    RuleEvaluation, RuleStatus, VersionDriftSummary,
+    AnomalyClass, DensityOptions, EmbeddingObservatoryRun, EmbeddingProfileReport,
+    MAX_PROFILE_ROW_BUDGET, NormHistogramBin, ObservatoryOptions, PcaPoint2d, ProjectionAlgorithm,
+    RetrievalDriftReport, RuleEvaluation, RuleStatus, VersionDriftSummary, VersionOverlayReport,
+    VersionPointStatus,
 };
 
 use crate::lance::theme::Theme;
@@ -51,10 +52,12 @@ use super::view_support::{
 use drift_model::{DriftForm, DriftValidation};
 use drift_signal::DriftControls;
 use observatory_model::{
-    AnomalyRow, LabelRow, Lasso, MAX_SCATTER_POINTS, NULL_LABEL, ObservatoryForm,
-    ObservatoryValidation, PlanePoint, ProfileVerdict, ScatterScale, ScatterSpread, anomaly_rows,
-    label_color_indices, label_rows, norm_stats, profile_verdict, scatter_paint_indices,
-    visible_anomaly_rows,
+    AnomalyRow, HitCandidate, LabelRow, Lasso, MAX_SCATTER_POINTS, NULL_LABEL, ObservatoryForm,
+    ObservatoryValidation, PlanePoint, ProfileVerdict, ProjectedOverlayPoint, ScatterPointCategory,
+    ScatterScale, ScatterSpread, SelectedScatterPoint, VersionOverlayColorRole,
+    VersionOverlayStats, anomaly_rows, build_detective_handoff, duplicate_partner_map,
+    hit_test_scatter, label_color_indices, label_rows, norm_stats, profile_verdict,
+    project_version_overlay, scatter_paint_indices, visible_anomaly_rows,
 };
 use rules_model::{
     RepairDraft, RepairDraftError, RepairState, RuleDraft, RuleDraftError, RuleEditor, RulesError,
@@ -78,11 +81,24 @@ use rule_controls::RuleControls;
 use rule_grids::*;
 use text::*;
 
-/// Asks the workbench to switch to Management with `predicate` filled into
-/// its delete form. The mutation still goes through preview and approval.
+/// Hand-offs from Embedding Observatory to other sections of the table tab.
 #[derive(Debug, Clone)]
 pub enum ObservatoryEvent {
+    /// Asks the workbench to switch to Management with `predicate` filled into
+    /// its delete form. The mutation still goes through preview and approval.
     RepairRequested(String),
+    /// Jumps to the Data tab filtered to `row_id`.
+    InspectInData { row_id: String, id_column: String },
+    /// Jumps to the Media Explorer tab for `row_id`.
+    OpenInMedia { row_id: String, id_column: String },
+    /// Opens Retrieval Detective with `row_id` as the expected target and an
+    /// optional active query vector from the scatter overlay.
+    SendToDetective {
+        row_id: String,
+        id_column: String,
+        vector_column: Option<String>,
+        query_vector: Option<Vec<f32>>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,12 +160,21 @@ struct Errors {
     suite: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OverlayRole {
+    None,
+    Both,
+    ExactOnly,
+    AnnOnly,
+}
+
 /// One plotted point in plane coordinates with its resolved colour.
 #[derive(Debug, Clone)]
 struct ScatterPoint {
     plane: PlanePoint,
     color: Hsla,
     selected: bool,
+    overlay: OverlayRole,
 }
 
 type ScatterThemeKey = (Hsla, [Hsla; crate::theme::CATEGORICAL_LEN]);
@@ -319,6 +344,14 @@ pub struct ObservatoryView {
     compare_select: Entity<SelectState<Vec<String>>>,
     row_budget_input: Entity<InputState>,
     sample_budget_input: Entity<InputState>,
+    query_overlay_input: Entity<InputState>,
+    query_overlay_text: String,
+    query_overlay: Option<sqlly_services::embedding_lab::QueryOverlayResult>,
+    query_overlay_vector: Option<Vec<f32>>,
+    query_overlay_error: Option<String>,
+    query_overlay_operation: OperationState,
+    show_version_overlay: bool,
+    selected_point: Option<SelectedScatterPoint>,
     load_operation: OperationState,
     profile_operation: OperationState,
     records_operation: OperationState,
@@ -361,6 +394,8 @@ impl ObservatoryView {
         let compare_select = cx.new(|cx| SelectState::new(Vec::<String>::new(), None, window, cx));
         let row_budget_input = text_input(cx, window, &form.row_budget);
         let sample_budget_input = text_input(cx, window, &form.sample_budget);
+        let query_overlay_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("[0.1, -0.2, ...]"));
 
         let mut subscriptions = Vec::new();
         subscriptions.push(select_subscription(
@@ -376,6 +411,15 @@ impl ObservatoryView {
                     this.form.vector_column = selected;
                     this.invalidate_report();
                 }
+            },
+        ));
+        subscriptions.push(change_subscription(
+            &query_overlay_input,
+            window,
+            cx,
+            |this, value, _cx| {
+                this.query_overlay_text = value.to_owned();
+                this.query_overlay_error = None;
             },
         ));
         subscriptions.push(select_subscription(
@@ -530,6 +574,14 @@ impl ObservatoryView {
             compare_select,
             row_budget_input,
             sample_budget_input,
+            query_overlay_input,
+            query_overlay_text: String::new(),
+            query_overlay: None,
+            query_overlay_vector: None,
+            query_overlay_error: None,
+            query_overlay_operation: OperationState::default(),
+            show_version_overlay: true,
+            selected_point: None,
             load_operation: OperationState::default(),
             profile_operation: OperationState::default(),
             records_operation: OperationState::default(),
@@ -742,7 +794,9 @@ impl Render for ObservatoryView {
             // it reaches this view as that action, never as a key event.
             .on_action(
                 cx.listener(|this, _: &crate::app::CancelTabSwitcher, _, cx| {
-                    if !this.selected_ids.is_empty() && !this.profile_operation.is_active() {
+                    if (!this.selected_ids.is_empty() || this.selected_point.is_some())
+                        && !this.profile_operation.is_active()
+                    {
                         this.clear_selection(cx);
                     } else if !this.cancel_active_operation(cx) {
                         cx.propagate();

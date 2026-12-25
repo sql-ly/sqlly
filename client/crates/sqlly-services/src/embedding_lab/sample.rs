@@ -254,6 +254,16 @@ pub fn distance(metric: DistanceMetric, a: &[f32], b: &[f32]) -> f64 {
         DistanceMetric::Dot => {
             crate::lance_util::dot_product(a, b).map_or(f64::INFINITY, |dot| 1.0 - dot)
         }
+        DistanceMetric::Hamming => {
+            if a.len() != b.len() {
+                f64::INFINITY
+            } else {
+                a.iter()
+                    .zip(b.iter())
+                    .filter(|(x, y)| x.to_bits() != y.to_bits())
+                    .count() as f64
+            }
+        }
     }
 }
 

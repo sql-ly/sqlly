@@ -110,6 +110,7 @@ struct Selects {
     format: Entity<SelectState<Vec<String>>>,
     strategy: Entity<SelectState<Vec<String>>>,
     tokenizer: Entity<SelectState<Vec<String>>>,
+    embedding_profile: Entity<SelectState<Vec<String>>>,
     provider: Entity<SelectState<Vec<String>>>,
     isolation: Entity<SelectState<Vec<String>>>,
     delete_policy: Entity<SelectState<Vec<String>>>,
@@ -121,6 +122,7 @@ pub struct IngestionLabView {
     draft: IngestionDraft,
     profile_writable: bool,
     relational_profiles: Vec<ConnectionProfile>,
+    embedding_profiles: Vec<sqlly_services::embedding_profiles::EmbeddingProfile>,
     snapshot: Option<SourceSnapshot>,
     /// Column names of the last previewed source, offered by the column
     /// pickers. Kept when only the column mapping changes (which drops the
@@ -223,6 +225,7 @@ impl IngestionLabView {
             draft,
             profile_writable,
             relational_profiles: controls::relational_profiles(),
+            embedding_profiles: controls::embedding_profiles(),
             snapshot: None,
             source_columns: Vec::new(),
             previews: Vec::new(),
@@ -269,6 +272,7 @@ impl IngestionLabView {
     /// Re-reads the saved connections and the run history.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.relational_profiles = controls::relational_profiles();
+        self.embedding_profiles = controls::embedding_profiles();
         self.controls_dirty = true;
         self.load_history(cx);
         cx.notify();

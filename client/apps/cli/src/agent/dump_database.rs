@@ -661,6 +661,8 @@ mod tests {
             version: 1,
             profiles: vec![profile.clone()],
             environments: vec![],
+            clients: Vec::new(),
+            projects: Vec::new(),
         };
         assert!(is_production(&store, &profile));
     }

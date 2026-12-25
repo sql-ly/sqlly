@@ -36,7 +36,7 @@ use sqlly_lance::IndexMetadata;
 use sqlly_lance::ddl::CatalogReceipt;
 use sqlly_lance::history::CleanupReceipt;
 use sqlly_lance::index_estimate::IndexBuildEstimate;
-use sqlly_lance::jobs::MaintenanceJob;
+use sqlly_lance::jobs::{MaintenanceJob, RemoteMaintenanceStatus};
 
 use crate::lance::theme::Theme;
 
@@ -53,7 +53,8 @@ use super::view_support::{
 use backend::{NativeMaintenanceBackend, SharedMaintenanceBackend};
 use capability_model::MaintenanceSupport;
 use cleanup_model::{CleanupForm, CleanupReview, CleanupValidation};
-use maintenance_model::{IntentContext, MaintenanceAction, MaintenanceForm, MaintenanceValidation};
+pub use maintenance_model::MaintenanceAction;
+use maintenance_model::{IntentContext, MaintenanceForm, MaintenanceValidation};
 
 /// Emitted after a change landed in the dataset.
 #[derive(Debug, Clone)]
@@ -106,6 +107,8 @@ struct Controls {
     index_type_select: Entity<SelectState<Vec<String>>>,
     column_select: Entity<SelectState<Vec<String>>>,
     metric_select: Entity<SelectState<Vec<String>>>,
+    fts_language_select: Entity<SelectState<Vec<String>>>,
+    fts_tokenizer_select: Entity<SelectState<Vec<String>>>,
     existing_index_select: Entity<SelectState<Vec<String>>>,
     optimize_scope_select: Entity<SelectState<Vec<String>>>,
     cleanup_mode_select: Entity<SelectState<Vec<String>>>,
@@ -130,6 +133,7 @@ pub struct LanceMaintenanceView {
     /// The newest head this panel has seen, for cleanup's stale-plan check.
     head: Option<u64>,
     support: MaintenanceSupport,
+    remote_status: Option<RemoteMaintenanceStatus>,
     form: MaintenanceForm,
     schema: Option<LabSchema>,
     indexes: Vec<IndexMetadata>,
@@ -163,9 +167,9 @@ impl Focusable for LanceMaintenanceView {
 impl EventEmitter<MaintenanceEvent> for LanceMaintenanceView {}
 
 impl LanceMaintenanceView {
-    /// `backend` is opened natively when `None`. Index and table actions
-    /// need an embedded LanceDB profile; version cleanup works on raw Lance
-    /// datasets too.
+    /// `backend` is opened natively when `None`. Index maintenance, compaction,
+    /// and version cleanup work on both embedded LanceDB tables and standalone
+    /// raw `.lance` datasets.
     pub fn new(
         profile: ConnectionProfile,
         table: impl Into<String>,
@@ -178,7 +182,10 @@ impl LanceMaintenanceView {
         let cleanup_form = CleanupForm::default();
         let backend =
             backend.unwrap_or_else(|| Arc::new(NativeMaintenanceBackend::new(profile.clone())));
-        let catalog_actions = profile.database_type == DatabaseType::LanceDb;
+        let catalog_actions = matches!(
+            profile.database_type,
+            DatabaseType::LanceDb | DatabaseType::Lance
+        );
         let profile_writable =
             WritePermission::from_profile(&profile, None).context_allows_writes();
         let (controls, mut subscriptions) = controls::build(&form, &cleanup_form, window, cx);
@@ -199,6 +206,7 @@ impl LanceMaintenanceView {
             can_write: profile_writable && version.is_none(),
             head: None,
             support: MaintenanceSupport::assumed(catalog_actions),
+            remote_status: None,
             form,
             schema: None,
             indexes: Vec::new(),
@@ -229,6 +237,24 @@ impl LanceMaintenanceView {
     /// Reloads the schema and whatever the panel had cached against it.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.load(cx);
+    }
+
+    /// Pre-selects a maintenance action (for example from Table Overview's
+    /// Health Advisor card) and syncs the form controls.
+    pub fn preselect_action(
+        &mut self,
+        action: MaintenanceAction,
+        optimize_index: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .form
+            .preselect_action(action, optimize_index, &self.support)
+        {
+            self.drop_review();
+            self.controls_dirty = true;
+            cx.notify();
+        }
     }
 
     pub fn request_focus(&mut self, cx: &mut Context<Self>) {
@@ -289,12 +315,17 @@ impl LanceMaintenanceView {
                     .schema(&table, version, cancellation.clone())
                     .await?;
                 let indexes = backend.indexes(&table, cancellation.clone()).await?;
-                let support = backend.support(cancellation).await?;
-                Ok((schema, indexes, support))
+                let support = backend.support(cancellation.clone()).await?;
+                let remote_status = backend
+                    .remote_status(&table, cancellation)
+                    .await
+                    .ok()
+                    .flatten();
+                Ok((schema, indexes, support, remote_status))
             },
             |this, generation, result, cx| {
                 match result {
-                    Ok((schema, indexes, support)) => {
+                    Ok((schema, indexes, support, remote_status)) => {
                         if !this.operations.load.succeed(generation) {
                             return;
                         }
@@ -308,6 +339,7 @@ impl LanceMaintenanceView {
                         this.schema = Some(schema);
                         this.indexes = indexes.indices;
                         this.support = support;
+                        this.remote_status = remote_status;
                         this.controls_dirty = true;
                     }
                     Err(error) => {
@@ -362,6 +394,7 @@ impl Render for LanceMaintenanceView {
                     .overflow_y_scrollbar()
                     .gap(px(Theme::scaled(12.0)))
                     .p(px(Theme::scaled(12.0)))
+                    .child(self.render_remote_status(cx))
                     .child(self.render_form(cx))
                     .child(self.render_review(cx))
                     .child(self.render_cleanup(cx))

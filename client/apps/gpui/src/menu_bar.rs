@@ -11,17 +11,18 @@ use crate::app::{
     ExportForDataGrip, ExportForDbGate, ExportForDbeaver, ExportForPgAdmin, ExportForPgService,
     FabricStudio, FormatActiveQuery, FormatDirectivesReference, GenerateSql, ImportConnections,
     ImportConnectionsFromTools, ImportFromClipboard, ManageWorkspaces, MinifyActiveQuery,
-    MinimizeWindow, NewQueryTab, NewWindow, NextEditorTab, ObjectBrowserTool, OpenFolder,
-    OpenKeybindings, OpenObjectProperties, OpenPreferences, OpenProjectFile, OpenSourceLicenses,
-    OpenSql, OpenSqlFile, OpenSqllyExport, OpenWorkspace, Paste, PreviousEditorTab, PrivacyPolicy,
-    QuickOpen, Quit, Redo, RefreshObjectExplorer, ReopenClosedTab, ResultSnapshots, RunOnTargets,
-    RunSqlFile, SaveResultsCsv, SaveSql, SaveToLibrary, SaveWorkspaceAs, SavedCharts, SearchSchema,
-    SelectAll, SendFeedback, ShowConnectionManagement, ShowEntityManagement, ShowSqlLibrary,
-    SplitHorizontal, SplitSameBufferHorizontal, SplitSameBufferVertical, SplitVertical,
-    SqlToKqlTranslator, SqllyHelp, TemplateExplorer, ThemeDark, ThemeHighContrast, ThemeLight,
-    ThemeSystem, TipOfTheDay, ToggleAiPanel, ToggleCommandPalette, ToggleIntelliSenseDebug,
-    ToggleLogConsole, ToggleResultsPane, ToggleSidebar, Undo, UnlockSqlly, ValidateActiveQuery,
-    ZoomEditorIn, ZoomEditorOut, ZoomEditorReset, ZoomWindow,
+    MinimizeWindow, MoveFromAzureDataStudio, NewQueryTab, NewWindow, NextEditorTab,
+    ObjectBrowserTool, OpenFolder, OpenKeybindings, OpenObjectProperties, OpenPreferences,
+    OpenProjectFile, OpenSourceLicenses, OpenSql, OpenSqlFile, OpenSqllyExport, OpenWorkspace,
+    Paste, PreviousEditorTab, PrivacyPolicy, QuickOpen, Quit, Redo, RefreshObjectExplorer,
+    ReopenClosedTab, ResultSnapshots, RunOnTargets, RunSqlFile, SaveResultsCsv, SaveSql,
+    SaveToLibrary, SaveWorkspaceAs, SavedCharts, SearchSchema, SelectAll, SendFeedback,
+    ShowConnectionManagement, ShowEntityManagement, ShowSqlLibrary, SplitHorizontal,
+    SplitSameBufferHorizontal, SplitSameBufferVertical, SplitVertical, SqlToKqlTranslator,
+    SqllyHelp, TemplateExplorer, ThemeDark, ThemeHighContrast, ThemeLight, ThemeSystem,
+    TipOfTheDay, ToggleAiPanel, ToggleCommandPalette, ToggleIntelliSenseDebug, ToggleLogConsole,
+    ToggleResultsPane, ToggleSidebar, Undo, UnlockSqlly, ValidateActiveQuery, ZoomEditorIn,
+    ZoomEditorOut, ZoomEditorReset, ZoomWindow,
 };
 use crate::app::{
     ConvertNotebookToScript, NewDiagram, NewNotebook, OpenAsNotebook, OpenDiagramLibrary,
@@ -139,6 +140,11 @@ fn file_menu(style: FileMenuStyle) -> Menu {
         action!("menu.file.import_connections", ImportConnections),
         #[cfg(not(target_arch = "wasm32"))]
         action!("menu.file.import_other_tools", ImportConnectionsFromTools),
+        #[cfg(not(target_arch = "wasm32"))]
+        action!(
+            "menu.file.move_from_azure_data_studio",
+            MoveFromAzureDataStudio
+        ),
         action!("menu.file.open_folder", OpenFolder),
         MenuItem::separator(),
         action!("menu.file.open_workspace", OpenWorkspace),

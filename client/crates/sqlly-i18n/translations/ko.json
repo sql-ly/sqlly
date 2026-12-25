@@ -11143,6 +11143,10 @@
         "save_workspace_as": {
           "value": "워크스페이스를 다른 이름으로 저장",
           "location": "Command Palette → File commands: command title that saves the current set of open tabs and layout as a new named workspace."
+        },
+        "move_from_azure_data_studio": {
+          "location": "Command palette → File commands → Move From Azure Data Studio…: command that opens the dialog bringing connections, snippets, shortcuts and settings over.",
+          "value": "Azure Data Studio에서 옮겨오기…"
         }
       },
       "graph": {
@@ -11793,6 +11797,14 @@
         "oracle_enterprise_studio": {
           "value": "Oracle Enterprise Studio…",
           "location": "Command Palette → Commands list → Tools category: command name for Oracle connections that opens Oracle Enterprise Studio."
+        },
+        "query_profiler": {
+          "location": "Command Palette → Tools commands: command title that opens the SQL Server Query Profiler.",
+          "value": "쿼리 프로파일러…"
+        },
+        "central_management_servers": {
+          "location": "Command Palette → Tools commands: command title that lists the servers registered on a SQL Server Central Management Server.",
+          "value": "중앙 관리 서버…"
         }
       },
       "transaction": {
@@ -20612,6 +20624,26 @@
       "reason_oracle_enterprise_studio_unsupported": {
         "value": "Oracle Enterprise Studio는 Oracle Database 연결에서만 사용할 수 있습니다.",
         "location": "Tools menu → Capabilities tooltip: shown when Oracle Enterprise Studio is requested on a non-Oracle connection."
+      },
+      "tool_query_profiler": {
+        "location": "Explorer → Tools and command palette: capability-gated command that opens the SQL Server Query Profiler.",
+        "value": "쿼리 프로파일러"
+      },
+      "reason_query_profiler_unsupported": {
+        "location": "Explorer → Tools and command palette: why the Query Profiler is unavailable on engines other than SQL Server.",
+        "value": "쿼리 프로파일러는 SQL Server 확장 이벤트를 읽는데, 이 데이터베이스에는 해당 기능이 없습니다."
+      },
+      "tool_central_management": {
+        "location": "Explorer → Tools and command palette: capability-gated command that opens Central Management Servers.",
+        "value": "중앙 관리 서버"
+      },
+      "reason_central_management_unsupported": {
+        "location": "Explorer → Tools and command palette: why Central Management Servers is unavailable on this kind of database.",
+        "value": "SQL Server 인스턴스만 중앙 관리 서버가 될 수 있습니다."
+      },
+      "reason_central_management_browser": {
+        "location": "Explorer → Tools and command palette: why Central Management Servers is unavailable in the browser version.",
+        "value": "중앙 관리 서버를 사용하려면 데스크톱 앱이 필요합니다."
       }
     },
     "connection_health": {
@@ -24092,6 +24124,14 @@
       "clickhouse_storage_studio": {
         "value": "ClickHouse 스토리지 스튜디오…",
         "location": "Object Explorer → Server / Database / Table context menu → Tools submenu: item that opens ClickHouse Storage Studio scoped to the selected ClickHouse database or MergeTree table."
+      },
+      "tool_query_profiler": {
+        "location": "Explorer → SQL Server server or database context menu → Tools: command opening the Query Profiler.",
+        "value": "쿼리 프로파일러…"
+      },
+      "tool_central_management": {
+        "location": "Explorer → SQL Server server context menu → Tools: command opening Central Management Servers.",
+        "value": "중앙 관리 서버…"
       }
     },
     "native_restore": {
@@ -30059,10 +30099,6 @@
         "value": "데이터베이스",
         "location": "SQL Agent → Job step editor: database field label."
       },
-      "field_step_id": {
-        "value": "단계 ID",
-        "location": "SQL Agent → Job step editor: step-ID field label."
-      },
       "field_step_name": {
         "value": "단계 이름",
         "location": "SQL Agent → Job step editor: step-name field label."
@@ -30222,6 +30258,514 @@
       "whole_number_required": {
         "value": "{label}은(는) 정수여야 합니다",
         "location": "SQL Agent → Editor: validation for a numeric field."
+      },
+      "copy_detail_button": {
+        "location": "SQL Agent → History / Job steps → Detail panel: button copying the whole message or command to the clipboard.",
+        "value": "복사"
+      },
+      "detail_cut": {
+        "location": "SQL Agent → History / Job steps → Detail panel: note after a very long message or command that is only partly drawn; {count} is a number of characters.",
+        "value": "처음 {count}자만 표시합니다. 복사하면 전체 텍스트가 복사됩니다."
+      },
+      "flow_words": {
+        "go_to_step": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the job continues at another step; {step} is its number and {name} its name.",
+          "value": "{step}단계로 이동: {name}"
+        },
+        "missing_step": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the step points at a step number that does not exist; {step} is that number.",
+          "value": "{step}단계로 이동(없는 단계)"
+        },
+        "next_step": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the job continues with the following step.",
+          "value": "다음 단계로 이동"
+        },
+        "quit_failure": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the job ends and counts as failed.",
+          "value": "실패를 보고하고 작업 종료"
+        },
+        "quit_success": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the job ends and counts as succeeded.",
+          "value": "성공을 보고하고 작업 종료"
+        },
+        "unknown": {
+          "location": "SQL Agent → Job steps → On success / On failure columns: the server returned a setting SQLLY does not know.",
+          "value": "알 수 없음"
+        }
+      },
+      "grid_no": {
+        "location": "SQL Agent → Jobs, Job steps and Job schedules grids: a yes/no cell that is false, such as Enabled or Running now.",
+        "value": "아니요"
+      },
+      "grid_yes": {
+        "location": "SQL Agent → Jobs, Job steps and Job schedules grids: a yes/no cell that is true, such as Enabled or Running now.",
+        "value": "예"
+      },
+      "history_view": {
+        "all_jobs": {
+          "location": "SQL Agent → History → Bar above the grid: says the history covers every job.",
+          "value": "모든 작업의 기록"
+        },
+        "capped": {
+          "location": "SQL Agent → History → Note under the grid: only the newest rows were read; {count} is how many.",
+          "value": "최신 {count}개 행을 표시합니다. 더 오래된 행은 제외되었습니다. 작업 하나 또는 결과 하나를 선택하면 더 이전 기록을 볼 수 있습니다."
+        },
+        "column_duration": {
+          "location": "SQL Agent → History grid: header of the column with how long the run or step took, as hours:minutes:seconds.",
+          "value": "소요 시간"
+        },
+        "column_job": {
+          "location": "SQL Agent → History grid: header of the job name column.",
+          "value": "작업"
+        },
+        "column_message": {
+          "location": "SQL Agent → History grid: header of the column with the message SQL Server Agent recorded.",
+          "value": "메시지"
+        },
+        "column_part": {
+          "location": "SQL Agent → History grid: header of the column telling a whole job's outcome row from its step rows.",
+          "value": "결과 또는 단계"
+        },
+        "column_result": {
+          "location": "SQL Agent → History grid: header of the column saying whether the run succeeded or failed.",
+          "value": "결과"
+        },
+        "column_retries": {
+          "location": "SQL Agent → History grid: header of the column counting how often the step was retried.",
+          "value": "재시도"
+        },
+        "column_started": {
+          "location": "SQL Agent → History grid: header of the start time column; times are the server's own local time.",
+          "value": "시작(서버 시간)"
+        },
+        "column_step_name": {
+          "location": "SQL Agent → History grid: header of the step name column.",
+          "value": "단계 이름"
+        },
+        "empty": {
+          "location": "SQL Agent → History: empty state when the server keeps no job history.",
+          "value": "아직 작업 기록이 없습니다."
+        },
+        "empty_filtered": {
+          "location": "SQL Agent → History: empty state when the chosen job or result filter matches nothing.",
+          "value": "이 작업과 결과에 해당하는 기록이 없습니다."
+        },
+        "filter_all": {
+          "location": "SQL Agent → History → Result dropdown: option that shows every result.",
+          "value": "모든 결과"
+        },
+        "filter_canceled": {
+          "location": "SQL Agent → History → Result dropdown: option for runs somebody stopped.",
+          "value": "취소됨"
+        },
+        "filter_failed": {
+          "location": "SQL Agent → History → Result dropdown: option for failed runs and steps.",
+          "value": "실패"
+        },
+        "filter_in_progress": {
+          "location": "SQL Agent → History → Result dropdown: option for runs and steps still going on.",
+          "value": "진행 중"
+        },
+        "filter_label": {
+          "location": "SQL Agent → History → Bar above the grid: label left of the dropdown that filters by result.",
+          "value": "결과:"
+        },
+        "filter_retry": {
+          "location": "SQL Agent → History → Result dropdown: option for step attempts that failed and were tried again.",
+          "value": "재시도됨"
+        },
+        "filter_succeeded": {
+          "location": "SQL Agent → History → Result dropdown: option for successful runs and steps.",
+          "value": "성공"
+        },
+        "job_outcome": {
+          "location": "SQL Agent → History grid → Outcome or step column: the row describing how the whole job ended.",
+          "value": "작업 결과"
+        },
+        "message_heading": {
+          "location": "SQL Agent → History → Detail panel: heading over the full message; {job} is the job name, {part} is Job outcome or a step number and {result} is the result word.",
+          "value": "{job} · {part} · {result}"
+        },
+        "one_job": {
+          "location": "SQL Agent → History → Bar above the grid: says the history covers one job; {job} is its name.",
+          "value": "{job}의 기록"
+        },
+        "select_row": {
+          "location": "SQL Agent → History → Detail panel: shown while no row is selected.",
+          "value": "행을 선택하면 전체 메시지를 읽을 수 있습니다."
+        },
+        "show_all_button": {
+          "location": "SQL Agent → History → Bar above the grid: button that goes from one job's history to that of all jobs.",
+          "value": "모든 작업 표시"
+        },
+        "step_number": {
+          "location": "SQL Agent → History grid → Outcome or step column: the row is about one step; {step} is its number.",
+          "value": "{step}단계"
+        }
+      },
+      "jobs_view": {
+        "agent_stopped": {
+          "location": "SQL Agent → Jobs → Bar above the grid: warning that the SQL Server Agent service is not running.",
+          "value": "SQL Server 에이전트가 중지되어 예약된 작업이 실행되지 않습니다."
+        },
+        "back_button": {
+          "location": "SQL Agent → Job steps / Job schedules → Bar above the grid: button returning to the job list.",
+          "value": "작업으로 돌아가기"
+        },
+        "column_category": {
+          "location": "SQL Agent → Jobs grid: header of the job category column.",
+          "value": "범주"
+        },
+        "column_description": {
+          "location": "SQL Agent → Jobs grid: header of the job description column.",
+          "value": "설명"
+        },
+        "column_enabled": {
+          "location": "SQL Agent → Jobs grid: header of the yes/no column saying whether the job is enabled.",
+          "value": "사용"
+        },
+        "column_last_duration": {
+          "location": "SQL Agent → Jobs grid: header of the column with how long the last run took.",
+          "value": "마지막 소요 시간"
+        },
+        "column_last_result": {
+          "location": "SQL Agent → Jobs grid: header of the column saying how the last run ended.",
+          "value": "마지막 결과"
+        },
+        "column_last_run": {
+          "location": "SQL Agent → Jobs grid: header of the column with the last run's start, in the server's local time.",
+          "value": "마지막 실행(서버 시간)"
+        },
+        "column_name": {
+          "location": "SQL Agent → Jobs grid: header of the job name column.",
+          "value": "작업"
+        },
+        "column_next_run": {
+          "location": "SQL Agent → Jobs grid: header of the column with the next scheduled run, in the server's local time.",
+          "value": "다음 실행(서버 시간)"
+        },
+        "column_owner": {
+          "location": "SQL Agent → Jobs grid: header of the column with the login that owns the job.",
+          "value": "소유자"
+        },
+        "column_running": {
+          "location": "SQL Agent → Jobs grid: header of the column saying whether the job is running at this moment.",
+          "value": "실행 중"
+        },
+        "history_button": {
+          "location": "SQL Agent → Jobs → Bar above the grid: button opening the selected job's history.",
+          "value": "기록"
+        },
+        "never_ran": {
+          "location": "SQL Agent → Jobs grid → Last result column: the job has never run.",
+          "value": "실행된 적 없음"
+        },
+        "running_since": {
+          "location": "SQL Agent → Jobs grid → Running now column: the job is running; {time} is when it started, in server time.",
+          "value": "{time}부터"
+        },
+        "schedules_button": {
+          "location": "SQL Agent → Jobs → Bar above the grid: button opening the schedules of the selected job, to attach or detach them.",
+          "value": "일정"
+        },
+        "select_job": {
+          "location": "SQL Agent → Jobs: status when Steps, History or Schedules is chosen without a selected job.",
+          "value": "내용을 볼 작업을 선택하세요."
+        },
+        "steps_button": {
+          "location": "SQL Agent → Jobs → Bar above the grid: button opening the selected job's steps.",
+          "value": "단계"
+        }
+      },
+      "list_capped": {
+        "location": "SQL Agent → Jobs, Steps, Schedules, Operators and Alerts → Note under the grid: only part of the list was read; {count} is how many rows.",
+        "value": "처음 {count}개 행만 표시합니다."
+      },
+      "result": {
+        "canceled": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: somebody stopped the run.",
+          "value": "취소됨"
+        },
+        "failed": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: the run or step failed.",
+          "value": "실패"
+        },
+        "in_progress": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: the run or step has not finished.",
+          "value": "진행 중"
+        },
+        "retry": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: this attempt failed and the step was tried again.",
+          "value": "재시도됨"
+        },
+        "succeeded": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: the run or step succeeded.",
+          "value": "성공"
+        },
+        "unknown": {
+          "location": "SQL Agent → Jobs, Job steps and History grids → Result columns: SQL Server recorded no result it can name.",
+          "value": "알 수 없음"
+        }
+      },
+      "role_view": {
+        "location": "SQL Agent → Note under the grid: the login cannot read msdb's tables, so the rows came from msdb's stored procedures.",
+        "value": "이 로그인은 msdb 테이블을 읽을 수 없어 msdb의 sp_help 프로시저에서 목록을 가져왔습니다. 로그인의 SQLAgent 역할로 볼 수 있는 항목만 있으며 작업의 마지막 소요 시간은 없습니다."
+      },
+      "schedules_view": {
+        "attach_button": {
+          "location": "SQL Agent → Job schedules: button generating SQL that attaches the selected schedule to the job.",
+          "value": "연결 스크립트"
+        },
+        "attach_scripted": {
+          "location": "SQL Agent → Job schedules: status after generating the attach SQL; {schedule} and {job} are names.",
+          "value": "{schedule}을(를) {job}에 연결하는 스크립트를 생성했습니다. 실행 전에 검토하세요."
+        },
+        "column_attached": {
+          "location": "SQL Agent → Job schedules grid: header of the yes/no column saying whether the job uses this schedule.",
+          "value": "연결됨"
+        },
+        "column_enabled": {
+          "location": "SQL Agent → Job schedules grid: header of the yes/no column saying whether the schedule is enabled.",
+          "value": "사용"
+        },
+        "column_id": {
+          "location": "SQL Agent → Job schedules grid: header of the schedule's number column.",
+          "value": "일정 ID"
+        },
+        "column_name": {
+          "location": "SQL Agent → Job schedules grid: header of the schedule name column.",
+          "value": "일정"
+        },
+        "column_next_run": {
+          "location": "SQL Agent → Job schedules grid: header of the column with when this schedule next starts the job, in server time.",
+          "value": "다음 실행(서버 시간)"
+        },
+        "column_recurrence": {
+          "location": "SQL Agent → Job schedules grid: header of the column describing the days and start time in words.",
+          "value": "되풀이"
+        },
+        "column_repeats": {
+          "location": "SQL Agent → Job schedules grid: header of the column saying how often the schedule repeats within one day.",
+          "value": "하루 중 반복"
+        },
+        "detach_button": {
+          "location": "SQL Agent → Job schedules: button generating SQL that detaches the selected schedule from the job.",
+          "value": "분리 스크립트"
+        },
+        "detach_scripted": {
+          "location": "SQL Agent → Job schedules: status after generating the detach SQL; {schedule} and {job} are names.",
+          "value": "{schedule}을(를) {job}에서 분리하는 스크립트를 생성했습니다. 실행 전에 검토하세요."
+        },
+        "empty": {
+          "location": "SQL Agent → Job schedules: empty state when the server has no schedule to attach.",
+          "value": "아직 일정이 없습니다. 일정 탭에서 만든 다음 여기에서 연결하세요."
+        },
+        "every_hours": {
+          "location": "SQL Agent → Job schedules grid → Repeats during the day column: interval in hours; {count} is a number.",
+          "value": "{count}시간마다"
+        },
+        "every_minutes": {
+          "location": "SQL Agent → Job schedules grid → Repeats during the day column: interval in minutes; {count} is a number.",
+          "value": "{count}분마다"
+        },
+        "every_seconds": {
+          "location": "SQL Agent → Job schedules grid → Repeats during the day column: interval in seconds; {count} is a number.",
+          "value": "{count}초마다"
+        },
+        "heading": {
+          "location": "SQL Agent → Job schedules → Bar above the grid: names the job whose schedules are attached or detached; {job} is its name.",
+          "value": "{job}의 일정"
+        }
+      },
+      "step_editor": {
+        "add_title": {
+          "location": "SQL Agent → Step editor: title while adding a step; {job} is the job name.",
+          "value": "{job}에 단계 추가"
+        },
+        "command": {
+          "location": "SQL Agent → Step editor: label of the multi-line box with the step's command.",
+          "value": "명령"
+        },
+        "database": {
+          "location": "SQL Agent → Step editor: label of the box with the database a T-SQL step runs in.",
+          "value": "데이터베이스"
+        },
+        "edit_title": {
+          "location": "SQL Agent → Step editor: title while editing a step; {step} is its number and {job} the job name.",
+          "value": "{job}의 {step}단계 편집"
+        },
+        "name": {
+          "location": "SQL Agent → Step editor: label of the step name box.",
+          "value": "단계 이름"
+        },
+        "name_command_required": {
+          "location": "SQL Agent → Step editor: validation shown while the step name or the command is empty.",
+          "value": "단계 이름과 명령을 입력하세요."
+        },
+        "position": {
+          "location": "SQL Agent → Step editor: label of the optional box with the step number to insert the new step at.",
+          "value": "삽입할 단계 번호(비우면 마지막)"
+        },
+        "position_invalid": {
+          "location": "SQL Agent → Step editor: validation for the insert position; {last} is the highest number allowed.",
+          "value": "삽입 위치는 1에서 {last} 사이의 정수여야 합니다."
+        },
+        "retry_attempts": {
+          "location": "SQL Agent → Step editor: label of the box with how often a failed step is tried again.",
+          "value": "재시도 횟수"
+        },
+        "retry_interval": {
+          "location": "SQL Agent → Step editor: label of the box with the wait between retries, in minutes.",
+          "value": "재시도 간격(분)"
+        },
+        "scripted": {
+          "location": "SQL Agent → Step editor: status after generating the SQL that adds or changes a step; {job} is the job name.",
+          "value": "{job}의 단계 변경 스크립트를 생성했습니다. 실행 전에 검토하세요."
+        },
+        "subsystem": {
+          "location": "SQL Agent → Step editor: label of the box with the kind of step, such as TSQL, CmdExec or PowerShell.",
+          "value": "하위 시스템"
+        },
+        "target_missing": {
+          "location": "SQL Agent → Step editor → warning in the preview: the step number to go to is not in this job; {label} is the dropdown's label and {step} the number.",
+          "value": "{label}: 이 작업에는 {step}단계가 없습니다"
+        }
+      },
+      "steps_view": {
+        "add_button": {
+          "location": "SQL Agent → Job steps: button opening the editor for a new step.",
+          "value": "단계 추가"
+        },
+        "column_command": {
+          "location": "SQL Agent → Job steps grid: header of the column with the step's command.",
+          "value": "명령"
+        },
+        "column_database": {
+          "location": "SQL Agent → Job steps grid: header of the column with the database the step runs in.",
+          "value": "데이터베이스"
+        },
+        "column_last_result": {
+          "location": "SQL Agent → Job steps grid: header of the column saying how the step ended the last time.",
+          "value": "마지막 결과"
+        },
+        "column_last_run": {
+          "location": "SQL Agent → Job steps grid: header of the column with when the step last started, in server time.",
+          "value": "마지막 실행(서버 시간)"
+        },
+        "column_name": {
+          "location": "SQL Agent → Job steps grid: header of the step name column.",
+          "value": "단계"
+        },
+        "column_number": {
+          "location": "SQL Agent → Job steps grid: header of the narrow column with the step's number.",
+          "value": "번호"
+        },
+        "column_on_failure": {
+          "location": "SQL Agent → Job steps grid: header of the column saying what the job does when the step fails.",
+          "value": "실패 시"
+        },
+        "column_on_success": {
+          "location": "SQL Agent → Job steps grid: header of the column saying what the job does when the step succeeds.",
+          "value": "성공 시"
+        },
+        "column_retries": {
+          "location": "SQL Agent → Job steps grid: header of the column with the step's retry setting.",
+          "value": "재시도"
+        },
+        "column_subsystem": {
+          "location": "SQL Agent → Job steps grid: header of the column with the kind of step, such as TSQL or PowerShell.",
+          "value": "하위 시스템"
+        },
+        "command_cut": {
+          "location": "SQL Agent → Job steps: status when Edit Step is chosen for a step whose command arrived shortened; {step} is its number.",
+          "value": "{step}단계의 명령이 너무 길어 전체를 불러올 수 없으므로 여기서 편집하면 내용이 손실됩니다."
+        },
+        "command_heading": {
+          "location": "SQL Agent → Job steps → Detail panel: heading over the full command; {step} is the step number and {name} its name.",
+          "value": "{step}단계 명령: {name}"
+        },
+        "delete_button": {
+          "location": "SQL Agent → Job steps: button generating SQL that deletes the selected step.",
+          "value": "단계 삭제 스크립트"
+        },
+        "delete_scripted": {
+          "location": "SQL Agent → Job steps: status after generating the delete SQL; {step} is the step number and {job} the job name.",
+          "value": "{job}의 {step}단계를 삭제하는 스크립트를 생성했습니다. 실행 전에 검토하세요."
+        },
+        "edit_button": {
+          "location": "SQL Agent → Job steps: button opening the selected step in the editor.",
+          "value": "단계 편집"
+        },
+        "empty": {
+          "location": "SQL Agent → Job steps: empty state for a job without steps.",
+          "value": "이 작업에는 아직 단계가 없습니다."
+        },
+        "heading": {
+          "location": "SQL Agent → Job steps → Bar above the grid: names the job and the step it starts at; {job} is a name and {start_step} a step number.",
+          "value": "{job}의 단계 · {start_step}단계부터 시작"
+        },
+        "never_ran": {
+          "location": "SQL Agent → Job steps grid → Last result column: the step has never run.",
+          "value": "실행된 적 없음"
+        },
+        "no_retries": {
+          "location": "SQL Agent → Job steps grid → Retries column: a failed step is not tried again.",
+          "value": "없음"
+        },
+        "retries": {
+          "location": "SQL Agent → Job steps grid → Retries column: {count} is how many retries and {minutes} the wait between them in minutes.",
+          "value": "{count}회, {minutes}분 간격"
+        },
+        "select_row": {
+          "location": "SQL Agent → Job steps → Detail panel: shown while no step is selected.",
+          "value": "단계를 선택하면 전체 명령을 읽을 수 있습니다."
+        },
+        "start_button": {
+          "location": "SQL Agent → Job steps: button generating SQL that starts the job at the selected step.",
+          "value": "이 단계부터 시작 스크립트"
+        },
+        "start_scripted": {
+          "location": "SQL Agent → Job steps: status after generating the start SQL; {step} is the step number and {job} the job name.",
+          "value": "{job}을(를) {step}단계부터 시작하는 스크립트를 생성했습니다. 실행 전에 검토하세요."
+        }
+      },
+      "unavailable_express": {
+        "location": "SQL Agent → Overview: message for a SQL Server Express connection.",
+        "value": "SQL Server Express에는 SQL Server 에이전트가 포함되어 있지 않아 실행할 작업이 없습니다."
+      },
+      "unavailable_permission": {
+        "location": "SQL Agent → Overview: message when the server may have an Agent but this login has no rights in msdb.",
+        "value": "이 로그인은 SQL Server 에이전트를 볼 수 없습니다. msdb 데이터베이스의 SQLAgentUserRole(본인 작업), SQLAgentReaderRole(모든 작업) 또는 SQLAgentOperatorRole을 요청하세요."
+      },
+      "flow_hint": {
+        "last": {
+          "location": "SQL Agent → Step editor → line under the On success / On failure dropdowns: what happens when they are left on the default for a step that comes last.",
+          "value": "기본값: 작업은 이 단계 후에 끝나고 성공을 보고합니다. 단계가 실패하면 작업이 끝나고 실패를 보고합니다."
+        },
+        "next": {
+          "location": "SQL Agent → Step editor → line under the On success / On failure dropdowns: what happens when they are left on the default for a step inserted before other steps.",
+          "value": "기본값: 작업은 다음 단계로 진행합니다. 이 단계가 실패하면 작업이 끝나고 실패를 보고합니다."
+        },
+        "numbers": {
+          "location": "SQL Agent → Step editor → line under the flow dropdowns when a step is inserted and goes to a step number: which numbering that number uses.",
+          "value": "현재 목록에 있는 단계 번호를 사용하세요. 스크립트가 새 단계에 맞게 조정합니다."
+        },
+        "previous": {
+          "location": "SQL Agent → Step editor → line under the flow dropdowns when a step is added at the end: the script also changes the step before it; {step} is its number and {name} its name.",
+          "value": "지금은 {step}단계 \"{name}\"에서 작업이 끝납니다. 스크립트는 이 단계가 새 단계로 진행하도록 바꿉니다."
+        }
+      },
+      "field_recurrence_factor": {
+        "location": "SQL Agent → Schedule editor → field label: a weekly or monthly schedule runs every this many weeks or months.",
+        "value": "몇 주 또는 몇 달마다"
+      },
+      "field_relative_interval": {
+        "location": "SQL Agent → Schedule editor → field label: which week of the month frequency type 32 means, as the number SQL Server uses.",
+        "value": "월의 주, 유형 32 (1, 2, 4, 8, 16 = 마지막)"
+      },
+      "name_too_long": {
+        "location": "SQL Agent → Job, step and schedule editors: validation shown while a name is longer than SQL Server Agent can store.",
+        "value": "이름은 최대 128자까지 가능합니다. SQL Server가 이 이름을 잘라냅니다."
       }
     },
     "structure_editor": {
@@ -30662,6 +31206,514 @@
       "title": {
         "value": "확장 이벤트 — {connection} ({scope})",
         "location": "Extended Events → Dialog: main dialog title."
+      }
+    },
+    "query_profiler": {
+      "any_placeholder": {
+        "location": "Query Profiler → Setup: placeholder of an empty filter field, meaning no filter.",
+        "value": "모두"
+      },
+      "bad_filter": {
+        "location": "Query Profiler → Setup: a filter's text cannot be used; field is that filter's label.",
+        "value": "\"{field}\" 값이 너무 길거나 줄 바꿈이 있습니다. 한 줄에 200자 이내로 입력하세요."
+      },
+      "bad_keep": {
+        "location": "Query Profiler → Setup: the number of events to keep is out of range.",
+        "value": "보관할 이벤트 수는 100~{max}개여야 합니다."
+      },
+      "bad_min_duration": {
+        "location": "Query Profiler → Setup: the shortest-duration field is not a whole number.",
+        "value": "\"최소 소요 시간\"에는 밀리초를 정수로 입력하세요."
+      },
+      "bad_minutes": {
+        "location": "Query Profiler → Setup: the time limit is out of range.",
+        "value": "시간 제한은 1~{max}분이어야 합니다."
+      },
+      "clear_button": {
+        "location": "Query Profiler → Capture toolbar: button that empties the list.",
+        "value": "지우기"
+      },
+      "column_application": {
+        "location": "Query Profiler → Events: column showing the application name.",
+        "value": "애플리케이션"
+      },
+      "column_average": {
+        "location": "Query Profiler → Repeated Statements: column showing the average duration in milliseconds.",
+        "value": "평균(ms)"
+      },
+      "column_burst": {
+        "location": "Query Profiler → Repeated Statements: column showing the most runs in a row by one session with under a second between them.",
+        "value": "최장 연속 실행"
+      },
+      "column_cpu": {
+        "location": "Query Profiler → Events and Repeated Statements: column showing the CPU time in milliseconds.",
+        "value": "CPU(ms)"
+      },
+      "column_database": {
+        "location": "Query Profiler → Events: column showing the database name.",
+        "value": "데이터베이스"
+      },
+      "column_duration": {
+        "location": "Query Profiler → Events: column showing the duration in milliseconds.",
+        "value": "기간(ms)"
+      },
+      "column_event": {
+        "location": "Query Profiler → Events: column showing the event name.",
+        "value": "이벤트"
+      },
+      "column_host": {
+        "location": "Query Profiler → Events: column showing the client computer name.",
+        "value": "컴퓨터"
+      },
+      "column_login": {
+        "location": "Query Profiler → Events: column showing the login name.",
+        "value": "로그인"
+      },
+      "column_longest": {
+        "location": "Query Profiler → Repeated Statements: column showing the longest duration in milliseconds.",
+        "value": "최장(ms)"
+      },
+      "column_reads": {
+        "location": "Query Profiler → Events and Repeated Statements: column showing the logical reads.",
+        "value": "읽기"
+      },
+      "column_rows": {
+        "location": "Query Profiler → Events: column showing the row count.",
+        "value": "행"
+      },
+      "column_runs": {
+        "location": "Query Profiler → Repeated Statements: column showing the times the statement ran.",
+        "value": "실행 횟수"
+      },
+      "column_session": {
+        "location": "Query Profiler → Events: column showing the SQL Server session number (SPID).",
+        "value": "세션 ID"
+      },
+      "column_session_name": {
+        "location": "Query Profiler → Setup: running-session list column, session name.",
+        "value": "세션"
+      },
+      "column_started": {
+        "location": "Query Profiler → Setup: running-session list column, start time.",
+        "value": "시작 시간"
+      },
+      "column_statement": {
+        "location": "Query Profiler → Events and Repeated Statements: column showing the statement text.",
+        "value": "문"
+      },
+      "column_time": {
+        "location": "Query Profiler → Events: column showing the local time of the event.",
+        "value": "시간"
+      },
+      "column_total": {
+        "location": "Query Profiler → Repeated Statements: column showing the total duration in milliseconds.",
+        "value": "합계(ms)"
+      },
+      "column_writes": {
+        "location": "Query Profiler → Events: column showing the writes.",
+        "value": "쓰기"
+      },
+      "copy_script_button": {
+        "location": "Query Profiler → Setup: button that copies the script.",
+        "value": "스크립트 복사"
+      },
+      "copy_text_button": {
+        "location": "Query Profiler → Details: button that copies the whole captured text.",
+        "value": "텍스트 복사"
+      },
+      "count_events": {
+        "location": "Query Profiler → Capture status: number of events in the list.",
+        "value": "이벤트: {count}"
+      },
+      "count_let_go": {
+        "location": "Query Profiler → Capture status: oldest events removed to stay within the limit.",
+        "value": "오래된 항목 제거됨: {count}"
+      },
+      "count_missed": {
+        "location": "Query Profiler → Capture status: events the server discarded before they could be read.",
+        "value": "읽기 전에 서버가 덮어씀: {count}"
+      },
+      "count_shown": {
+        "location": "Query Profiler → Capture status: the live list shows only the newest matching rows.",
+        "value": "중지할 때까지 {matched}개 중 최신 {shown}개 표시"
+      },
+      "count_skipped": {
+        "location": "Query Profiler → Capture status: events that arrived while paused.",
+        "value": "일시 중지 중 건너뜀: {count}"
+      },
+      "count_unreadable": {
+        "location": "Query Profiler → Capture status: events that could not be decoded.",
+        "value": "읽을 수 없음: {count}"
+      },
+      "detail_cut": {
+        "location": "Query Profiler → Details: only the first part of a very long statement was kept.",
+        "value": "이 문은 64KB보다 길어 앞부분만 보관되었습니다."
+      },
+      "detail_error": {
+        "location": "Query Profiler → Details: SQL Server error number.",
+        "value": "오류 {number}"
+      },
+      "detail_masked": {
+        "location": "Query Profiler → Details: SQL Server replaced the text because it handles a password.",
+        "value": "SQL Server는 암호를 다루는 문의 텍스트를 숨깁니다."
+      },
+      "detail_object": {
+        "location": "Query Profiler → Details: procedure or object the event belongs to.",
+        "value": "개체: {name}"
+      },
+      "empty_filtered": {
+        "location": "Query Profiler → Capture: events exist but none match the filter field.",
+        "value": "캡처된 항목 중 필터와 일치하는 항목이 없습니다."
+      },
+      "empty_finished": {
+        "location": "Query Profiler → Capture: the capture ended without any event.",
+        "value": "캡처된 항목이 없습니다."
+      },
+      "empty_waiting": {
+        "location": "Query Profiler → Capture: capturing but nothing has arrived yet.",
+        "value": "첫 이벤트를 기다리는 중입니다. 애플리케이션에서 작업을 실행해 보세요."
+      },
+      "filter_application": {
+        "location": "Query Profiler → Setup: field limiting the capture to application names containing this text.",
+        "value": "애플리케이션에 포함"
+      },
+      "filter_database": {
+        "location": "Query Profiler → Setup: field limiting the capture to one database, by exact name.",
+        "value": "데이터베이스"
+      },
+      "filter_host": {
+        "location": "Query Profiler → Setup: field limiting the capture to client computer names containing this text.",
+        "value": "컴퓨터에 포함"
+      },
+      "filter_login": {
+        "location": "Query Profiler → Setup: field limiting the capture to login names containing this text.",
+        "value": "로그인에 포함"
+      },
+      "filter_min_duration": {
+        "location": "Query Profiler → Setup: field for the shortest duration to capture, in milliseconds.",
+        "value": "최소 소요 시간(ms)"
+      },
+      "filter_text": {
+        "location": "Query Profiler → Setup: field limiting the capture to statements containing this text.",
+        "value": "문에 포함"
+      },
+      "keep_last": {
+        "location": "Query Profiler → Setup: field for the number of newest events kept in memory.",
+        "value": "보관할 최근 이벤트 수"
+      },
+      "new_capture_button": {
+        "location": "Query Profiler → Finished: button that returns to setup for another capture.",
+        "value": "새 캡처"
+      },
+      "open_button": {
+        "location": "Query Profiler → Window: button that opens a saved capture file.",
+        "value": "캡처 열기…"
+      },
+      "open_editor_button": {
+        "location": "Query Profiler → Details: button that opens the statement in a query tab on its database.",
+        "value": "쿼리 탭에서 열기"
+      },
+      "open_failed": {
+        "location": "Query Profiler → Window: the chosen capture file could not be read.",
+        "value": "파일을 열 수 없습니다: {error}"
+      },
+      "open_newer": {
+        "location": "Query Profiler → Window: the capture file was written by a newer SQLLY.",
+        "value": "이 캡처는 최신 버전의 SQLLY에서 저장되었습니다. 열려면 SQLLY를 업데이트하세요."
+      },
+      "open_not_a_capture": {
+        "location": "Query Profiler → Window: the chosen file is not a saved capture.",
+        "value": "쿼리 프로파일러에서 저장한 캡처가 아닙니다. CSV 파일은 다시 열 수 없습니다."
+      },
+      "open_prompt": {
+        "location": "Query Profiler → Window: confirm button of the file picker for a saved capture.",
+        "value": "열기"
+      },
+      "open_too_large": {
+        "location": "Query Profiler → Window: the chosen file is over the size limit.",
+        "value": "이 파일은 512MB보다 커서 캡처의 최대 크기를 초과합니다."
+      },
+      "pause_button": {
+        "location": "Query Profiler → Capture toolbar: button that stops adding events to the list.",
+        "value": "일시 중지"
+      },
+      "permission_database": {
+        "location": "Query Profiler → Window: permissions a capture needs on Azure SQL Database.",
+        "value": "캡처하려면 이 데이터베이스에 대한 ALTER ANY DATABASE EVENT SESSION 및 VIEW DATABASE STATE 권한이 필요합니다. 실행 중인 세션을 보는 데는 VIEW DATABASE STATE만 있으면 됩니다."
+      },
+      "permission_server": {
+        "location": "Query Profiler → Window: permissions a capture needs on SQL Server.",
+        "value": "캡처하려면 이 서버에 대한 ALTER ANY EVENT SESSION 및 VIEW SERVER STATE 권한이 필요합니다. 실행 중인 세션을 보는 데는 VIEW SERVER STATE만 있으면 됩니다."
+      },
+      "production_locked": {
+        "location": "Query Profiler → Setup: Start refused because writes to this production connection are locked.",
+        "value": "프로덕션 연결이며 쓰기가 잠겨 있습니다. 상태 표시줄에서 쓰기 잠금을 해제하여 캡처를 시작하거나 이미 실행 중인 세션을 보세요."
+      },
+      "quick_filter_placeholder": {
+        "location": "Query Profiler → Capture toolbar: placeholder of the field that filters captured events.",
+        "value": "텍스트, 데이터베이스, 로그인으로 필터링…"
+      },
+      "read_failed": {
+        "location": "Query Profiler → Capture: reading events failed several times in a row.",
+        "value": "이벤트를 여러 번 읽지 못해 캡처가 중지되었습니다: {error}"
+      },
+      "read_only_connection": {
+        "location": "Query Profiler → Setup: Start refused because the connection only allows SELECT.",
+        "value": "이 연결은 SELECT만 허용하므로 캡처를 시작할 수 없습니다. 이미 실행 중인 세션은 볼 수 있습니다."
+      },
+      "refresh_sessions_button": {
+        "location": "Query Profiler → Setup: button that reloads the list of running sessions.",
+        "value": "새로 고침"
+      },
+      "remove_failed": {
+        "location": "Query Profiler → Capture: the session SQLLY created could not be removed.",
+        "value": "캡처는 끝났지만 세션이 서버에 남아 있습니다: {error}"
+      },
+      "resume_button": {
+        "location": "Query Profiler → Capture toolbar: button that adds events to the list again.",
+        "value": "다시 시작"
+      },
+      "save_button": {
+        "location": "Query Profiler → Window: button that saves the capture so it can be opened again.",
+        "value": "캡처 저장…"
+      },
+      "save_csv_button": {
+        "location": "Query Profiler → Window: button that saves the captured events as a CSV file.",
+        "value": "CSV로 저장…"
+      },
+      "save_failed": {
+        "location": "Query Profiler → Window: the capture could not be written.",
+        "value": "{path}을(를) 저장할 수 없습니다: {error}"
+      },
+      "save_hint": {
+        "location": "Query Profiler → Window: tooltip of the save buttons, warning about the content.",
+        "value": "캡처된 모든 이벤트를 저장합니다. 문은 포함된 암호, 토큰, 개인 데이터까지 전송된 그대로 저장되므로 공유하기 전에 파일을 확인하세요."
+      },
+      "saved": {
+        "location": "Query Profiler → Window: the capture was written to a file.",
+        "value": "{path}에 저장됨"
+      },
+      "script_heading": {
+        "location": "Query Profiler → Setup: heading above the script Start will run.",
+        "value": "시작을 누르면 이 스크립트가 실행됩니다"
+      },
+      "script_note": {
+        "location": "Query Profiler → Setup: note under the script about cleanup.",
+        "value": "중지하거나 이 창을 닫거나 시간 제한에 도달하면 세션이 제거됩니다. SQLLY와 서버의 연결이 끊어지면 직접 제거할 때까지 아래 목록에 남습니다."
+      },
+      "script_removal_button": {
+        "location": "Query Profiler → Window: button that opens a script removing an event session.",
+        "value": "제거 스크립트 만들기…"
+      },
+      "script_removal_hint": {
+        "location": "Query Profiler → Setup: tooltip of the button that scripts removing a leftover profiler session.",
+        "value": "선택한 SQLLY 프로파일러 세션을 제거하는 스크립트를 엽니다. 다른 사람이 사용 중이 아닌지 확인하세요."
+      },
+      "session_ended": {
+        "location": "Query Profiler → Capture: someone stopped or removed the event session on the server.",
+        "value": "이벤트 세션이 서버에서 더 이상 실행되지 않아 새 이벤트가 오지 않습니다."
+      },
+      "sessions_empty": {
+        "location": "Query Profiler → Setup: no running session has a ring buffer to watch.",
+        "value": "이벤트를 링 버퍼에 보관하는 실행 중인 세션이 없습니다."
+      },
+      "sessions_failed": {
+        "location": "Query Profiler → Setup: running sessions could not be listed.",
+        "value": "실행 중인 세션을 나열할 수 없습니다: {error}"
+      },
+      "sessions_heading": {
+        "location": "Query Profiler → Setup: heading of the list of event sessions already running.",
+        "value": "또는 이미 실행 중인 세션 보기"
+      },
+      "sessions_loading": {
+        "location": "Query Profiler → Setup: shown while running sessions load.",
+        "value": "실행 중인 세션을 찾는 중…"
+      },
+      "start_button": {
+        "location": "Query Profiler → Setup: button that runs the script and starts capturing.",
+        "value": "시작"
+      },
+      "start_failed": {
+        "location": "Query Profiler → Setup: the capture could not start.",
+        "value": "캡처가 시작되지 않았습니다: {error}"
+      },
+      "starting_button": {
+        "location": "Query Profiler → Setup: Start button while the session is being created.",
+        "value": "시작하는 중…"
+      },
+      "status_finished": {
+        "location": "Query Profiler → Capture status: the capture has ended.",
+        "value": "중지됨"
+      },
+      "status_live": {
+        "location": "Query Profiler → Capture status: capturing; time is minutes and seconds left.",
+        "value": "캡처 중, {time} 남음"
+      },
+      "status_opened": {
+        "location": "Query Profiler → Capture status: a saved capture is open; connection is where it was captured.",
+        "value": "{connection}의 저장된 캡처"
+      },
+      "status_paused": {
+        "location": "Query Profiler → Capture status: the capture is paused.",
+        "value": "일시 중지됨"
+      },
+      "status_retrying": {
+        "location": "Query Profiler → Capture status: the last read failed and is being tried again.",
+        "value": "서버가 응답하지 않아 다시 시도하는 중"
+      },
+      "status_starting": {
+        "location": "Query Profiler → Capture status: the session is being created.",
+        "value": "시작하는 중"
+      },
+      "status_stopping": {
+        "location": "Query Profiler → Capture status: collecting the final events before removing the session.",
+        "value": "마지막 이벤트를 수집하는 중"
+      },
+      "stop_after": {
+        "location": "Query Profiler → Setup: field for the minutes after which a capture stops itself.",
+        "value": "자동 중지(분)"
+      },
+      "stop_button": {
+        "location": "Query Profiler → Capture toolbar: button that ends the capture.",
+        "value": "중지"
+      },
+      "template_problems": {
+        "location": "Query Profiler → Setup: choice that captures errors, timeouts and deadlocks.",
+        "value": "오류 및 교착 상태"
+      },
+      "template_problems_hint": {
+        "location": "Query Profiler → Setup: explains the Errors and Deadlocks choice.",
+        "value": "심각도 11 이상의 오류, 취소되거나 시간이 초과된 요청, 교착 상태. 교착 상태에는 필터가 적용되지 않습니다."
+      },
+      "template_queries": {
+        "location": "Query Profiler → Setup: choice that captures finished batches and procedure calls.",
+        "value": "쿼리"
+      },
+      "template_queries_hint": {
+        "location": "Query Profiler → Setup: explains the Queries choice.",
+        "value": "애플리케이션이 보낸 모든 일괄 처리와 프로시저 호출(완료된 후 표시)."
+      },
+      "template_statements": {
+        "location": "Query Profiler → Setup: choice that also captures each statement inside batches and procedures.",
+        "value": "모든 문"
+      },
+      "template_statements_hint": {
+        "location": "Query Profiler → Setup: explains the Every Statement choice.",
+        "value": "쿼리와 함께 일괄 처리나 프로시저 안의 각 문도 캡처합니다. 양이 훨씬 많으므로 사용량이 많은 서버에서는 필터를 추가하세요."
+      },
+      "time_limit_reached": {
+        "location": "Query Profiler → Capture: the capture stopped itself at the time limit.",
+        "value": "시간 제한에 도달하여 캡처가 중지되었습니다."
+      },
+      "title": {
+        "location": "Query Profiler → Window: title naming the connection.",
+        "value": "쿼리 프로파일러 — {connection}"
+      },
+      "view_events": {
+        "location": "Query Profiler → Capture toolbar: view listing each event.",
+        "value": "이벤트"
+      },
+      "view_statements": {
+        "location": "Query Profiler → Capture toolbar: view grouping runs of the same statement.",
+        "value": "반복된 문"
+      },
+      "watch_button": {
+        "location": "Query Profiler → Setup: button that watches the selected running session.",
+        "value": "보기"
+      },
+      "watch_note": {
+        "location": "Query Profiler → Setup: note under the list of running sessions.",
+        "value": "보기는 읽기만 하므로 읽기 전용 연결에서도 작동합니다. 필터는 이 창이 아니라 해당 세션의 설정을 따릅니다."
+      }
+    },
+    "central_management": {
+      "column_description": {
+        "location": "Central Management Servers → List: column with the description.",
+        "value": "설명"
+      },
+      "column_group": {
+        "location": "Central Management Servers → List: column with the group path of each server.",
+        "value": "그룹"
+      },
+      "column_name": {
+        "location": "Central Management Servers → List: column with the registered name.",
+        "value": "이름"
+      },
+      "column_server": {
+        "location": "Central Management Servers → List: column with the server address.",
+        "value": "서버"
+      },
+      "empty": {
+        "location": "Central Management Servers → List: this server has no registered servers.",
+        "value": "여기에 등록된 서버가 없습니다. 팀에서 중앙 관리 서버로 사용하는 서버에 연결한 다음 다시 여세요."
+      },
+      "empty_filtered": {
+        "location": "Central Management Servers → List: no registered server matches the filter.",
+        "value": "필터와 일치하는 등록된 서버가 없습니다."
+      },
+      "filter_placeholder": {
+        "location": "Central Management Servers → List: placeholder of the field filtering the list.",
+        "value": "그룹, 이름 또는 서버로 필터링…"
+      },
+      "load_failed": {
+        "location": "Central Management Servers → List: the list could not be read.",
+        "value": "등록된 서버를 읽을 수 없습니다: {error}"
+      },
+      "loading": {
+        "location": "Central Management Servers → List: shown while the list loads.",
+        "value": "등록된 서버를 읽는 중…"
+      },
+      "login_placeholder": {
+        "location": "Central Management Servers → List: placeholder of the login name used with SQL Server sign-in.",
+        "value": "로그인 이름"
+      },
+      "permission": {
+        "location": "Central Management Servers → List: role needed to read the list.",
+        "value": "읽으려면 msdb의 ServerGroupReaderRole 역할이 필요합니다."
+      },
+      "refresh_button": {
+        "location": "Central Management Servers → List: button that reads the list again.",
+        "value": "새로 고침"
+      },
+      "save_all_button": {
+        "location": "Central Management Servers → List: button that saves every listed server as a connection.",
+        "value": "나열된 항목 모두 저장({count})"
+      },
+      "save_selected_button": {
+        "location": "Central Management Servers → List: button that saves the selected servers as connections.",
+        "value": "선택 항목을 연결로 저장({count})"
+      },
+      "saved": {
+        "location": "Central Management Servers → List: result after saving connections.",
+        "value": "추가된 연결: {added}. 이미 저장됨: {skipped}."
+      },
+      "sign_in_entra": {
+        "location": "Central Management Servers → List: choice of Microsoft Entra sign-in.",
+        "value": "Microsoft Entra"
+      },
+      "sign_in_heading": {
+        "location": "Central Management Servers → List: label before the sign-in choices for the saved connections.",
+        "value": "로그인 방법"
+      },
+      "sign_in_note": {
+        "location": "Central Management Servers → List: note explaining what is saved and that passwords are not.",
+        "value": "관리 서버에는 로그인 방법이 저장되지 않습니다. 암호는 복사되지 않으며, 처음 연결할 때 SQLLY가 입력을 요청합니다."
+      },
+      "sign_in_sql": {
+        "location": "Central Management Servers → List: choice of a SQL Server login and password.",
+        "value": "SQL 로그인"
+      },
+      "sign_in_windows": {
+        "location": "Central Management Servers → List: choice of Windows (Kerberos) sign-in.",
+        "value": "Windows"
+      },
+      "title": {
+        "location": "Central Management Servers → Window: title naming the management server's connection.",
+        "value": "{connection}에 등록된 서버"
+      },
+      "truncated": {
+        "location": "Central Management Servers → List: the list was cut at the row limit.",
+        "value": "처음 {count}개만 읽었습니다"
       }
     }
   },
@@ -32484,6 +33536,10 @@
       "diagram_library": {
         "value": "다이어그램 라이브러리…",
         "location": "Menu bar → File menu: item that opens the Diagram Studio library modal to browse, create, rename, duplicate, delete, or restore saved diagrams."
+      },
+      "move_from_azure_data_studio": {
+        "location": "Menu bar → File → Move From Azure Data Studio…: menu item that opens the dialog bringing connections, snippets, shortcuts and settings over from Azure Data Studio.",
+        "value": "Azure Data Studio에서 옮겨오기…"
       }
     },
     "help": {
@@ -55669,6 +56725,10 @@
         "gcloud_adc_missing": {
           "location": "File menu → Discover Local Cloud Profiles → import preview: clause inserted as {reason} after “Skipped {name}:” when a BigQuery profile is found but gcloud Application Default Credentials are missing.",
           "value": "Application Default Credentials를 찾을 수 없습니다(`gcloud auth application-default login` 실행)"
+        },
+        "ads_listed_twice": {
+          "location": "Import from other tools / Move From Azure Data Studio → list of what stays behind: reason a connection was left out.",
+          "value": "같은 서버, 데이터베이스, 로그인이 목록에 두 번 이상 있음"
         }
       }
     },
@@ -57919,6 +58979,104 @@
         "key_pair_refused": {
           "value": "Snowflake가 키 쌍을 거부했습니다. Snowflake에서 DESC USER {user}을(를) 실행하고 RSA_PUBLIC_KEY_FP를 {fingerprint}와(과) 비교하세요. 계정({account}), 사용자 이름, 이 컴퓨터의 시계도 확인하세요.",
           "location": "Snowflake → Connect with key pair: the server refused the signed token"
+        }
+      }
+    },
+    "ads_profile": {
+      "note": {
+        "named_instance": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the connection names a SQL Server instance, {instance}, and SQLLY does not look up its port.",
+          "value": "연결은 옮겨지지만 SQLLY는 명명된 인스턴스의 포트를 찾지 않습니다. \\{instance}을(를) 뺀 서버 이름과 인스턴스 자체의 포트를 사용하도록 편집하세요"
+        },
+        "option": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the connection comes over, but one option of it does not; {option} is the option's name and {value} its value.",
+          "value": "연결은 옮겨지지만 {option} = {value}은(는) 옮겨지지 않습니다. SQLLY에 해당 설정이 없습니다"
+        },
+        "sign_in": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the connection comes over, but its Microsoft Entra sign-in method, {method}, does not.",
+          "value": "연결은 옮겨지지만 {method} 로그인은 옮겨지지 않습니다. SQLLY는 대신 브라우저로 로그인합니다"
+        }
+      },
+      "reason": {
+        "extensions": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: an installed Azure Data Studio extension.",
+          "value": "Azure Data Studio 확장은 SQLLY에서 실행되지 않음"
+        },
+        "file_invalid": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a profile file is damaged; {error} says where.",
+          "value": "올바른 JSON이 아님: {error}"
+        },
+        "file_too_large": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a profile file is over the size limit; {limit} is in megabytes.",
+          "value": "{limit}MB보다 커서 읽지 않음"
+        },
+        "file_unexpected": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a profile file is valid JSON but not in Azure Data Studio’s layout.",
+          "value": "Azure Data Studio가 저장하는 구조가 아님"
+        },
+        "file_unreadable": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a profile file could not be opened; {error} is the system’s message.",
+          "value": "읽을 수 없음: {error}"
+        },
+        "setting_value": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the setting has a value SQLLY has no equivalent for; {value} is copied from the file.",
+          "value": "SQLLY에서 지원하지 않는 값: {value}"
+        },
+        "settings_other": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: settings with no counterpart, listed together.",
+          "value": "SQLLY에 해당하는 설정이 없음"
+        },
+        "shortcut_command": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the Azure Data Studio command has no counterpart.",
+          "value": "SQLLY에는 이에 해당하는 단축키 명령이 없음"
+        },
+        "shortcut_condition": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the shortcut has a “when” condition; {condition} is copied from the file.",
+          "value": "{condition}일 때만 적용되며 SQLLY는 이 조건을 확인할 수 없음"
+        },
+        "shortcut_empty_slot": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the keys run a numbered query shortcut that has no query.",
+          "value": "이 키에 설정된 쿼리가 없음"
+        },
+        "shortcut_key": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the keys cannot be bound.",
+          "value": "SQLLY에서 지정할 수 없는 키나 키 조합을 사용함"
+        },
+        "shortcut_plain_key": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the shortcut is a bare typing key.",
+          "value": "Ctrl, Alt, Command 키가 없어 입력을 방해함"
+        },
+        "shortcut_removed": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the entry only turns off a default shortcut of Azure Data Studio.",
+          "value": "Azure Data Studio 단축키를 끄기만 하는 항목"
+        },
+        "shortcut_replaced": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a later line in keybindings.json reuses the keys.",
+          "value": "같은 파일의 뒤쪽 단축키가 이 키를 사용함"
+        },
+        "snippet_incomplete": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the snippet entry is missing a part it needs.",
+          "value": "트리거 텍스트나 본문이 없음"
+        },
+        "snippet_language": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the snippet is scoped to another language.",
+          "value": "SQL이 아닌 다른 언어용"
+        },
+        "snippet_prefix": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the snippet’s trigger text cannot be typed as one word.",
+          "value": "트리거 텍스트에 공백이 있거나 너무 김"
+        },
+        "snippet_repeated": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: two snippets in the file share a trigger text and this is the later one.",
+          "value": "파일의 다른 스니펫이 같은 트리거 텍스트를 사용함"
+        },
+        "snippet_syntax": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the snippet uses VS Code syntax SQLLY cannot expand.",
+          "value": "선택지나 변수처럼 SQLLY에 없는 스니펫 기능을 사용함"
+        },
+        "too_many": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the file holds more entries than are read; {limit} is the maximum.",
+          "value": "처음 {limit}개만 읽음"
         }
       }
     }
@@ -68475,6 +69633,224 @@
         "value": "오류 후 중지됨: 스크립트에 :on error exit가 설정되어 있어 이후 배치는 실행되지 않았습니다.",
         "location": "Editor → Run in SQLCMD mode → Messages tab: notice after a batch failed under :on error exit and the batches after it were skipped."
       }
+    },
+    "ads_migration": {
+      "bring_over_button": {
+        "location": "Move From Azure Data Studio dialog → footer, right: main button that adds the ticked items to SQLLY.",
+        "value": "가져오기"
+      },
+      "done": {
+        "location": "Move From Azure Data Studio dialog → result: heading above the counts of what was added.",
+        "value": "가져옴"
+      },
+      "done_count": {
+        "location": "Move From Azure Data Studio dialog → result: one line per section with the number of items added.",
+        "value": "{section}: {count}"
+      },
+      "done_left_heading": {
+        "location": "Move From Azure Data Studio dialog → result: heading of the ticked items that were left out after all, with reasons.",
+        "value": "제외됨"
+      },
+      "done_nothing": {
+        "location": "Move From Azure Data Studio dialog → result: heading shown when none of the ticked items was added.",
+        "value": "가져온 항목 없음"
+      },
+      "done_passwords": {
+        "location": "Move From Azure Data Studio dialog → result: note shown when connections were added.",
+        "value": "SQLLY는 처음 연결할 때 각 비밀번호를 묻습니다."
+      },
+      "done_restart": {
+        "location": "Move From Azure Data Studio dialog → result: note shown when keyboard shortcuts were added.",
+        "value": "새 키보드 단축키는 SQLLY를 다시 시작한 뒤 작동합니다."
+      },
+      "encrypted": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: the connection to the server is encrypted.",
+        "value": "암호화됨"
+      },
+      "error": {
+        "save_failed": {
+          "location": "Move From Azure Data Studio dialog → result: error shown when snippets or shortcuts could not be written; {error} is the system’s message.",
+          "value": "변경 사항을 저장할 수 없음: {error}"
+        }
+      },
+      "found_in": {
+        "location": "Move From Azure Data Studio dialog → body, first line: the folder the listed items were read from; {path} is its full path.",
+        "value": "{path}에서 찾았습니다. 가져오기를 클릭하기 전에는 아무것도 바뀌지 않습니다."
+      },
+      "left_heading": {
+        "location": "Move From Azure Data Studio dialog → body, below the sections: heading of the list of things that cannot or need not come over.",
+        "value": "가져오지 않는 항목"
+      },
+      "left_item": {
+        "location": "Move From Azure Data Studio dialog → Not Coming Over list: first line of an entry; {section} is Connections, Snippets and so on, {name} is the item. The reason follows on the next line.",
+        "value": "{section}: {name}"
+      },
+      "looking": {
+        "location": "Move From Azure Data Studio dialog → body: progress text beside the spinner while the Azure Data Studio profile is read.",
+        "value": "Azure Data Studio 프로필을 읽는 중…"
+      },
+      "not_a_profile": {
+        "location": "Move From Azure Data Studio dialog → body: shown after the user picked a folder that holds no Azure Data Studio settings; {path} is that folder.",
+        "value": "{path}에 Azure Data Studio 설정이 없습니다. settings.json이 들어 있는 User 폴더를 선택하세요."
+      },
+      "not_encrypted": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: the connection to the server is not encrypted.",
+        "value": "암호화되지 않음"
+      },
+      "not_found": {
+        "location": "Move From Azure Data Studio dialog → body: shown when no Azure Data Studio profile is in the usual places on this computer. Pick Folder… is the button below.",
+        "value": "이 컴퓨터에서 Azure Data Studio 프로필을 찾지 못했습니다. 사본이 있다면 폴더 선택…을 클릭하고 settings.json이 들어 있는 User 폴더를 선택하세요."
+      },
+      "nothing_new": {
+        "location": "Move From Azure Data Studio dialog → body: shown when the profile was read but has nothing that can come over.",
+        "value": "새로 가져올 항목이 없습니다."
+      },
+      "passwords_note": {
+        "location": "Move From Azure Data Studio dialog → Connections section, under the heading: explains why no password comes over.",
+        "value": "Azure Data Studio는 비밀번호를 이 폴더가 아니라 시스템의 자격 증명 저장소에 보관합니다. SQLLY는 처음 연결할 때 각 비밀번호를 묻습니다."
+      },
+      "pick_folder_button": {
+        "location": "Move From Azure Data Studio dialog → footer, left: button that opens the system folder picker to choose an Azure Data Studio User folder by hand.",
+        "value": "폴더 선택…"
+      },
+      "pick_folder_prompt": {
+        "location": "Move From Azure Data Studio dialog → Pick Folder… → system folder picker: confirmation button of the picker.",
+        "value": "이 폴더 사용"
+      },
+      "quick_action_row": {
+        "location": "Move From Azure Data Studio dialog → Keyboard shortcuts section: name of a row that puts a query into a numbered quick action; {slot} is 1 to 9.",
+        "value": "빠른 작업 {slot}"
+      },
+      "reason": {
+        "already_there": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: SQLLY already has the same item.",
+          "value": "이미 SQLLY에 있음"
+        },
+        "font_missing": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: none of the fonts named in the setting is installed.",
+          "value": "이 컴퓨터에 글꼴이 설치되어 있지 않음"
+        },
+        "keys_taken": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the same keys, or the start of them, already run {command} in SQLLY.",
+          "value": "이 키는 SQLLY에서 이미 “{command}”에 사용 중"
+        },
+        "no_quick_action": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the shortcut runs a quick action that was not brought over.",
+          "value": "실행할 쿼리를 가져오지 않음"
+        },
+        "shortcuts_full": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: a command can have three shortcuts and {command} has them all.",
+          "value": "“{command}”에 이미 명령당 최대치인 단축키 3개가 있음"
+        },
+        "slot_taken": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the user already has another query in quick action {slot}.",
+          "value": "빠른 작업 {slot}에 이미 내 쿼리가 있음"
+        },
+        "snippet_taken": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list, reason line: the user has a different snippet with the same trigger text.",
+          "value": "같은 트리거 텍스트를 쓰는 내 스니펫이 있음"
+        }
+      },
+      "section": {
+        "connections": {
+          "location": "Move From Azure Data Studio dialog → section heading: saved database connections.",
+          "value": "연결"
+        },
+        "extensions": {
+          "location": "Move From Azure Data Studio dialog → Not Coming Over list: label before the name of an installed Azure Data Studio extension.",
+          "value": "확장"
+        },
+        "settings": {
+          "location": "Move From Azure Data Studio dialog → section heading: editor settings such as font and tab size.",
+          "value": "편집기 설정"
+        },
+        "shortcuts": {
+          "location": "Move From Azure Data Studio dialog → section heading: keyboard shortcuts and the queries bound to them.",
+          "value": "키보드 단축키"
+        },
+        "snippets": {
+          "location": "Move From Azure Data Studio dialog → section heading: SQL snippets the user wrote.",
+          "value": "스니펫"
+        }
+      },
+      "section_count": {
+        "location": "Move From Azure Data Studio dialog → section heading: checkbox that ticks the whole section; {section} is its name, {selected} of {total} items are ticked.",
+        "value": "{section}: {total}개 중 {selected}개"
+      },
+      "setting": {
+        "font": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: the editor’s font.",
+          "value": "편집기 글꼴"
+        },
+        "font_size": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: the size of the editor’s font.",
+          "value": "편집기 글꼴 크기"
+        },
+        "format_on_save": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether SQL is formatted when a file is saved.",
+          "value": "저장할 때 서식 지정"
+        },
+        "highlight_selection": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether other places with the selected word are highlighted.",
+          "value": "일치하는 단어 강조"
+        },
+        "hover": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether details show when the pointer rests on a name.",
+          "value": "마우스를 올리면 세부 정보 표시"
+        },
+        "insert_spaces": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether Tab inserts spaces instead of a tab character.",
+          "value": "공백으로 들여쓰기"
+        },
+        "line_numbers": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether line numbers are shown.",
+          "value": "줄 번호"
+        },
+        "parameter_hints": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: whether function parameters show while typing.",
+          "value": "매개변수 힌트"
+        },
+        "tab_size": {
+          "location": "Move From Azure Data Studio dialog → Editor settings section, row name: how many spaces a tab stands for.",
+          "value": "탭 크기"
+        }
+      },
+      "setting_change": {
+        "location": "Move From Azure Data Studio dialog → Editor settings section, second line of a row: the value now in SQLLY and the one from Azure Data Studio.",
+        "value": "현재 {current}, {new}(으)로 변경"
+      },
+      "setting_off": {
+        "location": "Move From Azure Data Studio dialog → Editor settings section, second line of a row: value of a setting that is switched off.",
+        "value": "끔"
+      },
+      "setting_on": {
+        "location": "Move From Azure Data Studio dialog → Editor settings section, second line of a row: value of a setting that is switched on.",
+        "value": "켬"
+      },
+      "sign_in_entra": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: how the connection signs in.",
+        "value": "Microsoft Entra ID"
+      },
+      "sign_in_windows": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: the connection signs in with the user’s Windows account.",
+        "value": "Windows 로그인"
+      },
+      "title": {
+        "location": "Move From Azure Data Studio dialog → title bar: title of the dialog that lists what can come over from Azure Data Studio.",
+        "value": "Azure Data Studio에서 옮겨오기"
+      },
+      "trusts_certificate": {
+        "location": "Move From Azure Data Studio dialog → connection row, second line: the server's certificate is accepted without being checked.",
+        "value": "인증서 확인 안 함"
+      },
+      "unavailable": {
+        "location": "Main window (browser) → status bar: subject of the “{what} is not available in the browser” message shown when Move From Azure Data Studio is chosen in the web version.",
+        "value": "Azure Data Studio에서 옮겨오기"
+      },
+      "use_other_profile": {
+        "location": "Move From Azure Data Studio dialog → body, below the folder: button that lists another profile found on this computer instead; {name} is its folder name, such as azuredatastudio-insiders.",
+        "value": "대신 {name} 사용"
+      }
     }
   },
   "sidebar": {
@@ -75802,6 +77178,58 @@
       "verdict_failed": {
         "value": "{table}에 대한 마지막 실행이 끝나지 않았습니다. 오류와 실행 기록을 확인하세요.",
         "location": "Lance Studio → Ingestion Lab: verdict line when the last run failed or was cancelled."
+      },
+      "provider_openai": {
+        "value": "OpenAI 호환 API",
+        "location": "Lance Ingestion Workbench → Embedding provider selector: option for OpenAI-compatible HTTP /v1/embeddings endpoints."
+      },
+      "source_parquet": {
+        "value": "Parquet 데이터세트(로컬 또는 s3://)",
+        "location": "Lance Ingestion Lab → Source step → Source type dropdown: option for streaming a local Parquet file/folder or s3:// Parquet dataset."
+      },
+      "field_parquet_uri": {
+        "value": "Parquet 경로 또는 s3:// URI",
+        "location": "Lance Ingestion Lab → Source step → Parquet source: label above the input for a local Parquet path or s3://bucket/prefix URI."
+      },
+      "field_parquet_batch_size": {
+        "value": "Parquet 배치 크기",
+        "location": "Lance Ingestion Lab → Source step → Parquet source: label above the numeric input controlling how many rows are read per Parquet RecordBatch."
+      },
+      "field_checkpoint_path": {
+        "value": "체크포인트 파일",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint and streaming options: label above the optional checkpoint JSON file path input."
+      },
+      "field_batch_flush_rows": {
+        "value": "N행마다 플러시",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint and streaming options: label above the optional numeric input for streaming batch flush row count."
+      },
+      "parquet_uri_placeholder": {
+        "value": "/path/to/data.parquet 또는 s3://bucket/prefix",
+        "location": "Lance Ingestion Lab → Source step → Parquet path or s3:// URI input: placeholder example."
+      },
+      "checkpoint_path_placeholder": {
+        "value": "기본값 (<state_dir>/checkpoint.json)",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint file input: placeholder indicating the default checkpoint path when left blank."
+      },
+      "batch_flush_rows_placeholder": {
+        "value": "기본 배치 크기",
+        "location": "Lance Ingestion Lab → Destination step → Flush every N rows input: placeholder indicating the default streaming flush size when left blank."
+      },
+      "browse_parquet_button": {
+        "value": "찾아보기…",
+        "location": "Lance Ingestion Lab → Source step → Parquet source: button beside the Parquet URI input to pick a local Parquet file."
+      },
+      "parquet_s3_note": {
+        "value": "로컬 Parquet 파일은 오프라인으로 읽습니다. 원격 s3:// URI는 위의 네트워크 승인이 필요합니다.",
+        "location": "Lance Ingestion Lab → Source step → Parquet source: helper note under the network approval checkbox."
+      },
+      "resume_checkpoint_label": {
+        "value": "체크포인트에서 재개",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint and streaming options: checkbox to resume from an existing checkpoint without duplicating rows."
+      },
+      "incremental_label": {
+        "value": "증분 동기화",
+        "location": "Lance Ingestion Lab → Destination step → Checkpoint and streaming options: checkbox to skip already-committed unchanged source records."
       }
     },
     "overview": {
@@ -76152,6 +77580,58 @@
       "facts_heading": {
         "value": "테이블",
         "location": "Lance Studio → table view → Overview tab: heading above the table facts."
+      },
+      "storage_heading": {
+        "value": "스토리지 분석",
+        "location": "Lance Studio → table view → Overview tab → More details: heading above the physical storage and per-column disk usage breakdown."
+      },
+      "storage_physical_rows_label": {
+        "value": "물리 행 수",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for total physical rows across fragments including deleted rows."
+      },
+      "storage_deleted_rows_label": {
+        "value": "삭제된 행 수",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for soft-deleted rows waiting for compaction."
+      },
+      "storage_data_files_label": {
+        "value": "데이터 파일",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for the number of Lance data files in the current version."
+      },
+      "storage_deletion_files_label": {
+        "value": "삭제 파일",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for the number of deletion vector files in the current version."
+      },
+      "storage_top_columns_label": {
+        "value": "디스크 사용량이 큰 열",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: label for the list of largest columns by bytes on disk."
+      },
+      "storage_column_entry": {
+        "value": "{column}: {size} ({share}%)",
+        "location": "Lance Studio → table view → Overview tab → Storage breakdown: one column entry showing its name ({column}), formatted size ({size}), and share of table bytes ({share})."
+      },
+      "health_advisor_heading": {
+        "value": "테이블 상태",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: heading shown above fragment, compaction, and index coverage recommendations."
+      },
+      "health_deleted_rows": {
+        "value": "물리적 행 {physical}개 중 {deleted}개({percent}%)가 삭제되었습니다. 공간을 회수하고 스캔 속도를 유지하려면 압축을 실행하세요.",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: warning shown when more than 10% of physical rows are deleted; {deleted} is the deleted row count, {physical} is the physical row count, and {percent} is the deleted percentage."
+      },
+      "health_small_fragments": {
+        "value": "프래그먼트 {fragments}개(평균 {avg_rows}행)가 있습니다. 스캔 속도를 높이려면 압축을 실행해 작은 프래그먼트를 병합하세요.",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: warning shown when the table has many small fragments; {fragments} is the fragment count and {avg_rows} is the average rows per fragment."
+      },
+      "health_unindexed_rows": {
+        "value": "인덱스 {index_name}에 인덱싱되지 않은 행이 {unindexed_rows}개 있습니다. 유지 관리에서 인덱스를 새로 고쳐 전체 커버리지를 복원하세요.",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: warning shown when an existing index has many unindexed tail rows; {index_name} is the index name and {unindexed_rows} is the unindexed row count."
+      },
+      "health_action_compact": {
+        "value": "유지 관리에서 압축",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: action button on compaction recommendations that opens the Maintenance tab."
+      },
+      "health_action_refresh_index": {
+        "value": "유지 관리에서 새로 고침",
+        "location": "Lance Studio → table view → Overview tab → Health advisor card: action button on unindexed-row recommendations that opens the Maintenance tab."
       }
     },
     "sql": {
@@ -76480,6 +77960,62 @@
       "find_close_button": {
         "value": "찾기 닫기",
         "location": "Lance Studio → table view → Data tab → find bar: button that closes the find bar and clears the search text and highlights."
+      },
+      "parquet_alias_duplicate": {
+        "value": "Parquet 별칭 \"{alias}\"이(가) 이미 연결되어 있습니다.",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: validation error when attaching a Parquet table with an alias that is already in the list."
+      },
+      "parquet_alias_invalid": {
+        "value": "마침표가 없는 단일 식별자 별칭을 입력하세요.",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: validation error when the entered Parquet table alias is empty or contains a dot."
+      },
+      "parquet_alias_label": {
+        "value": "Parquet 별칭",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: label above the external Parquet table alias text field."
+      },
+      "parquet_alias_placeholder": {
+        "value": "ext_table",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: placeholder inside the external Parquet table alias text field."
+      },
+      "parquet_attach_button": {
+        "value": "Parquet 연결",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: button that adds the entered Parquet alias and file path to the attached tables list."
+      },
+      "parquet_path_label": {
+        "value": "Parquet 파일 경로",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: label above the local Parquet file path text field."
+      },
+      "parquet_path_placeholder": {
+        "value": "/path/to/data.parquet",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: placeholder inside the local Parquet file path text field."
+      },
+      "parquet_path_required": {
+        "value": "로컬 Parquet 파일 경로를 입력하세요.",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: validation error when attaching a Parquet table with an empty file path."
+      },
+      "sql_joins_menu_item": {
+        "value": "Lance SQL 및 Parquet 조인",
+        "location": "Lance Data tab → More menu: menu item that toggles the inline Lance SQL and external Parquet joins bar."
+      },
+      "sql_query_label": {
+        "value": "Lance SQL",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: label above the DataFusion SQL query input."
+      },
+      "sql_query_placeholder": {
+        "value": "SELECT * FROM table LIMIT 50",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: placeholder inside the DataFusion SQL query input."
+      },
+      "sql_result_summary": {
+        "value": "{rows}행 · {ms} ms",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: status line above the SQL result grid showing row count and execution time."
+      },
+      "sql_run_button": {
+        "value": "SQL 실행",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: primary button that executes the Lance SQL query with attached external Parquet tables."
+      },
+      "vector_udfs_label": {
+        "value": "벡터 UDF:",
+        "location": "Lance Data tab → Lance SQL & Parquet Joins bar: label to the left of the quick-insert DataFusion vector similarity UDF buttons."
       }
     },
     "cloud_form": {
@@ -78254,6 +79790,170 @@
       "title": {
         "value": "유지 관리",
         "location": "Lance Studio → table view → Indexes tab: subtab label and header title of the panel for creating or dropping indexes and compacting the table."
+      },
+      "type_ivf_pq": {
+        "value": "IVF_PQ (벡터, 압축)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the IVF_PQ vector index."
+      },
+      "type_ivf_sq": {
+        "value": "IVF_SQ (벡터, 스칼라 양자화)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the IVF_SQ vector index."
+      },
+      "type_ivf_hnsw_sq": {
+        "value": "IVF_HNSW_SQ (벡터, 그래프 + SQ)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the IVF_HNSW_SQ vector index."
+      },
+      "type_ivf_hnsw_pq": {
+        "value": "IVF_HNSW_PQ (벡터, 그래프 + PQ)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the IVF_HNSW_PQ vector index."
+      },
+      "type_label_list": {
+        "value": "LabelList (리스트/태그 스칼라)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Index type selector: option for the LabelList scalar index."
+      },
+      "type_help_ivf_pq": {
+        "value": "곱 양자화 벡터 인덱스입니다. 큰 테이블의 메모리와 디스크 사용량을 줄입니다.",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when IVF_PQ is chosen."
+      },
+      "type_help_ivf_sq": {
+        "value": "스칼라 양자화(8비트) 벡터 인덱스입니다. 재현율과 메모리의 균형을 맞춥니다.",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when IVF_SQ is chosen."
+      },
+      "type_help_ivf_hnsw_sq": {
+        "value": "저지연 검색을 위해 스칼라 양자화를 적용한 IVF 파티션 기반 계층 그래프 인덱스입니다.",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when IVF_HNSW_SQ is chosen."
+      },
+      "type_help_ivf_hnsw_pq": {
+        "value": "대규모 환경에서 저지연 검색을 위해 곱 양자화를 적용한 IVF 파티션 기반 계층 그래프 인덱스입니다.",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when IVF_HNSW_PQ is chosen."
+      },
+      "type_help_label_list": {
+        "value": "리스트/태그 열용 역색인입니다(array_has_any / array_has_all 필터 속도 향상).",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form: short explanation shown under the Index type selector when LabelList is chosen."
+      },
+      "metric_hamming": {
+        "value": "Hamming (이진)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index → Distance metric select: option for Hamming distance on binary vectors."
+      },
+      "fts_language_label": {
+        "value": "언어",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): label above the language selector."
+      },
+      "fts_language_default": {
+        "value": "기본값 (영어)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: engine default option."
+      },
+      "fts_language_english": {
+        "value": "영어",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: English option."
+      },
+      "fts_language_spanish": {
+        "value": "스페인어",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Spanish option."
+      },
+      "fts_language_french": {
+        "value": "프랑스어",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: French option."
+      },
+      "fts_language_german": {
+        "value": "독일어",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: German option."
+      },
+      "fts_language_italian": {
+        "value": "이탈리아어",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Italian option."
+      },
+      "fts_language_portuguese": {
+        "value": "포르투갈어",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Portuguese option."
+      },
+      "fts_language_dutch": {
+        "value": "네덜란드어",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Dutch option."
+      },
+      "fts_language_russian": {
+        "value": "러시아어",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Language select: Russian option."
+      },
+      "fts_tokenizer_label": {
+        "value": "토크나이저",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): label above the base tokenizer selector."
+      },
+      "fts_tokenizer_default": {
+        "value": "기본값 (simple)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: engine default option."
+      },
+      "fts_tokenizer_simple": {
+        "value": "Simple",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: simple tokenizer option."
+      },
+      "fts_tokenizer_raw": {
+        "value": "Raw",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: raw tokenizer option."
+      },
+      "fts_tokenizer_whitespace": {
+        "value": "공백 구분 (whitespace)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: whitespace tokenizer option."
+      },
+      "fts_tokenizer_ngram": {
+        "value": "N-gram",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search) → Tokenizer select: n-gram tokenizer option."
+      },
+      "fts_stem_label": {
+        "value": "어간 추출 사용",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): checkbox enabling word stemming."
+      },
+      "fts_with_position_label": {
+        "value": "위치 저장 (구문 검색)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): checkbox storing token positions for phrase queries."
+      },
+      "fts_remove_stop_words_label": {
+        "value": "불용어 제거",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): checkbox enabling stop-word removal."
+      },
+      "fts_ascii_folding_label": {
+        "value": "ASCII 폴딩",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → form → Create index (Full-Text Search): checkbox enabling ASCII folding of accented characters."
+      },
+      "remote_status_title": {
+        "value": "원격 유지 관리 상태",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: heading for LanceDB Cloud and Enterprise status."
+      },
+      "remote_refresh_button": {
+        "value": "상태 새로고침",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: button to reload server-side index and compaction status."
+      },
+      "remote_state_server_managed": {
+        "value": "서버 관리 유지 관리",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label when maintenance is owned by the server."
+      },
+      "remote_state_indexing": {
+        "value": "인덱싱 진행 중 (미인덱싱 {count}행)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label while remote indices still have unindexed rows; {count} is the unindexed row count."
+      },
+      "remote_state_compaction_recommended": {
+        "value": "압축 권장 (프래그먼트 {fragments}개, 소형 {small_fragments}개)",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label when remote fragment counts indicate compaction is recommended; {fragments} is total fragments and {small_fragments} is small fragments."
+      },
+      "remote_state_healthy": {
+        "value": "인덱스와 프래그먼트가 최신 상태입니다",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label when remote indices and fragments are up to date."
+      },
+      "remote_state_unavailable": {
+        "value": "원격 상태를 사용할 수 없음: {reason}",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: state label when the remote server did not expose maintenance metrics; {reason} is the engine explanation."
+      },
+      "remote_compaction_stats": {
+        "value": "프래그먼트: {fragments} (소형 {small_fragments}), 삭제된 행: {deleted_rows}",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: fragment and deletion statistics summary; {fragments}, {small_fragments}, and {deleted_rows} are counts or dashes."
+      },
+      "remote_index_building": {
+        "value": "{name} ({index_type}): 빌드 중 — 인덱싱 {indexed}, 미인덱싱 {unindexed}",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: per-index line when an index is still building; {name}, {index_type}, {indexed}, and {unindexed} are substituted."
+      },
+      "remote_index_ready": {
+        "value": "{name} ({index_type}): 준비됨 — 인덱싱 {indexed}",
+        "location": "Lance Studio → table view → Indexes tab → Maintenance subtab → Remote maintenance status card: per-index line when an index is up to date; {name}, {index_type}, and {indexed} are substituted."
       }
     },
     "media": {
@@ -79510,6 +81210,10 @@
       "query_image_empty": {
         "value": "쿼리 이미지 파일이 비어 있습니다.",
         "location": "Lance Studio → Media Explorer → Search tab: error shown when the chosen query image file has zero bytes."
+      },
+      "metric_hamming": {
+        "value": "Hamming",
+        "location": "Lance Studio → Media Explorer → Gallery tab → Distance metric select: option for Hamming distance on binary vectors."
       }
     },
     "index_lab": {
@@ -80942,6 +82646,58 @@
       "validation_lane_refine_factor": {
         "value": "정제 계수는 0보다 큰 정수여야 합니다",
         "location": "Lance Studio → Index Autopsy → Setup tab → validation warning: detail inserted into 'Lane {lane}: {message}' when a lane's refine factor input is not a positive whole number."
+      },
+      "ef_column": {
+        "value": "ef",
+        "location": "Lance Studio → table view → Indexes tab → Index Autopsy subtab → ANN sweep lanes: label above the HNSW ef parameter input."
+      },
+      "validation_lane_ef": {
+        "value": "ef는 양의 정수여야 합니다.",
+        "location": "Lance Studio → table view → Indexes tab → Index Autopsy subtab: inline validation error when an ANN sweep lane's HNSW ef value is not a positive integer."
+      },
+      "family_label": {
+        "value": "인덱스 유형",
+        "location": "Lance Index Autopsy → Rehearsal candidate form: label for the vector index family dropdown (IVF_FLAT, IVF_PQ, IVF_SQ, IVF_HNSW_SQ, IVF_HNSW_PQ)."
+      },
+      "sub_vectors_label": {
+        "value": "서브벡터 수",
+        "location": "Lance Index Autopsy → Rehearsal candidate form: label for the PQ num_sub_vectors input."
+      },
+      "hnsw_m_label": {
+        "value": "HNSW M",
+        "location": "Lance Index Autopsy → Rehearsal candidate form: label for the HNSW graph degree M input."
+      },
+      "ef_construction_label": {
+        "value": "ef_construction",
+        "location": "Lance Index Autopsy → Rehearsal candidate form: label for the HNSW ef_construction input."
+      },
+      "index_size_column": {
+        "value": "인덱스 크기",
+        "location": "Lance Index Autopsy → Rehearsal outcomes grid: column header showing the measured disk size of the built candidate index."
+      },
+      "context_backend_raw": {
+        "value": "원시 Lance 데이터셋",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: value in the Backend row when the benchmark ran against a raw Lance dataset."
+      },
+      "context_backend_embedded": {
+        "value": "임베디드 LanceDB",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: value in the Backend row when the benchmark ran against embedded LanceDB."
+      },
+      "context_query_set_value": {
+        "value": "{count} (시드 {seed})",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: value in the Sampled queries row; {count} is the number of sampled queries and {seed} is the random sampling seed."
+      },
+      "context_sdk_value": {
+        "value": "Arrow {arrow} · DataFusion {datafusion} · Lance {lance} · LanceDB {lancedb}",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: formatted SDK versions value listing Arrow, DataFusion, Lance, and LanceDB versions."
+      },
+      "context_captured_at_value": {
+        "value": "{timestamp} ({source})",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: formatted timestamp and source in the Captured at row."
+      },
+      "context_sdk_not_built": {
+        "value": "빌드되지 않음",
+        "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: fallback shown in the SDK versions row when the LanceDB library was not built into this binary."
       }
     },
     "import": {
@@ -82954,6 +84710,110 @@
       "show_all_checks_toggle": {
         "value": "모든 검사 표시",
         "location": "Lance Studio → Embedding Observatory → Profile tab → Anomalies: disclosure that lists every anomaly check, including the ones that found nothing."
+      },
+      "project_query_button": {
+        "value": "쿼리 투영",
+        "location": "Lance Embedding Observatory → Scatter tab: button that projects the entered query vector onto the 2D PCA map and highlights Exact vs ANN neighbors."
+      },
+      "clear_overlay_button": {
+        "value": "오버레이 지우기",
+        "location": "Lance Embedding Observatory → Scatter tab: button that clears the projected query vector and neighbor rings from the scatter plot."
+      },
+      "select_missed_button": {
+        "value": "누락 항목 선택 ({count})",
+        "location": "Lance Embedding Observatory → Scatter tab: button that selects Exact-only neighbors missed by ANN in the points grid."
+      },
+      "query_overlay_summary": {
+        "value": "공통: {both} · ANN 누락: {exact_only} · ANN 전용: {ann_only}",
+        "location": "Lance Embedding Observatory → Scatter tab: summary counts for the projected query overlay showing Both, Exact-only, and ANN-only neighbor counts."
+      },
+      "query_overlay_invalid_vector": {
+        "value": "{dimensions}차원의 JSON 숫자 배열을 입력하세요.",
+        "location": "Lance Embedding Observatory → Scatter tab: validation error when the query overlay input is not a JSON array matching the projection's dimension."
+      },
+      "version_overlay_toggle": {
+        "value": "버전 차이 표시 (v{base} → v{compare})",
+        "location": "Lance → Embedding Observatory → Scatter: checkbox toggling the Version A vs Version B displacement overlay on the 2D scatter plot."
+      },
+      "version_overlay_summary": {
+        "value": "{moved}개 이동 · 평균 {mean} · 최대 {max}",
+        "location": "Lance → Embedding Observatory → Scatter: summary stats next to the version-diff overlay toggle showing moved point count and mean/max 2D displacement."
+      },
+      "version_overlay_legend_label": {
+        "value": "버전 차이",
+        "location": "Lance → Embedding Observatory → Scatter: heading above the Version A vs Version B status legend beside the 2D scatter plot."
+      },
+      "version_status_moved": {
+        "value": "이동됨",
+        "location": "Lance → Embedding Observatory → Scatter: version-diff legend label for points whose vectors moved between Version A and Version B."
+      },
+      "version_status_added": {
+        "value": "v{version}에서 추가됨",
+        "location": "Lance → Embedding Observatory → Scatter: version-diff legend label for points present only in the compare version."
+      },
+      "version_status_removed": {
+        "value": "v{version}에서 제거됨",
+        "location": "Lance → Embedding Observatory → Scatter: version-diff legend label for points present only in the base version."
+      },
+      "version_status_unchanged": {
+        "value": "변경 없음",
+        "location": "Lance → Embedding Observatory → Scatter: version-diff legend label for points whose vectors did not change between versions."
+      },
+      "point_category_missed_by_ann": {
+        "value": "ANN 누락",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for an exact top-K neighbor missed by approximate search."
+      },
+      "point_category_outlier": {
+        "value": "이상치",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for a suspicious norm outlier point."
+      },
+      "point_category_duplicate": {
+        "value": "중복",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for a point that shares an identical vector with another record."
+      },
+      "point_category_version_drift": {
+        "value": "버전 드리프트",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for a point that moved, was added, or was removed between versions."
+      },
+      "point_category_normal": {
+        "value": "포인트",
+        "location": "Lance → Embedding Observatory → Scatter: category badge in the clicked-point inspection bar for a regular sampled point."
+      },
+      "selected_point_id": {
+        "value": "ID {id}",
+        "location": "Lance → Embedding Observatory → Scatter: record identifier shown in the clicked-point inspection bar below the 2D scatter plot."
+      },
+      "selected_point_coords": {
+        "value": "({x}, {y})",
+        "location": "Lance → Embedding Observatory → Scatter: 2D PCA coordinates shown in the clicked-point inspection bar."
+      },
+      "selected_point_norm": {
+        "value": "노름 {norm}",
+        "location": "Lance → Embedding Observatory → Scatter: L2 vector norm shown in the clicked-point inspection bar."
+      },
+      "selected_point_displacement": {
+        "value": "변위 {displacement}",
+        "location": "Lance → Embedding Observatory → Scatter: 2D version-diff displacement distance shown in the clicked-point inspection bar for a moved point."
+      },
+      "selected_point_duplicate_partner": {
+        "value": "{partner_id}의 중복",
+        "location": "Lance → Embedding Observatory → Scatter: partner record ID shown in the clicked-point inspection bar for a duplicate vector point."
+      },
+      "inspect_in_data_button": {
+        "value": "데이터에서 검사",
+        "location": "Lance → Embedding Observatory → Scatter: action button in the clicked-point inspection bar that jumps to the selected record in the Data tab."
+      },
+      "open_in_media_button": {
+        "value": "미디어에서 열기",
+        "location": "Lance → Embedding Observatory → Scatter: action button in the clicked-point inspection bar that opens the Media Explorer tab for tables with media columns."
+      },
+      "send_to_detective_button": {
+        "value": "Detective로 보내기",
+        "location": "Lance → Embedding Observatory → Scatter: action button in the clicked-point inspection bar that opens Retrieval Detective with the selected record as the expected target."
+      },
+      "dismiss_point_button": {
+        "value": "닫기",
+        "location": "Lance → Embedding Observatory → Scatter: button in the clicked-point inspection bar that clears the currently inspected point."
       }
     },
     "time_machine": {
@@ -85032,6 +86892,62 @@
       "menu_compare_with_current": {
         "value": "현재 버전과 비교 (Time Machine)",
         "location": "Explorer → right-click menu on an older Lance dataset version row: opens the table's Time Machine comparing the current version with this one."
+      },
+      "namespaces_folder": {
+        "value": "네임스페이스",
+        "location": "Server Explorer → LanceDB connection: expandable folder listing child namespaces."
+      },
+      "menu_create_namespace": {
+        "value": "네임스페이스 만들기…",
+        "location": "Server Explorer → LanceDB namespace context menu: action to create a new child namespace."
+      },
+      "no_namespaces": {
+        "value": "네임스페이스 없음",
+        "location": "Server Explorer → LanceDB Namespaces folder: empty-state row shown when the database has no child namespaces."
+      },
+      "namespace_empty": {
+        "value": "빈 네임스페이스",
+        "location": "Server Explorer → LanceDB namespace folder: empty-state row shown when a namespace has no child namespaces or tables."
+      },
+      "create_namespace_title": {
+        "value": "새 네임스페이스",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: modal window title when creating a new namespace."
+      },
+      "create_namespace_label": {
+        "value": "네임스페이스 이름",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: field label above the namespace name input when creating a top-level namespace."
+      },
+      "create_namespace_in_parent_label": {
+        "value": "{parent_namespace} 아래의 하위 네임스페이스 이름",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: field label above the namespace name input when creating a nested namespace; {parent_namespace} is the parent namespace path."
+      },
+      "create_namespace_placeholder": {
+        "value": "예: analytics 또는 analytics/staging",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: placeholder text inside the namespace name input."
+      },
+      "create_namespace_confirm": {
+        "value": "만들기",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: primary confirmation button that creates the namespace."
+      },
+      "create_namespace_cancel": {
+        "value": "취소",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: secondary button that closes the dialog without creating a namespace."
+      },
+      "namespace_name_required": {
+        "value": "네임스페이스 이름을 입력하세요.",
+        "location": "Server Explorer → LanceDB Create Namespace dialog: inline validation error shown when Create is clicked with an empty namespace name."
+      },
+      "creating_namespace": {
+        "value": "네임스페이스 {namespace_name} 만드는 중…",
+        "location": "Main window → Status bar: progress message shown while a new LanceDB namespace is being created; {namespace_name} is the namespace path."
+      },
+      "namespace_created": {
+        "value": "네임스페이스 {namespace_name}을(를) 만들었습니다.",
+        "location": "Main window → Status bar: success message shown after a LanceDB namespace is created and the schema tree refreshes; {namespace_name} is the namespace path."
+      },
+      "namespace_create_failed": {
+        "value": "네임스페이스 {namespace_name}을(를) 만들 수 없습니다: {error}",
+        "location": "Main window → Status bar: error message shown when creating a LanceDB namespace fails; {namespace_name} is the namespace path and {error} is the engine error."
       }
     },
     "table": {
@@ -85368,6 +87284,22 @@
       "no_versions": {
         "value": "이 테이블에는 버전이 없습니다.",
         "location": "Lance Studio → table view → Versions tab: empty state used only when metadata loaded successfully and the table has no recorded versions."
+      },
+      "version_column": {
+        "value": "버전",
+        "location": "Lance Studio → table view → Versions tab: header of the column showing each dataset version number."
+      },
+      "timestamp_column": {
+        "value": "타임스탬프",
+        "location": "Lance Studio → table view → Versions tab: header of the column showing when each dataset version was committed."
+      },
+      "manifest_size_column": {
+        "value": "매니페스트 크기(바이트)",
+        "location": "Lance Studio → table view → Versions tab: header of the column showing the manifest file size in bytes for each version."
+      },
+      "metadata_column": {
+        "value": "메타데이터",
+        "location": "Lance Studio → table view → Versions tab: header of the column showing JSON metadata attached to each dataset version."
       }
     },
     "metadata": {
@@ -85939,6 +87871,34 @@
         "mode_label": {
           "value": "쿼리 모드",
           "location": "Lance table tab → Search section → search playground: label above the query mode dropdown (vector, filtered vector, full-text, hybrid)."
+        },
+        "error_linear_weight": {
+          "value": "벡터 가중치로 0.0에서 1.0 사이의 숫자를 입력하세요.",
+          "location": "Lance table tab → Search section → search playground: validation error when the hybrid linear vector weight is not a finite number between 0.0 and 1.0."
+        },
+        "error_reranker_api_key": {
+          "value": "리랭커 API 키를 입력하거나 공급자의 환경 변수를 설정하세요.",
+          "location": "Lance table tab → Search section → search playground: validation error when a hosted reranker (Cohere or Jina) is selected without an API key in the input or environment."
+        },
+        "error_reranker_endpoint": {
+          "value": "유효한 http:// 또는 https:// 리랭커 엔드포인트 URL을 입력하세요.",
+          "location": "Lance table tab → Search section → search playground: validation error when the reranker endpoint URL does not start with http:// or https://."
+        },
+        "error_reranker_model": {
+          "value": "리랭커 모델 이름을 입력하세요.",
+          "location": "Lance table tab → Search section → search playground: validation error when the reranker model input is empty."
+        },
+        "linear_weight_split": {
+          "value": "벡터 {vector_pct}% / 전문 {fts_pct}%",
+          "location": "Lance table tab → Search section → search playground (and Search Lab Setup): inline note next to the linear vector weight control showing the percentage split between vector similarity ({vector_pct}) and full-text BM25 ({fts_pct})."
+        },
+        "result_hybrid_linear": {
+          "value": "선형 가중치로 융합됨(벡터 {vector_pct}% / 전문 {fts_pct}%). `{score_column}`은(는) 파생 점수이며 높을수록 좋습니다. 벡터 부분: {vector_execution}; `{column}`의 전문 인덱스 `{index}`.",
+          "location": "Lance table tab → Search section → search playground: provenance line above linear-weighted hybrid results describing the weight split, score column, vector execution mode, and full-text index."
+        },
+        "result_reranked": {
+          "value": "`{model}`(으)로 리랭킹됨(`_rerank_score`: 높을수록 좋음).",
+          "location": "Lance table tab → Search section → search playground: provenance line shown above hybrid results when post-fusion cross-encoder reranking ran; {model} is the reranker model name."
         }
       },
       "execution_hybrid_rrf": {
@@ -86004,6 +87964,18 @@
       "raw_vector_placeholder": {
         "value": "벡터 붙여넣기 (예: [0.1, 0.2, …])",
         "location": "Lance Studio → table view → Search tab → query vector editor: placeholder showing the required JSON array syntax; the numeric example is illustrative."
+      },
+      "auto_placeholder": {
+        "value": "자동",
+        "location": "Lance Studio → table view → Search tab → probe count, refine factor and ef fields: placeholder shown while a field is empty, meaning LanceDB picks the value."
+      },
+      "distance_min_placeholder": {
+        "value": "최솟값",
+        "location": "Lance Studio → table view → Search tab → distance range: placeholder in the empty lower bound field."
+      },
+      "distance_max_placeholder": {
+        "value": "최댓값",
+        "location": "Lance Studio → table view → Search tab → distance range: placeholder in the empty upper bound field."
       },
       "vector_column_label": {
         "value": "벡터 열",
@@ -86085,7 +88057,257 @@
         "summary_post_filter": {
           "value": "검색 후 필터",
           "location": "Lance Studio → table view → Search tab → Options line (collapsed): entry shown when the filter stage is set to run the filter after the search instead of before it."
+        },
+        "summary_linear_weight": {
+          "value": "선형 가중치 {weight}",
+          "location": "Lance Studio → table view → Search tab → Options line (collapsed): entry shown when the hybrid search uses linear score fusion; {weight} is the vector weight from 0.0 to 1.0."
+        },
+        "summary_reranker": {
+          "value": "리랭커: {provider}",
+          "location": "Lance Studio → table view → Search tab → Options line (collapsed): entry shown when a post-fusion cross-encoder reranker is enabled; {provider} is the selected reranker provider label."
         }
+      },
+      "adhoc_provider_label": {
+        "value": "임시 임베더",
+        "location": "Lance Search → Question bar: label for the ad-hoc embedding provider selector shown when a vector column has no recorded embedding metadata."
+      },
+      "adhoc_model_label": {
+        "value": "모델",
+        "location": "Lance Search → Question bar: label for the model name input used with an ad-hoc query embedder."
+      },
+      "nprobes_label": {
+        "value": "nprobes",
+        "location": "Lance Search → Options → ANN tuning row: label for the nprobes input."
+      },
+      "refine_factor_label": {
+        "value": "refine_factor",
+        "location": "Lance Search → Options → ANN tuning row: label for the refine_factor input."
+      },
+      "ef_label": {
+        "value": "HNSW ef",
+        "location": "Lance Search → Options → ANN tuning row: label for the HNSW ef input."
+      },
+      "distance_min_label": {
+        "value": "최소 거리",
+        "location": "Lance Search → Options → ANN tuning row: label for the lower distance_range bound input."
+      },
+      "distance_max_label": {
+        "value": "최대 거리",
+        "location": "Lance Search → Options → ANN tuning row: label for the upper distance_range bound input."
+      },
+      "fast_search_label": {
+        "value": "빠른 검색 (인덱스 전용)",
+        "location": "Lance Search → Options → ANN tuning row: checkbox label enabling LanceDB fast_search (skip unindexed rows)."
+      },
+      "copy_python_button": {
+        "value": "Python 복사",
+        "location": "Lance Search → Action row: button that generates and copies runnable Python LanceDB code for the current search."
+      },
+      "copy_rust_button": {
+        "value": "Rust 복사",
+        "location": "Lance Search → Action row: button that generates and copies runnable Rust LanceDB code for the current search."
+      },
+      "copy_typescript_button": {
+        "value": "TypeScript 복사",
+        "location": "Lance Search → Action row: button that generates and copies runnable TypeScript LanceDB code for the current search."
+      },
+      "copied_code_status": {
+        "value": "{language} 스니펫을 클립보드에 복사했습니다.",
+        "location": "Lance Search → Action row: confirmation note shown after copying generated SDK code to the clipboard."
+      },
+      "adhoc_api_key_label": {
+        "value": "API 키",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the masked API key input stored in the OS keyring."
+      },
+      "adhoc_api_key_placeholder": {
+        "value": "OS 키링에 저장됨",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: placeholder inside the masked API key input."
+      },
+      "adhoc_dimensions_label": {
+        "value": "차원 수",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the optional embedding vector dimensions input."
+      },
+      "adhoc_dimensions_placeholder": {
+        "value": "1536",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: placeholder inside the embedding vector dimensions input."
+      },
+      "adhoc_endpoint_label": {
+        "value": "엔드포인트",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the embedding provider endpoint URL input."
+      },
+      "adhoc_endpoint_placeholder": {
+        "value": "https://api.openai.com/v1",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: placeholder inside the embedding provider endpoint URL input."
+      },
+      "embedding_profile_delete_button": {
+        "value": "삭제",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: button that deletes the selected saved embedding profile and its keyring secret."
+      },
+      "embedding_profile_deleted": {
+        "value": "임베딩 프로필을 삭제했습니다.",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: confirmation message shown after deleting a saved embedding profile."
+      },
+      "embedding_profile_dimensions_invalid": {
+        "value": "차원 수는 양의 정수여야 합니다.",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: validation error when the entered embedding dimensions value is not a positive integer."
+      },
+      "embedding_profile_keyring_badge": {
+        "value": "키링에 API 키 저장됨",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: status badge indicating the selected saved profile has an API key stored in the OS keyring."
+      },
+      "embedding_profile_name_label": {
+        "value": "프로필 이름",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the name input used when saving an embedding profile."
+      },
+      "embedding_profile_name_placeholder": {
+        "value": "내 OpenAI 임베더",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: placeholder inside the saved embedding profile name input."
+      },
+      "embedding_profile_name_required": {
+        "value": "임베딩 프로필 이름을 입력하세요.",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: validation error when saving a profile without a name."
+      },
+      "embedding_profile_none": {
+        "value": "저장된 프로필 없음 (사용자 지정)",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: first option in the saved embedding profiles dropdown for custom ad-hoc settings."
+      },
+      "embedding_profile_provider_required": {
+        "value": "프로필을 저장하기 전에 제공자를 선택하세요.",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: validation error when saving a profile while Provider is set to None."
+      },
+      "embedding_profile_save_button": {
+        "value": "프로필 저장",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: button that saves the current embedding provider settings and stores the API key in the OS keyring."
+      },
+      "embedding_profile_saved": {
+        "value": "임베딩 프로필 \"{name}\"을(를) 저장했습니다.",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: confirmation message shown after saving a named embedding profile."
+      },
+      "embedding_profile_select_label": {
+        "value": "저장된 프로필",
+        "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the dropdown of saved embedding provider profiles."
+      },
+      "hybrid": {
+        "custom_summary": {
+          "value": "하이브리드 검색이 {ms} ms 만에 {rows}행을 반환했습니다.",
+          "location": "Lance Search tab → Hybrid search results: summary line shown above results when custom hybrid fusion completes without reranking."
+        },
+        "fusion_linear": {
+          "value": "선형 가중치",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting weighted linear fusion of vector and full-text scores."
+        },
+        "fusion_rrf": {
+          "value": "RRF",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting Reciprocal Rank Fusion."
+        },
+        "fusion_strategy_label": {
+          "value": "융합 방식",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the fusion strategy dropdown (RRF vs Linear)."
+        },
+        "reranked_summary": {
+          "value": "재순위화된 하이브리드 검색이 {ms} ms 만에 {rows}행을 반환했습니다.",
+          "location": "Lance Search tab → Hybrid search results: summary line shown above results when hybrid search with a reranker completes."
+        },
+        "reranker_api_key_label": {
+          "value": "리랭커 API 키",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the masked API key input for the post-fusion reranker."
+        },
+        "reranker_api_key_placeholder": {
+          "value": "선택적 API 키",
+          "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the masked reranker API key input."
+        },
+        "reranker_bge": {
+          "value": "BGE",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting the BGE HTTP reranker dialect."
+        },
+        "reranker_cohere": {
+          "value": "Cohere",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting the Cohere HTTP reranker dialect."
+        },
+        "reranker_cross_encoder": {
+          "value": "CrossEncoder",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting the CrossEncoder HTTP reranker dialect."
+        },
+        "reranker_endpoint_label": {
+          "value": "리랭커 엔드포인트",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the HTTP reranker endpoint URL input."
+        },
+        "reranker_endpoint_placeholder": {
+          "value": "https://api.cohere.com/v2/rerank",
+          "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the HTTP reranker endpoint URL input."
+        },
+        "reranker_jina": {
+          "value": "Jina",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting the Jina HTTP reranker dialect."
+        },
+        "reranker_label": {
+          "value": "리랭커",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the post-fusion reranker provider dropdown."
+        },
+        "reranker_model_label": {
+          "value": "리랭커 모델",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the reranker model identifier input."
+        },
+        "reranker_model_placeholder": {
+          "value": "rerank-v3.5",
+          "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the reranker model identifier input."
+        },
+        "reranker_none": {
+          "value": "없음",
+          "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option disabling post-fusion reranking."
+        },
+        "reranker_top_n_label": {
+          "value": "상위 N개",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the optional reranker top-N cutoff input."
+        },
+        "reranker_top_n_placeholder": {
+          "value": "10",
+          "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the optional reranker top-N cutoff input."
+        },
+        "rrf_k_label": {
+          "value": "RRF k",
+          "location": "Lance Search tab → Hybrid options: label above the Reciprocal Rank Fusion k constant input."
+        },
+        "running": {
+          "value": "하이브리드 검색 실행 중…",
+          "location": "Lance Search tab → Hybrid search results: progress note shown while a custom hybrid or reranked search is executing."
+        },
+        "text_query_required": {
+          "value": "하이브리드 검색을 위해 전문 쿼리를 입력하고 텍스트 열을 선택하세요.",
+          "location": "Lance Search tab → Hybrid search validation: error shown when running custom hybrid search without a text query or FTS column."
+        },
+        "vector_weight_label": {
+          "value": "벡터 가중치 (0–1)",
+          "location": "Lance Search tab & Search Lab → Hybrid options: label above the linear fusion vector weight input."
+        }
+      },
+      "metric_selector_label": {
+        "value": "메트릭",
+        "location": "Lance Search tab → Options: label above the distance metric button group (L2, Cosine, Dot, Hamming)."
+      },
+      "vector_hint_binary": {
+        "value": "이진 벡터({bytes}바이트): [0..255], 쉼표로 구분된 바이트 또는 16진수(예: 0x0102ff)를 입력하세요.",
+        "location": "Lance Search tab → Raw vector box: format hint shown beneath the textarea when a Binary vector column is selected."
+      },
+      "vector_hint_float16": {
+        "value": "Float16 벡터: JSON 배열 또는 쉼표로 구분된 숫자를 입력하세요.",
+        "location": "Lance Search tab → Raw vector box: format hint shown beneath the textarea when a Float16 vector column is selected."
+      },
+      "vector_hint_float64": {
+        "value": "Float64 벡터: 전체 정밀도 JSON 배열 또는 쉼표로 구분된 숫자를 입력하세요.",
+        "location": "Lance Search tab → Raw vector box: format hint shown beneath the textarea when a Float64 vector column is selected."
+      },
+      "vector_hint_multi_vector": {
+        "value": "멀티 벡터(ColBERT/MaxSim, 토큰당 {dimensions}차원): [[0.1, 0.2], [0.3, 0.4]] 같은 2차원 JSON 행렬을 입력하세요.",
+        "location": "Lance Search tab → Raw vector box: format hint shown beneath the textarea when a Multi-Vector column is selected."
+      },
+      "embedding_profile_api_key_label": {
+        "value": "API 키",
+        "location": "Lance Search / Query embedding provider → Saved profile bar: label above the masked API key input stored in the OS keyring."
+      },
+      "adhoc_model_placeholder": {
+        "value": "text-embedding-3-small",
+        "location": "Lance Search → Question bar: placeholder inside the model name input used with an ad-hoc query embedder."
       }
     },
     "detective": {
@@ -86139,7 +88361,7 @@
           "location": "Lance Studio → Retrieval Detective → Diagnosis tab → evidence details: Caveat row when running the filter before or after the vector search gives different results."
         },
         "index_coverage_gap": {
-          "value": "인덱스 메타데이터에 인덱싱되지 않은 행이나 데이터 세트 버전 불일치가 있습니다. 엔진 내부 후보 목록은 여전히 볼 수 없습니다.",
+          "value": "인덱스 메타데이터에 인덱싱되지 않은 행이 있습니다. 엔진 내부 후보 목록은 여전히 볼 수 없습니다.",
           "location": "Lance Studio → Retrieval Detective → Diagnosis tab → evidence details: Caveat row when the vector index does not cover every row or was built on another dataset version."
         },
         "no_vector_index": {
@@ -88964,6 +91186,46 @@
       "rates_store_newer_version": {
         "value": "비용 요율 파일이 더 최신 버전의 SQLLY에서 작성되었습니다",
         "location": "Lance Studio → Search Lab → Trade-offs tab → Cost rates: error detail inserted into 'Rates could not be saved and last only for this session: {detail}' when lance-cost-rates.json has a newer format version."
+      },
+      "embedder_azure_openai": {
+        "value": "Azure OpenAI",
+        "location": "Lance Search & Search Lab → Embedding provider dropdown: option selecting the Azure OpenAI preset."
+      },
+      "embedder_vllm": {
+        "value": "vLLM",
+        "location": "Lance Search & Search Lab → Embedding provider dropdown: option selecting the vLLM preset."
+      },
+      "embedder_voyage": {
+        "value": "Voyage AI",
+        "location": "Lance Search & Search Lab → Embedding provider dropdown: option selecting the Voyage AI preset."
+      },
+      "invalid_linear_weight": {
+        "value": "벡터 가중치는 0.0과 1.0 사이의 숫자여야 합니다.",
+        "location": "Lance Search Lab → Setup tab validation: inline error shown when adding a Linear-fusion hybrid query with an out-of-range vector weight."
+      },
+      "code_copied": {
+        "value": "생성된 코드를 클립보드에 복사했습니다.",
+        "location": "Lance Studio → Search Lab → Export and promote: status message shown after clicking Copy code succeeds."
+      },
+      "copy_code_button": {
+        "value": "코드 복사",
+        "location": "Lance Studio → Search Lab → Export and promote: button next to Export code that copies generated Python, Rust, or TypeScript retrieval code for the selected lane and query to the clipboard."
+      },
+      "hybrid_unavailable": {
+        "value": "하이브리드 융합 또는 리랭커 설정을 변경하기 전에 이 레인에 하이브리드 쿼리를 추가하세요.",
+        "location": "Lance Studio → Search Lab → Setup tab → lane controls: error shown when hybrid fusion or reranker settings are edited on a lane with no hybrid queries."
+      },
+      "score_note_hybrid_linear": {
+        "value": "{lane}: 점수는 선형 융합(벡터 {vector_pct}% / 전문 {fts_pct}%), 텍스트 필드 {field}. 구성 요소 순위: {components}",
+        "location": "Lance Studio → Search Lab → Results tab: score note for a hybrid query lane configured with linear weighting; {lane} lane ID, {vector_pct} vector share, {fts_pct} full-text share, {field} text column, {components} measured component ranks or a not-measured note."
+      },
+      "score_note_reranker": {
+        "value": "리랭커: {provider} ({model})",
+        "location": "Lance Studio → Search Lab → Results tab: suffix appended to a hybrid lane's score note when cross-encoder reranker metadata is attached; {provider} reranker provider name, {model} model identifier."
+      },
+      "embedder_openai": {
+        "value": "OpenAI 호환",
+        "location": "Lance Studio → Search Lab Setup tab and Retrieval Detective Query tab → query embedding panel, Provider selector: option for an OpenAI-compatible /v1/embeddings endpoint."
       }
     },
     "retrieval_backend": {

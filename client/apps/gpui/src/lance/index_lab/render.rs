@@ -432,6 +432,12 @@ impl IndexLabView {
                             .w(px(Theme::scaled(110.0)))
                             .into_any_element(),
                     ))
+                    .child(field(
+                        "lance.index_lab.ef_column",
+                        Input::new(&inputs.ef)
+                            .w(px(Theme::scaled(90.0)))
+                            .into_any_element(),
+                    ))
                     .child(beside_inputs(
                         Button::new(("index-lab-remove-lane", index))
                             .label(crate::localization::text(

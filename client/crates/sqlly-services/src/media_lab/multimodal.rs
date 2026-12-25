@@ -381,7 +381,11 @@ pub async fn search_media_with_model(
             let Some(id) = extract_scalar_text(&batch, &request.id_column, row) else {
                 continue;
             };
-            let Some(distance) = distances.filter(|d| !d.is_null(row)).map(|d| d.value(row)) else {
+            let Some(distance) = distances
+                .filter(|d| !d.is_null(row))
+                .map(|d| d.value(row))
+                .filter(|v| v.is_finite())
+            else {
                 continue;
             };
             hits.push(MultimodalHit {

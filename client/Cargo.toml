@@ -39,7 +39,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.66.1"
+version = "1.68.2"
 edition = "2024"
 license = "PolyForm-Small-Business-1.0.0 OR LicenseRef-SQLly-Commercial"
 rust-version = "1.96"
@@ -136,15 +136,15 @@ miniz_oxide = "0.9"
 calamine = { version = "0.39", default-features = false, features = ["dates"] }
 lopdf = { version = "0.47", default-features = false }
 
-sqlly-core = { path = "crates/sqlly-core", version = "1.38.0" }
-sqlly-lance = { path = "crates/sqlly-lance", version = "0.3.0" }
-sqlly-retrieval = { path = "crates/sqlly-retrieval", version = "0.2.0" }
-sqlly-ai = { path = "crates/sqlly-ai", version = "1.17.0" }
-sqlly-engines = { path = "crates/sqlly-engines", version = "1.51.0" }
+sqlly-core = { path = "crates/sqlly-core", version = "1.40.0" }
+sqlly-lance = { path = "crates/sqlly-lance", version = "0.4.0" }
+sqlly-retrieval = { path = "crates/sqlly-retrieval", version = "0.3.0" }
+sqlly-ai = { path = "crates/sqlly-ai", version = "1.20.0" }
+sqlly-engines = { path = "crates/sqlly-engines", version = "1.52.0" }
 sqlly-intel = { path = "crates/sqlly-intel", version = "1.51.0" }
 sqlly-lang = { path = "crates/sqlly-lang", version = "1.36.0" }
 sqlly-testkit = { path = "crates/sqlly-testkit", version = "1.6.0" }
-sqlly-services = { path = "crates/sqlly-services", version = "1.66.0" }
+sqlly-services = { path = "crates/sqlly-services", version = "1.70.0" }
 sqlly-lsp = { path = "crates/sqlly-lsp", version = "1.20.0" }
 sqlly-wire = { path = "crates/sqlly-wire", version = "1.5.0" }
 sqlly-remote = { path = "crates/sqlly-remote", version = "1.13.0" }

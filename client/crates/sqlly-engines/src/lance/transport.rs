@@ -1,5 +1,7 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use arrow::array::RecordBatch;
 use arrow::datatypes::SchemaRef;
 use futures::StreamExt;
 use sqlly_core::{
@@ -20,7 +22,8 @@ use crate::lance::arrow::{BatchRowConverter, result_column};
 #[derive(Clone)]
 pub struct LanceClient {
     adapter: LanceAdapter,
-    cancellation: CancellationToken,
+    parent_cancellation: CancellationToken,
+    active_cancellation: Arc<parking_lot::Mutex<CancellationToken>>,
     cached_sql_tables: Arc<Mutex<Option<Vec<SqlTable>>>>,
 }
 
@@ -35,9 +38,11 @@ impl std::fmt::Debug for LanceClient {
 
 impl LanceClient {
     fn new(adapter: LanceAdapter, cancellation: CancellationToken) -> Self {
+        let active = cancellation.child_token();
         Self {
             adapter,
-            cancellation,
+            parent_cancellation: cancellation,
+            active_cancellation: Arc::new(parking_lot::Mutex::new(active)),
             cached_sql_tables: Arc::new(Mutex::new(None)),
         }
     }
@@ -45,10 +50,30 @@ impl LanceClient {
     pub fn adapter(&self) -> &LanceAdapter {
         &self.adapter
     }
+
+    /// Returns the current per-query cancellation token, rotating to a fresh
+    /// child token if the previous query was cancelled while the parent token
+    /// is still active.
+    fn current_cancellation(&self) -> CancellationToken {
+        let mut guard = self.active_cancellation.lock();
+        if guard.is_cancelled() && !self.parent_cancellation.is_cancelled() {
+            *guard = self.parent_cancellation.child_token();
+        }
+        guard.clone()
+    }
+
+    /// Rotates the active per-query token after a cancelled query finishes so
+    /// subsequent queries on this client are not poisoned.
+    fn reset_if_cancelled(&self) {
+        let mut guard = self.active_cancellation.lock();
+        if guard.is_cancelled() && !self.parent_cancellation.is_cancelled() {
+            *guard = self.parent_cancellation.child_token();
+        }
+    }
 }
 
 pub fn cancel_handle(client: &LanceClient) -> CancellationToken {
-    client.cancellation.clone()
+    client.current_cancellation()
 }
 
 pub async fn open_client(profile: &ConnectionProfile) -> StudioResult<LanceClient> {
@@ -92,6 +117,79 @@ pub async fn open_client_cancellable(
     Ok(LanceClient::new(adapter, cancellation))
 }
 
+/// An external table attached to a Lance DataFusion SQL session for
+/// cross-engine joins.
+#[derive(Debug, Clone)]
+pub enum ExternalTableAttachment {
+    /// In-memory Arrow `RecordBatch`es (for example, rows materialized from
+    /// PostgreSQL, SQLite, or another connected engine).
+    RecordBatches {
+        name: String,
+        batches: Vec<RecordBatch>,
+    },
+    /// A local Parquet file registered as a read-only table in DataFusion.
+    Parquet { name: String, path: PathBuf },
+}
+
+/// Executes a DataFusion SQL query on a [`LanceClient`] with additional
+/// external tables (in-memory Arrow `RecordBatch`es from another engine and/or
+/// local Parquet files) registered in the same `SessionContext`.
+///
+/// Vector similarity UDFs (`cosine_distance`, `cosine_similarity`,
+/// `l2_distance`, `dot_product`, `hamming_distance`) are available in the
+/// query.
+pub async fn execute_on_client_with_external_tables(
+    client: &LanceClient,
+    sql: &str,
+    limit: usize,
+    attachments: Vec<ExternalTableAttachment>,
+    events: &EventBus,
+    rows_tx: Option<&RowSender>,
+) -> StudioResult<()> {
+    if let Some(capability) = client.adapter.capabilities().get(CapabilityKind::SqlSelect)
+        && capability.state != CapabilityState::Supported
+    {
+        return Err(StudioError::CapabilityNotSupported(
+            capability
+                .reason
+                .clone()
+                .unwrap_or_else(|| "SQL is not available on this connection".into()),
+        ));
+    }
+    let cancellation = client.current_cancellation();
+    let mut external_tables = Vec::new();
+    let mut parquet_tables = Vec::new();
+    for attachment in attachments {
+        match attachment {
+            ExternalTableAttachment::RecordBatches { name, batches } => {
+                external_tables.push((name, batches));
+            }
+            ExternalTableAttachment::Parquet { name, path } => {
+                parquet_tables.push((name, path));
+            }
+        }
+    }
+    let result = match client
+        .adapter
+        .query_sql_with_external_tables(sql, limit, external_tables, parquet_tables, &cancellation)
+        .await
+    {
+        Ok(result) => {
+            stream_batches(
+                &client.adapter,
+                result.schema,
+                result.stream,
+                events,
+                rows_tx,
+            )
+            .await
+        }
+        Err(error) => Err(map_query_error_for(&client.adapter, error)),
+    };
+    client.reset_if_cancelled();
+    result
+}
+
 pub async fn execute_on_client(
     client: &LanceClient,
     sql: &str,
@@ -108,13 +206,23 @@ pub async fn execute_on_client(
                 .unwrap_or_else(|| "SQL is not available on this connection".into()),
         ));
     }
-    let (tables, from_cache) = sql_tables(client).await?;
+    let cancellation = client.current_cancellation();
+    let result = execute_on_client_inner(client, sql, events, rows_tx, &cancellation).await;
+    client.reset_if_cancelled();
+    result
+}
+
+async fn execute_on_client_inner(
+    client: &LanceClient,
+    sql: &str,
+    events: &EventBus,
+    rows_tx: Option<&RowSender>,
+    cancellation: &CancellationToken,
+) -> StudioResult<()> {
+    let (tables, from_cache) = sql_tables_for_query(client, sql, cancellation).await?;
     let result = match client
         .adapter
-        .execute_sql(
-            SqlRequest::new(sql, tables.clone()),
-            client.cancellation.clone(),
-        )
+        .execute_sql(SqlRequest::new(sql, tables.clone()), cancellation.clone())
         .await
     {
         Ok(result) => result,
@@ -123,12 +231,13 @@ pub async fn execute_on_client(
         {
             // A table may have been added or dropped since the cached listing;
             // refresh once and retry only when the discovered table set changed.
-            let fresh = fetch_sql_tables(client).await?;
-            if fresh != tables {
-                *client.cached_sql_tables.lock().await = Some(fresh.clone());
+            let fresh = fetch_sql_tables(client, cancellation).await?;
+            *client.cached_sql_tables.lock().await = Some(fresh.clone());
+            let retry_tables = filter_tables_for_sql(sql, &fresh);
+            if retry_tables != tables {
                 client
                     .adapter
-                    .execute_sql(SqlRequest::new(sql, fresh), client.cancellation.clone())
+                    .execute_sql(SqlRequest::new(sql, retry_tables), cancellation.clone())
                     .await
                     .map_err(|retry_error| map_query_error_for(&client.adapter, retry_error))?
             } else {
@@ -180,22 +289,71 @@ fn raw_table_name_from_info(info: &ConnectionInfo) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-async fn sql_tables(client: &LanceClient) -> StudioResult<(Vec<SqlTable>, bool)> {
-    if let Some(name) = raw_table_name_from_info(client.adapter.info()) {
-        if client.cancellation.is_cancelled() {
-            return Err(StudioError::QueryCancelled);
+fn filter_tables_for_sql(sql: &str, available: &[SqlTable]) -> Vec<SqlTable> {
+    let Ok(referenced) = sqlly_lance::referenced_tables(sql) else {
+        return available.to_vec();
+    };
+    if referenced.is_empty() {
+        return Vec::new();
+    }
+    let mut selected = Vec::with_capacity(referenced.len());
+    for name in &referenced {
+        if let Some(found) = available
+            .iter()
+            .find(|table| table.table.eq_ignore_ascii_case(name))
+        {
+            selected.push(found.clone());
+        } else {
+            selected.push(SqlTable::new(name.clone()));
         }
+    }
+    selected
+}
+
+async fn sql_tables_for_query(
+    client: &LanceClient,
+    sql: &str,
+    cancellation: &CancellationToken,
+) -> StudioResult<(Vec<SqlTable>, bool)> {
+    if cancellation.is_cancelled() {
+        return Err(StudioError::QueryCancelled);
+    }
+    if let Ok(referenced) = sqlly_lance::referenced_tables(sql) {
+        if referenced.is_empty() {
+            return Ok((Vec::new(), false));
+        }
+        if referenced.len() > MAX_SQL_TABLES {
+            return Err(StudioError::InvalidInput(format!(
+                "one DataFusion query is limited to {MAX_SQL_TABLES} Lance tables"
+            )));
+        }
+        if let Some(raw_name) = raw_table_name_from_info(client.adapter.info()) {
+            return Ok((vec![SqlTable::new(raw_name)], false));
+        }
+        if let Some(cached) = client.cached_sql_tables.lock().await.clone() {
+            let matched = filter_tables_for_sql(sql, &cached);
+            return Ok((matched, true));
+        }
+        // Register only the tables referenced by the SQL statement directly —
+        // this avoids opening every table in large LanceDB databases (>64 tables).
+        let direct: Vec<SqlTable> = referenced.into_iter().map(SqlTable::new).collect();
+        return Ok((direct, false));
+    }
+    if let Some(name) = raw_table_name_from_info(client.adapter.info()) {
         return Ok((vec![SqlTable::new(name)], false));
     }
     if let Some(cached) = client.cached_sql_tables.lock().await.clone() {
         return Ok((cached, true));
     }
-    let tables = fetch_sql_tables(client).await?;
+    let tables = fetch_sql_tables(client, cancellation).await?;
     *client.cached_sql_tables.lock().await = Some(tables.clone());
     Ok((tables, false))
 }
 
-async fn fetch_sql_tables(client: &LanceClient) -> StudioResult<Vec<SqlTable>> {
+async fn fetch_sql_tables(
+    client: &LanceClient,
+    cancellation: &CancellationToken,
+) -> StudioResult<Vec<SqlTable>> {
     let mut tables = Vec::new();
     let mut start_after = None;
     loop {
@@ -206,7 +364,7 @@ async fn fetch_sql_tables(client: &LanceClient) -> StudioResult<Vec<SqlTable>> {
                     limit: MAX_SQL_TABLES as u32 + 1,
                     start_after: start_after.clone(),
                 },
-                &client.cancellation,
+                cancellation,
             )
             .await
             .map_err(|error| map_query_error_for(&client.adapter, error))?;
@@ -299,7 +457,7 @@ impl SqlTransport for LanceTransport {
                         limit: 1,
                         start_after: None,
                     },
-                    &client.cancellation,
+                    &client.current_cancellation(),
                 )
                 .await
                 .map_err(map_open_error)?;
@@ -502,13 +660,175 @@ mod tests {
         let client = open_client(&profile).await.unwrap();
         let events = EventBus::new(16);
         let _rx = events.subscribe();
-        // First query populates the client's table cache; second reuses it.
+        // Table-less queries skip full table listing and succeed repeatedly.
         execute_on_client(&client, "SELECT 1 AS v", &events, None)
             .await
             .unwrap();
-        assert!(client.cached_sql_tables.lock().await.is_some());
+        assert!(client.cached_sql_tables.lock().await.is_none());
         execute_on_client(&client, "SELECT 2 AS v", &events, None)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn vector_udfs_execute_through_lance_client() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().to_str().unwrap();
+        let profile = ConnectionProfile::lance_local("db", path, DatabaseType::LanceDb).unwrap();
+        let client = open_client(&profile).await.unwrap();
+        let events = EventBus::new(16);
+        let _rx = events.subscribe();
+        let (rows_tx, mut rows_rx) = sqlly_core::row_channel(16);
+
+        execute_on_client(
+            &client,
+            "SELECT cosine_distance('[1, 0]', '[0, 1]') AS cos_dist, \
+                    cosine_similarity('[1, 0]', '[1, 0]') AS cos_sim, \
+                    l2_distance('[0, 0]', '[3, 4]') AS l2_dist, \
+                    dot_product('[2, 3]', '[4, 5]') AS dot_val",
+            &events,
+            Some(&rows_tx),
+        )
+        .await
+        .unwrap();
+        drop(rows_tx);
+
+        let mut all_rows = Vec::new();
+        while let Some(batch) = rows_rx.recv().await {
+            all_rows.extend(batch.rows);
+        }
+        assert_eq!(all_rows.len(), 1);
+        let row = &all_rows[0];
+        assert_eq!(row.len(), 4);
+        match (&row[0], &row[1], &row[2], &row[3]) {
+            (
+                sqlly_core::CellValue::F64(d),
+                sqlly_core::CellValue::F64(s),
+                sqlly_core::CellValue::F64(l2),
+                sqlly_core::CellValue::F64(dp),
+            ) => {
+                assert!((d - 1.0).abs() < 1e-9);
+                assert!((s - 1.0).abs() < 1e-9);
+                assert!((l2 - 5.0).abs() < 1e-9);
+                assert!((dp - 23.0).abs() < 1e-9);
+            }
+            other => panic!("expected F64 cells, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn cross_engine_join_through_lance_client_with_sqlite_attachment() {
+        use arrow::array::{Int64Array, StringArray};
+        use arrow::datatypes::{DataType, Field, Schema};
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().to_str().unwrap();
+        let profile = ConnectionProfile::lance_local("db", path, DatabaseType::LanceDb).unwrap();
+        let client = open_client(&profile).await.unwrap();
+
+        // Populate a SQLite database and materialize two Arrow RecordBatch tables
+        let sqlite = rusqlite::Connection::open_in_memory().unwrap();
+        sqlite
+            .execute_batch(
+                "CREATE TABLE items (id INTEGER, vec TEXT);
+                 INSERT INTO items VALUES (1, '[1.0, 0.0]'), (2, '[0.0, 1.0]'), (3, '[0.0, 0.0]');
+                 CREATE TABLE labels (id INTEGER, label TEXT);
+                 INSERT INTO labels VALUES (1, 'alpha'), (2, 'beta'), (3, 'zero');",
+            )
+            .unwrap();
+
+        let items_batch = {
+            let mut stmt = sqlite
+                .prepare("SELECT id, vec FROM items ORDER BY id")
+                .unwrap();
+            let mut ids = Vec::new();
+            let mut vecs = Vec::new();
+            for row in stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .unwrap()
+            {
+                let (id, vec) = row.unwrap();
+                ids.push(id);
+                vecs.push(vec);
+            }
+            RecordBatch::try_new(
+                Arc::new(Schema::new(vec![
+                    Field::new("id", DataType::Int64, false),
+                    Field::new("vec", DataType::Utf8, false),
+                ])),
+                vec![
+                    Arc::new(Int64Array::from(ids)),
+                    Arc::new(StringArray::from(vecs)),
+                ],
+            )
+            .unwrap()
+        };
+
+        let labels_batch = {
+            let mut stmt = sqlite
+                .prepare("SELECT id, label FROM labels ORDER BY id")
+                .unwrap();
+            let mut ids = Vec::new();
+            let mut labels = Vec::new();
+            for row in stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .unwrap()
+            {
+                let (id, label) = row.unwrap();
+                ids.push(id);
+                labels.push(label);
+            }
+            RecordBatch::try_new(
+                Arc::new(Schema::new(vec![
+                    Field::new("id", DataType::Int64, false),
+                    Field::new("label", DataType::Utf8, false),
+                ])),
+                vec![
+                    Arc::new(Int64Array::from(ids)),
+                    Arc::new(StringArray::from(labels)),
+                ],
+            )
+            .unwrap()
+        };
+
+        let events = EventBus::new(16);
+        let _rx = events.subscribe();
+        let (rows_tx, mut rows_rx) = sqlly_core::row_channel(16);
+
+        execute_on_client_with_external_tables(
+            &client,
+            "SELECT l.label, cosine_distance(i.vec, '[1.0, 0.0]') AS dist \
+             FROM items i \
+             JOIN labels l ON i.id = l.id \
+             ORDER BY dist ASC, i.id ASC",
+            10,
+            vec![
+                ExternalTableAttachment::RecordBatches {
+                    name: "items".into(),
+                    batches: vec![items_batch],
+                },
+                ExternalTableAttachment::RecordBatches {
+                    name: "labels".into(),
+                    batches: vec![labels_batch],
+                },
+            ],
+            &events,
+            Some(&rows_tx),
+        )
+        .await
+        .unwrap();
+        drop(rows_tx);
+
+        let mut all_rows = Vec::new();
+        while let Some(batch) = rows_rx.recv().await {
+            all_rows.extend(batch.rows);
+        }
+        assert_eq!(all_rows.len(), 3);
+        assert_eq!(
+            all_rows[0][0],
+            sqlly_core::CellValue::String("alpha".into())
+        );
+        assert_eq!(all_rows[1][0], sqlly_core::CellValue::String("beta".into()));
+        assert_eq!(all_rows[2][0], sqlly_core::CellValue::String("zero".into()));
     }
 }

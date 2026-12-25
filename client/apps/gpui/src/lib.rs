@@ -481,8 +481,13 @@ mod table_export_dialog;
 // `sqlly_core::ServersExplorerTree`, a parallel model the live tree never
 // builds. The real filter lives on the real tree, in `schema_tree.rs`
 // (`SchemaTree::set_filter` / `flatten_tree_filtered`), with tests that run.
+#[cfg(not(target_arch = "wasm32"))]
+mod ads_migration;
+#[cfg(not(target_arch = "wasm32"))]
+mod central_management;
 mod explorer_search;
 mod file_watch;
+mod query_profiler;
 mod sidebar;
 mod snippets;
 #[cfg(not(target_arch = "wasm32"))]

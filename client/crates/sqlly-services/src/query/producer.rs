@@ -193,7 +193,10 @@ async fn run_query_producer_unlimited(
             run_duckdb_query(profile, sql, events, rows_tx, cancel_slot).await
         }
         ConnectionKind::LanceLocal => {
-            run_lance_query(profile, sql, events, rows_tx, cancel_slot).await
+            // Type-erased: DataFusion's futures nest so deeply that inlining
+            // them here overflows rustc's query depth in optimized builds.
+            futures::FutureExt::boxed(run_lance_query(profile, sql, events, rows_tx, cancel_slot))
+                .await
         }
         ConnectionKind::ClickHouseHttp => {
             run_clickhouse_query(profile, sql, events, rows_tx, cancel_slot).await

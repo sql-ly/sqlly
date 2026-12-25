@@ -11,6 +11,19 @@ pub struct StoreFile {
     pub profiles: Vec<ConnectionProfile>,
     #[serde(default)]
     pub environments: Vec<EnvironmentRow>,
+    #[serde(default)]
+    pub clients: Vec<GroupRow>,
+    #[serde(default)]
+    pub projects: Vec<GroupRow>,
+}
+
+/// A client or project, which hands its safety settings to its connections.
+#[derive(Debug, Deserialize)]
+pub struct GroupRow {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub safety: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,6 +77,8 @@ fn load_saved_store(path: &Path) -> Result<StoreFile, CliError> {
             version: 1,
             profiles: Vec::new(),
             environments: Vec::new(),
+            clients: Vec::new(),
+            projects: Vec::new(),
         }),
         Err(err) => Err(CliError::io(err.to_string())),
     }
@@ -131,6 +146,46 @@ pub fn is_production(store: &StoreFile, profile: &ConnectionProfile) -> bool {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
     })
+}
+
+/// Whether a connection is production, and whether it only allows SELECT,
+/// counting what its client, project and environment hand down. Never looser
+/// than [`is_production`].
+pub fn inherited_safety(store: &StoreFile, profile: &ConnectionProfile) -> (bool, bool) {
+    let flag = |safety: &serde_json::Value, name: &str| {
+        safety
+            .get(name)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    };
+    let of_group = |rows: &[GroupRow], name: &Option<String>| {
+        let name = name.as_deref().map(str::trim).unwrap_or_default();
+        rows.iter()
+            .filter(|row| !name.is_empty() && row.name.eq_ignore_ascii_case(name))
+            .fold((false, false), |(production, select_only), row| {
+                (
+                    production || flag(&row.safety, "is_production"),
+                    select_only || flag(&row.safety, "only_allow_select"),
+                )
+            })
+    };
+    let client = of_group(&store.clients, &profile.client);
+    let project = of_group(&store.projects, &profile.project);
+    let environment = profile
+        .environment
+        .find_entity(&store.environments, |row| &row.name)
+        .map(|row| {
+            (
+                flag(&row.safety, "is_production"),
+                flag(&row.safety, "only_allow_select"),
+            )
+        })
+        .unwrap_or_default();
+    let handed_down = client.0 || project.0 || environment.0;
+    (
+        is_production(store, profile) || profile.production_override.unwrap_or(handed_down),
+        profile.block_all_but_select || client.1 || project.1 || environment.1,
+    )
 }
 
 pub fn summary(profile: &ConnectionProfile) -> serde_json::Value {
@@ -239,6 +294,36 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_inherits_what_its_client_project_and_environment_say() {
+        let group = |name: &str, safety: serde_json::Value| GroupRow {
+            name: name.into(),
+            safety,
+        };
+        let mut profile = sample_profile("dev", ConnectionEnvironment::Dev);
+        profile.client = Some("Fabrikam".into());
+        profile.project = Some("Orders".into());
+        let mut store = StoreFile {
+            version: 1,
+            profiles: vec![profile.clone()],
+            environments: vec![],
+            clients: vec![group("fabrikam", serde_json::json!({}))],
+            projects: vec![group("Other", serde_json::json!({"is_production": true}))],
+        };
+        assert_eq!(inherited_safety(&store, &profile), (false, false));
+
+        store.clients[0].safety = serde_json::json!({"only_allow_select": true});
+        assert_eq!(inherited_safety(&store, &profile), (false, true));
+
+        store.projects[0].name = "orders".into();
+        assert_eq!(inherited_safety(&store, &profile), (true, true));
+        profile.production_override = Some(false);
+        assert_eq!(inherited_safety(&store, &profile), (false, true));
+        // The profile itself still counts, whatever the override says.
+        profile.environment = ConnectionEnvironment::Production;
+        assert_eq!(inherited_safety(&store, &profile), (true, true));
+    }
+
+    #[test]
     fn resolves_by_id_then_name() {
         let profile = sample_profile("dev", ConnectionEnvironment::Dev);
         let id = profile.id.0;
@@ -246,6 +331,8 @@ mod tests {
             version: 1,
             profiles: vec![profile],
             environments: vec![],
+            clients: Vec::new(),
+            projects: Vec::new(),
         };
         assert_eq!(
             resolve_connection(&store, &id.to_string()).unwrap().name,
@@ -263,6 +350,8 @@ mod tests {
                 sample_profile("dev", ConnectionEnvironment::Test),
             ],
             environments: vec![],
+            clients: Vec::new(),
+            projects: Vec::new(),
         };
         let err = resolve_connection(&store, "DEV").unwrap_err();
         assert_eq!(err.exit, crate::agent::ExitCode::Usage);
@@ -293,6 +382,8 @@ mod tests {
             version: 1,
             profiles: vec![sample_profile("prod", ConnectionEnvironment::Production)],
             environments: vec![],
+            clients: Vec::new(),
+            projects: Vec::new(),
         };
         assert!(is_production(&store, &store.profiles[0]));
     }
@@ -307,6 +398,8 @@ mod tests {
                 name: "Production".to_string(),
                 safety: serde_json::json!({ "is_production": true }),
             }],
+            clients: Vec::new(),
+            projects: Vec::new(),
         };
         assert!(is_production(&store, &store.profiles[0]));
     }

@@ -353,6 +353,7 @@ impl MediaExplorerView {
             DistanceMetric::L2 => "lance.media.metric_l2",
             DistanceMetric::Dot => "lance.media.metric_dot",
             DistanceMetric::Cosine => "lance.media.metric_cosine",
+            DistanceMetric::Hamming => "lance.media.metric_hamming",
         });
         // "vector vector" reads as a stutter: a column whose name already
         // says its role is shown bare, others get the role word.

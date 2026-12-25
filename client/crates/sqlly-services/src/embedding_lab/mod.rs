@@ -25,7 +25,11 @@ pub use layout::{
     FixedSizeDimensionCheck, MAX_LENGTH_BUCKETS, VariableLengthDimensionCheck, VectorLayoutProfile,
     VectorStorageKind,
 };
-pub use projection::{ProjectionAlgorithm, ProjectionAvailability, ProjectionOutcome};
+pub use projection::{
+    PcaBasis, ProjectionAlgorithm, ProjectionAvailability, ProjectionOutcome, VersionOverlayPoint,
+    VersionOverlayReport, VersionPointStatus, compute_query_overlay, compute_version_overlay,
+    load_version_overlay,
+};
 pub use repair::{
     BatchRepairPlan, DEFAULT_MAX_PREDICATE_IDS, RepairCaveat, RepairCoverage, RepairPolicy,
     RepairPredicatePreview, RepairReviewEntry, preview_repair_predicate,
@@ -197,7 +201,40 @@ pub struct PcaProjection2d {
     pub seed: u64,
     pub explained_variance_ratio: [f64; 2],
     pub points: Vec<PcaPoint2d>,
+    #[serde(default)]
+    pub mean: Vec<f64>,
+    #[serde(default)]
+    pub axes: [Vec<f64>; 2],
     pub caveat: String,
+}
+
+impl PcaProjection2d {
+    /// Extracts the reusable PCA basis (`mean` + orthonormal `axes`) for
+    /// projecting query or compare-version vectors onto the exact same 2D
+    /// coordinate space.
+    pub fn basis(&self) -> PcaBasis {
+        PcaBasis {
+            dimensions: self.dimensions,
+            mean: self.mean.clone(),
+            axes: self.axes.clone(),
+        }
+    }
+
+    /// Projects an arbitrary vector of the same dimensionality onto this PCA
+    /// basis (centered by `self.mean`, dotted with `self.axes`).
+    pub fn project_vector(&self, vector: &[f32]) -> Option<(f64, f64)> {
+        projection::project_onto_basis(self.dimensions, &self.mean, &self.axes, vector)
+    }
+}
+
+/// Result of projecting a live query vector onto a 2D PCA map and comparing
+/// its Exact top-K neighbors against its ANN top-K neighbors.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueryOverlayResult {
+    pub query_xy: (f64, f64),
+    pub both_ids: Vec<String>,
+    pub exact_only_ids: Vec<String>,
+    pub ann_only_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -285,6 +322,8 @@ pub struct EmbeddingObservatoryRun {
     pub components: Option<ComponentDistributions>,
     pub density: Option<NeighborDensity>,
     pub drift_statistics: Option<DriftStatistics>,
+    #[serde(default)]
+    pub version_overlay: Option<VersionOverlayReport>,
     pub rule_evaluation: Option<RuleEvaluation>,
     /// Every anomalous ID retained for repair planning (bounded).
     pub anomaly_ids: AnomalyIdIndex,
@@ -409,7 +448,8 @@ pub async fn run_embedding_observatory(
     let want_components = options.component_distributions;
     let density_opts = options.density;
     let seed = request.seed;
-    let (pass, projection, components, density, drift_pair) =
+    let sample_budget = request.sample_budget;
+    let (pass, projection, components, density, drift_pair, version_overlay) =
         tokio::task::spawn_blocking(move || {
             let projection =
                 projection::project(projection_alg, &pass.reservoir, expected_dimensions, seed);
@@ -420,10 +460,35 @@ pub async fn run_embedding_observatory(
                 .flatten();
             let density =
                 density_opts.and_then(|d| sample::density_from_reservoir(&pass.reservoir, d));
-            let drift_pair = other_pass.map(|(compare, other)| {
-                drift::compare_passes(resolved_version, compare, &pass, &other)
-            });
-            (pass, projection, components, density, drift_pair)
+            let (drift_pair, version_overlay) = match other_pass {
+                Some((compare, other)) => {
+                    let drift_pair =
+                        drift::compare_passes(resolved_version, compare, &pass, &other);
+                    let overlay = match &projection {
+                        ProjectionOutcome::Projected { projection, .. } => {
+                            Some(drift::overlay_from_passes(
+                                resolved_version,
+                                compare,
+                                projection,
+                                &pass,
+                                &other,
+                                sample_budget,
+                            ))
+                        }
+                        _ => None,
+                    };
+                    (Some(drift_pair), overlay)
+                }
+                None => (None, None),
+            };
+            (
+                pass,
+                projection,
+                components,
+                density,
+                drift_pair,
+                version_overlay,
+            )
         })
         .await
         .map_err(|err| {
@@ -495,6 +560,7 @@ pub async fn run_embedding_observatory(
         components,
         density,
         drift_statistics,
+        version_overlay,
         rule_evaluation,
         anomaly_ids,
         id_is_numeric,

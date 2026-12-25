@@ -35,11 +35,12 @@ impl RetrievalDetectiveView {
         });
         self.metric_select.update(cx, |select, cx| {
             let index = match self.form.metric {
-                VectorMetric::Euclidean => 0,
-                VectorMetric::Cosine => 1,
-                VectorMetric::DotProduct => 2,
+                VectorMetric::Euclidean => Some(0),
+                VectorMetric::Cosine => Some(1),
+                VectorMetric::DotProduct => Some(2),
+                VectorMetric::Hamming => None,
             };
-            select.set_selected_index(Some(IndexPath::new(index)), window, cx);
+            select.set_selected_index(index.map(IndexPath::new), window, cx);
         });
         self.execution_select.update(cx, |select, cx| {
             select.set_selected_index(

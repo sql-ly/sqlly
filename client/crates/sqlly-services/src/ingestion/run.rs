@@ -82,6 +82,14 @@ pub struct RunCounts {
     pub embedding_calls: u64,
     pub embedding_retries: u64,
     pub texts_embedded: u64,
+    /// Number of source files/objects skipped unchanged during incremental sync
+    /// or checkpoint resume.
+    #[serde(default)]
+    pub skipped_unchanged: u64,
+    /// Number of source files/objects newly processed during streaming or
+    /// incremental sync.
+    #[serde(default)]
+    pub sources_processed: u64,
 }
 
 impl RunCounts {

@@ -17,10 +17,12 @@ impl IndexLabView {
         for lane in self.form.lanes.iter() {
             let nprobes = text_input(cx, window, &lane.nprobes);
             let refine = text_input(cx, window, &lane.refine_factor);
+            let ef = text_input(cx, window, &lane.ef);
             self.lane_inputs.push(LaneInputs {
                 id: lane.id.clone(),
                 nprobes: nprobes.clone(),
                 refine: refine.clone(),
+                ef: ef.clone(),
             });
             let nprobes_id = lane.id.clone();
             self._subscriptions.push(change_subscription(
@@ -49,6 +51,19 @@ impl IndexLabView {
                     if let Some(lane) = this.form.lanes.iter_mut().find(|lane| lane.id == refine_id)
                     {
                         lane.refine_factor = value.to_owned();
+                    }
+                    this.validation = None;
+                    this.invalidate_prepared();
+                },
+            ));
+            let ef_id = lane.id.clone();
+            self._subscriptions.push(change_subscription(
+                &ef,
+                window,
+                cx,
+                move |this, value, _cx| {
+                    if let Some(lane) = this.form.lanes.iter_mut().find(|lane| lane.id == ef_id) {
+                        lane.ef = value.to_owned();
                     }
                     this.validation = None;
                     this.invalidate_prepared();

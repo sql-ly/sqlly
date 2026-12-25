@@ -39,7 +39,7 @@ pub(crate) fn lance_action_section(action: LanceMenuAction) -> Option<LanceSecti
         LanceMenuAction::Browse => LanceSection::Data,
         LanceMenuAction::Overview => LanceSection::Overview,
         LanceMenuAction::InspectSchema => LanceSection::Schema,
-        LanceMenuAction::RunSearch => LanceSection::SearchLab,
+        LanceMenuAction::RunSearch => LanceSection::Search,
         LanceMenuAction::CompareVersions => LanceSection::TimeMachine,
         LanceMenuAction::CreateIndex => LanceSection::Indexes,
         LanceMenuAction::Export => LanceSection::Export,
@@ -47,6 +47,7 @@ pub(crate) fn lance_action_section(action: LanceMenuAction) -> Option<LanceSecti
         LanceMenuAction::OpenRef | LanceMenuAction::OpenVersion => LanceSection::Data,
         LanceMenuAction::NewSqlQuery
         | LanceMenuAction::NewTable
+        | LanceMenuAction::CreateNamespace
         | LanceMenuAction::ExplainSql
         | LanceMenuAction::CopySelectSql
         | LanceMenuAction::CopyPythonCode => return None,
@@ -143,18 +144,10 @@ impl AppView {
             });
         match profile {
             Some(profile) if profile.lance_remote.is_some() => {
-                self.set_status(
-                    StatusLevel::Info,
-                    crate::localization::text("lance.disabled_reason.cloud_read_only"),
-                );
-                cx.notify();
+                self.refuse_lance_write(true, cx);
             }
             Some(profile) if !lance_menu::profile_writable(&profile) => {
-                self.set_status(
-                    StatusLevel::Info,
-                    crate::localization::text("lance.disabled_reason.writes_off"),
-                );
-                cx.notify();
+                self.refuse_lance_write(false, cx);
             }
             Some(profile) => {
                 let kind = self.status_kind;
@@ -391,6 +384,19 @@ impl AppView {
             self.open_lance_new_table(profile, window, cx);
             return;
         }
+        if action == LanceMenuAction::CreateNamespace {
+            if profile.lance_remote.is_some() {
+                self.refuse_lance_write(true, cx);
+                return;
+            }
+            if !lance_menu::profile_writable(&profile) {
+                self.refuse_lance_write(false, cx);
+                return;
+            }
+            let parent_path = namespace_parent_from_context(context);
+            self.open_create_namespace_dialog(profile, parent_path, window, cx);
+            return;
+        }
         let reference = match &context.kind {
             crate::schema_tree::NodeKind::LanceRef(node) => Some(node.clone()),
             _ => None,
@@ -399,6 +405,7 @@ impl AppView {
             crate::schema_tree::NodeKind::DatasetVersion(node) => Some(node.version),
             _ => None,
         };
+        let namespace = table_namespace_from_context(context);
         let Some(table) = reference
             .as_ref()
             .map(|node| node.table.clone())
@@ -416,7 +423,7 @@ impl AppView {
                 let text = if action == LanceMenuAction::CopySelectSql {
                     lance_menu::select_sql(&table, false)
                 } else {
-                    lance_menu::python_code(&profile, &table)
+                    lance_menu::python_code_in_namespace(&profile, &table, &namespace)
                 };
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 self.set_status(
@@ -461,6 +468,218 @@ impl AppView {
             }
         }
     }
+
+    /// Prompts for a new LanceDB namespace name (optionally nested under
+    /// `parent_path`) and creates it via `LanceAdapter::create_namespace`,
+    /// refreshing the schema tree on success.
+    /// Say in the status bar why a Lance write is refused. A cloud connection
+    /// is read-only for good, so it is not sent to a setting.
+    fn refuse_lance_write(&mut self, cloud: bool, cx: &mut Context<Self>) {
+        self.set_status(
+            StatusLevel::Info,
+            crate::localization::text(if cloud {
+                "lance.disabled_reason.cloud_read_only"
+            } else {
+                "lance.disabled_reason.writes_off"
+            }),
+        );
+        cx.notify();
+    }
+
+    fn open_create_namespace_dialog(
+        &mut self,
+        profile: ConnectionProfile,
+        parent_path: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_component::WindowExt as _;
+        use gpui_component::input::{Input, InputEvent, InputState};
+
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::text(
+                "lance.explorer.create_namespace_placeholder",
+            ))
+        });
+        let error: Entity<Option<String>> = cx.new(|_| None);
+        let app_handle = cx.entity().downgrade();
+
+        let error_for_sub = error.clone();
+        cx.subscribe_in(&input, window, move |_this, _input, event, _window, cx| {
+            if matches!(event, InputEvent::Change) {
+                error_for_sub.update(cx, |err, cx| {
+                    if err.take().is_some() {
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+
+        let parent_display = if parent_path.is_empty() {
+            None
+        } else {
+            Some(parent_path.join("/"))
+        };
+
+        window.open_alert_dialog(cx, move |dialog, _window, cx| {
+            let title = crate::localization::text("lance.explorer.create_namespace_title");
+            let label = match &parent_display {
+                Some(parent) => crate::localization::format(
+                    "lance.explorer.create_namespace_in_parent_label",
+                    &[("parent_namespace", parent)],
+                ),
+                None => crate::localization::text("lance.explorer.create_namespace_label"),
+            };
+            let err_msg = error.read(cx).clone();
+            let input_for_ok = input.clone();
+            let error_for_ok = error.clone();
+            let profile_for_ok = profile.clone();
+            let parent_for_ok = parent_path.clone();
+            let app_handle = app_handle.clone();
+
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(div().text_sm().child(label))
+                .child(Input::new(&input));
+            if let Some(msg) = err_msg {
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(gpui_component::ActiveTheme::theme(cx).danger)
+                        .child(msg),
+                );
+            }
+
+            dialog
+                .title(title)
+                .width(px(420.0))
+                .ok_text(crate::localization::text(
+                    "lance.explorer.create_namespace_confirm",
+                ))
+                .cancel_text(crate::localization::text(
+                    "lance.explorer.create_namespace_cancel",
+                ))
+                .confirm()
+                .on_ok(move |_, _window, cx| {
+                    let raw = input_for_ok.read(cx).value().to_string();
+                    match build_child_namespace_path(&parent_for_ok, &raw) {
+                        Ok(full_path) => {
+                            let profile = profile_for_ok.clone();
+                            let _ = app_handle.update(cx, |app, cx| {
+                                app.submit_create_lance_namespace(profile, full_path, cx);
+                            });
+                            true
+                        }
+                        Err(key) => {
+                            error_for_ok.update(cx, |err, cx| {
+                                *err = Some(crate::localization::text(key));
+                                cx.notify();
+                            });
+                            false
+                        }
+                    }
+                })
+                .child(body)
+        });
+    }
+
+    fn submit_create_lance_namespace(
+        &mut self,
+        profile: ConnectionProfile,
+        namespace_path: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let profile_id = profile.id.0;
+        let display_name = namespace_path.join("/");
+        self.set_status(
+            StatusLevel::Info,
+            crate::localization::format(
+                "lance.explorer.creating_namespace",
+                &[("namespace_name", &display_name)],
+            ),
+        );
+        cx.notify();
+
+        let task = cx.background_spawn(async move {
+            crate::tokio_handle().block_on(crate::schema_tree::lance_load::create_lance_namespace(
+                &profile,
+                &namespace_path,
+            ))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(()) => {
+                    app.set_status(
+                        StatusLevel::Success,
+                        crate::localization::format(
+                            "lance.explorer.namespace_created",
+                            &[("namespace_name", &display_name)],
+                        ),
+                    );
+                    app.refresh_schema_after_change(profile_id, cx);
+                    cx.notify();
+                }
+                Err(error) => {
+                    app.set_status(
+                        StatusLevel::Error,
+                        crate::localization::format(
+                            "lance.explorer.namespace_create_failed",
+                            &[("namespace_name", &display_name), ("error", &error)],
+                        ),
+                    );
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+/// Parent namespace path segments when invoking "Create Namespace…" from an
+/// explorer node (`[]` at the server, database, or root Namespaces folder;
+/// non-empty when right-clicking a nested namespace folder).
+pub(crate) fn namespace_parent_from_context(context: &ExplorerActionContext) -> Vec<String> {
+    match &context.kind {
+        crate::schema_tree::NodeKind::LanceFolder {
+            table,
+            content: lance_menu::LanceFolderContent::Namespaces,
+        } => crate::schema_tree::lance_load::parse_namespace_path(table),
+        _ => Vec::new(),
+    }
+}
+
+/// Namespace path segments for a LanceDB table node when it lives inside a
+/// namespace folder (`schema` carries the slash-delimited namespace path).
+/// Returns an empty vector for root tables (empty or `"main"` schema).
+pub(crate) fn table_namespace_from_context(context: &ExplorerActionContext) -> Vec<String> {
+    let schema = match &context.kind {
+        crate::schema_tree::NodeKind::Table { schema, .. } => Some(schema.as_str()),
+        _ => context.schema.as_deref(),
+    };
+    match schema {
+        Some(schema) if !schema.is_empty() && !schema.eq_ignore_ascii_case("main") => {
+            crate::schema_tree::lance_load::parse_namespace_path(schema)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Validates and appends user-entered namespace segments onto `parent`.
+pub(crate) fn build_child_namespace_path(
+    parent: &[String],
+    input: &str,
+) -> Result<Vec<String>, &'static str> {
+    let segments = crate::schema_tree::lance_load::parse_namespace_path(input);
+    if segments.is_empty() {
+        return Err("lance.explorer.namespace_name_required");
+    }
+    let mut full = parent.to_vec();
+    full.extend(segments);
+    Ok(full)
 }
 
 /// The status once the palette opened a New Lance table tab: an earlier
@@ -524,7 +743,7 @@ mod tests {
     fn explorer_actions_land_in_their_sections() {
         assert_eq!(
             lance_action_section(LanceMenuAction::RunSearch),
-            Some(LanceSection::SearchLab)
+            Some(LanceSection::Search)
         );
         assert_eq!(
             lance_action_section(LanceMenuAction::CompareVersions),
@@ -541,5 +760,81 @@ mod tests {
         );
         assert_eq!(lance_action_section(LanceMenuAction::NewSqlQuery), None);
         assert_eq!(lance_action_section(LanceMenuAction::CopyPythonCode), None);
+        assert_eq!(lance_action_section(LanceMenuAction::CreateNamespace), None);
+    }
+
+    #[test]
+    fn build_child_namespace_path_validates_and_joins_segments() {
+        assert_eq!(
+            build_child_namespace_path(&[], ""),
+            Err("lance.explorer.namespace_name_required")
+        );
+        assert_eq!(
+            build_child_namespace_path(&[], "  /  "),
+            Err("lance.explorer.namespace_name_required")
+        );
+        assert_eq!(
+            build_child_namespace_path(&[], "analytics"),
+            Ok(vec!["analytics".to_string()])
+        );
+        assert_eq!(
+            build_child_namespace_path(&["analytics".to_string()], "staging/raw"),
+            Ok(vec![
+                "analytics".to_string(),
+                "staging".to_string(),
+                "raw".to_string()
+            ])
+        );
+    }
+
+    fn test_action_context(kind: crate::schema_tree::NodeKind) -> ExplorerActionContext {
+        ExplorerActionContext {
+            node_id: String::new(),
+            title: String::new(),
+            kind,
+            server_id: None,
+            database: None,
+            schema: None,
+            name: None,
+            table: None,
+            copy_name: None,
+            copy_qualified: None,
+            columns: Vec::new(),
+            profile: None,
+            position: gpui::Point::default(),
+        }
+    }
+
+    #[test]
+    fn namespace_context_helpers_extract_parent_and_table_namespaces() {
+        let root_ctx = test_action_context(crate::schema_tree::NodeKind::LanceFolder {
+            table: String::new(),
+            content: lance_menu::LanceFolderContent::Namespaces,
+        });
+        assert!(namespace_parent_from_context(&root_ctx).is_empty());
+
+        let nested_ctx = test_action_context(crate::schema_tree::NodeKind::LanceFolder {
+            table: "analytics/staging".into(),
+            content: lance_menu::LanceFolderContent::Namespaces,
+        });
+        assert_eq!(
+            namespace_parent_from_context(&nested_ctx),
+            vec!["analytics", "staging"]
+        );
+
+        let root_table = test_action_context(crate::schema_tree::NodeKind::Table {
+            schema: "main".into(),
+            name: "chunks".into(),
+        });
+        assert!(table_namespace_from_context(&root_table).is_empty());
+
+        let ns_table = test_action_context(crate::schema_tree::NodeKind::Table {
+            schema: "analytics/staging".into(),
+            name: "events".into(),
+        });
+        assert_eq!(
+            table_namespace_from_context(&ns_table),
+            vec!["analytics", "staging"]
+        );
     }
 }

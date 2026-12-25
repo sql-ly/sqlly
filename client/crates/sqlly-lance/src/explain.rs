@@ -122,6 +122,24 @@ impl LanceAdapter {
         let resolved = self
             .resolve_table(&request.table, request.version, cancellation)
             .await?;
+        let arrow_schema: std::sync::Arc<arrow_schema::Schema> = match &resolved {
+            ResolvedTable::Raw { dataset, .. } => {
+                std::sync::Arc::new(arrow_schema::Schema::from(dataset.schema()))
+            }
+            ResolvedTable::Embedded { table, .. } => {
+                cancellable(
+                    async {
+                        table
+                            .schema()
+                            .await
+                            .map_err(LanceError::lancedb("read table schema"))
+                    },
+                    cancellation,
+                )
+                .await?
+            }
+        };
+        crate::adapter::validate_vector_column(&arrow_schema, &request)?;
         let run = self.run_provenance(&resolved, &request.table);
         let target = match request.mode {
             SearchMode::Exact => ExplainTargetKind::ExactSearch,

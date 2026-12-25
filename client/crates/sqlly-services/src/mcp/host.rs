@@ -627,6 +627,10 @@ mod imp {
             }
         }
 
+        pub(in crate::mcp) fn policy(&self) -> McpPolicy {
+            self.policy.load()
+        }
+
         fn visible(&self, policy: &McpPolicy, profile: &ConnectionProfile) -> bool {
             policy.allows_connection(profile.id.0)
                 && self.workspace().allows_connection_name(&profile.name)
@@ -3852,7 +3856,7 @@ mod imp {
 
         /// What an agent should hear about the tenant filter. A database that
         /// requires one refuses the query when it is run; see `run_guard`.
-        async fn tenant_notes(
+        pub(in crate::mcp) async fn tenant_notes(
             &self,
             profile: &ConnectionProfile,
             sql: &str,
@@ -3866,7 +3870,11 @@ mod imp {
 
         /// Applied to every query, whoever wrote it: refuses one that misses a
         /// required tenant filter.
-        async fn run_guard(&self, profile: &ConnectionProfile, sql: &str) -> Result<(), String> {
+        pub(in crate::mcp) async fn run_guard(
+            &self,
+            profile: &ConnectionProfile,
+            sql: &str,
+        ) -> Result<(), String> {
             let session = self.session_for(profile, false);
             if !session.tenant.disabled && session.tenant.fail_closed {
                 Box::pin(self.tenant_check(&session, sql)).await?;
@@ -3875,7 +3883,7 @@ mod imp {
         }
 
         /// The result columns that this connection's masking rules hide.
-        async fn hidden_columns(
+        pub(in crate::mcp) async fn hidden_columns(
             &self,
             profile: &ConnectionProfile,
             sql: &str,
@@ -7405,6 +7413,433 @@ mod imp {
             assert_eq!(err.line, Some(3));
             assert_eq!(err.column, Some(14));
             assert_eq!(err.message, "Unrecognized name: foo");
+        }
+
+        async fn build_lance_mcp_fixture() -> (tempfile::TempDir, McpHost) {
+            use arrow_array::{FixedSizeListArray, Float32Array, RecordBatch, StringArray};
+            use sqlly_lance::ddl::{
+                ApprovedCatalogAction, CatalogIntent, ColumnSpec, ColumnTypeSpec, IndexBuildSpec,
+            };
+            use sqlly_lance::mutation::MutationIntent;
+            use sqlly_lance::{DataType, Field, Schema};
+
+            let dir = tempfile::tempdir().unwrap();
+            let lance_dir = dir.path().join("db");
+            std::fs::create_dir_all(&lance_dir).unwrap();
+            let cancel = sqlly_lance::CancellationToken::new();
+            let adapter = sqlly_lance::LanceAdapter::open_writable_embedded(&lance_dir, true)
+                .await
+                .unwrap();
+
+            let create = adapter
+                .preview_catalog_action(
+                    CatalogIntent::CreateTable {
+                        table: "chunks".into(),
+                        columns: vec![
+                            ColumnSpec {
+                                name: "id".into(),
+                                data_type: ColumnTypeSpec::Utf8,
+                                nullable: false,
+                                metadata: Default::default(),
+                            },
+                            ColumnSpec {
+                                name: "category".into(),
+                                data_type: ColumnTypeSpec::Utf8,
+                                nullable: false,
+                                metadata: Default::default(),
+                            },
+                            ColumnSpec {
+                                name: "body".into(),
+                                data_type: ColumnTypeSpec::Utf8,
+                                nullable: false,
+                                metadata: Default::default(),
+                            },
+                            ColumnSpec {
+                                name: "embedding".into(),
+                                data_type: ColumnTypeSpec::FixedFloat32Vector { dimensions: 2 },
+                                nullable: false,
+                                metadata: Default::default(),
+                            },
+                        ],
+                        table_metadata: Default::default(),
+                    },
+                    &cancel,
+                )
+                .await
+                .unwrap();
+            adapter
+                .commit_catalog_action(
+                    ApprovedCatalogAction {
+                        preview_id: create.preview_id,
+                        operation_hash: create.operation_hash,
+                    },
+                    &cancel,
+                )
+                .await
+                .unwrap();
+
+            let ids = Arc::new(StringArray::from(vec!["doc-a", "doc-b", "doc-c"]));
+            let categories = Arc::new(StringArray::from(vec!["allowed", "blocked", "allowed"]));
+            let bodies = Arc::new(StringArray::from(vec![
+                "alpha zebra policy",
+                "beta target refund policy",
+                "gamma shipping guide",
+            ]));
+            let values = Arc::new(Float32Array::from(vec![
+                1.0_f32, 0.0, // doc-a
+                0.99, 0.01, // doc-b (very close to [1.0, 0.0] but category = 'blocked')
+                0.0, 1.0, // doc-c
+            ]));
+            let item_field = Arc::new(Field::new("item", DataType::Float32, true));
+            let vectors =
+                Arc::new(FixedSizeListArray::try_new(item_field.clone(), 2, values, None).unwrap());
+            let schema = Arc::new(Schema::new(vec![
+                Field::new("id", DataType::Utf8, false),
+                Field::new("category", DataType::Utf8, false),
+                Field::new("body", DataType::Utf8, false),
+                Field::new("embedding", DataType::FixedSizeList(item_field, 2), false),
+            ]));
+            let batch =
+                RecordBatch::try_new(schema, vec![ids, categories, bodies, vectors]).unwrap();
+            let intent = MutationIntent::append("chunks", vec![batch]);
+            let append = adapter
+                .preview_mutation(intent.clone(), &cancel)
+                .await
+                .unwrap();
+            let approval = adapter.approve_mutation(&append).unwrap();
+            adapter
+                .commit_mutation(approval, intent, &cancel)
+                .await
+                .unwrap();
+
+            let fts = adapter
+                .preview_catalog_action(
+                    CatalogIntent::CreateIndex {
+                        table: "chunks".into(),
+                        column: "body".into(),
+                        name: None,
+                        spec: IndexBuildSpec::FullText,
+                    },
+                    &cancel,
+                )
+                .await
+                .unwrap();
+            adapter
+                .commit_catalog_action(
+                    ApprovedCatalogAction {
+                        preview_id: fts.preview_id,
+                        operation_hash: fts.operation_hash,
+                    },
+                    &cancel,
+                )
+                .await
+                .unwrap();
+
+            let profile = ConnectionProfile::lance_local(
+                "lance_dev",
+                lance_dir.to_string_lossy().as_ref(),
+                sqlly_lang::sqlmodel::DatabaseType::LanceDb,
+            )
+            .unwrap();
+            let (host, _) = host_with(
+                StoreView {
+                    profiles: vec![profile],
+                    ..Default::default()
+                },
+                McpPolicy::default(),
+                Arc::new(FakeMetadata {
+                    tables: vec![],
+                    columns: vec![],
+                }),
+                Arc::new(CapturingQueries {
+                    routes: vec![],
+                    executed: Mutex::new(vec![]),
+                    profiles: Mutex::new(vec![]),
+                    row_count: 0,
+                    long_cell: None,
+                }),
+            );
+            (dir, host)
+        }
+
+        #[tokio::test]
+        async fn lance_hybrid_search_supports_rrf_and_linear_fusion() {
+            let (_dir, host) = build_lance_mcp_fixture().await;
+            let rrf_json = host
+                .lance_hybrid_search(
+                    "lance_dev",
+                    "chunks",
+                    vec![1.0, 0.0],
+                    "zebra".into(),
+                    None,
+                    None,
+                    3,
+                    Some("cosine".into()),
+                    Some(30),
+                    None,
+                    None,
+                    true,
+                    true,
+                    None,
+                    None,
+                    None,
+                    false,
+                    None,
+                )
+                .await
+                .unwrap();
+            let rrf: serde_json::Value = serde_json::from_str(&rrf_json).unwrap();
+            assert_eq!(rrf["fusion"]["kind"], "rrf");
+            assert!(rrf["row_count"].as_u64().unwrap() > 0);
+            assert_eq!(rrf["rows"][0]["id"], "doc-a");
+
+            let linear_json = host
+                .lance_hybrid_search(
+                    "lance_dev",
+                    "chunks",
+                    vec![0.0, 1.0],
+                    "refund".into(),
+                    Some("embedding".into()),
+                    Some("body".into()),
+                    3,
+                    Some("l2".into()),
+                    None,
+                    Some(0.2),
+                    None,
+                    true,
+                    true,
+                    None,
+                    None,
+                    None,
+                    false,
+                    None,
+                )
+                .await
+                .unwrap();
+            let linear: serde_json::Value = serde_json::from_str(&linear_json).unwrap();
+            assert_eq!(linear["fusion"]["kind"], "linear");
+            assert!(linear["row_count"].as_u64().unwrap() > 0);
+        }
+
+        #[tokio::test]
+        async fn lance_diagnose_miss_identifies_filter_blocker_and_found_case() {
+            let (_dir, host) = build_lance_mcp_fixture().await;
+            let missed_json = host
+                .lance_diagnose_miss(
+                    "lance_dev",
+                    "chunks",
+                    vec![1.0, 0.0],
+                    "id".into(),
+                    "doc-b".into(),
+                    Some("embedding".into()),
+                    Some("body".into()),
+                    2,
+                    Some("l2".into()),
+                    Some("category = 'allowed'".into()),
+                    true,
+                    true,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            let missed: serde_json::Value = serde_json::from_str(&missed_json).unwrap();
+            assert_eq!(missed["expected_id"], "doc-b");
+            assert!(
+                missed["verdict"].as_str().unwrap().starts_with("missed:"),
+                "missed={missed}"
+            );
+            let blockers = missed["suspected_blockers"].as_array().unwrap();
+            assert!(
+                blockers
+                    .iter()
+                    .any(|b| b.as_str() == Some(sqlly_retrieval::detective::CHECK_METADATA_FILTERS)),
+                "blockers={blockers:?}"
+            );
+
+            let found_json = host
+                .lance_diagnose_miss(
+                    "lance_dev",
+                    "chunks",
+                    vec![1.0, 0.0],
+                    "id".into(),
+                    "doc-a".into(),
+                    None,
+                    None,
+                    2,
+                    Some("l2".into()),
+                    None,
+                    true,
+                    true,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            let found: serde_json::Value = serde_json::from_str(&found_json).unwrap();
+            assert_eq!(found["verdict"], "found_in_top_k");
+        }
+
+        #[tokio::test]
+        async fn lance_sql_runs_vector_udfs_enforces_limit_and_refuses_mutations() {
+            let (_dir, host) = build_lance_mcp_fixture().await;
+            let ok_json = host
+                .lance_sql(
+                    "lance_dev",
+                    "SELECT id, cosine_distance(embedding, [1.0, 0.0]) AS dist FROM chunks ORDER BY dist ASC",
+                    Some(2),
+                    None,
+                )
+                .await
+                .unwrap();
+            let ok: serde_json::Value = serde_json::from_str(&ok_json).unwrap();
+            assert_eq!(ok["row_count"], 2);
+            assert_eq!(ok["truncated"], true);
+            assert_eq!(ok["rows"][0]["id"], "doc-a");
+
+            let err = host
+                .lance_sql("lance_dev", "DELETE FROM chunks", None, None)
+                .await
+                .unwrap_err();
+            assert!(
+                err.to_ascii_lowercase().contains("select")
+                    || err.to_ascii_lowercase().contains("unsafe")
+                    || err.to_ascii_lowercase().contains("allowed"),
+                "unexpected error: {err}"
+            );
+        }
+
+        /// The fixture's connection under other rules.
+        fn lance_host(
+            dir: &tempfile::TempDir,
+            policy: McpPolicy,
+            edit: impl FnOnce(&mut ConnectionProfile),
+        ) -> McpHost {
+            let mut profile = ConnectionProfile::lance_local(
+                "lance_dev",
+                dir.path().join("db").to_string_lossy().as_ref(),
+                DatabaseType::LanceDb,
+            )
+            .unwrap();
+            edit(&mut profile);
+            let (host, _) = host_with(
+                StoreView {
+                    profiles: vec![profile],
+                    ..Default::default()
+                },
+                policy,
+                Arc::new(FakeMetadata {
+                    tables: vec![],
+                    columns: vec![],
+                }),
+                Arc::new(CapturingQueries {
+                    routes: vec![],
+                    executed: Mutex::new(vec![]),
+                    profiles: Mutex::new(vec![]),
+                    row_count: 0,
+                    long_cell: None,
+                }),
+            );
+            host
+        }
+
+        async fn search_chunks(host: &McpHost) -> Result<serde_json::Value, String> {
+            host.lance_vector_search(
+                "lance_dev",
+                "chunks",
+                vec![1.0, 0.0],
+                None,
+                10,
+                None,
+                None,
+                true,
+                true,
+                None,
+                None,
+                None,
+                false,
+                None,
+                None,
+            )
+            .await
+            .map(|text| serde_json::from_str(&text).unwrap())
+        }
+
+        #[tokio::test]
+        async fn lance_tools_refuse_production_and_denied_tables() {
+            let (dir, _) = build_lance_mcp_fixture().await;
+            let grants = tempfile::tempdir().unwrap();
+            let production = lance_host(&dir, McpPolicy::default(), |profile| {
+                profile.environment = ConnectionEnvironment::Production;
+            })
+            .with_break_glass_dir(grants.path().to_path_buf());
+            let error = search_chunks(&production).await.unwrap_err();
+            assert!(error.contains("marked Production"), "{error}");
+
+            let mut policy = McpPolicy::default();
+            policy.global_table_policy.deny = vec!["chunks".into()];
+            let denied = lance_host(&dir, policy, |_| {});
+            let error = search_chunks(&denied).await.unwrap_err();
+            assert!(error.contains("denied by the MCP table policy"), "{error}");
+            let error = denied
+                .lance_sql("lance_dev", "SELECT id FROM chunks", None, None)
+                .await
+                .unwrap_err();
+            assert!(error.contains("denied by the MCP table policy"), "{error}");
+        }
+
+        #[tokio::test]
+        async fn lance_rows_are_masked_and_kept_within_policy_limits() {
+            let (dir, _) = build_lance_mcp_fixture().await;
+            let policy = McpPolicy {
+                max_rows: 2,
+                cell_char_limit: 5,
+                ..McpPolicy::default()
+            };
+            let host = lance_host(&dir, policy, |profile| {
+                profile.masking.include.push(sqlly_core::MaskRule {
+                    pattern: "body".into(),
+                    scope: sqlly_core::RuleScope::ColumnName,
+                });
+            });
+            let found = search_chunks(&host).await.unwrap();
+            assert_eq!(found["row_count"], 2);
+            assert_eq!(found["masked_columns"], serde_json::json!(["body"]));
+            assert!(!found.to_string().contains("zebra"), "{found}");
+            assert_eq!(found["rows"][0]["embedding"], "[1.0,…");
+
+            let renamed = host
+                .lance_sql("lance_dev", "SELECT body AS note FROM chunks", None, None)
+                .await
+                .unwrap();
+            assert!(!renamed.contains("zebra"), "{renamed}");
+
+            let error = host
+                .lance_diagnose_miss(
+                    "lance_dev",
+                    "chunks",
+                    vec![1.0, 0.0],
+                    "body".into(),
+                    "gamma shipping guide".into(),
+                    None,
+                    None,
+                    2,
+                    None,
+                    None,
+                    true,
+                    true,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap_err();
+            assert!(error.contains("is masked"), "{error}");
         }
     }
 }

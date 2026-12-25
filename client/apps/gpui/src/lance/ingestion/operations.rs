@@ -264,7 +264,10 @@ impl IngestionLabView {
                 return;
             }
         }
-        let options = self.draft.run_options(true);
+        let mut options = self.draft.run_options(true);
+        if resume {
+            options.resume = true;
+        }
         let suite_path = self.draft.suite_path();
         let evaluation = (
             config.embedding.clone(),

@@ -642,7 +642,18 @@ async fn load_children_unfiltered(
         }
         NodeKind::Database(db_name) => match prefs.schema_display {
             SchemaDisplayMode::FlatPrefixed => {
-                Ok(object_folders_for_db(node_id, child_depth, db_type))
+                let mut folders = object_folders_for_db(node_id, child_depth, db_type);
+                if db_type == DatabaseType::LanceDb
+                    && let Some(ns_folder) = super::lance_load::load_root_namespaces_folder(
+                        profile,
+                        node_id,
+                        child_depth,
+                    )
+                    .await
+                {
+                    folders.push(ns_folder);
+                }
+                Ok(folders)
             }
             SchemaDisplayMode::SchemaFolders => {
                 use crate::preferences::{GeneralSchemaPlacement, SystemSchemaPlacement};
@@ -733,6 +744,16 @@ async fn load_children_unfiltered(
                             children.push(folder);
                         }
                     }
+                }
+                if db_type == DatabaseType::LanceDb
+                    && let Some(ns_folder) = super::lance_load::load_root_namespaces_folder(
+                        profile,
+                        node_id,
+                        child_depth,
+                    )
+                    .await
+                {
+                    children.push(ns_folder);
                 }
                 Ok(children)
             }
@@ -1422,25 +1443,46 @@ async fn load_children_unfiltered(
                 .collect())
         }
         NodeKind::Table { schema, name } => {
-            let db = extract_db_from_id(node_id);
-            let columns = services
-                .metadata
-                .list_columns(profile, &db, schema, name)
-                .await
-                .map_err(|e| e.to_string())?;
-            let mut children: Vec<TreeNode> = columns
-                .into_iter()
-                .map(|c| {
-                    let mut n = TreeNode::new(
-                        format!("{node_id}:c:{}", escape_id_segment(&c.name)),
-                        c.name,
-                        NodeKind::Column,
-                        child_depth,
-                    );
-                    n.detail = c.detail;
-                    n
-                })
-                .collect();
+            let mut children: Vec<TreeNode> = if profile.database_type == DatabaseType::LanceDb
+                && !schema.is_empty()
+                && !schema.eq_ignore_ascii_case("main")
+            {
+                let namespace_path = super::lance_load::parse_namespace_path(schema);
+                super::lance_load::load_namespaced_table_columns(profile, &namespace_path, name)
+                    .await?
+                    .into_iter()
+                    .map(|(col_name, detail)| {
+                        let mut n = TreeNode::new(
+                            format!("{node_id}:c:{}", escape_id_segment(&col_name)),
+                            col_name,
+                            NodeKind::Column,
+                            child_depth,
+                        );
+                        n.detail = detail;
+                        n
+                    })
+                    .collect()
+            } else {
+                let db = extract_db_from_id(node_id);
+                let columns = services
+                    .metadata
+                    .list_columns(profile, &db, schema, name)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                columns
+                    .into_iter()
+                    .map(|c| {
+                        let mut n = TreeNode::new(
+                            format!("{node_id}:c:{}", escape_id_segment(&c.name)),
+                            c.name,
+                            NodeKind::Column,
+                            child_depth,
+                        );
+                        n.detail = c.detail;
+                        n
+                    })
+                    .collect()
+            };
             // Folders trail the columns: columns are the everyday drill-down,
             // and a table with no indexes still shows both folders (their own
             // loads report the emptiness instead of hiding it here).

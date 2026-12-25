@@ -76,12 +76,236 @@ impl Default for ReciprocalRankFusion {
     }
 }
 
+/// Strategy used to combine vector and full-text search results in hybrid search.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum FusionStrategy {
+    /// Reciprocal rank fusion: `sum_i 1 / (k + rank_i)` (default `k = 60.0`).
+    Rrf { k: f32 },
+    /// Weighted linear combination of min-max normalized vector similarity and
+    /// BM25 full-text score: `vector_weight * vec_sim + (1.0 - vector_weight) * fts_sim`.
+    Linear { vector_weight: f32 },
+}
+
+impl Default for FusionStrategy {
+    fn default() -> Self {
+        Self::Rrf {
+            k: DEFAULT_RRF_RANK_CONSTANT as f32,
+        }
+    }
+}
+
+/// Supported HTTP reranker API dialects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RerankerProvider {
+    Cohere,
+    Jina,
+    Bge,
+    CrossEncoder,
+}
+
+/// Optional post-fusion reranker configuration for hybrid search.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum RerankerConfig {
+    #[default]
+    None,
+    /// HTTP `/rerank` endpoint compatible with Cohere, Jina, BGE, or CrossEncoder APIs.
+    Http {
+        provider: RerankerProvider,
+        endpoint: String,
+        model: String,
+        #[serde(default)]
+        api_key: Option<String>,
+        #[serde(default)]
+        top_n: Option<usize>,
+    },
+}
+
+/// One candidate document sent to a [`Reranker`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RerankDocument {
+    pub index: usize,
+    pub text: String,
+}
+
+/// One relevance score returned by a [`Reranker`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RerankScore {
+    pub index: usize,
+    pub relevance_score: f64,
+}
+
+/// Pluggable reranker for hybrid search results.
+#[async_trait::async_trait]
+pub trait Reranker: Send + Sync {
+    async fn rerank(
+        &self,
+        query: &str,
+        documents: &[RerankDocument],
+        top_n: Option<usize>,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<RerankScore>>;
+}
+
+/// HTTP reranker client supporting Cohere, Jina, BGE, and CrossEncoder `/rerank` JSON APIs.
+#[derive(Debug, Clone)]
+pub struct HttpReranker {
+    client: reqwest::Client,
+    provider: RerankerProvider,
+    endpoint: String,
+    model: String,
+    api_key: Option<String>,
+}
+
+impl HttpReranker {
+    pub fn new(
+        provider: RerankerProvider,
+        endpoint: impl Into<String>,
+        model: impl Into<String>,
+        api_key: Option<String>,
+    ) -> Result<Self> {
+        let endpoint = endpoint.into();
+        let model = model.into();
+        if endpoint.trim().is_empty() {
+            return Err(LanceError::invalid_input(
+                "reranker.endpoint",
+                "reranker endpoint must not be empty",
+            ));
+        }
+        if model.trim().is_empty() {
+            return Err(LanceError::invalid_input(
+                "reranker.model",
+                "reranker model must not be empty",
+            ));
+        }
+        Ok(Self {
+            client: reqwest::Client::new(),
+            provider,
+            endpoint,
+            model,
+            api_key,
+        })
+    }
+
+    pub fn from_config(config: &RerankerConfig) -> Result<Option<(Self, Option<usize>)>> {
+        match config {
+            RerankerConfig::None => Ok(None),
+            RerankerConfig::Http {
+                provider,
+                endpoint,
+                model,
+                api_key,
+                top_n,
+            } => {
+                if *top_n == Some(0) {
+                    return Err(LanceError::invalid_input(
+                        "reranker.top_n",
+                        "reranker top_n must be greater than zero",
+                    ));
+                }
+                let reranker =
+                    Self::new(*provider, endpoint.clone(), model.clone(), api_key.clone())?;
+                Ok(Some((reranker, *top_n)))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct HttpRerankResponse {
+    results: Vec<HttpRerankItem>,
+}
+
+#[derive(Deserialize)]
+struct HttpRerankItem {
+    index: usize,
+    #[serde(alias = "score")]
+    relevance_score: f64,
+}
+
+#[async_trait::async_trait]
+impl Reranker for HttpReranker {
+    async fn rerank(
+        &self,
+        query: &str,
+        documents: &[RerankDocument],
+        top_n: Option<usize>,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<RerankScore>> {
+        if documents.is_empty() {
+            return Ok(Vec::new());
+        }
+        let doc_texts: Vec<&str> = documents.iter().map(|d| d.text.as_str()).collect();
+        let mut body = serde_json::json!({
+            "model": self.model,
+            "query": query,
+            "documents": doc_texts,
+        });
+        if let Some(n) = top_n {
+            body["top_n"] = serde_json::json!(n);
+        }
+
+        let mut req = self.client.post(&self.endpoint).json(&body);
+        if let Some(key) = self.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
+            req = req.bearer_auth(key);
+        }
+        let provider = self.provider;
+        let response = cancellable(
+            async move {
+                let resp = req.send().await.map_err(|e| LanceError::InvalidInput {
+                    parameter: "reranker",
+                    reason: format!("{provider:?} reranker request failed: {e}"),
+                })?;
+                let status = resp.status();
+                if !status.is_success() {
+                    let body_text = resp.text().await.unwrap_or_default();
+                    return Err(LanceError::InvalidInput {
+                        parameter: "reranker",
+                        reason: format!(
+                            "{provider:?} reranker returned HTTP {}: {}",
+                            status.as_u16(),
+                            body_text.chars().take(200).collect::<String>()
+                        ),
+                    });
+                }
+                resp.json::<HttpRerankResponse>()
+                    .await
+                    .map_err(|e| LanceError::InvalidInput {
+                        parameter: "reranker",
+                        reason: format!("failed to parse {provider:?} reranker response: {e}"),
+                    })
+            },
+            cancellation,
+        )
+        .await?;
+
+        Ok(response
+            .results
+            .into_iter()
+            .filter_map(|item| {
+                documents.get(item.index).map(|doc| RerankScore {
+                    index: doc.index,
+                    relevance_score: item.relevance_score,
+                })
+            })
+            .collect())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HybridSearchRequest {
     pub vector: SearchRequest,
     pub text_column: String,
     pub query: String,
     pub rrf: ReciprocalRankFusion,
+    /// Optional fusion strategy override. When `None`, uses `FusionStrategy::Rrf { k: rrf.rank_constant as f32 }`.
+    #[serde(default)]
+    pub fusion: Option<FusionStrategy>,
+    /// Optional post-fusion reranker configuration.
+    #[serde(default)]
+    pub reranker: RerankerConfig,
 }
 
 impl HybridSearchRequest {
@@ -95,7 +319,25 @@ impl HybridSearchRequest {
             text_column: text_column.into(),
             query: query.into(),
             rrf: ReciprocalRankFusion::default(),
+            fusion: None,
+            reranker: RerankerConfig::None,
         }
+    }
+
+    pub fn with_fusion(mut self, strategy: FusionStrategy) -> Self {
+        self.fusion = Some(strategy);
+        self
+    }
+
+    pub fn with_reranker(mut self, reranker: RerankerConfig) -> Self {
+        self.reranker = reranker;
+        self
+    }
+
+    pub fn effective_fusion(&self) -> FusionStrategy {
+        self.fusion.unwrap_or(FusionStrategy::Rrf {
+            k: self.rrf.rank_constant as f32,
+        })
     }
 }
 
@@ -129,9 +371,13 @@ pub enum FusionMeasurement {
     IndependentlyMeasured,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RrfFusionProvenance {
     pub rank_constant: u32,
+    #[serde(default)]
+    pub strategy: FusionStrategy,
+    #[serde(default)]
+    pub reranked: bool,
     pub measurement: FusionMeasurement,
     pub score_column: String,
     pub vector_rank_column: String,
@@ -141,9 +387,11 @@ pub struct RrfFusionProvenance {
 }
 
 impl RrfFusionProvenance {
-    fn new(rank_constant: u32) -> Self {
+    fn new(rank_constant: u32, strategy: FusionStrategy, reranked: bool) -> Self {
         Self {
             rank_constant,
+            strategy,
+            reranked,
             measurement: FusionMeasurement::IndependentlyMeasured,
             score_column: RRF_SCORE_COLUMN.to_owned(),
             vector_rank_column: VECTOR_RANK_COLUMN.to_owned(),
@@ -306,7 +554,43 @@ impl LanceAdapter {
 
     pub async fn search_hybrid(
         &self,
+        request: HybridSearchRequest,
+        cancellation: CancellationToken,
+    ) -> Result<HybridSearchResult> {
+        let http_reranker = HttpReranker::from_config(&request.reranker)?;
+        match http_reranker {
+            Some((reranker, top_n)) => {
+                self.search_hybrid_with_reranker_inner(
+                    request,
+                    Some((&reranker, top_n)),
+                    cancellation,
+                )
+                .await
+            }
+            None => {
+                self.search_hybrid_with_reranker_inner(request, None, cancellation)
+                    .await
+            }
+        }
+    }
+
+    /// Executes a hybrid search with an explicit pluggable [`Reranker`] (useful
+    /// for custom/local rerankers or testing without an HTTP server).
+    pub async fn search_hybrid_with_reranker(
+        &self,
+        request: HybridSearchRequest,
+        reranker: Option<&dyn Reranker>,
+        top_n: Option<usize>,
+        cancellation: CancellationToken,
+    ) -> Result<HybridSearchResult> {
+        self.search_hybrid_with_reranker_inner(request, reranker.map(|r| (r, top_n)), cancellation)
+            .await
+    }
+
+    async fn search_hybrid_with_reranker_inner(
+        &self,
         mut request: HybridSearchRequest,
+        reranker: Option<(&dyn Reranker, Option<usize>)>,
         cancellation: CancellationToken,
     ) -> Result<HybridSearchResult> {
         crate::adapter::validate_search(&request.vector)?;
@@ -323,11 +607,30 @@ impl LanceAdapter {
             prefilter: request.vector.prefilter,
         };
         validate_full_text_search(&full_text_request)?;
-        if request.rrf.rank_constant == 0 {
+        if request.fusion.is_none() && request.rrf.rank_constant == 0 {
             return Err(LanceError::invalid_input(
                 "rrf.rank_constant",
                 "rank constant must be greater than zero",
             ));
+        }
+        let strategy = request.effective_fusion();
+        match strategy {
+            FusionStrategy::Rrf { k } => {
+                if !k.is_finite() || k <= 0.0 {
+                    return Err(LanceError::invalid_input(
+                        "fusion.k",
+                        "RRF k constant must be finite and greater than zero",
+                    ));
+                }
+            }
+            FusionStrategy::Linear { vector_weight } => {
+                if !vector_weight.is_finite() || !(0.0..=1.0).contains(&vector_weight) {
+                    return Err(LanceError::invalid_input(
+                        "fusion.vector_weight",
+                        "linear fusion vector_weight must be in 0.0..=1.0",
+                    ));
+                }
+            }
         }
 
         let resolved = self
@@ -373,14 +676,29 @@ impl LanceAdapter {
 
         let vector_batch = combine_batches(vector_schema, vector_batches)?;
         let full_text_batch = combine_batches(full_text_schema, full_text_batches)?;
-        let fused = fuse_hybrid(
+        let mut fused = fuse_hybrid(
             &vector_batch,
             &full_text_batch,
             &data_fields,
             request.vector.k,
-            request.rrf.rank_constant,
+            strategy,
             &request.vector.table,
         )?;
+        let reranked = if let Some((reranker, top_n)) = reranker {
+            let effective_top_n = top_n.or(Some(request.vector.k));
+            fused = apply_reranker(
+                fused,
+                &request.text_column,
+                &request.query,
+                reranker,
+                effective_top_n,
+                &cancellation,
+            )
+            .await?;
+            true
+        } else {
+            false
+        };
         let provenance = HybridSearchProvenance {
             run: vector_provenance.run,
             execution: SearchExecution::HybridRrf,
@@ -396,7 +714,7 @@ impl LanceAdapter {
                 vector: vector_provenance.execution_plan,
                 full_text: full_text_provenance.execution_plan,
             },
-            fusion: RrfFusionProvenance::new(request.rrf.rank_constant),
+            fusion: RrfFusionProvenance::new(request.rrf.rank_constant, strategy, reranked),
             full_text_index: full_text_provenance.index,
         };
         let schema = fused.schema();

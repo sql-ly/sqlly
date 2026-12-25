@@ -400,6 +400,8 @@ mod tests {
             version: 1,
             profiles,
             environments: vec![],
+            clients: Vec::new(),
+            projects: Vec::new(),
         }
     }
 

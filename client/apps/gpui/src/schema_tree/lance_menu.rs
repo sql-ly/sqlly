@@ -32,6 +32,8 @@ pub enum LanceMenuAction {
     OpenVersion,
     /// Open a "New Lance table" tab on the connection (Tables create form).
     NewTable,
+    /// Prompt for a namespace name and create it on the LanceDB connection.
+    CreateNamespace,
 }
 
 /// The table a dataset-version node belongs to: its parent Versions folder
@@ -65,6 +67,9 @@ pub enum LanceFolderContent {
     Experiments,
     /// The resolved version's fragment summary (raw datasets only).
     Fragments,
+    /// LanceDB child namespaces (`list_namespaces`) and tables inside a namespace
+    /// (`list_tables_in_namespace`).
+    Namespaces,
 }
 
 impl LanceFolderContent {
@@ -73,6 +78,7 @@ impl LanceFolderContent {
             Self::Refs => "lance.explorer.refs_folder",
             Self::Experiments => "lance.explorer.experiments_folder",
             Self::Fragments => "lance.explorer.fragments_folder",
+            Self::Namespaces => "lance.explorer.namespaces_folder",
         }
     }
 
@@ -81,8 +87,38 @@ impl LanceFolderContent {
             Self::Refs => "REF",
             Self::Experiments => "EXP",
             Self::Fragments => "FR",
+            Self::Namespaces => "NS",
         }
     }
+}
+
+/// Context-menu actions available on a LanceDB Namespaces folder or namespace node.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LanceNamespaceMenuAction {
+    CreateNamespace,
+    Refresh,
+}
+
+/// Whether a LanceDB namespace context-menu action is enabled for `facts`.
+#[allow(dead_code)]
+pub fn lance_namespace_action_enabled(
+    action: LanceNamespaceMenuAction,
+    facts: &LanceMenuFacts,
+) -> bool {
+    if !facts.has_connection {
+        return false;
+    }
+    match action {
+        LanceNamespaceMenuAction::CreateNamespace => facts.writable && !facts.remote,
+        LanceNamespaceMenuAction::Refresh => !facts.is_loading,
+    }
+}
+
+/// Localized label for the "Create Namespace" context-menu action.
+#[allow(dead_code)]
+pub fn lance_namespace_create_label() -> String {
+    crate::localization::text("lance.explorer.menu_create_namespace")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +153,8 @@ pub struct LanceMenuFacts {
     pub writable: bool,
     /// Object-store or managed connection (source files are not local).
     pub remote: bool,
+    /// LanceDB directory connection (supports namespaces; raw `.lance` datasets do not).
+    pub supports_namespaces: bool,
     /// A loaded column that looks like a media or source reference. A hint
     /// only: Open source files does not depend on it.
     pub media_column: Option<String>,
@@ -125,11 +163,13 @@ pub struct LanceMenuFacts {
 impl LanceMenuFacts {
     pub fn from_context(ctx: &ExplorerActionContext, availability: &MenuAvailability) -> Self {
         let profile = ctx.profile.as_deref();
+        let db_type = profile.map_or(availability.db, |profile| profile.database_type);
         Self {
             has_connection: availability.has_connection,
             is_loading: availability.is_loading,
             writable: profile.is_some_and(profile_writable),
             remote: profile.is_some_and(|profile| profile.lance_remote.is_some()),
+            supports_namespaces: db_type == DatabaseType::LanceDb,
             media_column: media_column(&ctx.columns),
         }
     }
@@ -171,6 +211,11 @@ pub fn lance_action_enabled(action: LanceMenuAction, facts: &LanceMenuFacts) -> 
         // Index builds and table creation write to the dataset; object-store
         // and managed connections stay read-only.
         LanceMenuAction::CreateIndex | LanceMenuAction::NewTable => facts.writable && !facts.remote,
+        // Namespaces are a LanceDB catalog feature (not raw `.lance` datasets)
+        // and require a writable local connection.
+        LanceMenuAction::CreateNamespace => {
+            facts.writable && !facts.remote && facts.supports_namespaces
+        }
         // Any local dataset can open the Media Explorer, which infers or
         // asks for the media column itself; requiring a recognised column
         // name here greyed the item out on ordinary local tables, and on
@@ -189,12 +234,47 @@ fn lance_item(key: &'static str, action: LanceMenuAction, facts: &LanceMenuFacts
     }
 }
 
-/// Leads the menu of a LanceDB connection, database or Tables folder.
+/// Leads the menu of a Lance Tables folder (and raw `.lance` connections).
 pub(crate) fn lance_new_table_entries(facts: &LanceMenuFacts) -> Vec<MenuEntry> {
     vec![
         lance_item(
             "lance.explorer.menu_new_table",
             LanceMenuAction::NewTable,
+            facts,
+        ),
+        MenuEntry::Separator,
+    ]
+}
+
+/// Leads the menu of a LanceDB connection or database root: offers "New Table…"
+/// plus "Create Namespace…" (omitted on raw `.lance` datasets, which have no
+/// namespace catalog).
+pub(crate) fn lance_database_menu_entries(facts: &LanceMenuFacts) -> Vec<MenuEntry> {
+    let mut entries = vec![lance_item(
+        "lance.explorer.menu_new_table",
+        LanceMenuAction::NewTable,
+        facts,
+    )];
+    if facts.supports_namespaces {
+        entries.push(lance_item(
+            "lance.explorer.menu_create_namespace",
+            LanceMenuAction::CreateNamespace,
+            facts,
+        ));
+    }
+    entries.push(MenuEntry::Separator);
+    entries
+}
+
+/// Leads the menu of a LanceDB Namespaces folder or child namespace node.
+pub(crate) fn lance_namespace_folder_entries(facts: &LanceMenuFacts) -> Vec<MenuEntry> {
+    if !facts.supports_namespaces {
+        return Vec::new();
+    }
+    vec![
+        lance_item(
+            "lance.explorer.menu_create_namespace",
+            LanceMenuAction::CreateNamespace,
             facts,
         ),
         MenuEntry::Separator,
@@ -309,16 +389,33 @@ fn quote_identifier(identifier: &str) -> String {
 /// A Python snippet that opens the same table with the Lance or LanceDB SDK.
 /// Credentials are never included; cloud connections read them from the
 /// environment the SDK uses.
+#[allow(dead_code)]
 pub fn python_code(profile: &ConnectionProfile, table: &str) -> String {
+    python_code_in_namespace(profile, table, &[])
+}
+
+/// Same as [`python_code`], passing `namespace=[...]` to `db.open_table` when
+/// `namespace` is non-empty on a LanceDB connection.
+pub fn python_code_in_namespace(
+    profile: &ConnectionProfile,
+    table: &str,
+    namespace: &[String],
+) -> String {
     let location = python_string(&profile.server);
     let table_literal = python_string(table);
     match profile.database_type {
         DatabaseType::Lance => format!(
             "import lance\n\nds = lance.dataset({location})\nprint(ds.to_table(limit=100).to_pandas())\n"
         ),
-        _ => format!(
+        _ if namespace.is_empty() => format!(
             "import lancedb\n\ndb = lancedb.connect({location})\ntable = db.open_table({table_literal})\nprint(table.search().limit(100).to_pandas())\n"
         ),
+        _ => {
+            let ns_literal = serde_json::to_string(namespace).unwrap_or_else(|_| "[]".into());
+            format!(
+                "import lancedb\n\ndb = lancedb.connect({location})\ntable = db.open_table({table_literal}, namespace={ns_literal})\nprint(table.search().limit(100).to_pandas())\n"
+            )
+        }
     }
 }
 
@@ -335,6 +432,7 @@ mod tests {
         LanceMenuFacts {
             has_connection: true,
             writable: true,
+            supports_namespaces: true,
             media_column: Some("image_uri".into()),
             ..Default::default()
         }
@@ -501,5 +599,135 @@ mod tests {
             ..tag.clone()
         };
         assert!(branch.checkout().is_branch_checkout());
+    }
+
+    #[test]
+    fn namespace_folder_and_create_action_follow_writability() {
+        assert_eq!(
+            LanceFolderContent::Namespaces.title_key(),
+            "lance.explorer.namespaces_folder"
+        );
+        assert_eq!(LanceFolderContent::Namespaces.glyph(), "NS");
+
+        let mut f = facts();
+        assert!(lance_namespace_action_enabled(
+            LanceNamespaceMenuAction::CreateNamespace,
+            &f
+        ));
+        assert!(lance_namespace_action_enabled(
+            LanceNamespaceMenuAction::Refresh,
+            &f
+        ));
+
+        f.writable = false;
+        assert!(!lance_namespace_action_enabled(
+            LanceNamespaceMenuAction::CreateNamespace,
+            &f
+        ));
+        assert!(lance_namespace_action_enabled(
+            LanceNamespaceMenuAction::Refresh,
+            &f
+        ));
+
+        f.writable = true;
+        f.remote = true;
+        assert!(!lance_namespace_action_enabled(
+            LanceNamespaceMenuAction::CreateNamespace,
+            &f
+        ));
+
+        f.remote = false;
+        f.is_loading = true;
+        assert!(!lance_namespace_action_enabled(
+            LanceNamespaceMenuAction::Refresh,
+            &f
+        ));
+
+        let disconnected = LanceMenuFacts::default();
+        assert!(!lance_namespace_action_enabled(
+            LanceNamespaceMenuAction::CreateNamespace,
+            &disconnected
+        ));
+        assert!(!lance_namespace_action_enabled(
+            LanceNamespaceMenuAction::Refresh,
+            &disconnected
+        ));
+    }
+
+    #[test]
+    fn database_and_namespace_menus_respect_lancedb_vs_raw_and_writability() {
+        // Writable LanceDB database root: both NewTable and CreateNamespace enabled.
+        let writable_db = facts();
+        assert_eq!(
+            enabled(&lance_database_menu_entries(&writable_db)),
+            vec![
+                (LanceMenuAction::NewTable, true),
+                (LanceMenuAction::CreateNamespace, true),
+            ]
+        );
+        assert_eq!(
+            enabled(&lance_namespace_folder_entries(&writable_db)),
+            vec![(LanceMenuAction::CreateNamespace, true)]
+        );
+
+        // Read-only LanceDB: CreateNamespace is listed but disabled.
+        let mut ro_db = facts();
+        ro_db.writable = false;
+        assert_eq!(
+            enabled(&lance_database_menu_entries(&ro_db)),
+            vec![
+                (LanceMenuAction::NewTable, false),
+                (LanceMenuAction::CreateNamespace, false),
+            ]
+        );
+        assert_eq!(
+            enabled(&lance_namespace_folder_entries(&ro_db)),
+            vec![(LanceMenuAction::CreateNamespace, false)]
+        );
+
+        // Remote LanceDB: CreateNamespace is disabled.
+        let mut remote_db = facts();
+        remote_db.remote = true;
+        assert!(!lance_action_enabled(
+            LanceMenuAction::CreateNamespace,
+            &remote_db
+        ));
+
+        // Raw `.lance` dataset: CreateNamespace is omitted completely.
+        let mut raw = facts();
+        raw.supports_namespaces = false;
+        assert_eq!(
+            enabled(&lance_database_menu_entries(&raw)),
+            vec![(LanceMenuAction::NewTable, true)]
+        );
+        assert!(lance_namespace_folder_entries(&raw).is_empty());
+        assert!(!lance_action_enabled(
+            LanceMenuAction::CreateNamespace,
+            &raw
+        ));
+    }
+
+    #[test]
+    fn python_code_in_namespace_includes_namespace_kwarg_only_when_nested() {
+        let mut profile = ConnectionProfile::sql_login(
+            "local",
+            "/data/mydb",
+            "",
+            sqlly_core::SecretRef {
+                provider: sqlly_core::SecretProvider::InMemory,
+                key: String::new(),
+            },
+        );
+        profile.database_type = DatabaseType::LanceDb;
+        let root = python_code_in_namespace(&profile, "events", &[]);
+        assert!(root.contains("open_table(\"events\")"), "{root}");
+        assert!(!root.contains("namespace="), "{root}");
+
+        let nested =
+            python_code_in_namespace(&profile, "events", &["analytics".into(), "staging".into()]);
+        assert!(
+            nested.contains("open_table(\"events\", namespace=[\"analytics\",\"staging\"])"),
+            "{nested}"
+        );
     }
 }

@@ -327,11 +327,57 @@ pub struct TablePage {
     pub next_cursor: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorColumnKind {
+    Float16,
+    Float32,
+    Float64,
+    Binary,
+    MultiVector,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct VectorColumn {
     pub path: String,
     pub dimensions: usize,
     pub element_type: DataType,
+    pub nullable: bool,
+    pub metadata: HashMap<String, String>,
+}
+
+impl VectorColumn {
+    pub fn is_binary(&self) -> bool {
+        self.element_type == DataType::UInt8
+    }
+
+    /// Bit dimension for binary (`UInt8`) vector columns (`dimensions * 8`).
+    pub fn bit_dimensions(&self) -> Option<usize> {
+        self.is_binary()
+            .then_some(self.dimensions.saturating_mul(8))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultiVectorColumn {
+    pub path: String,
+    pub dimensions: usize,
+    pub element_type: DataType,
+    pub is_large_list: bool,
+    pub nullable: bool,
+    pub metadata: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VectorColumnDescriptor {
+    pub path: String,
+    pub kind: VectorColumnKind,
+    /// Element count per vector (for `Binary`, this is byte length).
+    pub dimensions: usize,
+    /// Bit dimension for `Binary` columns (`dimensions * 8`); `None` for float vectors.
+    pub bit_dimensions: Option<usize>,
+    pub element_type: DataType,
+    pub is_large_list: bool,
     pub nullable: bool,
     pub metadata: HashMap<String, String>,
 }
@@ -342,6 +388,120 @@ pub struct SchemaMetadata {
     pub resolved_version: u64,
     pub arrow_schema: SchemaRef,
     pub vector_candidates: Vec<VectorColumn>,
+}
+
+impl SchemaMetadata {
+    /// Discovers multi-vector columns (`List<FixedSizeList<Float16|Float32|Float64>>` and
+    /// `LargeList<FixedSizeList<Float16|Float32|Float64>>`), including inside nested structs.
+    pub fn multi_vector_candidates(&self) -> Vec<MultiVectorColumn> {
+        let mut out = Vec::new();
+        for field in self.arrow_schema.fields() {
+            collect_multi_vector_candidates(field, field.name().clone(), &mut out);
+        }
+        out
+    }
+
+    /// Full typed descriptors for every single-vector (`Float16`, `Float32`, `Float64`,
+    /// `Binary`/`UInt8`) and multi-vector (`List`/`LargeList` of fixed-size float vectors) column.
+    pub fn vector_column_descriptors(&self) -> Vec<VectorColumnDescriptor> {
+        let mut out = Vec::new();
+        for field in self.arrow_schema.fields() {
+            collect_vector_descriptors(field, field.name().clone(), &mut out);
+        }
+        out
+    }
+}
+
+fn collect_multi_vector_candidates(
+    field: &arrow_schema::FieldRef,
+    path: String,
+    out: &mut Vec<MultiVectorColumn>,
+) {
+    match field.data_type() {
+        DataType::List(inner) | DataType::LargeList(inner) => {
+            let is_large_list = matches!(field.data_type(), DataType::LargeList(_));
+            if let DataType::FixedSizeList(element, dimensions) = inner.data_type()
+                && matches!(
+                    element.data_type(),
+                    DataType::Float16 | DataType::Float32 | DataType::Float64
+                )
+                && let Ok(dimensions) = usize::try_from(*dimensions)
+            {
+                out.push(MultiVectorColumn {
+                    path,
+                    dimensions,
+                    element_type: element.data_type().clone(),
+                    is_large_list,
+                    nullable: field.is_nullable(),
+                    metadata: field.metadata().clone(),
+                });
+            }
+        }
+        DataType::Struct(children) => {
+            for child in children {
+                collect_multi_vector_candidates(child, format!("{path}.{}", child.name()), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_vector_descriptors(
+    field: &arrow_schema::FieldRef,
+    path: String,
+    out: &mut Vec<VectorColumnDescriptor>,
+) {
+    match field.data_type() {
+        DataType::FixedSizeList(element, dimensions) => {
+            let kind = match element.data_type() {
+                DataType::Float16 => Some(VectorColumnKind::Float16),
+                DataType::Float32 => Some(VectorColumnKind::Float32),
+                DataType::Float64 => Some(VectorColumnKind::Float64),
+                DataType::UInt8 => Some(VectorColumnKind::Binary),
+                _ => None,
+            };
+            if let (Some(kind), Ok(dimensions)) = (kind, usize::try_from(*dimensions)) {
+                out.push(VectorColumnDescriptor {
+                    path,
+                    kind,
+                    dimensions,
+                    bit_dimensions: (kind == VectorColumnKind::Binary)
+                        .then_some(dimensions.saturating_mul(8)),
+                    element_type: element.data_type().clone(),
+                    is_large_list: false,
+                    nullable: field.is_nullable(),
+                    metadata: field.metadata().clone(),
+                });
+            }
+        }
+        DataType::List(inner) | DataType::LargeList(inner) => {
+            let is_large_list = matches!(field.data_type(), DataType::LargeList(_));
+            if let DataType::FixedSizeList(element, dimensions) = inner.data_type()
+                && matches!(
+                    element.data_type(),
+                    DataType::Float16 | DataType::Float32 | DataType::Float64
+                )
+                && let Ok(dimensions) = usize::try_from(*dimensions)
+            {
+                out.push(VectorColumnDescriptor {
+                    path,
+                    kind: VectorColumnKind::MultiVector,
+                    dimensions,
+                    bit_dimensions: None,
+                    element_type: element.data_type().clone(),
+                    is_large_list,
+                    nullable: field.is_nullable(),
+                    metadata: field.metadata().clone(),
+                });
+            }
+        }
+        DataType::Struct(children) => {
+            for child in children {
+                collect_vector_descriptors(child, format!("{path}.{}", child.name()), out);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -418,6 +578,7 @@ pub enum DistanceMetric {
     L2,
     Cosine,
     Dot,
+    Hamming,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -426,6 +587,15 @@ pub struct SearchRequest {
     pub version: Option<u64>,
     pub vector_column: String,
     pub vector: Vec<f32>,
+    /// Optional Float64 query vector for full-precision searches on Float64 columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_f64: Option<Vec<f64>>,
+    /// Optional packed binary query vector for `FixedSizeList<UInt8>` / Hamming searches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_vector: Option<Vec<u8>>,
+    /// Optional 2D query matrix for multi-vector (ColBERT / MaxSim) searches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_vector: Option<Vec<Vec<f32>>>,
     pub k: usize,
     pub mode: SearchMode,
     pub metric: DistanceMetric,
@@ -436,6 +606,15 @@ pub struct SearchRequest {
     pub nprobes: Option<u32>,
     #[serde(default)]
     pub refine_factor: Option<u32>,
+    /// HNSW search expansion factor (`ef`). Only valid for approximate search.
+    #[serde(default)]
+    pub ef: Option<u32>,
+    /// Optional `(lower_bound, upper_bound)` distance range filter.
+    #[serde(default)]
+    pub distance_range: Option<(Option<f32>, Option<f32>)>,
+    /// Skip unindexed rows during approximate search for lower latency.
+    #[serde(default)]
+    pub fast_search: bool,
 }
 
 impl SearchRequest {
@@ -449,6 +628,9 @@ impl SearchRequest {
             version: None,
             vector_column: vector_column.into(),
             vector,
+            vector_f64: None,
+            binary_vector: None,
+            multi_vector: None,
             k: DEFAULT_SEARCH_K,
             mode: SearchMode::Exact,
             metric: DistanceMetric::L2,
@@ -457,7 +639,42 @@ impl SearchRequest {
             prefilter: true,
             nprobes: None,
             refine_factor: None,
+            ef: None,
+            distance_range: None,
+            fast_search: false,
         }
+    }
+
+    pub fn new_f64(
+        table: impl Into<String>,
+        vector_column: impl Into<String>,
+        vector: Vec<f64>,
+    ) -> Self {
+        let mut req = Self::new(table, vector_column, Vec::new());
+        req.vector_f64 = Some(vector);
+        req
+    }
+
+    pub fn new_binary(
+        table: impl Into<String>,
+        vector_column: impl Into<String>,
+        vector: Vec<u8>,
+    ) -> Self {
+        let mut req = Self::new(table, vector_column, Vec::new());
+        req.binary_vector = Some(vector);
+        req.metric = DistanceMetric::Hamming;
+        req
+    }
+
+    pub fn new_multi_vector(
+        table: impl Into<String>,
+        vector_column: impl Into<String>,
+        vectors: Vec<Vec<f32>>,
+    ) -> Self {
+        let mut req = Self::new(table, vector_column, Vec::new());
+        req.multi_vector = Some(vectors);
+        req.metric = DistanceMetric::Cosine;
+        req
     }
 }
 
@@ -689,6 +906,212 @@ pub struct PlanEvidence {
     pub raw_plan: String,
     pub run: RunProvenance,
     pub captured_at: DateTime<Utc>,
+}
+
+/// Extract a float vector column (`FixedSizeList<Float16 | Float32 | Float64>`) from a
+/// `RecordBatch` into `f64` vectors per row (`None` for null rows).
+pub fn extract_float_vectors(
+    batch: &arrow_array::RecordBatch,
+    column: &str,
+) -> crate::error::Result<Vec<Option<Vec<f64>>>> {
+    let array = lookup_batch_column(batch, column)?;
+    extract_float_vectors_from_array(array.as_ref(), column)
+}
+
+/// Extract a binary vector column (`FixedSizeList<UInt8>`) from a `RecordBatch` into
+/// byte vectors per row (`None` for null rows).
+pub fn extract_binary_vectors(
+    batch: &arrow_array::RecordBatch,
+    column: &str,
+) -> crate::error::Result<Vec<Option<Vec<u8>>>> {
+    use arrow_array::{Array, FixedSizeListArray, UInt8Array};
+    let array = lookup_batch_column(batch, column)?;
+    let fsl = array
+        .as_any()
+        .downcast_ref::<FixedSizeListArray>()
+        .ok_or_else(|| {
+            crate::error::LanceError::unsupported(
+                "extract binary vectors",
+                format!("column `{column}` is not a FixedSizeList<UInt8>"),
+            )
+        })?;
+    let dim = usize::try_from(fsl.value_length()).map_err(|_| {
+        crate::error::LanceError::invalid_input("column", "negative fixed-size list length")
+    })?;
+    let values = fsl
+        .values()
+        .as_any()
+        .downcast_ref::<UInt8Array>()
+        .ok_or_else(|| {
+            crate::error::LanceError::unsupported(
+                "extract binary vectors",
+                format!("column `{column}` element type is not UInt8"),
+            )
+        })?;
+    let base_offset = fsl.offset();
+    let mut rows = Vec::with_capacity(fsl.len());
+    for row in 0..fsl.len() {
+        if fsl.is_null(row) {
+            rows.push(None);
+            continue;
+        }
+        let start = (base_offset + row) * dim;
+        let end = start + dim;
+        rows.push(Some(values.values()[start..end].to_vec()));
+    }
+    Ok(rows)
+}
+
+/// Extract a multi-vector column (`List<FixedSizeList<Float16 | Float32 | Float64>>` or
+/// `LargeList<FixedSizeList<Float16 | Float32 | Float64>>`) from a `RecordBatch` into
+/// 2D `f64` matrices per row (`None` for null rows).
+pub fn extract_multi_vectors(
+    batch: &arrow_array::RecordBatch,
+    column: &str,
+) -> crate::error::Result<Vec<Option<Vec<Vec<f64>>>>> {
+    use arrow_array::{Array, LargeListArray, ListArray};
+    let array = lookup_batch_column(batch, column)?;
+    if let Some(list) = array.as_any().downcast_ref::<ListArray>() {
+        let mut rows = Vec::with_capacity(list.len());
+        for row in 0..list.len() {
+            if list.is_null(row) {
+                rows.push(None);
+                continue;
+            }
+            let slice = list.value(row);
+            let sub_vecs = extract_float_vectors_from_array(slice.as_ref(), column)?
+                .into_iter()
+                .flatten()
+                .collect();
+            rows.push(Some(sub_vecs));
+        }
+        return Ok(rows);
+    }
+    if let Some(list) = array.as_any().downcast_ref::<LargeListArray>() {
+        let mut rows = Vec::with_capacity(list.len());
+        for row in 0..list.len() {
+            if list.is_null(row) {
+                rows.push(None);
+                continue;
+            }
+            let slice = list.value(row);
+            let sub_vecs = extract_float_vectors_from_array(slice.as_ref(), column)?
+                .into_iter()
+                .flatten()
+                .collect();
+            rows.push(Some(sub_vecs));
+        }
+        return Ok(rows);
+    }
+    Err(crate::error::LanceError::unsupported(
+        "extract multi-vectors",
+        format!("column `{column}` is not a List or LargeList of FixedSizeList float vectors"),
+    ))
+}
+
+fn lookup_batch_column(
+    batch: &arrow_array::RecordBatch,
+    path: &str,
+) -> crate::error::Result<arrow_array::ArrayRef> {
+    if let Some(col) = batch.column_by_name(path) {
+        return Ok(col.clone());
+    }
+    let mut parts = path.split('.');
+    let first = parts.next().unwrap_or("");
+    let mut current = batch
+        .column_by_name(first)
+        .ok_or_else(|| crate::error::LanceError::UnknownColumn {
+            table: String::new(),
+            column: path.to_owned(),
+        })?
+        .clone();
+    for segment in parts {
+        let struct_arr = current
+            .as_any()
+            .downcast_ref::<arrow_array::StructArray>()
+            .ok_or_else(|| crate::error::LanceError::UnknownColumn {
+                table: String::new(),
+                column: path.to_owned(),
+            })?;
+        current = struct_arr
+            .column_by_name(segment)
+            .ok_or_else(|| crate::error::LanceError::UnknownColumn {
+                table: String::new(),
+                column: path.to_owned(),
+            })?
+            .clone();
+    }
+    Ok(current)
+}
+
+fn extract_float_vectors_from_array(
+    array: &dyn arrow_array::Array,
+    column: &str,
+) -> crate::error::Result<Vec<Option<Vec<f64>>>> {
+    use arrow_array::{Array, FixedSizeListArray, Float16Array, Float32Array, Float64Array};
+    let fsl = array
+        .as_any()
+        .downcast_ref::<FixedSizeListArray>()
+        .ok_or_else(|| {
+            crate::error::LanceError::unsupported(
+                "extract float vectors",
+                format!("column `{column}` is not a FixedSizeList float vector"),
+            )
+        })?;
+    let dim = usize::try_from(fsl.value_length()).map_err(|_| {
+        crate::error::LanceError::invalid_input("column", "negative fixed-size list length")
+    })?;
+    let values = fsl.values();
+    let base_offset = fsl.offset();
+    let mut rows = Vec::with_capacity(fsl.len());
+    if let Some(arr) = values.as_any().downcast_ref::<Float32Array>() {
+        for row in 0..fsl.len() {
+            if fsl.is_null(row) {
+                rows.push(None);
+                continue;
+            }
+            let start = (base_offset + row) * dim;
+            let vec = arr.values()[start..start + dim]
+                .iter()
+                .map(|&v| f64::from(v))
+                .collect();
+            rows.push(Some(vec));
+        }
+        return Ok(rows);
+    }
+    if let Some(arr) = values.as_any().downcast_ref::<Float64Array>() {
+        for row in 0..fsl.len() {
+            if fsl.is_null(row) {
+                rows.push(None);
+                continue;
+            }
+            let start = (base_offset + row) * dim;
+            rows.push(Some(arr.values()[start..start + dim].to_vec()));
+        }
+        return Ok(rows);
+    }
+    if let Some(arr) = values.as_any().downcast_ref::<Float16Array>() {
+        for row in 0..fsl.len() {
+            if fsl.is_null(row) {
+                rows.push(None);
+                continue;
+            }
+            let start = (base_offset + row) * dim;
+            let vec = arr.values()[start..start + dim]
+                .iter()
+                .map(|&v| v.to_f64())
+                .collect();
+            rows.push(Some(vec));
+        }
+        return Ok(rows);
+    }
+    Err(crate::error::LanceError::unsupported(
+        "extract float vectors",
+        format!(
+            "column `{column}` element type {} is not Float16, Float32, or Float64",
+            values.data_type()
+        ),
+    ))
 }
 
 #[cfg(test)]

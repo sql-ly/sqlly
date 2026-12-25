@@ -428,6 +428,8 @@ pub enum ExplorerTool {
     TenantScoping,
     QueryHistory,
     ExtendedEvents,
+    QueryProfiler,
+    CentralManagementServers,
     /// The Activity Monitor's Redis Profiler (MONITOR) tab.
     RedisProfiler,
     /// The Activity Monitor's Redis Pub/Sub tab.
@@ -465,6 +467,8 @@ impl ExplorerTool {
             Self::TenantScoping => "explorer.menus.tool_tenant_scoping",
             Self::QueryHistory => "explorer.menus.tool_query_history",
             Self::ExtendedEvents => "explorer.menus.tool_extended_events",
+            Self::QueryProfiler => "explorer.menus.tool_query_profiler",
+            Self::CentralManagementServers => "explorer.menus.tool_central_management",
             Self::RedisProfiler => "explorer.menus.tool_redis_profiler",
             Self::RedisPubSub => "explorer.menus.tool_redis_pubsub",
         })
@@ -483,14 +487,17 @@ pub const SERVER_TOOLS: &[ExplorerTool] = &[
     ExplorerTool::DiskUsage,
 ];
 
-/// [`SERVER_TOOLS`] plus DACPAC, which can create a database on the server.
+/// [`SERVER_TOOLS`] plus the tools only SQL Server has. DACPAC is here
+/// because it can create a database on the server.
 pub const SQL_SERVER_TOOLS: &[ExplorerTool] = &[
     ExplorerTool::ServerDashboard,
+    ExplorerTool::QueryProfiler,
     ExplorerTool::SqlAgent,
     ExplorerTool::Security,
     ExplorerTool::SecuritySimulator,
     ExplorerTool::ConnectionHealth,
     ExplorerTool::DiskUsage,
+    ExplorerTool::CentralManagementServers,
     #[cfg(not(target_arch = "wasm32"))]
     ExplorerTool::Dacpac,
 ];
@@ -542,6 +549,7 @@ pub const DATABASE_TOOLS: &[ExplorerTool] = &[
     ExplorerTool::DocumentSchema,
     ExplorerTool::TenantScoping,
     ExplorerTool::QueryHistory,
+    ExplorerTool::QueryProfiler,
     ExplorerTool::ExtendedEvents,
 ];
 
@@ -1386,14 +1394,28 @@ pub(crate) fn menu_entries_for_context(
         // still copyable, so a bare Copy Name (no trailing separator) stands in.
         _ => copy_name_only_entries_trimmed(),
     };
-    if availability.db.is_lance()
-        && matches!(
-            ctx.kind,
-            NodeKind::Server { .. } | NodeKind::Database(_) | NodeKind::TablesFolder
-        )
-    {
-        let facts = super::lance_menu::LanceMenuFacts::from_context(ctx, availability);
-        entries.splice(0..0, super::lance_menu::lance_new_table_entries(&facts));
+    if availability.db.is_lance() {
+        match &ctx.kind {
+            NodeKind::Server { .. } | NodeKind::Database(_) => {
+                let facts = super::lance_menu::LanceMenuFacts::from_context(ctx, availability);
+                entries.splice(0..0, super::lance_menu::lance_database_menu_entries(&facts));
+            }
+            NodeKind::TablesFolder => {
+                let facts = super::lance_menu::LanceMenuFacts::from_context(ctx, availability);
+                entries.splice(0..0, super::lance_menu::lance_new_table_entries(&facts));
+            }
+            NodeKind::LanceFolder {
+                content: super::lance_menu::LanceFolderContent::Namespaces,
+                ..
+            } => {
+                let facts = super::lance_menu::LanceMenuFacts::from_context(ctx, availability);
+                entries.splice(
+                    0..0,
+                    super::lance_menu::lance_namespace_folder_entries(&facts),
+                );
+            }
+            _ => {}
+        }
     }
     if let Some(schema) = flat_mode_object_schema(ctx, availability) {
         add_hide_object_schema(&mut entries, schema, availability);
@@ -1989,7 +2011,7 @@ pub(crate) fn database_menu_entries(
     }
 
     // Watching and administering it.
-    let tools = vec![
+    let mut tools = vec![
         tool(T::ActivityMonitor),
         tool(T::QueryInsights),
         tool(T::DiskUsage),
@@ -2003,6 +2025,9 @@ pub(crate) fn database_menu_entries(
         M::Separator,
         maintenance_submenu(MaintenanceScope::Database, availability),
     ];
+    if is_sql_server(availability) {
+        tools.insert(1, tool(T::QueryProfiler));
+    }
 
     let mut entries = vec![
         // Always first, on every engine (Redis included — see

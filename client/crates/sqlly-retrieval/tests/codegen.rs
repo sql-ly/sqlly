@@ -278,7 +278,9 @@ fn unsupported_features_never_produce_fabricated_calls() {
         parameters: Default::default(),
     });
     let mut indexed = raw(ExecutionMode::Approximate);
-    indexed.index_params.insert("nprobes".into(), 10.into());
+    indexed
+        .index_params
+        .insert("unknown_custom_knob".into(), 10.into());
     let mut multiple_filters = raw(ExecutionMode::Exact);
     multiple_filters.filters.push(FilterSpec {
         expression: "active = true".into(),
@@ -336,6 +338,58 @@ fn invalid_models_and_unrepresentable_values_are_rejected() {
         panic!("unsafe TypeScript version unexpectedly generated code");
     };
     assert!(unsupported.reason.contains("safe integer"));
+}
+
+#[test]
+fn supported_ann_and_distance_range_params_are_exported_across_languages() {
+    let mut cfg = raw(ExecutionMode::Approximate);
+    cfg.index_params.insert("nprobes".into(), 32.into());
+    cfg.index_params.insert("refine_factor".into(), 4.into());
+    cfg.index_params.insert("ef".into(), 128.into());
+    cfg.index_params.insert("fast_search".into(), true.into());
+    cfg.index_params
+        .insert("distance_lower_bound".into(), serde_json::json!(0.1));
+    cfg.index_params
+        .insert("distance_upper_bound".into(), serde_json::json!(0.8));
+
+    let CodegenOutcome::Generated(py) =
+        generate_retrieval_code(RetrievalCodeLanguage::Python, &cfg, &resolved_at(7)).unwrap()
+    else {
+        panic!("expected Python codegen");
+    };
+    assert!(py.code.contains(".nprobes(32)"));
+    assert!(py.code.contains(".refine_factor(4)"));
+    assert!(py.code.contains(".ef(128)"));
+    assert!(py.code.contains(".fast_search()"));
+    assert!(
+        py.code
+            .contains(".distance_range(lower_bound=0.1, upper_bound=0.8)")
+    );
+
+    let CodegenOutcome::Generated(rs) =
+        generate_retrieval_code(RetrievalCodeLanguage::Rust, &cfg, &resolved_at(7)).unwrap()
+    else {
+        panic!("expected Rust codegen");
+    };
+    assert!(rs.code.contains(".nprobes(32);"));
+    assert!(rs.code.contains(".refine_factor(4);"));
+    assert!(rs.code.contains(".ef(128);"));
+    assert!(rs.code.contains(".fast_search();"));
+    assert!(
+        rs.code
+            .contains(".distance_range(Some(0.1_f32), Some(0.8_f32));")
+    );
+
+    let CodegenOutcome::Generated(ts) =
+        generate_retrieval_code(RetrievalCodeLanguage::TypeScript, &cfg, &resolved_at(7)).unwrap()
+    else {
+        panic!("expected TypeScript codegen");
+    };
+    assert!(ts.code.contains(".nprobes(32);"));
+    assert!(ts.code.contains(".refineFactor(4);"));
+    assert!(ts.code.contains(".ef(128);"));
+    assert!(ts.code.contains(".fastSearch();"));
+    assert!(ts.code.contains(".distanceRange(0.1, 0.8);"));
 }
 
 #[cfg(not(target_arch = "wasm32"))]

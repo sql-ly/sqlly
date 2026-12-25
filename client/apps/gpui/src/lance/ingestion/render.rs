@@ -41,6 +41,13 @@ fn problem_line(text: String, color: gpui::Hsla) -> AnyElement {
 /// Matches the verdict row's vertical padding.
 const PROBLEM_LINE_PADDING: f32 = 6.0;
 
+/// The checkbox that allows a run to use the network.
+fn approve_network_checkbox(id: &'static str) -> Checkbox {
+    Checkbox::new(id).label(crate::localization::text(
+        "lance.ingestion.approve_network_label",
+    ))
+}
+
 pub(super) fn row() -> gpui::Div {
     div()
         .flex()
@@ -915,6 +922,37 @@ impl IngestionLabView {
                         )),
                 );
             }
+            SourceKind::Parquet => {
+                pane = pane
+                    .child(
+                        row()
+                            .child(self.input_field(DraftField::ParquetUri))
+                            .child(slotted(
+                                field_button(
+                                    "ingest-browse-parquet",
+                                    "lance.ingestion.browse_parquet_button",
+                                    busy,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| this.browse(DraftField::ParquetUri, cx),
+                                )),
+                            ))
+                            .child(self.input_field(DraftField::ParquetBatchSize)),
+                    )
+                    .child(
+                        row().child(
+                            approve_network_checkbox("ingest-parquet-approve-network")
+                                .checked(self.draft.approvals.network)
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.draft.approvals.network = *checked;
+                                    this.metadata_index = None;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .child(note_text("lance.ingestion.parquet_s3_note"));
+            }
             SourceKind::Documents => {
                 pane = pane
                     .child(
@@ -939,7 +977,10 @@ impl IngestionLabView {
                 )));
             }
         }
-        if matches!(self.draft.source, SourceKind::Relational | SourceKind::File) {
+        if matches!(
+            self.draft.source,
+            SourceKind::Relational | SourceKind::File | SourceKind::Parquet
+        ) {
             pane = pane
                 .child(
                     row()
@@ -1119,6 +1160,11 @@ impl IngestionLabView {
                 row()
                     .items_start()
                     .child(self.select_field(
+                        "lance.search.embedding_profile_select_label",
+                        &self.selects.embedding_profile,
+                        busy,
+                    ))
+                    .child(self.select_field(
                         "lance.ingestion.provider_label",
                         &self.selects.provider,
                         busy,
@@ -1137,7 +1183,9 @@ impl IngestionLabView {
             )
             .child(note_text(match self.draft.provider {
                 ProviderKind::Fixture => "lance.ingestion.fixture_note",
-                ProviderKind::Ollama | ProviderKind::Mlx => "lance.ingestion.local_provider_note",
+                ProviderKind::Ollama | ProviderKind::Mlx | ProviderKind::OpenAi => {
+                    "lance.ingestion.local_provider_note"
+                }
             }))
             .child(
                 row()
@@ -1154,10 +1202,7 @@ impl IngestionLabView {
                             })),
                     )
                     .child(
-                        Checkbox::new("ingest-approve-network")
-                            .label(crate::localization::text(
-                                "lance.ingestion.approve_network_label",
-                            ))
+                        approve_network_checkbox("ingest-approve-network")
                             .checked(self.draft.approvals.network)
                             .disabled(busy)
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -1228,6 +1273,35 @@ impl IngestionLabView {
                         "lance.ingestion.delete_policy_label",
                         &self.selects.delete_policy,
                         busy,
+                    )),
+            )
+            .child(
+                row()
+                    .child(self.input_field(DraftField::CheckpointPath))
+                    .child(self.input_field(DraftField::BatchFlushRows))
+                    .child(slotted(
+                        Checkbox::new("ingest-resume-checkpoint")
+                            .label(crate::localization::text(
+                                "lance.ingestion.resume_checkpoint_label",
+                            ))
+                            .checked(self.draft.resume_checkpoint)
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.draft.resume_checkpoint = *checked;
+                                cx.notify();
+                            })),
+                    ))
+                    .child(slotted(
+                        Checkbox::new("ingest-incremental")
+                            .label(crate::localization::text(
+                                "lance.ingestion.incremental_label",
+                            ))
+                            .checked(self.draft.incremental)
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.draft.incremental = *checked;
+                                cx.notify();
+                            })),
                     )),
             );
         pane = pane.child(self.render_stages(busy, cx));

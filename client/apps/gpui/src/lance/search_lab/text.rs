@@ -227,6 +227,13 @@ pub(crate) fn lab_validation_message(error: &LabValidation) -> String {
         LabValidation::RankConstant => {
             crate::localization::text("lance.search_lab.invalid_rank_constant")
         }
+        LabValidation::LinearWeight => {
+            crate::localization::text("lance.search_lab.invalid_linear_weight")
+        }
+        LabValidation::Reranker(message) => message.clone(),
+        LabValidation::HybridUnavailable => {
+            crate::localization::text("lance.search_lab.hybrid_unavailable")
+        }
         LabValidation::QueryId { max } => crate::localization::format(
             "lance.search_lab.invalid_query_id",
             &[("max", &max.to_string())],
@@ -249,6 +256,46 @@ pub(crate) fn lab_validation_message(error: &LabValidation) -> String {
     }
 }
 
+fn format_hybrid_components(components: &[lab_inputs_model::HybridComponentRanks]) -> String {
+    let rank = |rank: Option<u64>| rank.map_or_else(|| "—".to_owned(), |r| r.to_string());
+    if components.is_empty() {
+        crate::localization::text("lance.search_lab.score_note_components_not_measured")
+    } else {
+        components
+            .iter()
+            .map(|hit| {
+                crate::localization::format(
+                    "lance.search_lab.score_note_component_hit",
+                    &[
+                        ("fused_rank", &hit.fused_rank.to_string()),
+                        ("record_id", &hit.record_id),
+                        ("vector_rank", &rank(hit.vector_rank)),
+                        ("full_text_rank", &rank(hit.full_text_rank)),
+                    ],
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+}
+
+fn append_reranker_suffix(
+    base: String,
+    reranker: Option<&sqlly_retrieval::RerankerMetadata>,
+) -> String {
+    let Some(meta) = reranker else {
+        return base;
+    };
+    let suffix = crate::localization::format(
+        "lance.search_lab.score_note_reranker",
+        &[
+            ("provider", meta.provider.as_str()),
+            ("model", meta.model.as_str()),
+        ],
+    );
+    format!("{base} · {suffix}")
+}
+
 pub(super) fn lane_score_note_text(lane: &str, note: &lab_inputs_model::LaneScoreNote) -> String {
     match note {
         lab_inputs_model::LaneScoreNote::FullTextBm25 { field } => crate::localization::format(
@@ -258,29 +305,11 @@ pub(super) fn lane_score_note_text(lane: &str, note: &lab_inputs_model::LaneScor
         lab_inputs_model::LaneScoreNote::HybridRrf {
             rank_constant,
             field,
+            reranker,
             components,
         } => {
-            let rank = |rank: Option<u64>| rank.map_or_else(|| "—".to_owned(), |r| r.to_string());
-            let measured = if components.is_empty() {
-                crate::localization::text("lance.search_lab.score_note_components_not_measured")
-            } else {
-                components
-                    .iter()
-                    .map(|hit| {
-                        crate::localization::format(
-                            "lance.search_lab.score_note_component_hit",
-                            &[
-                                ("fused_rank", &hit.fused_rank.to_string()),
-                                ("record_id", &hit.record_id),
-                                ("vector_rank", &rank(hit.vector_rank)),
-                                ("full_text_rank", &rank(hit.full_text_rank)),
-                            ],
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            };
-            crate::localization::format(
+            let measured = format_hybrid_components(components);
+            let base = crate::localization::format(
                 "lance.search_lab.score_note_hybrid",
                 &[
                     ("lane", lane),
@@ -288,7 +317,29 @@ pub(super) fn lane_score_note_text(lane: &str, note: &lab_inputs_model::LaneScor
                     ("field", field),
                     ("components", &measured),
                 ],
-            )
+            );
+            append_reranker_suffix(base, reranker.as_ref())
+        }
+        lab_inputs_model::LaneScoreNote::HybridLinear {
+            vector_weight,
+            field,
+            reranker,
+            components,
+        } => {
+            let measured = format_hybrid_components(components);
+            let vector_pct = (vector_weight * 100.0).round() as u32;
+            let fts_pct = 100u32.saturating_sub(vector_pct);
+            let base = crate::localization::format(
+                "lance.search_lab.score_note_hybrid_linear",
+                &[
+                    ("lane", lane),
+                    ("vector_pct", &vector_pct.to_string()),
+                    ("fts_pct", &fts_pct.to_string()),
+                    ("field", field),
+                    ("components", &measured),
+                ],
+            );
+            append_reranker_suffix(base, reranker.as_ref())
         }
     }
 }

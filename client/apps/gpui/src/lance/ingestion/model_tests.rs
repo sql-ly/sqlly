@@ -492,3 +492,97 @@ fn ingested_tables_record_the_model_search_embeds_questions_with() {
     let settings = question_embedder(&model, false).expect("typed questions are available");
     assert_eq!(settings.kind, EmbedderKind::Ollama);
 }
+
+#[test]
+fn parquet_source_supports_local_and_s3_uris_and_bounds_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut draft = IngestionDraft::new(Some(&dir.path().join("lake")));
+    draft.source = SourceKind::Parquet;
+    draft.set(DraftField::IdColumn, "id");
+    draft.set(DraftField::TextColumns, "body");
+    draft.set(DraftField::ChunkSize, "128");
+    assert_eq!(
+        draft.to_config(),
+        Err(DraftError::Required(DraftField::ParquetUri))
+    );
+
+    draft.set(DraftField::ParquetUri, "s3://my-bucket/docs/part-0.parquet");
+    draft.set(DraftField::ParquetBatchSize, "512");
+    assert!(draft.is_remote_parquet());
+    let config = draft.to_config().expect("valid parquet config");
+    match &config.source {
+        SourceConfig::Parquet {
+            uri,
+            batch_size,
+            max_records,
+        } => {
+            assert_eq!(uri, "s3://my-bucket/docs/part-0.parquet");
+            assert_eq!(*batch_size, 512);
+            assert_eq!(*max_records, DEFAULT_MAX_RECORDS);
+        }
+        other => panic!("unexpected source {other:?}"),
+    }
+
+    let preview = draft.preview_config().expect("preview parquet config");
+    assert_eq!(preview.source.max_records(), PREVIEW_RECORDS);
+
+    draft.set(DraftField::ParquetUri, "/data/local.parquet");
+    assert!(!draft.is_remote_parquet());
+}
+
+#[test]
+fn run_options_propagate_checkpoint_resume_incremental_and_batch_flush() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut draft = csv_draft(dir.path());
+    draft.approvals.target_write = true;
+    draft.approvals.network = true;
+    draft.resume_checkpoint = true;
+    draft.incremental = true;
+    draft.set(DraftField::CheckpointPath, "/tmp/ingest-ckpt.json");
+    draft.set(DraftField::BatchFlushRows, "250");
+
+    let options = draft.run_options(true);
+    assert!(options.allow_target_write);
+    assert!(options.approve_network);
+    assert!(options.resume);
+    assert!(options.incremental);
+    assert_eq!(
+        options.checkpoint_path.as_deref(),
+        Some(Path::new("/tmp/ingest-ckpt.json"))
+    );
+    assert_eq!(options.batch_flush_rows, Some(250));
+
+    // Zero or non-numeric batch flush rows are rejected during validation.
+    draft.set(DraftField::BatchFlushRows, "0");
+    assert_eq!(
+        draft.to_config(),
+        Err(DraftError::NotANumber(DraftField::BatchFlushRows))
+    );
+    draft.set(DraftField::BatchFlushRows, "not-a-number");
+    assert_eq!(
+        draft.to_config(),
+        Err(DraftError::NotANumber(DraftField::BatchFlushRows))
+    );
+}
+
+#[test]
+fn applying_saved_embedding_profile_updates_provider_model_and_dimensions() {
+    use sqlly_services::embedding_profiles::{EmbeddingProfile, EmbeddingProviderKind};
+
+    let mut draft = IngestionDraft::new(None);
+    let mut profile = EmbeddingProfile::from_preset(EmbeddingProviderKind::OpenAi, "Prod OpenAI");
+    profile.model = "text-embedding-3-large".into();
+    profile.dimensions = Some(3072);
+
+    draft.apply_embedding_profile(&profile);
+    assert_eq!(
+        draft.selected_embedding_profile_id.as_deref(),
+        Some(profile.id.as_str())
+    );
+    assert_eq!(draft.provider, ProviderKind::OpenAi);
+    assert_eq!(draft.get(DraftField::Model), "text-embedding-3-large");
+    assert_eq!(draft.get(DraftField::Dimensions), "3072");
+
+    draft.clear_embedding_profile();
+    assert_eq!(draft.selected_embedding_profile_id, None);
+}

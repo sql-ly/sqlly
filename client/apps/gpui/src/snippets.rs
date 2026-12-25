@@ -349,6 +349,24 @@ impl SnippetPreferences {
         }
     }
 
+    /// The saved snippets, or why the file cannot be read. [`Self::load`]
+    /// starts empty in that case, which is no basis for writing it back.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_checked() -> Result<Self, sqlly_core::DisplayMessage> {
+        match crate::fs_safe::load_json_store(&snippets_prefs_path()) {
+            crate::fs_safe::StoreLoad::Missing => Ok(Self::default()),
+            crate::fs_safe::StoreLoad::Loaded(prefs) => Ok(prefs),
+            crate::fs_safe::StoreLoad::Corrupt { error } => Err(error),
+        }
+    }
+
+    /// [`Self::save`], reporting a failed write.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn try_save(&self) -> std::io::Result<()> {
+        let data = crate::config_version::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        crate::fs_safe::write_atomic(&snippets_prefs_path(), &data)
+    }
+
     pub fn save(&self) {
         #[cfg(target_arch = "wasm32")]
         return crate::preferences::wasm_save_json("snippets-preferences.json", self);
@@ -713,6 +731,43 @@ mod tests {
             parse_snippet("${1:hello ${2:x}}"),
             Err(SnippetError::Unsupported("nested"))
         );
+    }
+
+    /// The migration planner decides from core which snippets can come over;
+    /// it has to agree with the parser that will expand them.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn migration_check_agrees_with_the_parser() {
+        for body in [
+            "",
+            "SELECT 1",
+            "$1 $0",
+            "${1:x} \\$name",
+            "cost $ 5 $",
+            "\\",
+            "a\\b",
+            "$TM_FILENAME",
+            "$_x",
+            "${name}",
+            "${1|a,b|}",
+            "${1/a/b/}",
+            "${1:${2:x}}",
+            "${1:$2}",
+            "${1:a\\}b}",
+            "${1:open",
+            "${1",
+            "${",
+            "${}",
+            "${0}",
+            "${0:x}",
+            "${1:é}",
+        ] {
+            assert_eq!(
+                sqlly_core::tool_import::ads_profile::snippet_syntax_supported(body),
+                parse_snippet(body).is_ok(),
+                "{body}"
+            );
+        }
     }
 
     #[test]

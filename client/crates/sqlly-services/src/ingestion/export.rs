@@ -32,8 +32,9 @@ pub fn export_pipeline(config: &PipelineConfig) -> PipelineExport {
     let shell_example = format!(
         "#!/bin/sh\n# SQLLY ingestion pipeline \"{safe_name}\". No credentials are stored in {file}.\nset -eu\n# 1. Dry run: reads the source read-only and reports what would change.\nsqlly-cli ingest --config {file}\n# 2. Write the isolated target table and run configured indexes.\nsqlly-cli ingest --config {file} --write\n# Add --approve-paid-calls only after reviewing the cost estimate printed by step 1.\n",
     );
+    let py_install = sqlly_retrieval::codegen::PYTHON_DEPENDENCY_GUIDANCE;
     let python_example = format!(
-        "# Requires: pip install lancedb==0.25.*  (pin the version you validated)\nimport lancedb\n\ndb = lancedb.connect({py_target})\ntable = db.open_table({py_table})\nprint(table.count_rows(), \"chunks\")\nlineage = table.search().select([\"source_id\", \"chunk_ordinal\", \"content_hash\", \"embedding_model\", \"embedding_revision\", \"pipeline_run_id\"]).limit(10).to_list()\nfor row in lineage:\n    print(row)\n",
+        "# Requires: {py_install}  (pin the version you validated)\nimport lancedb\n\ndb = lancedb.connect({py_target})\ntable = db.open_table({py_table})\nprint(table.count_rows(), \"chunks\")\nlineage = table.search().select([\"source_id\", \"chunk_ordinal\", \"content_hash\", \"embedding_model\", \"embedding_revision\", \"pipeline_run_id\"]).limit(10).to_list()\nfor row in lineage:\n    print(row)\n",
     );
     let mut notes = vec![
         "The exported configuration contains no passwords, tokens or keys.".to_owned(),
@@ -156,6 +157,24 @@ mod tests {
             exported
                 .python_example
                 .contains("db.open_table(\"chunks__test\")")
+        );
+    }
+
+    #[test]
+    fn python_example_uses_current_lancedb_dependency_guidance() {
+        let cfg = sample_config("ok", "/tmp/lance", "chunks");
+        let exported = export_pipeline(&cfg);
+        assert!(
+            exported
+                .python_example
+                .contains(sqlly_retrieval::codegen::PYTHON_DEPENDENCY_GUIDANCE),
+            "expected current PYTHON_DEPENDENCY_GUIDANCE in:\n{}",
+            exported.python_example
+        );
+        assert!(
+            !exported.python_example.contains("0.25"),
+            "stale LanceDB version pin still present:\n{}",
+            exported.python_example
         );
     }
 }

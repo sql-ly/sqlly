@@ -519,7 +519,6 @@ fn selection_anchor(selection: &sqlly_datatable::Selection) -> Option<(usize, Op
 
 /// Where the entry shown at `old_row` sits in the new row order, by its
 /// capture sequence number; `None` once it has been evicted or cleared.
-#[cfg(not(target_arch = "wasm32"))]
 fn reanchor_row(old_seqs: &[u64], new_seqs: &[u64], old_row: usize) -> Option<usize> {
     let seq = old_seqs.get(old_row)?;
     new_seqs.iter().position(|candidate| candidate == seq)
@@ -528,7 +527,6 @@ fn reanchor_row(old_seqs: &[u64], new_seqs: &[u64], old_row: usize) -> Option<us
 /// The selection after a live refresh: the same entry (by sequence number)
 /// stays selected wherever it moved, collapsed to its first row; column
 /// selections are positional and survive as-is.
-#[cfg(not(target_arch = "wasm32"))]
 fn remap_live_selection(
     selection: &sqlly_datatable::Selection,
     old_seqs: &[u64],
@@ -657,8 +655,7 @@ fn live_refusal_for(profile: &sqlly_core::ConnectionProfile, tab: ActivityTab) -
 /// shifts by the rows inserted above it, so reading a busy stream is not a
 /// moving target. Windowed mode turns off the grid's own sort and column
 /// filters; the Profiler's filter fields do that job for live data.
-#[cfg(not(target_arch = "wasm32"))]
-fn apply_live_rows(
+pub(crate) fn apply_live_rows(
     grid: &mut Option<Entity<SqllyDataTable>>,
     old_seqs: &[u64],
     columns: Vec<sqlly_core::ResultColumn>,

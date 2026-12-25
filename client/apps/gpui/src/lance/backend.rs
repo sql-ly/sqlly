@@ -91,6 +91,44 @@ impl BackendError {
         };
         Self::new(kind, error.to_string())
     }
+
+    pub(crate) fn from_management(error: super::management_backend::ManagementError) -> Self {
+        use super::management_backend::{DetectedClass, ManagementError};
+        match error {
+            ManagementError::Cancelled => Self::cancelled(),
+            ManagementError::PermissionDenied(message) => {
+                Self::new(LanceErrorKind::PermissionDenied, message)
+            }
+            ManagementError::Unsupported(message) => {
+                Self::new(LanceErrorKind::Unsupported, message)
+            }
+            ManagementError::InvalidInput(message)
+            | ManagementError::ApprovalExpired(message)
+            | ManagementError::InvalidApproval(message)
+            | ManagementError::Failed(message) => Self::new(LanceErrorKind::Failed, message),
+            ManagementError::StaleHead { expected, actual } => Self::new(
+                LanceErrorKind::Failed,
+                format!("Expected version {expected}, found {actual}"),
+            ),
+            ManagementError::ExpectedRowCount { expected, actual } => Self::new(
+                LanceErrorKind::Failed,
+                format!("Expected {expected} rows, found {actual}"),
+            ),
+            ManagementError::OutcomeUnknown { reason, .. } => {
+                Self::deferred(LanceErrorKind::Unknown, *reason)
+            }
+            ManagementError::Detected { class, message } => {
+                let kind = match class {
+                    DetectedClass::PermissionDenied => LanceErrorKind::PermissionDenied,
+                    DetectedClass::Unsupported => LanceErrorKind::Unsupported,
+                    DetectedClass::InvalidInput
+                    | DetectedClass::InvalidApproval
+                    | DetectedClass::Failed => LanceErrorKind::Failed,
+                };
+                Self::deferred(kind, *message)
+            }
+        }
+    }
 }
 
 pub type BackendResult<T> = Result<T, BackendError>;

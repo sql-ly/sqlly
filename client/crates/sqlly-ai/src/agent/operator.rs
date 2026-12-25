@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use super::script::{AgentScript, quote_literal};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OperatorInfo {
     pub id: i32,
@@ -79,37 +81,50 @@ pub struct AlertDefinition {
 pub struct AlertWriter;
 
 impl AlertWriter {
-    pub fn create_alert_sql(alert: &AlertDefinition) -> String {
-        format!(
-            "EXEC msdb.dbo.sp_add_alert @name = {}, @enabled = {}, @message_id = {}, @severity = {}, @delay_between_responses = {};",
+    pub fn create_alert_sql(alert: &AlertDefinition, notify: Option<&str>) -> String {
+        let call = format!(
+            "sp_add_alert @name = {}, @enabled = {}, @message_id = {}, @severity = {}, @delay_between_responses = {}",
             quote_literal(&alert.name),
             i32::from(alert.enabled),
             alert.message_id.max(0),
             alert.severity.clamp(0, 25),
             alert.delay_between_responses.max(0)
-        )
+        );
+        Self::with_notification(&call, &alert.name, notify)
     }
 
-    pub fn update_alert_sql(original_name: &str, alert: &AlertDefinition) -> String {
-        format!(
-            "EXEC msdb.dbo.sp_update_alert @name = {}, @new_name = {}, @enabled = {}, @message_id = {}, @severity = {}, @delay_between_responses = {};",
+    pub fn update_alert_sql(
+        original_name: &str,
+        alert: &AlertDefinition,
+        notify: Option<&str>,
+    ) -> String {
+        let call = format!(
+            "sp_update_alert @name = {}, @new_name = {}, @enabled = {}, @message_id = {}, @severity = {}, @delay_between_responses = {}",
             quote_literal(original_name),
             quote_literal(&alert.name),
             i32::from(alert.enabled),
             alert.message_id.max(0),
             alert.severity.clamp(0, 25),
             alert.delay_between_responses.max(0)
-        )
+        );
+        Self::with_notification(&call, &alert.name, notify)
     }
 
     /// Wire an alert to an operator by email (`@notification_method = 1`),
-    /// so firing the alert actually reaches someone.
-    pub fn add_notification_sql(alert_name: &str, operator_name: &str) -> String {
-        format!(
-            "EXEC msdb.dbo.sp_add_notification @alert_name = {}, @operator_name = {}, @notification_method = 1;",
-            quote_literal(alert_name),
-            quote_literal(operator_name)
-        )
+    /// so firing the alert actually reaches someone. Both or neither: an
+    /// alert name already in use must not send that alert to the operator.
+    fn with_notification(call: &str, alert_name: &str, operator: Option<&str>) -> String {
+        let Some(operator) = operator else {
+            return format!("EXEC msdb.dbo.{call};");
+        };
+        AgentScript::new()
+            .call(call)
+            .call(&format!(
+                "sp_add_notification @alert_name = {}, @operator_name = {}, @notification_method = 1",
+                quote_literal(alert_name),
+                quote_literal(operator)
+            ))
+            .finish()
     }
 
     pub fn delete_alert_sql(name: &str) -> String {
@@ -171,10 +186,6 @@ impl AlertReader {
             condition,
         })
     }
-}
-
-fn quote_literal(value: &str) -> String {
-    format!("N'{}'", value.replace('\'', "''"))
 }
 
 #[cfg(test)]
@@ -243,11 +254,26 @@ mod tests {
 
     #[test]
     fn scripts_alert_notification_and_delete() {
-        let notify = AlertWriter::add_notification_sql("deadlocks", "On-call DBA");
-        assert!(notify.contains("sp_add_notification"));
-        assert!(notify.contains("@alert_name = N'deadlocks'"));
-        assert!(notify.contains("@operator_name = N'On-call DBA'"));
-        assert!(notify.contains("@notification_method = 1"));
+        let alert = AlertDefinition {
+            name: "deadlocks".into(),
+            enabled: true,
+            message_id: 1205,
+            severity: 0,
+            delay_between_responses: 0,
+        };
+        for notify in [
+            AlertWriter::create_alert_sql(&alert, Some("On-call DBA")),
+            AlertWriter::update_alert_sql("old", &alert, Some("On-call DBA")),
+        ] {
+            assert!(
+                notify.contains(
+                    "sp_add_notification @alert_name = N'deadlocks', @operator_name = N'On-call DBA', @notification_method = 1;"
+                ),
+                "{notify}"
+            );
+            // A refused alert must not send the one that has the name.
+            assert!(notify.contains("ROLLBACK TRANSACTION"), "{notify}");
+        }
 
         let delete = AlertWriter::delete_alert_sql("deadlocks");
         assert!(delete.contains("sp_delete_alert @name = N'deadlocks';"));
@@ -262,11 +288,11 @@ mod tests {
             severity: 99,
             delay_between_responses: 60,
         };
-        let create = AlertWriter::create_alert_sql(&alert);
+        let create = AlertWriter::create_alert_sql(&alert, None);
         assert!(create.contains("sp_add_alert"));
         assert!(create.contains("N'O''Brien deadlock'"));
         assert!(create.contains("@severity = 25"));
-        let update = AlertWriter::update_alert_sql("old", &alert);
+        let update = AlertWriter::update_alert_sql("old", &alert, None);
         assert!(update.contains("sp_update_alert"));
         assert!(update.contains("@new_name"));
     }

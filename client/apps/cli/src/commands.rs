@@ -1011,11 +1011,11 @@ pub fn agent_list_jobs_query() -> String {
 }
 
 pub fn agent_start_job_sql(name: &str) -> String {
-    sqlly_ai::agent::jobs::JobWriter::start_job_sql(name)
+    sqlly_ai::agent::jobs::JobWriter::start_job_sql(sqlly_ai::agent::script::JobKey::Name(name))
 }
 
 pub fn agent_stop_job_sql(name: &str) -> String {
-    sqlly_ai::agent::jobs::JobWriter::stop_job_sql(name)
+    sqlly_ai::agent::jobs::JobWriter::stop_job_sql(sqlly_ai::agent::script::JobKey::Name(name))
 }
 
 pub fn agent_create_job_sql(name: &str, step_name: &str, command: &str) -> String {

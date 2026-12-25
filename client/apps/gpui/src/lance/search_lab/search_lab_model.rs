@@ -6,9 +6,10 @@ use sqlly_retrieval::lab::{
     ExecutionPolicy, ExperimentBudgets, ExperimentLane, ExperimentResult, ExperimentSpec,
 };
 use sqlly_retrieval::{
-    EvaluationSuite, ExecutionMode, ExecutionStatus, ExperimentId, Judgment, JudgmentSource,
-    LatencySource, MetricValue, QueryId, RankChange, RecordId, ResolvedDataset, RunProvenance,
-    SearchConfig, SearchMode, SearchRun, TieSensitivity, VectorMetric, WarmState,
+    DEFAULT_RRF_RANK_CONSTANT, EvaluationSuite, ExecutionMode, ExecutionStatus, ExperimentId,
+    FusionConfig, HybridFusionStrategy, Judgment, JudgmentSource, LatencySource, MetricValue,
+    QueryId, RankChange, RecordId, RerankerMetadata, ResolvedDataset, RunProvenance, SearchConfig,
+    SearchMode, SearchRun, TieSensitivity, VectorMetric, WarmState,
 };
 
 use crate::lance::model::{MAX_SEARCH_RESULTS, parse_top_k};
@@ -16,6 +17,63 @@ use crate::lance::model::{MAX_SEARCH_RESULTS, parse_top_k};
 pub const MAX_LAB_LANES: usize = 4;
 pub const MAX_LAB_QUERIES: usize = 128;
 pub const MAX_FROZEN_EXPERIMENTS: usize = 8;
+
+/// Effective hybrid fusion and reranker settings for one lab lane, read from
+/// its hybrid query configs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaneHybridSettings {
+    pub fusion_strategy: HybridFusionStrategy,
+    pub rank_constant: u32,
+    pub linear_weight: f32,
+    pub reranker: Option<RerankerMetadata>,
+}
+
+/// Parse optional per-lane reranker metadata fields into a validated
+/// [`RerankerMetadata`].
+#[allow(dead_code)]
+pub fn parse_lane_reranker(
+    provider: Option<&str>,
+    model: &str,
+    endpoint: &str,
+    top_n: &str,
+) -> Result<Option<RerankerMetadata>, LabValidation> {
+    let Some(provider) = provider.map(str::trim).filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    let model = model.trim().to_owned();
+    if model.is_empty() {
+        return Err(LabValidation::Reranker(
+            "Reranker model must not be empty".to_string(),
+        ));
+    }
+    let endpoint = {
+        let trimmed = endpoint.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    };
+    let top_n = if top_n.trim().is_empty() {
+        None
+    } else {
+        let n = top_n
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|v| *v > 0)
+            .ok_or_else(|| {
+                LabValidation::Reranker("Reranker top-N must be a positive integer".to_string())
+            })?;
+        Some(n)
+    };
+    let metadata = RerankerMetadata {
+        provider: provider.to_owned(),
+        model,
+        endpoint,
+        top_n,
+    };
+    metadata
+        .validate()
+        .map_err(|error| LabValidation::Reranker(error.to_string()))?;
+    Ok(Some(metadata))
+}
 
 #[derive(Debug, Clone)]
 pub struct SearchLabTemplate {
@@ -193,6 +251,110 @@ impl SearchLabDraft {
         )
     }
 
+    /// `true` when lane `index` contains at least one Hybrid query config.
+    pub fn lane_has_hybrid(&self, index: usize) -> bool {
+        self.lanes.get(index).is_some_and(|lane| {
+            lane.configs()
+                .values()
+                .any(|config| config.mode == SearchMode::Hybrid)
+        })
+    }
+
+    /// Reads the effective hybrid fusion & reranker settings for lane `index`
+    /// from its first Hybrid query config.
+    pub fn lane_hybrid_settings(&self, index: usize) -> Option<LaneHybridSettings> {
+        let lane = self.lanes.get(index)?;
+        let config = lane
+            .configs()
+            .values()
+            .find(|config| config.mode == SearchMode::Hybrid)?;
+        let rank_constant = match config.fusion {
+            Some(FusionConfig::ReciprocalRankFusion { rank_constant }) => rank_constant,
+            None => DEFAULT_RRF_RANK_CONSTANT,
+        };
+        Some(LaneHybridSettings {
+            fusion_strategy: config.effective_fusion_strategy(),
+            rank_constant,
+            linear_weight: config.effective_linear_weight(),
+            reranker: config.reranker_metadata.clone(),
+        })
+    }
+
+    /// Configures RRF hybrid fusion with `rank_constant` on every Hybrid query
+    /// in lane `index`.
+    pub fn set_lane_fusion_rrf(
+        &mut self,
+        index: usize,
+        rank_constant: &str,
+    ) -> Result<(), LabValidation> {
+        if !self.lane_has_hybrid(index) {
+            return Err(LabValidation::HybridUnavailable);
+        }
+        let rank_constant = rank_constant
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|value| *value > 0)
+            .ok_or(LabValidation::RankConstant)?;
+        self.update_lane(index, |config| {
+            if config.mode == SearchMode::Hybrid {
+                config.fusion = Some(FusionConfig::ReciprocalRankFusion { rank_constant });
+                config.fusion_strategy = Some(HybridFusionStrategy::Rrf);
+                config.linear_weight = None;
+            }
+        })
+    }
+
+    /// Configures Linear hybrid fusion with `vector_weight` (`0.0..=1.0`) on
+    /// every Hybrid query in lane `index`.
+    pub fn set_lane_fusion_linear(
+        &mut self,
+        index: usize,
+        vector_weight: &str,
+    ) -> Result<(), LabValidation> {
+        if !self.lane_has_hybrid(index) {
+            return Err(LabValidation::HybridUnavailable);
+        }
+        let weight = vector_weight
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
+            .ok_or(LabValidation::LinearWeight)?;
+        self.update_lane(index, |config| {
+            if config.mode == SearchMode::Hybrid {
+                if config.fusion.is_none() {
+                    config.fusion = Some(FusionConfig::ReciprocalRankFusion {
+                        rank_constant: DEFAULT_RRF_RANK_CONSTANT,
+                    });
+                }
+                config.fusion_strategy = Some(HybridFusionStrategy::Linear);
+                config.linear_weight = Some(weight);
+            }
+        })
+    }
+
+    /// Attaches or clears optional [`RerankerMetadata`] on every Hybrid query
+    /// in lane `index`.
+    pub fn set_lane_reranker(
+        &mut self,
+        index: usize,
+        metadata: Option<RerankerMetadata>,
+    ) -> Result<(), LabValidation> {
+        if !self.lane_has_hybrid(index) {
+            return Err(LabValidation::HybridUnavailable);
+        }
+        if let Some(ref meta) = metadata {
+            meta.validate()
+                .map_err(|error| LabValidation::Reranker(error.to_string()))?;
+        }
+        self.update_lane(index, |config| {
+            if config.mode == SearchMode::Hybrid {
+                config.reranker_metadata = metadata.clone();
+            }
+        })
+    }
+
     fn update_lane(
         &mut self,
         index: usize,
@@ -329,6 +491,9 @@ pub enum LabValidation {
         dimensions: usize,
     },
     RankConstant,
+    LinearWeight,
+    Reranker(String),
+    HybridUnavailable,
     /// An imported query ID is empty, padded, too long or has control
     /// characters.
     QueryId {
@@ -1184,5 +1349,101 @@ mod tests {
         assert!(operation.fail(current, LanceErrorKind::Cancelled));
         assert_eq!(operation.phase(), OperationPhase::Cancelled);
         assert!(!operation.succeed(current));
+    }
+
+    #[test]
+    fn hybrid_lanes_can_compare_rrf_linear_and_reranker_and_generate_code() {
+        use sqlly_retrieval::codegen::{
+            CodegenOutcome, RetrievalCodeLanguage, generate_retrieval_code,
+        };
+
+        let mut draft = SearchLabDraft::new(template()).unwrap();
+        draft.full_text_fields = vec!["body".to_string()];
+        assert!(!draft.lane_has_hybrid(0));
+        assert_eq!(
+            draft.set_lane_fusion_linear(0, "0.7"),
+            Err(LabValidation::HybridUnavailable)
+        );
+
+        let query_draft = super::super::lab_inputs_model::QueryDraft {
+            mode: super::super::lab_inputs_model::LabQueryMode::Hybrid,
+            text: "refund policy".into(),
+            fts_field: Some("body".into()),
+            vector_json: "[0.0, 1.0]".into(),
+            ..Default::default()
+        };
+        let hybrid_id = draft.add_query(&query_draft).unwrap();
+        let rerank_lane = draft.add_candidate().unwrap();
+
+        // Lane 0 (baseline): RRF k = 30
+        draft.set_lane_fusion_rrf(0, "30").unwrap();
+        // Lane 1 (candidate-1): Linear vector_weight = 0.75
+        draft.set_lane_fusion_linear(1, "0.75").unwrap();
+        // Lane 2 (candidate-2): Linear 0.6 + Cohere reranker metadata
+        draft.set_lane_fusion_linear(rerank_lane, "0.6").unwrap();
+        let meta = parse_lane_reranker(
+            Some("cohere"),
+            "rerank-v3.5",
+            "https://api.cohere.com/v2/rerank",
+            "5",
+        )
+        .unwrap();
+        draft.set_lane_reranker(rerank_lane, meta.clone()).unwrap();
+
+        let s0 = draft.lane_hybrid_settings(0).unwrap();
+        assert_eq!(s0.fusion_strategy, HybridFusionStrategy::Rrf);
+        assert_eq!(s0.rank_constant, 30);
+        assert_eq!(s0.reranker, None);
+
+        let s1 = draft.lane_hybrid_settings(1).unwrap();
+        assert_eq!(s1.fusion_strategy, HybridFusionStrategy::Linear);
+        assert!((s1.linear_weight - 0.75).abs() < 1e-6);
+        assert_eq!(s1.reranker, None);
+
+        let s2 = draft.lane_hybrid_settings(rerank_lane).unwrap();
+        assert_eq!(s2.fusion_strategy, HybridFusionStrategy::Linear);
+        assert!((s2.linear_weight - 0.6).abs() < 1e-6);
+        assert_eq!(s2.reranker, meta);
+
+        // Invalid values are rejected cleanly
+        assert_eq!(
+            draft.set_lane_fusion_rrf(0, "0"),
+            Err(LabValidation::RankConstant)
+        );
+        assert_eq!(
+            draft.set_lane_fusion_linear(1, "1.5"),
+            Err(LabValidation::LinearWeight)
+        );
+        assert!(matches!(
+            parse_lane_reranker(Some("cohere"), "", "", ""),
+            Err(LabValidation::Reranker(_))
+        ));
+        assert!(matches!(
+            parse_lane_reranker(Some("cohere"), "rerank-v3.5", "", "0"),
+            Err(LabValidation::Reranker(_))
+        ));
+
+        // Generated Python & TypeScript code reflects Linear weighting & Reranker metadata
+        let spec = draft.build_spec().unwrap();
+        let cfg = &spec.lanes()["candidate-2"].configs()[&hybrid_id];
+        for lang in [
+            RetrievalCodeLanguage::Python,
+            RetrievalCodeLanguage::TypeScript,
+        ] {
+            let outcome = generate_retrieval_code(lang, cfg, spec.resolved_dataset()).unwrap();
+            let CodegenOutcome::Generated(generated) = outcome else {
+                panic!("expected generated code for {lang:?}");
+            };
+            assert!(
+                generated.code.contains("0.6"),
+                "{lang:?} code should include linear weight:\n{}",
+                generated.code
+            );
+            assert!(
+                generated.code.contains("rerank-v3.5"),
+                "{lang:?} code should include reranker model:\n{}",
+                generated.code
+            );
+        }
     }
 }

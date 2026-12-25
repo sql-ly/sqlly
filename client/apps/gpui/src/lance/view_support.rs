@@ -651,6 +651,30 @@ pub(super) fn reason(when: bool, key: &'static str) -> Option<String> {
     when.then(|| crate::localization::text(key))
 }
 
+/// The Close button of the panels above a table's rows (Find, SQL).
+pub(super) fn panel_close_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id).label(crate::localization::text("lance.data.find_close_button"))
+}
+
+/// The Cancel button shown while a search or SQL query runs.
+pub(super) fn query_cancel_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id).label(crate::localization::text("lance.table.cancel_button"))
+}
+
+/// The button that saves an embedding profile.
+pub(super) fn save_profile_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id).label(crate::localization::text(
+        "lance.search.embedding_profile_save_button",
+    ))
+}
+
+/// The button that deletes the selected embedding profile.
+pub(super) fn delete_profile_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id).label(crate::localization::text(
+        "lance.search.embedding_profile_delete_button",
+    ))
+}
+
 /// The sentence that replaces a profile read-only gate's "allow writes in
 /// the connection settings" advice on a cloud connection, which can't be
 /// made writable; `None` for any other gate or a local connection.

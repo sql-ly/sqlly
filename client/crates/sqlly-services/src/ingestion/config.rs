@@ -16,6 +16,8 @@ pub const PIPELINE_CONFIG_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_MAX_RECORDS: usize = 100_000;
 pub const MAX_RECORDS_LIMIT: usize = 1_000_000;
 pub const DEFAULT_COMMIT_EVERY_RECORDS: usize = 64;
+pub const DEFAULT_PARQUET_BATCH_SIZE: usize = 1_024;
+pub const MAX_PARQUET_BATCH_SIZE: usize = 65_536;
 pub const MAX_EMBEDDING_BATCH: usize = 512;
 pub const MAX_EMBEDDING_CONCURRENCY: usize = 16;
 pub const MAX_CHUNK_TOKENS: usize = 65_536;
@@ -77,10 +79,25 @@ pub enum SourceConfig {
         #[serde(default = "default_max_records")]
         max_records: usize,
     },
+    /// Local `.parquet` file/directory or `s3://bucket/prefix` Parquet dataset
+    /// streamed in bounded `RecordBatch` chunks.
+    Parquet {
+        /// Local path (relative to the config's base directory or absolute) or
+        /// an `s3://bucket/prefix` URI.
+        uri: String,
+        #[serde(default = "default_parquet_batch_size")]
+        batch_size: usize,
+        #[serde(default = "default_max_records")]
+        max_records: usize,
+    },
 }
 
 fn default_max_records() -> usize {
     DEFAULT_MAX_RECORDS
+}
+
+fn default_parquet_batch_size() -> usize {
+    DEFAULT_PARQUET_BATCH_SIZE
 }
 
 fn default_document_extensions() -> Vec<String> {
@@ -92,7 +109,8 @@ impl SourceConfig {
         match self {
             Self::Relational { max_records, .. }
             | Self::File { max_records, .. }
-            | Self::Documents { max_records, .. } => *max_records,
+            | Self::Documents { max_records, .. }
+            | Self::Parquet { max_records, .. } => *max_records,
         }
     }
 
@@ -101,6 +119,7 @@ impl SourceConfig {
             Self::Relational { .. } => "relational",
             Self::File { .. } => "file",
             Self::Documents { .. } => "documents",
+            Self::Parquet { .. } => "parquet",
         }
     }
 }
@@ -200,6 +219,10 @@ pub enum ProviderKind {
     Ollama,
     /// The local MLX sidecar (`SQLLY_MLX_*` configuration).
     Mlx,
+    /// An OpenAI-compatible `/v1/embeddings` HTTP endpoint
+    /// (`SQLLY_OPENAI_EMBED_BASE_URL` / `OPENAI_BASE_URL` and
+    /// `SQLLY_OPENAI_EMBED_API_KEY` / `OPENAI_API_KEY`).
+    OpenAi,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -403,6 +426,19 @@ impl PipelineConfig {
                 return Err(IngestionError::Unavailable(
                     "PDF extraction is not available: this build ships no PDF parser".into(),
                 ));
+            }
+            SourceConfig::Parquet {
+                uri, batch_size, ..
+            } => {
+                if uri.trim().is_empty() {
+                    return invalid("parquet source uri must not be empty");
+                }
+                if *batch_size == 0 || *batch_size > MAX_PARQUET_BATCH_SIZE {
+                    return invalid("parquet source batch_size must be in 1..=65536");
+                }
+                if super::source::S3ParquetUri::is_s3_uri(uri) {
+                    super::source::S3ParquetUri::parse(uri)?;
+                }
             }
             _ => {}
         }

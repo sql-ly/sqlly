@@ -16,7 +16,7 @@ use crate::table_actions::ColumnDescriptor;
 use crate::theme::Theme;
 
 mod bulk_menu;
-mod lance_load;
+pub(crate) mod lance_load;
 pub(crate) mod lance_menu;
 mod load;
 #[cfg(test)]
@@ -6344,11 +6344,13 @@ mod tests {
             action_labels(tools),
             vec![
                 "Server Dashboard…",
+                "Query Profiler…",
                 "SQL Agent…",
                 "Security…",
                 "Security Simulator…",
                 "Connection Health…",
                 "Disk Usage…",
+                "Central Management Servers…",
                 #[cfg(not(target_arch = "wasm32"))]
                 "DACPAC…",
             ]

@@ -55,6 +55,7 @@ pub(super) fn score_heading(meaning: ScoreMeaning) -> String {
                     VectorMetric::Euclidean => "L2",
                     VectorMetric::Cosine => "Cosine",
                     VectorMetric::DotProduct => "Dot",
+                    VectorMetric::Hamming => "Hamming",
                 },
             )],
         ),

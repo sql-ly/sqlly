@@ -255,23 +255,26 @@ async fn run_configuration(
             if configuration.mode == IndexLabMode::Exact {
                 *scans_used += 1;
             }
-            let search_request = SearchRequest {
-                table: request.table.clone(),
-                version: Some(resolved_version),
-                vector_column: request.vector_column.clone(),
-                vector: query.vector.clone(),
-                k: request.k,
-                mode: match configuration.mode {
-                    IndexLabMode::Exact => SearchMode::Exact,
-                    IndexLabMode::Approximate => SearchMode::Approximate,
-                },
-                metric: request.metric,
-                projection: vec![request.id_column.clone()],
-                filter: request.filter.clone(),
-                prefilter: request.prefilter,
-                nprobes: configuration.ann.nprobes,
-                refine_factor: configuration.ann.refine_factor,
+            let mut search_request = SearchRequest::new(
+                request.table.clone(),
+                request.vector_column.clone(),
+                query.vector.clone(),
+            );
+            search_request.version = Some(resolved_version);
+            search_request.k = request.k;
+            search_request.mode = match configuration.mode {
+                IndexLabMode::Exact => SearchMode::Exact,
+                IndexLabMode::Approximate => SearchMode::Approximate,
             };
+            search_request.metric = request.metric;
+            search_request.projection = vec![request.id_column.clone()];
+            search_request.filter = request.filter.clone();
+            search_request.prefilter = request.prefilter;
+            search_request.nprobes = configuration.ann.nprobes;
+            search_request.refine_factor = configuration.ann.refine_factor;
+            search_request.ef = configuration.ann.ef;
+            search_request.distance_range = None;
+            search_request.fast_search = configuration.ann.fast_search;
             let attempt = measure_attempt(adapter, search_request, control, repetition).await;
             let failed = attempt.status != AttemptStatus::Succeeded;
             benchmark.attempts.push(attempt);

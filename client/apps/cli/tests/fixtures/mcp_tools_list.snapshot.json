@@ -1524,6 +1524,724 @@
         }
       },
       {
+        "name": "lance_diagnose_miss",
+        "description": "Run Retrieval Detective on a Lance / LanceDB table to diagnose why an expected record ID was missed or demoted in vector search (checks target existence, vector/text health, metadata filters, pre/post-filter staging, exact rank vs top-K, ANN recall, and duplicate crowding).",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "table",
+            "vector",
+            "id_column",
+            "expected_id"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "description": "Connection name or id from list_connections (must be a Lance / LanceDB connection).",
+              "type": "string"
+            },
+            "table": {
+              "type": "string"
+            },
+            "vector": {
+              "description": "Query vector as an array of floats matching the target vector column's dimensionality.",
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "float"
+              }
+            },
+            "id_column": {
+              "description": "Column holding the stable record ID.",
+              "type": "string"
+            },
+            "expected_id": {
+              "description": "Expected record ID that was missing from (or demoted in) top-K results.",
+              "type": "string"
+            },
+            "vector_column": {
+              "description": "Target vector column name (optional when the table has a single vector column).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text_column": {
+              "description": "Optional text column name to inspect for null/empty text and duplicate crowding.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "limit": {
+              "description": "Top-K cutoff to diagnose (1..=100, default 10).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "metric": {
+              "description": "Distance metric: `l2`, `cosine`, `dot`, or `hamming` (default `l2`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "filter": {
+              "description": "Optional SQL WHERE filter expression that was applied to the search.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "prefilter": {
+              "description": "Whether `filter` ran as a prefilter (default true) or postfilter (false).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "exact": {
+              "description": "Whether the search ran in exact mode (default false = ANN).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "nprobes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "refine_factor": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "ef": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "version": {
+              "description": "Optional pinned dataset version.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "lance_explain_search",
+        "description": "Return the Lance / DataFusion execution plan (EXPLAIN or EXPLAIN ANALYZE) for a vector search so you can verify whether an ANN index is used and where filters are applied.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "table",
+            "vector"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "table": {
+              "type": "string"
+            },
+            "vector": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "float"
+              }
+            },
+            "column": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "limit": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "metric": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "filter": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "prefilter": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "exact": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "nprobes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "refine_factor": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "ef": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "analyze": {
+              "description": "When true, execute the query to collect runtime metrics (`EXPLAIN ANALYZE`).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "version": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "lance_fts_search",
+        "description": "Run a read-only native full-text search (BM25 / Tantivy) on an indexed text column of a Lance / LanceDB table.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "table",
+            "query"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "table": {
+              "type": "string"
+            },
+            "query": {
+              "description": "Full-text search query string.",
+              "type": "string"
+            },
+            "column": {
+              "description": "Optional indexed text column name.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "limit": {
+              "description": "Max rows to return (1..=100, default 10).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "filter": {
+              "description": "Optional SQL WHERE filter expression.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "version": {
+              "description": "Optional pinned dataset version.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "lance_hybrid_search",
+        "description": "Run a read-only hybrid search combining vector similarity and native full-text search (BM25 / Tantivy) using Reciprocal Rank Fusion (RRF) or weighted linear fusion.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "table",
+            "vector",
+            "query"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "description": "Connection name or id from list_connections (must be a Lance / LanceDB connection).",
+              "type": "string"
+            },
+            "table": {
+              "type": "string"
+            },
+            "vector": {
+              "description": "Query vector as an array of floats matching the target vector column's dimensionality.",
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "float"
+              }
+            },
+            "query": {
+              "description": "Full-text search query string.",
+              "type": "string"
+            },
+            "vector_column": {
+              "description": "Target vector column name (optional when the table has a single vector column).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text_column": {
+              "description": "FTS-indexed text column name (optional when the table has a single FTS index).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "limit": {
+              "description": "Top-K fused results to return (1..=100, default 10).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "metric": {
+              "description": "Distance metric for the vector leg: `l2`, `cosine`, `dot`, or `hamming` (default `l2`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rrf_k": {
+              "description": "RRF rank constant k (default 60). Ignored when `vector_weight` is set.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "vector_weight": {
+              "description": "Use weighted linear fusion instead of RRF, with vector weight in 0.0..=1.0 (FTS weight = 1 - vector_weight).",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "float"
+            },
+            "filter": {
+              "description": "Optional SQL WHERE filter expression.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "prefilter": {
+              "description": "Apply `filter` before search (default true).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "exact": {
+              "description": "Bypass ANN indexes for an exact brute-force scan on the vector leg (default false).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "nprobes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "refine_factor": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "ef": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "fast_search": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "version": {
+              "description": "Optional pinned dataset version.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "lance_list_indexes",
+        "description": "List all vector, scalar, and full-text indexes on a Lance / LanceDB table, including rows_indexed and unindexed_rows counts.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "table"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "description": "Connection name or id from list_connections (must be a Lance / LanceDB connection).",
+              "type": "string"
+            },
+            "table": {
+              "description": "Table name inside the LanceDB database (or `.lance` dataset name).",
+              "type": "string"
+            },
+            "version": {
+              "description": "Optional dataset version to inspect (defaults to latest).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "lance_list_versions",
+        "description": "List retained dataset versions, tags, and branches for a Lance / LanceDB table.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "table"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "table": {
+              "type": "string"
+            },
+            "limit": {
+              "description": "Max versions to return (1..=200, default 50).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "lance_sql",
+        "description": "Run a read-only DataFusion SQL query against a Lance / LanceDB connection (refuses mutations and DDL; bounded row limit). Supports vector similarity UDFs: cosine_distance, l2_distance, dot_product, and hamming_distance.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "sql"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "description": "Connection name or id from list_connections (must be a Lance / LanceDB connection).",
+              "type": "string"
+            },
+            "sql": {
+              "description": "A single read-only DataFusion SELECT (or WITH … SELECT / EXPLAIN SELECT) query. Mutations and DDL are refused. Supports vector UDFs: `cosine_distance`, `l2_distance`, `dot_product`, `hamming_distance`.",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Max rows to return (1..=100, policy may lower it; default 50).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "version": {
+              "description": "Optional pinned dataset version applied to referenced tables.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "lance_table_overview",
+        "description": "Inspect a Lance / LanceDB table overview: schema, vector columns, row count, fragment count, and per-column storage breakdown (bytes on disk, deleted rows, data/deletion file counts).",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "table"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "description": "Connection name or id from list_connections (must be a Lance / LanceDB connection).",
+              "type": "string"
+            },
+            "table": {
+              "description": "Table name inside the LanceDB database (or `.lance` dataset name).",
+              "type": "string"
+            },
+            "version": {
+              "description": "Optional dataset version to inspect (defaults to latest).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
+        "name": "lance_vector_search",
+        "description": "Run a read-only vector similarity search on a Lance / LanceDB table with optional SQL filter, prefilter/postfilter, exact mode, nprobes, refine_factor, ef, fast_search, and distance_range.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "required": [
+            "connection",
+            "table",
+            "vector"
+          ],
+          "type": "object",
+          "properties": {
+            "connection": {
+              "type": "string"
+            },
+            "table": {
+              "type": "string"
+            },
+            "vector": {
+              "description": "Query vector as an array of floats matching the target vector column's dimensionality.",
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "float"
+              }
+            },
+            "column": {
+              "description": "Target vector column name (optional when the table has a single vector column).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "limit": {
+              "description": "Top-K results to return (1..=100, default 10).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "metric": {
+              "description": "Distance metric: `l2`, `cosine`, or `dot` (default `l2`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "filter": {
+              "description": "Optional SQL WHERE filter expression.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "prefilter": {
+              "description": "Apply `filter` before vector search (default true).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "exact": {
+              "description": "Bypass ANN indexes for an exact brute-force scan (default false).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "nprobes": {
+              "description": "IVF partitions to probe (`nprobes`, ANN mode only).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "refine_factor": {
+              "description": "Reranking multiplier (`refine_factor`, ANN mode only).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "ef": {
+              "description": "HNSW search beam width (`ef`, ANN mode only).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "fast_search": {
+              "description": "Skip unindexed delta rows (`fast_search`, ANN mode only).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "distance_min": {
+              "description": "Optional inclusive lower distance bound.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "float"
+            },
+            "distance_max": {
+              "description": "Optional exclusive upper distance bound.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "float"
+            },
+            "version": {
+              "description": "Optional pinned dataset version.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          }
+        },
+        "annotations": {
+          "readOnlyHint": true
+        }
+      },
+      {
         "name": "lint_sql",
         "description": "Parse and statically lint SQL offline without executing it: reports syntax errors, safety warnings (unbounded UPDATE/DELETE, SELECT *), and dialect-specific diagnostics.",
         "inputSchema": {

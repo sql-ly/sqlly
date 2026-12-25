@@ -79,6 +79,7 @@ pub struct DetectiveForm {
 
 /// How a text or row query becomes the raw vector the diagnosis freezes.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum DetectiveQuerySource {
     Text {
         text: String,

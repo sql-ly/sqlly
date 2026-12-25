@@ -523,6 +523,8 @@ mod tests {
                 version: 1,
                 profiles: vec![],
                 environments: vec![],
+                clients: Vec::new(),
+                projects: Vec::new(),
             },
         )
         .unwrap();

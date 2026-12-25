@@ -13,7 +13,9 @@ use serde_json::Value;
 use sqlly_lang::sqlmodel::DatabaseType;
 
 use super::pgadmin::{str_field, u16_field};
-use super::{ImportedConnection, SkippedConnection, ToolFileKind, ToolImportPreview, skip_reason};
+use super::{
+    ImportedConnection, SeenLogins, SkippedConnection, ToolFileKind, ToolImportPreview, skip_reason,
+};
 use crate::connection::ConnectionEnvironment;
 use crate::connection_url::ParsedConnectionUrl;
 
@@ -33,15 +35,20 @@ pub(super) fn looks_like(contents: &str) -> bool {
 
 pub(super) fn parse(contents: &str) -> Result<ToolImportPreview, String> {
     let root: Value = serde_json::from_str(&strip_jsonc(contents)).map_err(|e| e.to_string())?;
+    Ok(read_connections(&root))
+}
+
+/// The connections of an already parsed settings file.
+pub(super) fn read_connections(root: &Value) -> ToolImportPreview {
     let mut preview = ToolImportPreview {
         kind: Some(ToolFileKind::AzureDataStudioSettingsJson),
         ..Default::default()
     };
     // The same server saved in both lists (a file written for both editors)
     // is imported once, from the Azure Data Studio entry.
-    let mut seen = HashSet::new();
+    let mut seen = SeenLogins::default();
 
-    let ads_groups = group_names(root.get(ADS_GROUPS));
+    let ads_groups = group_folders(root.get(ADS_GROUPS));
     for entry in root
         .get(ADS_CONNECTIONS)
         .and_then(Value::as_array)
@@ -51,10 +58,17 @@ pub(super) fn parse(contents: &str) -> Result<ToolImportPreview, String> {
         let options = entry.get("options").unwrap_or(&Value::Null);
         let provider = str_field(entry, "providerName").unwrap_or_else(|| "MSSQL".to_string());
         let group = str_field(entry, "groupId").and_then(|id| ads_groups.get(&id).cloned());
-        push(&mut preview, &mut seen, options, &provider, group);
+        push(
+            &mut preview,
+            &mut seen,
+            options,
+            &provider,
+            group,
+            Repeat::Report,
+        );
     }
 
-    let vscode_groups = group_names(root.get(VSCODE_GROUPS));
+    let vscode_groups = group_folders(root.get(VSCODE_GROUPS));
     for entry in root
         .get(VSCODE_CONNECTIONS)
         .and_then(Value::as_array)
@@ -62,17 +76,43 @@ pub(super) fn parse(contents: &str) -> Result<ToolImportPreview, String> {
         .flatten()
     {
         let group = str_field(entry, "groupId").and_then(|id| vscode_groups.get(&id).cloned());
-        push(&mut preview, &mut seen, entry, "MSSQL", group);
+        push(
+            &mut preview,
+            &mut seen,
+            entry,
+            "MSSQL",
+            group,
+            Repeat::Ignore,
+        );
     }
-    Ok(preview)
+    preview
+}
+
+/// What to do with an entry whose server, database and login were already
+/// read from this file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Repeat {
+    /// Two entries of the same list: say one was left out.
+    Report,
+    /// VS Code's copy of an Azure Data Studio entry: nothing is lost.
+    Ignore,
+}
+
+/// Every Microsoft Entra sign-in either editor offers (`AzureMFA`,
+/// `AzureMFAAndUser`, `ActiveDirectoryInteractive`, …). SQLLY signs in to all
+/// of them through the browser.
+fn is_entra(authentication_type: &str) -> bool {
+    let auth = authentication_type.trim().to_ascii_lowercase();
+    auth.starts_with("azuremfa") || auth.starts_with("activedirectory")
 }
 
 fn push(
     preview: &mut ToolImportPreview,
-    seen: &mut HashSet<String>,
+    seen: &mut SeenLogins,
     options: &Value,
     provider: &str,
-    group: Option<String>,
+    group: Option<GroupFolder>,
+    repeat: Repeat,
 ) {
     let server_field = str_field(options, "server").or_else(|| str_field(options, "host"));
     let name = str_field(options, "connectionName")
@@ -112,21 +152,14 @@ fn push(
     let database = str_field(options, "database").or_else(|| str_field(options, "dbname"));
     let auth = str_field(options, "authenticationType").unwrap_or_default();
     let integrated = auth.eq_ignore_ascii_case("Integrated");
-    let username = if integrated {
+    let entra = !integrated && is_entra(&auth);
+    // The account behind an Entra sign-in is picked in the browser, so the
+    // saved display name is not a login.
+    let username = if integrated || entra {
         None
     } else {
         str_field(options, "user").or_else(|| str_field(options, "email"))
     };
-    let key = format!(
-        "{:?}|{}|{:?}|{}",
-        engine,
-        server.to_ascii_lowercase(),
-        port,
-        database.as_deref().unwrap_or("").to_ascii_lowercase()
-    );
-    if !seen.insert(key) {
-        return;
-    }
     let had_password = options
         .get("password")
         .and_then(Value::as_str)
@@ -137,17 +170,23 @@ fn push(
         port,
         database,
         username,
-        encrypt: encrypt_flag(options.get("encrypt")),
-        trust_server_certificate: options
-            .get("trustServerCertificate")
-            .and_then(Value::as_bool),
+        // Both editors encrypt SQL Server connections unless told not to
+        // (Azure Data Studio since 1.40), and Entra tokens only travel over
+        // TLS, so a missing flag means on.
+        encrypt: encrypt_flag(options.get("encrypt"))
+            .or((entra || engine == DatabaseType::SqlServer).then_some(true)),
+        trust_server_certificate: encrypt_flag(options.get("trustServerCertificate")),
         tls_mode: str_field(options, "sslmode")
             .as_deref()
             .and_then(super::libpq_tls_mode),
         integrated_security: integrated,
         ..Default::default()
     };
-    preview.connections.push(ImportedConnection {
+    let (group, group_color) = match group {
+        Some(folder) => (Some(folder.path), folder.color),
+        None => (None, None),
+    };
+    let connection = ImportedConnection {
         name,
         parsed,
         group,
@@ -156,7 +195,87 @@ fn push(
         had_password,
         has_ssh_handler: false,
         ssh_tunnel: None,
-    });
+        entra,
+        group_color,
+    };
+    if !seen.insert(&connection) {
+        if repeat == Repeat::Report {
+            preview.skipped.push(SkippedConnection {
+                name: connection.name,
+                reason: skip_reason(
+                    "services.tool_import.skip_reasons.ads_listed_twice",
+                    "the same server, database and login is in the list more than once",
+                ),
+            });
+        }
+        return;
+    }
+    if engine == DatabaseType::SqlServer {
+        for reason in losses(options, &auth, entra, &connection.parsed.server) {
+            preview.notes.push(SkippedConnection {
+                name: connection.name.clone(),
+                reason,
+            });
+        }
+    }
+    preview.connections.push(connection);
+}
+
+/// What a SQL Server entry says that a SQLLY connection cannot keep.
+fn losses(options: &Value, auth: &str, entra: bool, server: &str) -> Vec<crate::DisplayMessage> {
+    let mut losses = Vec::new();
+    let auth = auth.trim();
+    let interactive = ["azuremfa", "azuremfaanduser", "activedirectoryinteractive"]
+        .contains(&auth.to_ascii_lowercase().as_str());
+    if entra && !interactive {
+        losses.push(
+            skip_reason(
+                "services.ads_profile.note.sign_in",
+                format!(
+                    "the connection comes over without its {auth} sign-in; SQLLY signs in through your browser instead"
+                ),
+            )
+            .with_arg("method", auth),
+        );
+    }
+    for (option, value) in [
+        (
+            "hostNameInCertificate",
+            str_field(options, "hostNameInCertificate"),
+        ),
+        (
+            "applicationIntent",
+            // ReadWrite is what SQLLY does anyway.
+            str_field(options, "applicationIntent")
+                .filter(|intent| !intent.trim().eq_ignore_ascii_case("ReadWrite")),
+        ),
+    ] {
+        if let Some(value) = value {
+            losses.push(
+                skip_reason(
+                    "services.ads_profile.note.option",
+                    format!(
+                        "the connection comes over without {option} = {value}, which SQLLY has no setting for"
+                    ),
+                )
+                .with_arg("option", option)
+                .with_arg("value", value),
+            );
+        }
+    }
+    // With or without a port: the whole name is dialled, and never resolves.
+    if let Some((_, instance)) = server.split_once('\\') {
+        losses.push(
+            skip_reason(
+                "services.ads_profile.note.named_instance",
+                format!(
+                    "the connection comes over, but SQLLY doesn't look up the port of a named instance. Edit it to use the server name without \\{instance}, and the instance's own port"
+                ),
+            )
+            .with_arg("instance", instance),
+        );
+    }
+    losses
 }
 
 fn provider_engine(provider: &str) -> Option<DatabaseType> {
@@ -200,18 +319,73 @@ fn encrypt_flag(value: Option<&Value>) -> Option<bool> {
     }
 }
 
-/// Group id → display name. The tree's invisible `ROOT` group is no folder.
-fn group_names(groups: Option<&Value>) -> HashMap<String, String> {
-    groups
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|g| {
-            let id = str_field(g, "id")?;
-            let name = str_field(g, "name")?;
-            (!name.eq_ignore_ascii_case("ROOT")).then_some((id, name))
+/// A connection group as the SQLLY project it becomes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GroupFolder {
+    /// Every name from the top down (`Client A / Prod`), so two groups that
+    /// share a leaf name stay apart.
+    path: String,
+    /// `#RRGGBB`, or `None` when the file has no usable color.
+    color: Option<String>,
+}
+
+const GROUP_SEPARATOR: &str = " / ";
+/// Deeper nesting than this is a damaged file, not a folder tree.
+const MAX_GROUP_DEPTH: usize = 32;
+
+/// Group id → folder. The tree's invisible `ROOT` group is no folder. A
+/// parent that is missing, or that leads back to the group itself, ends the
+/// path there; the group is still kept.
+fn group_folders(groups: Option<&Value>) -> HashMap<String, GroupFolder> {
+    struct Node {
+        name: String,
+        parent: Option<String>,
+        color: Option<String>,
+    }
+    let mut nodes: HashMap<String, Node> = HashMap::new();
+    for group in groups.and_then(Value::as_array).into_iter().flatten() {
+        let (Some(id), Some(name)) = (str_field(group, "id"), str_field(group, "name")) else {
+            continue;
+        };
+        let parent = str_field(group, "parentId");
+        if parent.is_none() && name.eq_ignore_ascii_case("ROOT") {
+            continue;
+        }
+        nodes.entry(id).or_insert(Node {
+            name,
+            parent,
+            color: str_field(group, "color").and_then(|color| hex_color(&color)),
+        });
+    }
+    nodes
+        .iter()
+        .map(|(id, node)| {
+            let mut names = vec![node.name.as_str()];
+            let mut visited = HashSet::from([id.as_str()]);
+            let mut parent = node.parent.as_deref();
+            while let Some(parent_id) = parent
+                && names.len() < MAX_GROUP_DEPTH
+                && visited.insert(parent_id)
+                && let Some(node) = nodes.get(parent_id)
+            {
+                names.push(node.name.as_str());
+                parent = node.parent.as_deref();
+            }
+            names.reverse();
+            let folder = GroupFolder {
+                path: names.join(GROUP_SEPARATOR),
+                color: node.color.clone(),
+            };
+            (id.clone(), folder)
         })
         .collect()
+}
+
+/// `#RRGGBB` as written, or `None` for anything else.
+fn hex_color(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let digits = raw.strip_prefix('#')?;
+    (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit())).then(|| raw.to_string())
 }
 
 /// Removes `//` and `/* */` comments outside strings and commas that sit
@@ -312,6 +486,66 @@ mod tests {
         assert_eq!(parsed.port, Some(443));
         assert_eq!(parsed.database.as_deref(), Some("Samples"));
         assert_eq!(preview.skipped.len(), 1);
+    }
+
+    fn folders(json: &str) -> HashMap<String, GroupFolder> {
+        group_folders(Some(&serde_json::from_str(json).unwrap()))
+    }
+
+    #[test]
+    fn groups_that_share_a_name_keep_their_full_path() {
+        let groups = folders(
+            r##"[
+            {"name":"ROOT","id":"r"},
+            {"name":"Client A","id":"a","parentId":"r","color":"#A1634D"},
+            {"name":"Client B","id":"b","parentId":"r"},
+            {"name":"Prod","id":"ap","parentId":"a","color":"#ff0000"},
+            {"name":"Prod","id":"bp","parentId":"b","color":"red"}]"##,
+        );
+        assert!(!groups.contains_key("r"));
+        assert_eq!(groups["ap"].path, "Client A / Prod");
+        assert_eq!(groups["bp"].path, "Client B / Prod");
+        assert_eq!(groups["ap"].color.as_deref(), Some("#ff0000"));
+        assert_eq!(groups["bp"].color, None, "only #RRGGBB is a color");
+    }
+
+    #[test]
+    fn group_cycles_and_missing_parents_end_the_path() {
+        let groups = folders(
+            r#"[
+            {"name":"One","id":"1","parentId":"2"},
+            {"name":"Two","id":"2","parentId":"1"},
+            {"name":"Self","id":"3","parentId":"3"},
+            {"name":"Orphan","id":"4","parentId":"gone"}]"#,
+        );
+        assert_eq!(groups["1"].path, "Two / One");
+        assert_eq!(groups["2"].path, "One / Two");
+        assert_eq!(groups["3"].path, "Self");
+        assert_eq!(groups["4"].path, "Orphan");
+    }
+
+    #[test]
+    fn hex_color_rejects_everything_but_rrggbb() {
+        assert_eq!(hex_color(" #A1634D ").as_deref(), Some("#A1634D"));
+        for bad in ["", "#", "#fff", "A1634D", "#A1634DFF", "#ééé", "#12345g"] {
+            assert_eq!(hex_color(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn entra_sign_ins_are_not_sql_logins() {
+        for auth in [
+            "AzureMFA",
+            "AzureMFAAndUser",
+            "azuremfa",
+            "ActiveDirectoryInteractive",
+            "ActiveDirectoryDefault",
+        ] {
+            assert!(is_entra(auth), "{auth}");
+        }
+        for auth in ["", "SqlLogin", "Integrated"] {
+            assert!(!is_entra(auth), "{auth}");
+        }
     }
 
     #[test]

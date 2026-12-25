@@ -12,7 +12,8 @@ mod verdict;
 use super::roles::{ResolvedRoles, RoleSource, role_candidates};
 use super::*;
 use crate::lance::view_support::WholePointSize as _;
-use verdict::{capability_groups, cause_text, overview_verdict};
+pub(super) use verdict::HealthAction;
+use verdict::{capability_groups, cause_text, health_findings, overview_verdict};
 
 impl LanceTableView {
     pub(super) fn load_overview(&mut self, cx: &mut Context<Self>) {
@@ -183,6 +184,7 @@ impl LanceTableView {
                 // What this tab can do first, then the few facts most
                 // people open the Overview for; the rest folds away.
                 .child(self.render_verdict(data, cx))
+                .children(self.render_health_advisor(data, cx))
                 .child(self.render_capabilities(data, cx))
                 .child(super::super::view_support::section_label(
                     "lance.overview.facts_heading",
@@ -305,8 +307,12 @@ impl LanceTableView {
         let mut facts = overview_facts(data, &self.overview_date_format);
         let rest = facts.split_off(PRIMARY_FACTS.min(facts.len()));
         let connection = connection_facts(data);
+        let storage = storage_section(&data.overview);
         let embedding = embedding_section(&data.overview.schema);
-        let hidden = rest.len() + connection.len() + embedding.len().saturating_sub(1);
+        let hidden = rest.len()
+            + connection.len()
+            + storage.len().saturating_sub(1)
+            + embedding.len().saturating_sub(1);
         let open = self.show_overview_details;
         let mut out: Vec<AnyElement> = facts.into_iter().map(fact_row).collect();
         out.push(super::super::view_support::disclosure_toggle_text(
@@ -323,6 +329,7 @@ impl LanceTableView {
         ));
         if open {
             out.extend(rest.into_iter().map(fact_row));
+            out.extend(storage);
             out.push(super::super::view_support::section_label(
                 "lance.overview.connection_heading",
             ));
@@ -361,6 +368,70 @@ impl LanceTableView {
                     }))
             }))
             .into_any_element()
+    }
+
+    /// Actionable fragment, deletion, and index-coverage recommendations,
+    /// each with a one-click jump into the Maintenance tab.
+    fn render_health_advisor(
+        &self,
+        data: &OverviewData,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let findings = health_findings(&data.overview, self.indexes.as_ref());
+        if findings.is_empty() {
+            return None;
+        }
+        let accent = Theme::warning();
+        Some(
+            div()
+                .id("lance-overview-health-advisor")
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .max_w(px(Theme::scaled(1100.0)))
+                .gap(px(Theme::scaled(6.0)))
+                .px(px(Theme::scaled(10.0)))
+                .py(px(Theme::scaled(8.0)))
+                .rounded(px(Theme::scaled(6.0)))
+                .border_1()
+                .border_color(accent.opacity(0.35))
+                .bg(accent.opacity(0.08))
+                .child(
+                    div()
+                        .text_size(px(Theme::font_size_ratio(0.85)))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(accent)
+                        .child(crate::localization::text(
+                            "lance.overview.health_advisor_heading",
+                        )),
+                )
+                .children(findings.into_iter().enumerate().map(|(index, finding)| {
+                    let action = finding.action.clone();
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(Theme::scaled(8.0)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(Theme::font_size_ratio(0.9)))
+                                .child(finding.message),
+                        )
+                        .child(
+                            Button::new(("lance-overview-health-action", index))
+                                .small_whole()
+                                .label(finding.action_label)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_maintenance_for_health(action.clone(), window, cx);
+                                })),
+                        )
+                }))
+                .into_any_element(),
+        )
     }
 
     pub(super) fn toggle_all_capabilities(&mut self, cx: &mut Context<Self>) {
@@ -507,6 +578,67 @@ pub(super) fn embedding_model_facts(schema: &sqlly_lance::SchemaMetadata) -> Vec
             ))
         })
         .collect()
+}
+
+/// The "Storage breakdown" heading and its facts; nothing when the backend
+/// did not report storage stats (for example, managed remote tables).
+fn storage_section(overview: &sqlly_lance::TableOverview) -> Vec<AnyElement> {
+    let Some(summary) = overview.storage_summary.as_ref() else {
+        return Vec::new();
+    };
+    let deleted_basis = if summary.physical_rows > 0 && summary.deleted_rows > 0 {
+        let pct = (summary.deleted_rows as f64 / summary.physical_rows as f64) * 100.0;
+        Some(format!("{pct:.1}%"))
+    } else {
+        None
+    };
+    let mut facts = vec![
+        fact(
+            crate::localization::text("lance.overview.storage_physical_rows_label"),
+            crate::localization::count(summary.physical_rows),
+            None,
+        ),
+        fact(
+            crate::localization::text("lance.overview.storage_deleted_rows_label"),
+            crate::localization::count(summary.deleted_rows),
+            deleted_basis,
+        ),
+        fact(
+            crate::localization::text("lance.overview.storage_data_files_label"),
+            crate::localization::count(summary.data_file_count),
+            None,
+        ),
+        fact(
+            crate::localization::text("lance.overview.storage_deletion_files_label"),
+            crate::localization::count(summary.deletion_file_count),
+            None,
+        ),
+    ];
+    if !summary.columns.is_empty() {
+        let top_columns: Vec<String> = summary
+            .columns
+            .iter()
+            .take(5)
+            .map(|col| {
+                let size = crate::lance::view_support::bytes(col.bytes_on_disk);
+                let share = format!("{:.1}", col.share_pct);
+                crate::localization::format(
+                    "lance.overview.storage_column_entry",
+                    &[("column", &col.column), ("size", &size), ("share", &share)],
+                )
+            })
+            .collect();
+        facts.push(fact(
+            crate::localization::text("lance.overview.storage_top_columns_label"),
+            top_columns.join(" · "),
+            None,
+        ));
+    }
+    std::iter::once(super::super::view_support::section_label(
+        "lance.overview.storage_heading",
+    ))
+    .chain(facts.into_iter().map(fact_row))
+    .collect()
 }
 
 /// The "Embedding models" heading and its facts; nothing for a table

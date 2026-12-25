@@ -91,6 +91,8 @@ pub(super) fn parse(contents: &str) -> Result<ToolImportPreview, String> {
             had_password,
             has_ssh_handler,
             ssh_tunnel,
+            entra: false,
+            group_color: None,
         });
     }
     Ok(preview)

@@ -57,26 +57,24 @@ pub struct LabSchema {
 
 impl LabSchema {
     pub fn from_metadata(metadata: &SchemaMetadata) -> Self {
-        let mut vector_columns = Vec::new();
         let mut id_columns = Vec::new();
         let mut text_columns = Vec::new();
         let mut binary_columns = Vec::new();
         let mut scalar_columns = Vec::new();
         let mut columns = Vec::new();
+        let vector_columns = metadata
+            .vector_column_descriptors()
+            .into_iter()
+            .filter(|descriptor| descriptor.dimensions > 0)
+            .map(|descriptor| SearchVectorColumn {
+                path: descriptor.path,
+                dimensions: descriptor.dimensions,
+            })
+            .collect();
         for field in metadata.arrow_schema.fields() {
             columns.push(sqlly_engines::lance::arrow::result_column(field));
             let name = field.name().clone();
             match field.data_type() {
-                DataType::FixedSizeList(element, dimensions) => {
-                    if element.data_type() == &DataType::Float32
-                        && let Ok(dimensions) = usize::try_from(*dimensions)
-                    {
-                        vector_columns.push(SearchVectorColumn {
-                            path: name,
-                            dimensions,
-                        });
-                    }
-                }
                 DataType::Binary | DataType::LargeBinary => binary_columns.push(name),
                 DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => {
                     id_columns.push(name.clone());
@@ -272,6 +270,7 @@ pub trait IndexLabBackend: Send + Sync + 'static {
     ) -> ManagementResult<VectorDistributionEstimate>;
 }
 
+#[allow(clippy::too_many_arguments)]
 #[async_trait::async_trait]
 pub trait ObservatoryBackend: Send + Sync + 'static {
     async fn schema(
@@ -295,6 +294,25 @@ pub trait ObservatoryBackend: Send + Sync + 'static {
         options: ObservatoryOptions,
         cancellation: CancellationToken,
     ) -> ManagementResult<EmbeddingObservatoryRun>;
+
+    /// Projects a query vector onto a 2D PCA map and compares Exact vs ANN
+    /// top-K neighbors. Read-only.
+    async fn query_overlay(
+        &self,
+        _table: String,
+        _version: Option<u64>,
+        _vector_column: String,
+        _id_column: Option<String>,
+        _metric: sqlly_lance::DistanceMetric,
+        _query_vector: Vec<f32>,
+        _k: usize,
+        _projection: sqlly_services::embedding_lab::PcaProjection2d,
+        _cancellation: CancellationToken,
+    ) -> ManagementResult<sqlly_services::embedding_lab::QueryOverlayResult> {
+        Err(ManagementError::Unsupported(
+            "query overlay is not supported by this backend".to_string(),
+        ))
+    }
 
     /// Neighborhood-agreement drift signal between two versions or columns,
     /// plus an optional judged suite on both sides. Read-only.
@@ -628,6 +646,34 @@ impl ObservatoryBackend for NativeLabBackend {
             &self.adapter,
             &request,
             &options,
+            &cancellation,
+        )
+        .await
+        .map_err(embedding_lab_error)
+    }
+
+    async fn query_overlay(
+        &self,
+        table: String,
+        version: Option<u64>,
+        vector_column: String,
+        id_column: Option<String>,
+        metric: sqlly_lance::DistanceMetric,
+        query_vector: Vec<f32>,
+        k: usize,
+        projection: sqlly_services::embedding_lab::PcaProjection2d,
+        cancellation: CancellationToken,
+    ) -> ManagementResult<sqlly_services::embedding_lab::QueryOverlayResult> {
+        sqlly_services::embedding_lab::compute_query_overlay(
+            &self.adapter,
+            &table,
+            version,
+            &vector_column,
+            id_column.as_deref(),
+            metric,
+            &query_vector,
+            k,
+            &projection,
             &cancellation,
         )
         .await

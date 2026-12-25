@@ -7,10 +7,10 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::select::{SelectEvent, SelectState};
 use sqlly_lance::DistanceMetric;
 
-use crate::lance::view_support::{metric_at, metric_index};
-
 use super::cleanup_model::{CleanupForm, RetentionMode};
-use super::maintenance_model::{IndexTypeDraft, MaintenanceAction, MaintenanceForm};
+use super::maintenance_model::{
+    FtsBaseTokenizer, FtsLanguage, IndexTypeDraft, MaintenanceAction, MaintenanceForm,
+};
 use super::{Controls, LanceMaintenanceView};
 
 type View = LanceMaintenanceView;
@@ -76,6 +76,8 @@ pub(super) fn build(
         index_type_select: select(cx, window),
         column_select: select(cx, window),
         metric_select: select(cx, window),
+        fts_language_select: select(cx, window),
+        fts_tokenizer_select: select(cx, window),
         existing_index_select: select(cx, window),
         optimize_scope_select: select(cx, window),
         cleanup_mode_select: select(cx, window),
@@ -121,10 +123,26 @@ pub(super) fn build(
             }
         }),
         on_select(&controls.metric_select, window, cx, |this, index| {
-            if let Some(metric) = metric_at(index)
+            if let Some(metric) = maintenance_metric_at(index)
                 && metric != this.form.metric
             {
                 this.form.metric = metric;
+                this.drop_review();
+            }
+        }),
+        on_select(&controls.fts_language_select, window, cx, |this, index| {
+            if let Some(language) = FtsLanguage::at(index)
+                && language != this.form.fts.language
+            {
+                this.form.fts.language = language;
+                this.drop_review();
+            }
+        }),
+        on_select(&controls.fts_tokenizer_select, window, cx, |this, index| {
+            if let Some(tokenizer) = FtsBaseTokenizer::at(index)
+                && tokenizer != this.form.fts.base_tokenizer
+            {
+                this.form.fts.base_tokenizer = tokenizer;
                 this.drop_review();
             }
         }),
@@ -240,7 +258,25 @@ impl LanceMaintenanceView {
         set(
             &controls.metric_select,
             metrics,
-            Some(metric_index(self.form.metric)),
+            Some(maintenance_metric_index(self.form.metric)),
+        );
+        let fts_languages = FtsLanguage::ALL
+            .iter()
+            .map(|language| crate::localization::text(language.key()))
+            .collect();
+        set(
+            &controls.fts_language_select,
+            fts_languages,
+            Some(self.form.fts.language.index()),
+        );
+        let fts_tokenizers = FtsBaseTokenizer::ALL
+            .iter()
+            .map(|tokenizer| crate::localization::text(tokenizer.key()))
+            .collect();
+        set(
+            &controls.fts_tokenizer_select,
+            fts_tokenizers,
+            Some(self.form.fts.base_tokenizer.index()),
         );
         let index_names = MaintenanceForm::index_names(&self.indexes);
         let index_selected = self
@@ -291,17 +327,30 @@ impl LanceMaintenanceView {
     }
 }
 
-const METRICS: [DistanceMetric; 3] = [
+const METRICS: [DistanceMetric; 4] = [
     DistanceMetric::L2,
     DistanceMetric::Cosine,
     DistanceMetric::Dot,
+    DistanceMetric::Hamming,
 ];
+
+fn maintenance_metric_at(index: usize) -> Option<DistanceMetric> {
+    METRICS.get(index).copied()
+}
+
+fn maintenance_metric_index(metric: DistanceMetric) -> usize {
+    METRICS
+        .iter()
+        .position(|&candidate| candidate == metric)
+        .unwrap_or(0)
+}
 
 pub(super) fn metric_key(metric: DistanceMetric) -> &'static str {
     match metric {
         DistanceMetric::L2 => "lance.maintenance.metric_l2",
         DistanceMetric::Cosine => "lance.maintenance.metric_cosine",
         DistanceMetric::Dot => "lance.maintenance.metric_dot",
+        DistanceMetric::Hamming => "lance.maintenance.metric_hamming",
     }
 }
 
@@ -312,9 +361,12 @@ mod tests {
     #[test]
     fn metric_options_round_trip() {
         for metric in METRICS {
-            assert_eq!(metric_at(metric_index(metric)), Some(metric));
+            assert_eq!(
+                maintenance_metric_at(maintenance_metric_index(metric)),
+                Some(metric)
+            );
         }
-        assert_eq!(metric_at(3), None);
+        assert_eq!(maintenance_metric_at(4), None);
     }
 
     #[test]

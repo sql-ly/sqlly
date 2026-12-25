@@ -8,6 +8,8 @@ use gpui::Styled;
 pub(super) struct PendingToolImport {
     pub bundle: sqlly_core::ProfileExportBundle,
     pub skipped: Vec<sqlly_core::SkippedConnection>,
+    /// What connections in the bundle lose on the way.
+    pub notes: Vec<sqlly_core::SkippedConnection>,
     pub has_ssh_handler: bool,
     pub kind: sqlly_core::ToolFileKind,
     pub had_password_in_source: bool,
@@ -1594,9 +1596,15 @@ impl AppView {
                 let (bundle, skipped) = sqlly_core::preview_to_bundle(&preview, &existing);
                 let has_ssh_handler = preview.connections.iter().any(|c| c.has_ssh_handler);
                 let had_password_in_source = preview.connections.iter().any(|c| c.had_password);
+                let notes = preview
+                    .notes
+                    .into_iter()
+                    .filter(|note| bundle.profiles.iter().any(|p| p.name == note.name))
+                    .collect();
                 Ok(ToolImportResult::Preview(PendingToolImport {
                     bundle,
                     skipped,
+                    notes,
                     has_ssh_handler,
                     kind,
                     had_password_in_source,
@@ -1624,12 +1632,105 @@ impl AppView {
         .detach();
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn handle_move_from_azure_data_studio(
+        &mut self,
+        _action: &MoveFromAzureDataStudio,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_status(
+            StatusLevel::Error,
+            crate::browser_preview::unavailable(&crate::localization::text(
+                "shell.ads_migration.unavailable",
+            )),
+        );
+        cx.notify();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn handle_move_from_azure_data_studio(
+        &mut self,
+        _action: &MoveFromAzureDataStudio,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refuse_if_connections_proxied(cx) {
+            return;
+        }
+        if self.overlays.ads_migration_dialog.is_none() {
+            let dialog = cx.new(|cx| crate::ads_migration::AdsMigrationDialog::new(window, cx));
+            cx.subscribe(&dialog, Self::handle_ads_migration_event)
+                .detach();
+            self.overlays.ads_migration_dialog = Some(dialog);
+        }
+        cx.notify();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn handle_ads_migration_event(
+        &mut self,
+        _dialog: Entity<crate::ads_migration::AdsMigrationDialog>,
+        event: &crate::ads_migration::AdsMigrationEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            crate::ads_migration::AdsMigrationEvent::Close => {
+                self.overlays.ads_migration_dialog = None;
+                self.restore_editor_focus(cx);
+            }
+            crate::ads_migration::AdsMigrationEvent::Applied(changes) => {
+                if changes.connections {
+                    self.connections_imported(cx);
+                    if let Some(manager) = self.overlays.connection_management.clone() {
+                        manager.update(cx, |view, cx| view.refresh_tree(cx));
+                    }
+                }
+                if changes.snippets {
+                    self.apply_snippet_preferences(cx);
+                }
+                if changes.settings {
+                    self.editor_prefs = crate::preferences::EditorPreferences::load();
+                    self.appearance_prefs = crate::preferences::AppearancePreferences::load();
+                    crate::theme::Theme::set_font_prefs(
+                        &self.appearance_prefs.interface_font,
+                        self.appearance_prefs.interface_font_size,
+                        &self.appearance_prefs.editor_font,
+                        self.appearance_prefs.editor_font_size,
+                    );
+                    for tab in &self.tabs {
+                        tab.editor.update(cx, |editor, cx| {
+                            editor.set_editor_prefs(self.editor_prefs.clone(), cx);
+                            editor.set_font(
+                                &self.appearance_prefs.editor_font,
+                                crate::editor_zoom::zoomed_font_size(
+                                    self.appearance_prefs.editor_font_size,
+                                    self.editor_zoom,
+                                ),
+                                cx,
+                            );
+                        });
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn confirm_tool_import(&mut self, cx: &mut Context<Self>) {
         let Some(pending) = self.pending_tool_import.take() else {
             return;
         };
-        let imported = crate::connection::ConnectionStore::global().import_bundle(&pending.bundle);
+        let store = crate::connection::ConnectionStore::global();
+        // A project the user already has keeps its color and safety settings.
+        let mut bundle = pending.bundle;
+        let projects = store.projects();
+        sqlly_core::tool_import::keep_existing_projects(
+            &mut bundle,
+            projects.iter().map(|project| project.name.as_str()),
+        );
+        let imported = store.import_bundle(&bundle);
         if imported > 0 {
             self.connections_imported(cx);
         }
@@ -1678,24 +1779,31 @@ impl AppView {
                 .map(|g| format!(" ({g})"))
                 .unwrap_or_default();
             let port = profile.port.to_string();
+            let encryption = crate::ads_migration::encryption_text(
+                profile.database_type,
+                profile.encrypt,
+                profile.trust_server_certificate,
+            )
+            .map(|words| format!(" · {words}"))
+            .unwrap_or_default();
             rows.push(
                 div()
                     .min_h(px(s(26.0)))
-                    .flex()
-                    .items_center()
                     .text_size(px(Theme::font_size()))
                     .text_color(Theme::text())
-                    .child(crate::localization::format(
-                        "shell.files.import_preview_row",
-                        &[
-                            ("name", profile.name.as_str()),
-                            ("engine", profile.database_type.display_name()),
-                            ("server", profile.server.as_str()),
-                            ("port", port.as_str()),
-                            ("database", db.as_str()),
-                            ("project", project.as_str()),
-                        ],
-                    ))
+                    .child(
+                        crate::localization::format(
+                            "shell.files.import_preview_row",
+                            &[
+                                ("name", profile.name.as_str()),
+                                ("engine", profile.database_type.display_name()),
+                                ("server", profile.server.as_str()),
+                                ("port", port.as_str()),
+                                ("database", db.as_str()),
+                                ("project", project.as_str()),
+                            ],
+                        ) + &encryption,
+                    )
                     .into_any_element(),
             );
         }
@@ -1713,6 +1821,21 @@ impl AppView {
                             ("name", skip.name.clone()),
                             ("reason", crate::localization::message(&skip.reason)),
                         ],
+                    ))
+                    .into_any_element(),
+            );
+        }
+
+        for note in &pending.notes {
+            rows.push(
+                div()
+                    .min_h(px(s(26.0)))
+                    .text_size(px(Theme::font_size()))
+                    .text_color(Theme::text_dim())
+                    .child(format!(
+                        "{}: {}",
+                        note.name,
+                        crate::localization::message(&note.reason)
                     ))
                     .into_any_element(),
             );

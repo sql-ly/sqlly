@@ -1,12 +1,13 @@
 //! Version-to-version comparison by stable record ID.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::VersionDriftSummary;
+use super::projection::{VersionOverlayReport, compute_version_overlay};
 use super::scan::{MAX_DRIFT_IDS, VersionPass};
 use super::stats::{Uncertainty, cosine_similarity, mean_interval, welch_difference_interval};
+use super::{PcaProjection2d, VersionDriftSummary};
 
 const MAX_EXAMPLE_IDS: usize = 25;
 const NEIGHBORHOOD_ANCHORS: usize = 64;
@@ -129,7 +130,7 @@ pub(super) fn compare_passes(
     ];
     if capped {
         caveats.push(format!(
-            "Only the first {MAX_DRIFT_IDS} valid vectors per version are matched by ID; added/removed counts cover that retained set, not the whole table."
+            "Up to {MAX_DRIFT_IDS} sampled valid vectors per version are matched by ID; added/removed counts cover that retained sample, not the whole table."
         ));
     }
     if base.bounded_by_row_budget || other.bounded_by_row_budget {
@@ -236,4 +237,61 @@ fn top_k_l2_neighbors<'a>(
     }
     scored.sort_by(cmp);
     scored.into_iter().map(|(id, _)| id).collect()
+}
+
+/// Builds a [`VersionOverlayReport`] from two scanned [`VersionPass`]es and
+/// Version A's [`PcaProjection2d`], ensuring un-sampled rows that already
+/// existed in Version A's retained ID map are not falsely reported as
+/// `OnlyInCompare`.
+pub(super) fn overlay_from_passes(
+    base_version: u64,
+    compare_version: u64,
+    projection: &PcaProjection2d,
+    base: &VersionPass,
+    other: &VersionPass,
+    max_added: usize,
+) -> VersionOverlayReport {
+    let base_point_ids: HashSet<&str> = projection.points.iter().map(|p| p.id.as_str()).collect();
+
+    let mut base_vectors = BTreeMap::new();
+    for sample in &base.reservoir {
+        if base_point_ids.contains(sample.id.as_str()) {
+            base_vectors
+                .entry(sample.id.clone())
+                .or_insert_with(|| sample.values.clone());
+        }
+    }
+    for id in &base_point_ids {
+        if !base_vectors.contains_key(*id)
+            && let Some(vec_a) = base.by_id.get(*id)
+        {
+            base_vectors.insert((*id).to_owned(), vec_a.clone());
+        }
+    }
+
+    let mut compare_vectors = BTreeMap::new();
+    for id in &base_point_ids {
+        if let Some(vec_b) = other.by_id.get(*id) {
+            compare_vectors.insert((*id).to_owned(), vec_b.clone());
+        }
+    }
+    let mut added_budget = 0usize;
+    for (id, vec_b) in &other.by_id {
+        if added_budget >= max_added {
+            break;
+        }
+        if !base_point_ids.contains(id.as_str()) && !base.by_id.contains_key(id) {
+            compare_vectors.insert(id.clone(), vec_b.clone());
+            added_budget += 1;
+        }
+    }
+
+    compute_version_overlay(
+        &projection.basis(),
+        base_version,
+        compare_version,
+        &projection.points,
+        Some(&base_vectors),
+        &compare_vectors,
+    )
 }

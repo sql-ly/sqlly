@@ -835,6 +835,51 @@ Changes are proposals the user confirms inside SQLLY: call blast_radius first, t
                     .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
                 Box::pin(self.estimate_query(Parameters(req))).await
             }
+            "lance_table_overview" => {
+                let req: LanceTableRequest = serde_json::from_value(args)
+                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                Box::pin(self.lance_table_overview(Parameters(req))).await
+            }
+            "lance_list_indexes" => {
+                let req: LanceTableRequest = serde_json::from_value(args)
+                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                Box::pin(self.lance_list_indexes(Parameters(req))).await
+            }
+            "lance_list_versions" => {
+                let req: LanceVersionsRequest = serde_json::from_value(args)
+                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                Box::pin(self.lance_list_versions(Parameters(req))).await
+            }
+            "lance_vector_search" => {
+                let req: LanceVectorSearchRequest = serde_json::from_value(args)
+                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                Box::pin(self.lance_vector_search(Parameters(req))).await
+            }
+            "lance_fts_search" => {
+                let req: LanceFtsSearchRequest = serde_json::from_value(args)
+                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                Box::pin(self.lance_fts_search(Parameters(req))).await
+            }
+            "lance_explain_search" => {
+                let req: LanceExplainSearchRequest = serde_json::from_value(args)
+                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                Box::pin(self.lance_explain_search(Parameters(req))).await
+            }
+            "lance_hybrid_search" => {
+                let req: LanceHybridSearchRequest = serde_json::from_value(args)
+                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                Box::pin(self.lance_hybrid_search(Parameters(req))).await
+            }
+            "lance_diagnose_miss" => {
+                let req: LanceDiagnoseMissRequest = serde_json::from_value(args)
+                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                Box::pin(self.lance_diagnose_miss(Parameters(req))).await
+            }
+            "lance_sql" => {
+                let req: LanceSqlRequest = serde_json::from_value(args)
+                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                Box::pin(self.lance_sql(Parameters(req))).await
+            }
             "fabric_inventory" => {
                 let req: FabricInventoryRequest = serde_json::from_value(args)
                     .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
@@ -2528,6 +2573,257 @@ impl SqllyMcp {
                 .run_app_command(&req.connection, &req.command)
                 .map(sent_to_app),
         )
+    }
+
+    #[tool(
+        description = "Inspect a Lance / LanceDB table overview: schema, vector columns, row count, fragment count, and per-column storage breakdown (bytes on disk, deleted rows, data/deletion file counts).",
+        annotations(read_only_hint = true)
+    )]
+    async fn lance_table_overview(
+        &self,
+        Parameters(req): Parameters<LanceTableRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        self.touch();
+        match self
+            .host
+            .lance_table_overview(&req.connection, &req.table, req.version)
+            .await
+        {
+            Ok(json) => Self::success(json),
+            Err(message) => Self::tool_error(message),
+        }
+    }
+
+    #[tool(
+        description = "List all vector, scalar, and full-text indexes on a Lance / LanceDB table, including rows_indexed and unindexed_rows counts.",
+        annotations(read_only_hint = true)
+    )]
+    async fn lance_list_indexes(
+        &self,
+        Parameters(req): Parameters<LanceTableRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        self.touch();
+        match self
+            .host
+            .lance_list_indexes(&req.connection, &req.table, req.version)
+            .await
+        {
+            Ok(json) => Self::success(json),
+            Err(message) => Self::tool_error(message),
+        }
+    }
+
+    #[tool(
+        description = "List retained dataset versions, tags, and branches for a Lance / LanceDB table.",
+        annotations(read_only_hint = true)
+    )]
+    async fn lance_list_versions(
+        &self,
+        Parameters(req): Parameters<LanceVersionsRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        self.touch();
+        match self
+            .host
+            .lance_list_versions(&req.connection, &req.table, req.limit.unwrap_or(50))
+            .await
+        {
+            Ok(json) => Self::success(json),
+            Err(message) => Self::tool_error(message),
+        }
+    }
+
+    #[tool(
+        description = "Run a read-only vector similarity search on a Lance / LanceDB table with optional SQL filter, prefilter/postfilter, exact mode, nprobes, refine_factor, ef, fast_search, and distance_range.",
+        annotations(read_only_hint = true)
+    )]
+    async fn lance_vector_search(
+        &self,
+        Parameters(req): Parameters<LanceVectorSearchRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        self.touch();
+        let distance_range = if req.distance_min.is_some() || req.distance_max.is_some() {
+            Some((req.distance_min, req.distance_max))
+        } else {
+            None
+        };
+        match self
+            .host
+            .lance_vector_search(
+                &req.connection,
+                &req.table,
+                req.vector,
+                req.column,
+                req.limit.unwrap_or(10),
+                req.metric,
+                req.filter,
+                req.prefilter.unwrap_or(true),
+                req.exact.unwrap_or(false),
+                req.nprobes,
+                req.refine_factor,
+                req.ef,
+                req.fast_search.unwrap_or(false),
+                distance_range,
+                req.version,
+            )
+            .await
+        {
+            Ok(json) => Self::success(json),
+            Err(message) => Self::tool_error(message),
+        }
+    }
+
+    #[tool(
+        description = "Run a read-only native full-text search (BM25 / Tantivy) on an indexed text column of a Lance / LanceDB table.",
+        annotations(read_only_hint = true)
+    )]
+    async fn lance_fts_search(
+        &self,
+        Parameters(req): Parameters<LanceFtsSearchRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        self.touch();
+        match self
+            .host
+            .lance_fts_search(
+                &req.connection,
+                &req.table,
+                req.query,
+                req.column,
+                req.limit.unwrap_or(10),
+                req.filter,
+                req.version,
+            )
+            .await
+        {
+            Ok(json) => Self::success(json),
+            Err(message) => Self::tool_error(message),
+        }
+    }
+
+    #[tool(
+        description = "Return the Lance / DataFusion execution plan (EXPLAIN or EXPLAIN ANALYZE) for a vector search so you can verify whether an ANN index is used and where filters are applied.",
+        annotations(read_only_hint = true)
+    )]
+    async fn lance_explain_search(
+        &self,
+        Parameters(req): Parameters<LanceExplainSearchRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        self.touch();
+        match self
+            .host
+            .lance_explain_search(
+                &req.connection,
+                &req.table,
+                req.vector,
+                req.column,
+                req.limit.unwrap_or(10),
+                req.metric,
+                req.filter,
+                req.prefilter.unwrap_or(true),
+                req.exact.unwrap_or(false),
+                req.nprobes,
+                req.refine_factor,
+                req.ef,
+                req.analyze.unwrap_or(false),
+                req.version,
+            )
+            .await
+        {
+            Ok(json) => Self::success(json),
+            Err(message) => Self::tool_error(message),
+        }
+    }
+
+    #[tool(
+        description = "Run a read-only hybrid search combining vector similarity and native full-text search (BM25 / Tantivy) using Reciprocal Rank Fusion (RRF) or weighted linear fusion.",
+        annotations(read_only_hint = true)
+    )]
+    async fn lance_hybrid_search(
+        &self,
+        Parameters(req): Parameters<LanceHybridSearchRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        self.touch();
+        match self
+            .host
+            .lance_hybrid_search(
+                &req.connection,
+                &req.table,
+                req.vector,
+                req.query,
+                req.vector_column,
+                req.text_column,
+                req.limit.unwrap_or(10),
+                req.metric,
+                req.rrf_k,
+                req.vector_weight,
+                req.filter,
+                req.prefilter.unwrap_or(true),
+                req.exact.unwrap_or(false),
+                req.nprobes,
+                req.refine_factor,
+                req.ef,
+                req.fast_search.unwrap_or(false),
+                req.version,
+            )
+            .await
+        {
+            Ok(json) => Self::success(json),
+            Err(message) => Self::tool_error(message),
+        }
+    }
+
+    #[tool(
+        description = "Run Retrieval Detective on a Lance / LanceDB table to diagnose why an expected record ID was missed or demoted in vector search (checks target existence, vector/text health, metadata filters, pre/post-filter staging, exact rank vs top-K, ANN recall, and duplicate crowding).",
+        annotations(read_only_hint = true)
+    )]
+    async fn lance_diagnose_miss(
+        &self,
+        Parameters(req): Parameters<LanceDiagnoseMissRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        self.touch();
+        match self
+            .host
+            .lance_diagnose_miss(
+                &req.connection,
+                &req.table,
+                req.vector,
+                req.id_column,
+                req.expected_id,
+                req.vector_column,
+                req.text_column,
+                req.limit.unwrap_or(10),
+                req.metric,
+                req.filter,
+                req.prefilter.unwrap_or(true),
+                req.exact.unwrap_or(false),
+                req.nprobes,
+                req.refine_factor,
+                req.ef,
+                req.version,
+            )
+            .await
+        {
+            Ok(json) => Self::success(json),
+            Err(message) => Self::tool_error(message),
+        }
+    }
+
+    #[tool(
+        description = "Run a read-only DataFusion SQL query against a Lance / LanceDB connection (refuses mutations and DDL; bounded row limit). Supports vector similarity UDFs: cosine_distance, l2_distance, dot_product, and hamming_distance.",
+        annotations(read_only_hint = true)
+    )]
+    async fn lance_sql(
+        &self,
+        Parameters(req): Parameters<LanceSqlRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        self.touch();
+        match self
+            .host
+            .lance_sql(&req.connection, &req.sql, req.limit, req.version)
+            .await
+        {
+            Ok(json) => Self::success(json),
+            Err(message) => Self::tool_error(message),
+        }
     }
 }
 

@@ -174,6 +174,7 @@ async fn open_object_store(
             Inner::Raw {
                 dataset: Arc::new(Mutex::new(dataset)),
                 table_name,
+                pinned_version: false,
             }
         }
         BackendKind::EmbeddedLanceDb => {
@@ -251,17 +252,24 @@ async fn open_managed(
         config.timeout_config.connect_timeout = Some(timeout);
     }
     let tls = &options.tls;
-    if tls.ca_file.is_some() || tls.client_cert_file.is_some() {
-        let path = |value: &Option<PathBuf>| {
+    if tls.ca_file.is_some() || tls.client_cert_file.is_some() || tls.client_key_file.is_some() {
+        let to_utf8 = |label: &'static str, value: &Option<PathBuf>| -> Result<Option<String>> {
             value
                 .as_ref()
-                .and_then(|path| path.to_str())
-                .map(ToOwned::to_owned)
+                .map(|path| {
+                    path.to_str()
+                        .map(ToOwned::to_owned)
+                        .ok_or_else(|| LanceError::InvalidPath {
+                            path: path.clone(),
+                            reason: format!("{label} path is not valid UTF-8"),
+                        })
+                })
+                .transpose()
         };
         config.tls_config = Some(TlsConfig {
-            cert_file: path(&tls.client_cert_file),
-            key_file: path(&tls.client_key_file),
-            ssl_ca_cert: path(&tls.ca_file),
+            cert_file: to_utf8("TLS client certificate", &tls.client_cert_file)?,
+            key_file: to_utf8("TLS client key", &tls.client_key_file)?,
+            ssl_ca_cert: to_utf8("TLS CA certificate", &tls.ca_file)?,
             // Never disabled: a custom CA adds trust, it does not skip checks.
             assert_hostname: true,
         });

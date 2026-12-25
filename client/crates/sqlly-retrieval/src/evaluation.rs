@@ -835,7 +835,7 @@ pub(crate) fn evaluate_suite_with_costs_validated(
     };
     let assertions =
         evaluate_assertions(suite, &per_query, &aggregate, baseline_aggregate.as_ref())?;
-    let id = EvaluationRunId::new(sha256_json(&(suite, candidate_runs, baseline_runs))?);
+    let id = evaluation_run_id(suite, candidate_runs, baseline_runs, rates)?;
     Ok(EvaluationRun {
         schema_version: EVALUATION_RUN_SCHEMA_VERSION,
         id,
@@ -873,7 +873,7 @@ pub(crate) fn evaluate_suite_with_precomputed_baseline_validated(
     };
     let assertions =
         evaluate_assertions(suite, &per_query, &aggregate, baseline_aggregate.as_ref())?;
-    let id = EvaluationRunId::new(sha256_json(&(suite, candidate_runs, baseline_runs))?);
+    let id = evaluation_run_id(suite, candidate_runs, baseline_runs, rates)?;
     Ok(EvaluationRun {
         schema_version: EVALUATION_RUN_SCHEMA_VERSION,
         id,
@@ -886,6 +886,20 @@ pub(crate) fn evaluate_suite_with_precomputed_baseline_validated(
         assertions,
         query_deltas,
     })
+}
+
+fn evaluation_run_id(
+    suite: &EvaluationSuite,
+    candidate_runs: &BTreeMap<QueryId, SearchRun>,
+    baseline_runs: &BTreeMap<QueryId, SearchRun>,
+    rates: &CostRates,
+) -> Result<EvaluationRunId> {
+    let hash = if rates.is_empty() {
+        sha256_json(&(suite, candidate_runs, baseline_runs))?
+    } else {
+        sha256_json(&(suite, candidate_runs, baseline_runs, rates))?
+    };
+    Ok(EvaluationRunId::new(hash))
 }
 
 fn insert_cost_metrics(

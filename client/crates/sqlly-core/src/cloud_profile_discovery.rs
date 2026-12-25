@@ -102,6 +102,7 @@ impl CloudDiscoveryResult {
             kind: None,
             connections: self.profiles.iter().map(|p| p.connection.clone()).collect(),
             skipped: self.skipped.clone(),
+            notes: Vec::new(),
         }
     }
 
@@ -111,6 +112,7 @@ impl CloudDiscoveryResult {
             kind: None,
             connections: self.profiles.into_iter().map(|p| p.connection).collect(),
             skipped: self.skipped,
+            notes: Vec::new(),
         }
     }
 }
@@ -478,6 +480,8 @@ fn build_snowflake_profile(
             had_password,
             has_ssh_handler: false,
             ssh_tunnel: None,
+            entra: false,
+            group_color: None,
         },
         notes: Vec::new(),
     })
@@ -604,6 +608,8 @@ pub fn parse_databricks_cfg(contents: &str) -> CloudDiscoveryResult {
                 had_password,
                 has_ssh_handler: false,
                 ssh_tunnel: None,
+                entra: false,
+                group_color: None,
             },
             notes: Vec::new(),
         });
@@ -743,6 +749,8 @@ pub fn parse_gcloud_config(contents: &str, adc_available: bool) -> CloudDiscover
             had_password: false,
             has_ssh_handler: false,
             ssh_tunnel: None,
+            entra: false,
+            group_color: None,
         },
         notes: Vec::new(),
     });
@@ -887,6 +895,8 @@ pub fn parse_dbt_profiles_yml(contents: &str) -> CloudDiscoveryResult {
                         had_password,
                         has_ssh_handler: false,
                         ssh_tunnel: None,
+                        entra: false,
+                        group_color: None,
                     },
                     notes,
                 });
@@ -964,6 +974,8 @@ pub fn parse_dbt_profiles_yml(contents: &str) -> CloudDiscoveryResult {
                         had_password: false,
                         has_ssh_handler: false,
                         ssh_tunnel: None,
+                        entra: false,
+                        group_color: None,
                     },
                     notes,
                 });
@@ -1055,6 +1067,8 @@ pub fn parse_dbt_profiles_yml(contents: &str) -> CloudDiscoveryResult {
                         had_password,
                         has_ssh_handler: false,
                         ssh_tunnel: None,
+                        entra: false,
+                        group_color: None,
                     },
                     notes,
                 });
@@ -1143,6 +1157,8 @@ pub fn parse_dbt_profiles_yml(contents: &str) -> CloudDiscoveryResult {
                         had_password,
                         has_ssh_handler: false,
                         ssh_tunnel: None,
+                        entra: false,
+                        group_color: None,
                     },
                     notes,
                 });

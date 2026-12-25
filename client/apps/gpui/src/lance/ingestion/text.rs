@@ -19,6 +19,7 @@ pub(super) fn provider_key(provider: ProviderKind) -> &'static str {
         ProviderKind::Fixture => "lance.ingestion.provider_fixture",
         ProviderKind::Ollama => "lance.ingestion.provider_ollama",
         ProviderKind::Mlx => "lance.ingestion.provider_mlx",
+        ProviderKind::OpenAi => "lance.ingestion.provider_openai",
     }
 }
 
@@ -27,6 +28,8 @@ pub(super) fn field_key(field: DraftField) -> &'static str {
         DraftField::Name => "lance.ingestion.field_name",
         DraftField::Query => "lance.ingestion.field_query",
         DraftField::FilePath => "lance.ingestion.field_file_path",
+        DraftField::ParquetUri => "lance.ingestion.field_parquet_uri",
+        DraftField::ParquetBatchSize => "lance.ingestion.field_parquet_batch_size",
         DraftField::DocsRoot => "lance.ingestion.field_docs_root",
         DraftField::MaxRecords => "lance.ingestion.field_max_records",
         DraftField::IdColumn => "lance.ingestion.field_id_column",
@@ -46,6 +49,8 @@ pub(super) fn field_key(field: DraftField) -> &'static str {
         DraftField::BudgetTokens => "lance.ingestion.field_budget_tokens",
         DraftField::TargetPath => "lance.ingestion.field_target_path",
         DraftField::TargetTable => "lance.ingestion.field_target_table",
+        DraftField::CheckpointPath => "lance.ingestion.field_checkpoint_path",
+        DraftField::BatchFlushRows => "lance.ingestion.field_batch_flush_rows",
         DraftField::JoinFields => "lance.ingestion.field_join_fields",
         DraftField::IndexPartitions => "lance.ingestion.field_index_partitions",
         DraftField::SuitePath => "lance.ingestion.field_suite_path",

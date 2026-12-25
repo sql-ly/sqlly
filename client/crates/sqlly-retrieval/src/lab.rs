@@ -16,7 +16,9 @@ use crate::evidence::{ExecutionMode, LatencySource, RunProvenance, WarmState};
 use crate::fingerprint::sha256_json;
 use crate::id::{ExperimentId, QueryId, RecordId, RunId};
 use crate::metric::MetricValue;
-use crate::model::{DatasetSelector, ResolvedDataset, SearchConfig};
+use crate::model::{
+    DatasetSelector, HybridFusionStrategy, RerankerMetadata, ResolvedDataset, SearchConfig,
+};
 use crate::replay::ReplayBundle;
 use crate::run::SearchRun;
 
@@ -152,6 +154,30 @@ impl ExperimentLane {
     pub fn execution(&self) -> ExecutionPolicy {
         self.execution
     }
+
+    /// Hybrid fusion strategy declared on this lane's first query config, if any.
+    pub fn fusion_strategy(&self) -> Option<HybridFusionStrategy> {
+        self.configs
+            .values()
+            .next()
+            .and_then(|config| config.fusion_strategy)
+    }
+
+    /// Linear hybrid vector weight declared on this lane's first query config, if any.
+    pub fn linear_weight(&self) -> Option<f32> {
+        self.configs
+            .values()
+            .next()
+            .and_then(|config| config.linear_weight)
+    }
+
+    /// Optional reranker metadata declared on this lane's first query config, if any.
+    pub fn reranker_metadata(&self) -> Option<&RerankerMetadata> {
+        self.configs
+            .values()
+            .next()
+            .and_then(|config| config.reranker_metadata.as_ref())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -171,6 +197,8 @@ pub struct ExperimentSpec {
     created_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "ExperimentBudgets::is_empty")]
     budgets: ExperimentBudgets,
+    #[serde(default, skip_serializing_if = "CostRates::is_empty")]
+    cost_rates: CostRates,
 }
 
 impl ExperimentSpec {
@@ -209,6 +237,7 @@ impl ExperimentSpec {
             id: None,
             created_at: None,
             budgets: ExperimentBudgets::default(),
+            cost_rates: CostRates::default(),
         };
         spec.validate_contents()?;
         spec.fingerprint = experiment_fingerprint(
@@ -235,6 +264,12 @@ impl ExperimentSpec {
         Ok(self)
     }
 
+    pub fn with_cost_rates(mut self, cost_rates: CostRates) -> Result<Self> {
+        self.cost_rates = cost_rates;
+        self.validate()?;
+        Ok(self)
+    }
+
     /// The explicit ID, or `exp-` plus the first 16 fingerprint hash
     /// characters for specs saved before IDs existed.
     pub fn id(&self) -> ExperimentId {
@@ -254,6 +289,10 @@ impl ExperimentSpec {
 
     pub fn budgets(&self) -> &ExperimentBudgets {
         &self.budgets
+    }
+
+    pub fn cost_rates(&self) -> &CostRates {
+        &self.cost_rates
     }
 
     pub fn name(&self) -> &str {
@@ -322,6 +361,7 @@ impl ExperimentSpec {
             id.validate("experiment ID")?;
         }
         self.budgets.validate(self.suite.queries.len())?;
+        self.cost_rates.validate()?;
         self.resolved_dataset.validate()?;
         self.suite.validate()?;
         self.execution_scope()?;
@@ -675,12 +715,12 @@ impl ExperimentResult {
     ) -> Result<Self> {
         validate_experiment_runs(&spec, &runs)?;
         let baseline_runs = &runs[&spec.baseline_lane_id];
-        let rates = CostRates::default();
+        let rates = &spec.cost_rates;
         let baseline_evaluation = evaluate_suite_with_costs_validated(
             &spec.suite,
             baseline_runs,
             &BTreeMap::new(),
-            &rates,
+            rates,
         )?;
         let mut evaluations = BTreeMap::new();
         let mut comparisons = BTreeMap::new();
@@ -694,7 +734,7 @@ impl ExperimentResult {
                 baseline_runs,
                 &baseline_evaluation.per_query,
                 &baseline_evaluation.aggregate,
-                &rates,
+                rates,
             )?;
             let comparison = compare_lanes(
                 &spec.baseline_lane_id,
@@ -777,7 +817,8 @@ impl ExperimentResult {
             self.spec.suite.clone(),
             candidate.clone(),
             self.runs[&self.spec.baseline_lane_id].clone(),
-        )
+        )?
+        .with_cost_rates(self.spec.cost_rates.clone())
     }
 }
 
