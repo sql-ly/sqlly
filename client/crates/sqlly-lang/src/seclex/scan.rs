@@ -352,16 +352,8 @@ fn pg_dollar_quote(bytes: &[u8], pos: usize) -> Option<Construct> {
 /// `$tag$` appears again; otherwise nothing is quoted (the `$` starts an
 /// identifier or stands alone).
 fn clickhouse_heredoc(bytes: &[u8], pos: usize) -> Option<Construct> {
-    let tag_len = bytes[pos + 1..]
-        .iter()
-        .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_')
-        .count();
-    let close = pos + 1 + tag_len;
-    if bytes.get(close) != Some(&b'$') {
-        return None;
-    }
-    let tag = &bytes[pos..=close];
-    let body = close + 1;
+    let body = heredoc_body(bytes, pos)?;
+    let tag = &bytes[pos..body];
     let at = find(&bytes[body..], tag)?;
     Some(Construct {
         kind: ConstructKind::DollarQuoted,
@@ -370,6 +362,16 @@ fn clickhouse_heredoc(bytes: &[u8], pos: usize) -> Option<Construct> {
         terminated: true,
         opener_len: tag.len(),
     })
+}
+
+/// Where the body of a heredoc whose `$tag$` stands at `pos` would begin.
+fn heredoc_body(bytes: &[u8], pos: usize) -> Option<usize> {
+    let tag_len = bytes[pos + 1..]
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_')
+        .count();
+    let close = pos + 1 + tag_len;
+    (bytes.get(close) == Some(&b'$')).then_some(close + 1)
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -412,7 +414,9 @@ fn sqlite_variable(bytes: &[u8], pos: usize) -> Option<Construct> {
             break;
         }
     }
-    if n == 0 {
+    // SQLite reads a run of `::` without a name as one illegal token. Taking
+    // it whole also keeps a long one from being read again at every colon.
+    if n == 0 && i == pos + 1 {
         return None;
     }
     Some(Construct {
@@ -456,11 +460,44 @@ fn oracle_q(bytes: &[u8], pos: usize, prefix_len: usize) -> Option<Construct> {
     })
 }
 
-/// Scan `src` under one reading and write its shadow.
-pub(crate) fn scan(src: &str, rules: &Rules) -> Scan {
+/// What a stretch of text is under one reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Piece {
+    /// One whitespace byte in code.
+    Space,
+    /// A whole literal, quoted name, comment or variable.
+    Construct(Construct),
+    /// The opener of a construct that never closes; what follows is code.
+    Unclosed(Unclosed),
+    /// `/*!50003`: what follows runs, up to its `*/`.
+    ExecOpen,
+    ExecClose,
+    /// A bare word: a keyword or a name.
+    Word,
+    /// A number, with any letters written directly after it.
+    Number,
+    /// One byte of anything else. The bytes of a multibyte character that is
+    /// not part of a word come one at a time.
+    Symbol,
+}
+
+/// Openers that may run to the end of the text without finding a close
+/// before [`walk`] stops looking for one. Each costs a read of the whole
+/// rest, so without a limit `[[[[…` takes quadratic time. Past it every
+/// opener counts as unclosed, which shows more text as code, never less.
+const MAX_UNCLOSED: usize = 8;
+
+/// Cut `src` into [`Piece`]s under one reading, left to right with nothing
+/// left out, in time proportional to its length. Returns the first construct
+/// that never closes.
+pub(crate) fn walk(
+    src: &str,
+    rules: &Rules,
+    mut piece: impl FnMut(usize, usize, Piece),
+) -> Option<Unterminated> {
     let bytes = src.as_bytes();
-    let mut shadow: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut unterminated: Option<Unterminated> = None;
+    let mut first: Option<Unterminated> = None;
+    let mut unclosed = 0usize;
     let mut in_exec = false;
     let mut exec_open_at = 0usize;
     let mut pos = 0usize;
@@ -472,20 +509,40 @@ pub(crate) fn scan(src: &str, rules: &Rules) -> Scan {
 
     while pos < bytes.len() {
         let b = bytes[pos];
-        if in_exec && b == b'*' && bytes.get(pos + 1) == Some(&b'/') {
-            shadow.extend_from_slice(b"  ");
+        let next = bytes.get(pos + 1).copied();
+        if in_exec && b == b'*' && next == Some(b'/') {
+            piece(pos, pos + 2, Piece::ExecClose);
             pos += 2;
             in_exec = false;
             continue;
         }
         if b.is_ascii_whitespace() {
-            shadow.push(b);
+            piece(pos, pos + 1, Piece::Space);
             pos += 1;
             continue;
         }
-        if let Some(c) = construct_at(bytes, pos, rules) {
+        if unclosed >= MAX_UNCLOSED {
+            let opener = match b {
+                b'\'' => Some((1, Unclosed::String)),
+                b'"' | b'`' => Some((1, Unclosed::QuotedIdentifier)),
+                b'[' if rules.bracket != Bracket::None => Some((1, Unclosed::QuotedIdentifier)),
+                b'/' if next == Some(b'*') => Some((2, Unclosed::BlockComment)),
+                b'$' if rules.dollar != Dollar::None => Some((1, Unclosed::DollarQuote)),
+                _ => None,
+            };
+            if let Some((len, what)) = opener {
+                piece(pos, pos + len, Piece::Unclosed(what));
+                pos += len;
+                continue;
+            }
+        }
+        // Past the limit only what ends by itself is still looked for: line
+        // comments and variables, which no letter begins.
+        let look = unclosed < MAX_UNCLOSED || !b.is_ascii_alphabetic();
+        let found = look.then(|| construct_at(bytes, pos, rules)).flatten();
+        if let Some(c) = found {
             if let ConstructKind::ExecOpen { marker_len } = c.kind {
-                blank(&mut shadow, &bytes[pos..pos + marker_len]);
+                piece(pos, pos + marker_len, Piece::ExecOpen);
                 pos += marker_len;
                 if !in_exec {
                     exec_open_at = c.start;
@@ -500,13 +557,61 @@ pub(crate) fn scan(src: &str, rules: &Rules) -> Scan {
                     ConstructKind::QuotedIdent { .. } => Unclosed::QuotedIdentifier,
                     _ => Unclosed::String,
                 };
-                note(&mut unterminated, what, c.start);
-                blank(&mut shadow, &bytes[pos..pos + c.opener_len]);
+                note(&mut first, what, c.start);
+                unclosed += 1;
+                piece(pos, pos + c.opener_len, Piece::Unclosed(what));
                 pos += c.opener_len;
                 continue;
             }
-            let text = &bytes[c.start..c.end];
-            match c.kind {
+            piece(c.start, c.end, Piece::Construct(c));
+            pos = c.end;
+            continue;
+        }
+        if b == b'$' && rules.dollar == Dollar::Heredoc && heredoc_body(bytes, pos).is_some() {
+            // Not a construct on ClickHouse, but the search read to the end.
+            unclosed += 1;
+        }
+        let start = pos;
+        pos += 1;
+        let kind = if rules.is_word_start(b) {
+            while pos < bytes.len() && rules.is_word_continue(bytes[pos]) {
+                pos += 1;
+            }
+            Piece::Word
+        } else if b.is_ascii_digit() {
+            while pos < bytes.len()
+                && (bytes[pos].is_ascii_alphanumeric() || matches!(bytes[pos], b'_' | b'.'))
+            {
+                pos += 1;
+            }
+            Piece::Number
+        } else {
+            Piece::Symbol
+        };
+        piece(start, pos, kind);
+    }
+    if in_exec {
+        note(&mut first, Unclosed::ExecutableComment, exec_open_at);
+    }
+    first
+}
+
+/// Scan `src` under one reading and write its shadow.
+pub(crate) fn scan(src: &str, rules: &Rules) -> Scan {
+    let bytes = src.as_bytes();
+    let mut shadow: Vec<u8> = Vec::with_capacity(bytes.len());
+    let unterminated = walk(src, rules, |start, end, piece| {
+        let text = &bytes[start..end];
+        match piece {
+            Piece::Space => shadow.push(text[0]),
+            Piece::ExecOpen | Piece::ExecClose | Piece::Unclosed(_) => blank(&mut shadow, text),
+            Piece::Word | Piece::Number => shadow.extend_from_slice(text),
+            Piece::Symbol => match text[0] {
+                b'[' | b']' => shadow.push(b' '),
+                b'-' if shadow.last() == Some(&b'-') => shadow.push(b' '),
+                b => shadow.push(b),
+            },
+            Piece::Construct(c) => match c.kind {
                 ConstructKind::LineComment | ConstructKind::BlockComment => {
                     blank(&mut shadow, text)
                 }
@@ -528,41 +633,10 @@ pub(crate) fn scan(src: &str, rules: &Rules) -> Scan {
                         shadow.push(if c.is_ascii() { b'_' } else { c });
                     }
                 }
-                ConstructKind::ExecOpen { .. } => unreachable!("handled above"),
-            }
-            pos = c.end;
-            continue;
+                ConstructKind::ExecOpen { .. } => unreachable!("walk reports these apart"),
+            },
         }
-        if rules.is_word_start(b) {
-            let start = pos;
-            pos += 1;
-            while pos < bytes.len() && rules.is_word_continue(bytes[pos]) {
-                pos += 1;
-            }
-            shadow.extend_from_slice(&bytes[start..pos]);
-            continue;
-        }
-        if b.is_ascii_digit() {
-            let start = pos;
-            pos += 1;
-            while pos < bytes.len()
-                && (bytes[pos].is_ascii_alphanumeric() || matches!(bytes[pos], b'_' | b'.'))
-            {
-                pos += 1;
-            }
-            shadow.extend_from_slice(&bytes[start..pos]);
-            continue;
-        }
-        match b {
-            b'[' | b']' => shadow.push(b' '),
-            b'-' if shadow.last() == Some(&b'-') => shadow.push(b' '),
-            _ => shadow.push(b),
-        }
-        pos += 1;
-    }
-    if in_exec {
-        note(&mut unterminated, Unclosed::ExecutableComment, exec_open_at);
-    }
+    });
     debug_assert_eq!(shadow.len(), bytes.len());
     let shadow = String::from_utf8(shadow).expect("shadow keeps UTF-8 boundaries");
     Scan {

@@ -57,6 +57,9 @@ pub enum SidebarEvent {
     /// Forwarded from the SQL Library panel.
     #[cfg(not(target_arch = "wasm32"))]
     Library(crate::sql_library::SqlLibraryEvent),
+    /// Forwarded from the team server's shared queries.
+    #[cfg(target_arch = "wasm32")]
+    TeamQueries(crate::team_queries::TeamQueriesEvent),
 }
 
 /// Which body the sidebar is showing. Persisted as `"explorer"` / `"library"`.
@@ -104,10 +107,13 @@ pub struct Sidebar {
     /// server node that expands to databases -> tables/views/programmability ->
     /// columns/parameters, all in one tree.
     schema_tree: Entity<SchemaTree>,
-    /// Explorer vs Library body. Library content is native-only.
+    /// Explorer vs Library body. The Library is a folder on disk natively,
+    /// and a team server's shared queries in the browser.
     panel: SidebarPanel,
     #[cfg(not(target_arch = "wasm32"))]
     library: Option<Entity<crate::sql_library::SqlLibraryPanel>>,
+    #[cfg(target_arch = "wasm32")]
+    library: Option<Entity<crate::team_queries::TeamQueriesPanel>>,
     /// Keeps the filter-input change subscription alive for the view's life.
     _subscriptions: Vec<Subscription>,
 }
@@ -299,6 +305,19 @@ impl Sidebar {
             .detach();
             Some(panel)
         };
+        #[cfg(target_arch = "wasm32")]
+        let library = crate::team_queries::settings().map(|settings| {
+            let panel =
+                cx.new(|cx| crate::team_queries::TeamQueriesPanel::new(settings, window, cx));
+            cx.subscribe(
+                &panel,
+                |_this, _panel, event: &crate::team_queries::TeamQueriesEvent, cx| {
+                    cx.emit(SidebarEvent::TeamQueries(event.clone()));
+                },
+            )
+            .detach();
+            panel
+        });
 
         Self {
             connections,
@@ -313,7 +332,6 @@ impl Sidebar {
             overflow_position: None,
             schema_tree,
             panel: SidebarPanel::Explorer,
-            #[cfg(not(target_arch = "wasm32"))]
             library,
             _subscriptions,
         }
@@ -367,7 +385,6 @@ impl Sidebar {
             Some("library") => SidebarPanel::Library,
             _ => SidebarPanel::Explorer,
         };
-        #[cfg(not(target_arch = "wasm32"))]
         if self.panel == SidebarPanel::Library {
             self.rescan_library(cx);
         }
@@ -376,7 +393,6 @@ impl Sidebar {
 
     pub fn show_library(&mut self, cx: &mut Context<Self>) {
         self.panel = SidebarPanel::Library;
-        #[cfg(not(target_arch = "wasm32"))]
         self.rescan_library(cx);
         cx.emit(SidebarEvent::PanelChanged(self.panel));
         cx.notify();
@@ -387,7 +403,6 @@ impl Sidebar {
             return;
         }
         self.panel = panel;
-        #[cfg(not(target_arch = "wasm32"))]
         if panel == SidebarPanel::Library {
             self.rescan_library(cx);
         }
@@ -407,6 +422,19 @@ impl Sidebar {
         if let Some(library) = &self.library {
             library.update(cx, |panel, cx| panel.rescan(cx));
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn rescan_library(&mut self, cx: &mut Context<Self>) {
+        if let Some(library) = &self.library {
+            library.update(cx, |panel, cx| panel.refresh(cx));
+        }
+    }
+
+    /// The team server's shared queries, when this page has them.
+    #[cfg(target_arch = "wasm32")]
+    pub fn team_queries(&self) -> Option<&Entity<crate::team_queries::TeamQueriesPanel>> {
+        self.library.as_ref()
     }
 
     /// Whether the active server for `profile_id` failed to connect/enumerate,
@@ -873,10 +901,7 @@ impl Sidebar {
         // Two rows, matching the AI panel: tabs plus an options menu on top, a
         // contextual action bar underneath. The actions drive whichever panel
         // the tabs have selected, so Library needs no toolbar of its own.
-        #[cfg(not(target_arch = "wasm32"))]
         let library_active = self.panel == SidebarPanel::Library && self.library.is_some();
-        #[cfg(target_arch = "wasm32")]
-        let library_active = false;
 
         #[allow(unused_mut)]
         let mut filter_open = self.filter_open && !library_active;
@@ -972,6 +997,35 @@ impl Sidebar {
                         }),
                     );
             }
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        if library_active {
+            let library = self.library.clone().expect("library_active implies Some");
+            let refreshed = library.clone();
+            // The panel has its own filter and row menus.
+            overflow = div().into_any_element();
+            actions = actions
+                .child(
+                    Self::action_button(
+                        "sidebar-share-query",
+                        AppIcon::Add,
+                        "team_queries.share_current",
+                    )
+                    .on_click(move |_, _, app| {
+                        library.update(app, |panel, cx| panel.request_share(cx));
+                    }),
+                )
+                .child(
+                    Self::action_button(
+                        "sidebar-refresh-queries",
+                        AppIcon::RefreshSchema,
+                        "team_queries.refresh",
+                    )
+                    .on_click(move |_, _, app| {
+                        refreshed.update(app, |panel, cx| panel.refresh(cx));
+                    }),
+                );
         }
 
         if !library_active {
@@ -1108,33 +1162,29 @@ impl Sidebar {
             .pr(px(s(4.0)))
             .border_b_1()
             .border_color(Theme::border())
-            .when(cfg!(not(target_arch = "wasm32")), |d| {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let this = cx.entity();
-                    d.child(crate::segmented::segmented_control(
-                        "sidebar-panel-tabs",
-                        [
-                            (
-                                SidebarPanel::Explorer,
-                                crate::localization::text("sidebar.tabs.explorer"),
-                            ),
-                            (
-                                SidebarPanel::Library,
-                                crate::localization::text("sidebar.tabs.library"),
-                            ),
-                        ],
-                        self.panel,
-                        move |panel, _window, app| {
-                            this.update(app, |sidebar, cx| sidebar.set_panel(panel, cx));
-                        },
-                    ))
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let _ = cx;
-                    d
-                }
+            .when(self.library.is_some(), |d| {
+                let this = cx.entity();
+                d.child(crate::segmented::segmented_control(
+                    "sidebar-panel-tabs",
+                    [
+                        (
+                            SidebarPanel::Explorer,
+                            crate::localization::text("sidebar.tabs.explorer"),
+                        ),
+                        (
+                            SidebarPanel::Library,
+                            crate::localization::text(if cfg!(target_arch = "wasm32") {
+                                "team_queries.tab"
+                            } else {
+                                "sidebar.tabs.library"
+                            }),
+                        ),
+                    ],
+                    self.panel,
+                    move |panel, _window, app| {
+                        this.update(app, |sidebar, cx| sidebar.set_panel(panel, cx));
+                    },
+                ))
             })
             .child(div().flex_1())
             .child(overflow);
@@ -1232,23 +1282,16 @@ impl Render for Sidebar {
 
         let body = match self.panel {
             SidebarPanel::Library => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    if let Some(library) = self.library.clone() {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .w_full()
-                            .min_h_0()
-                            .child(library)
-                            .into_any_element()
-                    } else {
-                        self.render_empty_state(cx)
-                    }
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
+                if let Some(library) = self.library.clone() {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .w_full()
+                        .min_h_0()
+                        .child(library)
+                        .into_any_element()
+                } else {
                     self.render_empty_state(cx)
                 }
             }

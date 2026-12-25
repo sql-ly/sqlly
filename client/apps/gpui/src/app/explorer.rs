@@ -851,6 +851,10 @@ impl AppView {
             SidebarEvent::Library(event) => {
                 self.handle_sql_library_event(event, window, cx);
             }
+            #[cfg(target_arch = "wasm32")]
+            SidebarEvent::TeamQueries(event) => {
+                self.handle_team_queries_event(event, window, cx);
+            }
             SidebarEvent::SchemaTree(event) => match event {
                 SchemaTreeEvent::SelectObject {
                     schema,

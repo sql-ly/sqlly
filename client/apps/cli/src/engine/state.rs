@@ -448,13 +448,12 @@ pub(crate) fn labels_select_only(
 /// The `request_failed` a proxy-mode engine answers when a connection's
 /// SELECT-only policy refuses a request before anything runs.
 pub(crate) fn read_only_policy_error(reason: Option<&str>) -> EngineError {
+    use sqlly_remote::READ_ONLY_POLICY;
     match reason {
-        Some(reason) if !reason.trim().is_empty() => EngineError::query(format!(
-            "this connection is read-only by policy: only SELECT statements may run ({reason})"
-        )),
-        _ => EngineError::query(
-            "this connection is read-only by policy: only SELECT statements may run",
-        ),
+        Some(reason) if !reason.trim().is_empty() => {
+            EngineError::query(format!("{READ_ONLY_POLICY} ({reason})"))
+        }
+        _ => EngineError::query(READ_ONLY_POLICY),
     }
 }
 

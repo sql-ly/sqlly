@@ -183,6 +183,10 @@ pub struct StrictLexer<'a> {
     bytes: &'a [u8],
     pos: usize,
     dialect: Dialect,
+    /// A `[` before here never closes, so no later one does.
+    open_bracket: bool,
+    /// Up to here every byte is a `+` or `-` that is an operator of its own.
+    signs_until: usize,
 }
 
 impl<'a> StrictLexer<'a> {
@@ -192,6 +196,8 @@ impl<'a> StrictLexer<'a> {
             bytes: src.as_bytes(),
             pos: 0,
             dialect,
+            open_bracket: false,
+            signs_until: 0,
         }
     }
 
@@ -293,7 +299,19 @@ impl<'a> StrictLexer<'a> {
             // T-SQL `N'…'`: same boundaries as a plain literal.
             return Some(self.token_from_construct(con, start, Some(StringShape::National)));
         }
-        if let Some(con) = crate::seclex::editor_construct_at(self.bytes, start, self.dialect) {
+        let construct = if c == b'[' && self.open_bracket {
+            Some(crate::seclex::Construct {
+                kind: crate::seclex::ConstructKind::QuotedIdent { open: b'[' },
+                start,
+                end: self.bytes.len(),
+                terminated: false,
+                opener_len: 1,
+            })
+        } else {
+            crate::seclex::editor_construct_at(self.bytes, start, self.dialect)
+        };
+        if let Some(con) = construct {
+            self.open_bracket |= c == b'[' && !con.terminated;
             return Some(self.token_from_construct(con, start, None));
         }
 
@@ -496,6 +514,10 @@ impl<'a> StrictLexer<'a> {
         // `x>=-1` is `>=` then `-`; `--` and `/*` inside a run start a
         // comment. `@` straight before a name (a Snowflake `@stage`) is left
         // to the illegal-character path below.
+        if start < self.signs_until {
+            self.pos += 1;
+            return Some(self.token(TokenKind::Operator, start));
+        }
         if self.dialect == Dialect::Postgres
             && is_pg_operator_char(c)
             && !(c == b'@' && self.peek_at(1).is_some_and(is_ident_start))
@@ -515,6 +537,7 @@ impl<'a> StrictLexer<'a> {
                     .iter()
                     .any(|b| b"~!@#%^&|?".contains(b))
             {
+                self.signs_until = end;
                 while end - start > 1 && matches!(self.bytes[end - 1], b'+' | b'-') {
                     end -= 1;
                 }

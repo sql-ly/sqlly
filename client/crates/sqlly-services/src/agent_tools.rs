@@ -589,8 +589,18 @@ mod tests {
     #[tokio::test]
     async fn readonly_query_screens_sql_server_side_effects_before_executing() {
         let (host, queries) = capture_host(DatabaseType::SqlServer, None);
+        // The SELECT-only check refuses this one,
         let err = host
             .run_readonly_query("SELECT * FROM OPENQUERY(linked, 'SELECT 1')", 10)
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("refused") && err.contains("OPENQUERY"),
+            "{err}"
+        );
+        // and the stricter screen for AI queries what that lets through.
+        let err = host
+            .run_readonly_query("SELECT * FROM sp_unlisted", 10)
             .await
             .unwrap_err();
         assert!(err.contains("blocked: AI queries run read-only"), "{err}");

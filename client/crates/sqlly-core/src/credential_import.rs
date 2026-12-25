@@ -469,6 +469,11 @@ pub struct CredentialConnectionSafety {
     pub auto_wrap_rollback: bool,
     #[serde(default)]
     pub block_all_but_select: bool,
+    /// Run every statement in the database's own read-only mode as well (see
+    /// `ConnectionProfile::enforce_read_only`). The team server sets it for
+    /// read-only grants.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enforce_read_only: bool,
     #[serde(default)]
     pub confirm_data_changes: bool,
     #[serde(default = "default_true")]
@@ -483,6 +488,7 @@ impl Default for CredentialConnectionSafety {
         Self {
             auto_wrap_rollback: false,
             block_all_but_select: false,
+            enforce_read_only: false,
             confirm_data_changes: false,
             allow_unbounded_mutations: true,
             production_override: None,
@@ -1321,6 +1327,7 @@ fn plan_connection(
     let safety = &connection.safety;
     profile.auto_wrap_rollback = safety.auto_wrap_rollback;
     profile.block_all_but_select = engine.is_lance() || safety.block_all_but_select;
+    profile.enforce_read_only |= safety.enforce_read_only;
     profile.confirm_data_changes = safety.confirm_data_changes;
     profile.allow_unbounded_mutations = safety.allow_unbounded_mutations;
     profile.production_override = safety.production_override;
@@ -1737,6 +1744,7 @@ pub fn export_connection(
         safety: CredentialConnectionSafety {
             auto_wrap_rollback: profile.auto_wrap_rollback,
             block_all_but_select: profile.block_all_but_select,
+            enforce_read_only: profile.enforce_read_only && !profile.database_type.is_lance(),
             confirm_data_changes: profile.confirm_data_changes,
             allow_unbounded_mutations: profile.allow_unbounded_mutations,
             production_override: profile.production_override,

@@ -12,3 +12,8 @@ pub mod engine_protocol;
 pub mod noise;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transport;
+
+/// How an engine's refusal of a statement on a SELECT-only connection starts.
+/// The bridge's audit log tells such a refusal from a database error by it.
+pub const READ_ONLY_POLICY: &str =
+    "this connection is read-only by policy: only SELECT statements may run";

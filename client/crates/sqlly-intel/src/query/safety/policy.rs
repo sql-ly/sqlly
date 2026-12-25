@@ -127,7 +127,7 @@ pub fn preview_effective_sql(profile: &ConnectionProfile, sql: &str) -> Effectiv
     }
     let is_tds = profile.database_type.connection_kind() == ConnectionKind::Tds;
     if profile.block_all_but_select {
-        let classification = classify(sql, Destination::Engine(profile.database_type));
+        let classification = classify(sql, Destination::Engine(profile.database_type), 0);
         if !classification.select_only {
             return EffectiveSql {
                 reason: classification.reason,
@@ -349,7 +349,7 @@ pub fn apply_connection_policy_for(profile: &ConnectionProfile, sql: &str) -> St
 }
 
 fn select_only_gate(sql: &str, dest: Destination) -> StudioResult<()> {
-    let classification = classify(sql, dest);
+    let classification = classify(sql, dest, 0);
     if classification.select_only {
         return Ok(());
     }

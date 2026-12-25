@@ -101742,5 +101742,531 @@
         "location": "Connection manager → tree toolbar: button that opens Discover Local Cloud Profiles."
       }
     }
+  },
+  "team": {
+    "nav": {
+      "workbench": {
+        "value": "워크벤치",
+        "location": "SQLly Embedded team server (web page in the browser) → Top navigation, and button on error pages: link to the page listing the profiles the person can open"
+      },
+      "sessions": {
+        "value": "세션",
+        "location": "SQLly Embedded team server (web page in the browser) → Top navigation, page title: link to the administrator page listing who is connected"
+      },
+      "access": {
+        "value": "접근 권한",
+        "location": "SQLly Embedded team server (web page in the browser) → Top navigation, page title: link to the administrator page listing who may open what"
+      },
+      "audit": {
+        "value": "감사 로그",
+        "location": "SQLly Embedded team server (web page in the browser) → Top navigation, page title: link to the page with the record of queries and sign-ins"
+      }
+    },
+    "sign_out": {
+      "value": "로그아웃",
+      "location": "SQLly Embedded team server (web page in the browser) → Top bar: button that ends the person's session"
+    },
+    "sign_in_again": {
+      "value": "다시 로그인",
+      "location": "SQLly Embedded team server (web page in the browser) → Signed-out and sign-in error pages: button that starts the company sign-in"
+    },
+    "signed_in_as": {
+      "value": "로그인 계정: {user}",
+      "location": "SQLly Embedded team server (web page in the browser) → Workbench page: line under the title; {user} is a name or e-mail address"
+    },
+    "home": {
+      "title": {
+        "value": "열 프로필을 선택하세요",
+        "location": "SQLly Embedded team server (web page in the browser) → Workbench page: title above the list of profiles (named sets of database connections)"
+      }
+    },
+    "permission": {
+      "read_only": {
+        "value": "읽기 전용",
+        "location": "SQLly Embedded team server (web page in the browser) → Label next to a profile or session: only SELECT statements are allowed"
+      },
+      "read_write": {
+        "value": "읽기 및 쓰기",
+        "location": "SQLly Embedded team server (web page in the browser) → Label next to a profile or session: statements that change data are allowed"
+      }
+    },
+    "no_access": {
+      "title": {
+        "value": "아직 접근 권한이 없습니다",
+        "location": "SQLly Embedded team server (web page in the browser) → Workbench page for a signed-in person no rule matches: the page title"
+      },
+      "body": {
+        "value": "로그인했지만 프로필을 부여하는 접근 규칙이 없습니다. 관리자에게 문의하고 이 페이지의 내용을 알려 주세요.",
+        "location": "SQLly Embedded team server (web page in the browser) → Workbench page for a signed-in person no rule matches: the explanation under the title"
+      },
+      "groups": {
+        "value": "회사 로그인 시스템에서 전달한 그룹: {groups}",
+        "location": "SQLly Embedded team server (web page in the browser) → No-access page: lists the group names the identity provider sent; {groups} is a comma-separated list"
+      },
+      "no_groups": {
+        "value": "회사 로그인 시스템에서 소속된 그룹이 없다고 전달했습니다.",
+        "location": "SQLly Embedded team server (web page in the browser) → No-access page: shown when the identity provider sent an empty group list"
+      },
+      "groups_missing": {
+        "value": "회사 로그인 시스템에서 그룹 정보를 보내지 않아 그룹을 지정한 규칙은 누구에게도 적용될 수 없습니다.",
+        "location": "SQLly Embedded team server (web page in the browser) → No-access page: shown when the identity provider sent no group claim or header; a hint for the administrator"
+      },
+      "groups_left_out": {
+        "value": "소속된 그룹이 너무 많아 회사 로그인 시스템에서 그룹을 보내지 않았습니다. 관리자가 전송할 그룹을 제한할 수 있습니다.",
+        "location": "SQLly Embedded team server (web page in the browser) → No-access page: shown when Entra ID omits the group list for people in many groups"
+      }
+    },
+    "signed_out": {
+      "title": {
+        "value": "로그아웃되었습니다",
+        "location": "SQLly Embedded team server (web page in the browser) → Signed-out page: the page title"
+      },
+      "body": {
+        "value": "이 컴퓨터를 다른 사람과 함께 사용한다면 이 창을 닫으세요.",
+        "location": "SQLly Embedded team server (web page in the browser) → Signed-out page: advice under the title"
+      }
+    },
+    "signing_out": {
+      "body": {
+        "value": "회사 계정에서도 로그아웃하는 중입니다.",
+        "location": "SQLly Embedded team server (web page in the browser) → Signing-out page: text shown for a moment before the browser moves to the identity provider's own sign-out"
+      },
+      "continue": {
+        "value": "계속",
+        "location": "SQLly Embedded team server (web page in the browser) → Signing-out page: button that moves on when the browser does not do so by itself"
+      }
+    },
+    "utc_note": {
+      "value": "시간은 UTC 기준입니다.",
+      "location": "SQLly Embedded team server (web page in the browser) → Sessions and Audit log pages: note below the tables"
+    },
+    "problem": {
+      "sign_in_title": {
+        "value": "로그인되어 있지 않습니다",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page title: a sign-in did not finish or has ended"
+      },
+      "refused_title": {
+        "value": "열 수 없습니다",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page title: the person lacks access to the page or profile"
+      },
+      "not_found_title": {
+        "value": "페이지를 찾을 수 없습니다",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page title: unknown address"
+      },
+      "failed_title": {
+        "value": "작업을 완료하지 못했습니다",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page title: the server could not do what was asked"
+      },
+      "provider": {
+        "value": "회사 로그인 시스템에 연결할 수 없거나 예기치 않은 응답을 받았습니다. 잠시 후 다시 시도하세요. 문제가 계속되면 관리자가 서버 로그에서 원인을 확인할 수 있습니다.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the identity provider failed"
+      },
+      "stale": {
+        "value": "로그인 시간이 너무 오래 걸렸거나 다른 탭에서 시작된 로그인입니다. 처음부터 다시 시작하세요.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the sign-in attempt expired or does not belong to this browser"
+      },
+      "declined": {
+        "value": "회사 로그인 시스템에서 로그인을 허용하지 않았거나 로그인을 취소했습니다.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the identity provider returned an error"
+      },
+      "rejected": {
+        "value": "회사 로그인 시스템에서 응답했지만 그 응답을 받아들일 수 없습니다. 관리자가 서버 로그에서 원인을 확인할 수 있습니다.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the identity provider's answer failed a security check"
+      },
+      "proxy_sign_in": {
+        "value": "이 서버는 회사 로그인 프록시에서 사용자 정보를 받아야 하는데, 정보가 전달되지 않았습니다. 평소 사용하는 주소로 SQLly를 열거나 관리자에게 문의하세요.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the reverse proxy sent no usable identity headers"
+      },
+      "signed_out": {
+        "value": "세션이 종료되었습니다. 계속하려면 다시 로그인하세요.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: a button was pressed after the session expired"
+      },
+      "wrong_origin": {
+        "value": "다른 사이트에서 보낸 요청이므로 무시되었습니다. 평소 사용하는 주소로 SQLly를 여세요.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the browser's Origin header did not match this server"
+      },
+      "not_allowed": {
+        "value": "이 페이지는 관리자용입니다. 필요하면 관리자에게 문의하세요.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: a person without the administrator or auditor role opened an admin page"
+      },
+      "no_profile": {
+        "value": "프로필이 존재하지 않거나 열 수 있는 권한이 없습니다. 필요하면 관리자에게 문의하세요.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: unknown or forbidden profile; the wording must not reveal which"
+      },
+      "not_found": {
+        "value": "이 주소에는 아무것도 없습니다.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: unknown address"
+      },
+      "no_query": {
+        "value": "이 공유 쿼리가 더 이상 없거나 열 수 없는 프로필에 속해 있습니다. 링크를 보낸 사람에게 문의하세요.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: a link to a shared query that was deleted or is not available to this person; the wording must not reveal which"
+      },
+      "unrecorded": {
+        "value": "감사 로그에 기록할 수 없어 작업이 중단되었습니다. 관리자에게 서버 디스크를 확인해 달라고 요청하세요.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the audit log cannot be written, so a sign-in or download is refused"
+      },
+      "audit_unreadable": {
+        "value": "감사 로그를 읽을 수 없습니다. 원인은 서버 로그에서 확인할 수 있습니다.",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page error: the log files could not be read"
+      },
+      "bad_filter": {
+        "value": "필터 중 하나를 해석할 수 없습니다. 날짜는 연-월-일 형식으로 입력하세요. 예: 2026-12-24.",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page error: a filter value, usually a date, is not valid"
+      }
+    },
+    "socket": {
+      "signed_out": {
+        "value": "세션이 종료되었습니다. 다시 로그인하려면 이 페이지를 새로 고치세요.",
+        "location": "SQLly Embedded team server → Workbench (SQLly in the browser): notification when the connection is refused because the person's sign-in expired"
+      },
+      "no_profile": {
+        "value": "이 프로필에 더 이상 접근할 수 없습니다. 필요하면 관리자에게 문의하세요.",
+        "location": "SQLly Embedded team server → Workbench (SQLly in the browser): notification when the connection is refused because no rule grants the profile"
+      },
+      "ended": {
+        "value": "관리자가 이 워크벤치를 종료했습니다. 다시 열려면 이 페이지를 새로 고치세요.",
+        "location": "SQLly Embedded team server → Workbench (SQLly in the browser): an administrator pressed End on the Sessions page and the open page tried to reconnect"
+      },
+      "failed": {
+        "value": "이 세션을 시작할 수 없습니다. 다시 시도하거나 관리자에게 서버 로그 확인을 요청하세요.",
+        "location": "SQLly Embedded team server → Workbench (SQLly in the browser): notification when the server could not prepare the session"
+      },
+      "license_domain": {
+        "value": "이 서버의 주소는 SQLly 라이선스에 포함되어 있지 않습니다. 관리자에게 라이선스가 등록된 도메인을 확인해 달라고 요청하세요.",
+        "location": "SQLly Embedded team server → Workbench (SQLly in the browser): notification when the license is bound to another domain"
+      }
+    },
+    "column": {
+      "person": {
+        "value": "사용자",
+        "location": "SQLly Embedded team server (web page in the browser) → Table column and filter field: the signed-in person's user id"
+      },
+      "profile": {
+        "value": "프로필",
+        "location": "SQLly Embedded team server (web page in the browser) → Table column: a named set of database connections"
+      },
+      "permission": {
+        "value": "권한",
+        "location": "SQLly Embedded team server (web page in the browser) → Table column: read-only or read and write"
+      },
+      "address": {
+        "value": "주소",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page, table column: the IP address the person connected from"
+      },
+      "since": {
+        "value": "시작 시간",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page, table column: when the session started"
+      },
+      "time": {
+        "value": "시간",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table column: when it happened"
+      },
+      "event": {
+        "value": "이벤트",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table column: technical event name such as query.end"
+      },
+      "connection": {
+        "value": "연결",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table column and filter field: name of the database connection"
+      },
+      "outcome": {
+        "value": "결과",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table column and filter field: completed, failed, cancelled or refused"
+      },
+      "details": {
+        "value": "세부 정보",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table column: SQL text, row counts, duration and errors"
+      }
+    },
+    "sessions": {
+      "seats": {
+        "value": "사용 중인 사용자 수: {used}/{total}",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: line under the title; license seats"
+      },
+      "open_title": {
+        "value": "열려 있는 워크벤치",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: heading above the table of browser tabs with SQLly open"
+      },
+      "none_open": {
+        "value": "현재 SQLly를 열어 둔 사용자가 없습니다.",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: shown instead of the table when it is empty"
+      },
+      "signed_in_title": {
+        "value": "로그인됨",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: heading above the table of signed-in browsers"
+      },
+      "proxy_note": {
+        "value": "프록시에서 로그인을 처리하므로 이 서버에는 로그인 목록이 없습니다.",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: shown instead of the sign-in table when a reverse proxy handles sign-in"
+      },
+      "end": {
+        "value": "종료",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: button in a table row that ends that session"
+      },
+      "end_for": {
+        "value": "{user}의 세션 종료",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: screen-reader label of the End button in a table row"
+      }
+    },
+    "access": {
+      "intro": {
+        "value": "이 규칙은 서버의 팀 파일에서 가져오며, 파일이 변경되면 몇 초 안에 다시 읽습니다. 일치하는 규칙이 없는 사용자는 아무것도 열 수 없습니다.",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: introduction"
+      },
+      "file_problem": {
+        "value": "팀 파일을 다시 읽을 수 없어 이전 규칙이 계속 적용됩니다. {error}",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: warning after a faulty edit of the configuration file; {error} is a technical message"
+      },
+      "who": {
+        "value": "대상",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, table column: the groups and people a rule names"
+      },
+      "group": {
+        "value": "그룹 {name}",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: one group in a list of groups and people"
+      },
+      "nobody": {
+        "value": "없음",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: shown when a role has no groups or people"
+      },
+      "roles": {
+        "value": "역할",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: heading above the administrators and auditors"
+      },
+      "admins": {
+        "value": "관리자: 세션, 접근 권한, 감사 로그",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: label before the groups and people with the administrator role"
+      },
+      "auditors": {
+        "value": "감사자: 감사 로그만",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: label before the groups and people with the auditor role"
+      },
+      "check_title": {
+        "value": "사용자가 열 수 있는 항목 확인",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: heading above the form that tests the rules for a person"
+      },
+      "check_groups": {
+        "value": "그룹(쉼표로 구분)",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, check form: label of the field for group names"
+      },
+      "check": {
+        "value": "확인",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, check form: button that tests the rules"
+      },
+      "check_none": {
+        "value": "일치하는 규칙이 없으므로 이 사용자는 아무것도 열 수 없습니다.",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, check form: result when no rule gives the person anything"
+      },
+      "because_named": {
+        "value": "규칙에 직접 지정됨",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, check result: the person is named in a rule, shown after a profile's name"
+      },
+      "because_group": {
+        "value": "{name} 그룹을 통해",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, check result: the group that gives the person a profile, shown after its name"
+      }
+    },
+    "audit": {
+      "off": {
+        "value": "감사 로그가 꺼져 있습니다. 켜려면 --audit-dir 옵션으로 서버를 시작하세요.",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page: shown when no log is configured; --audit-dir is a command-line flag and stays as is"
+      },
+      "contains": {
+        "value": "포함된 텍스트",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, filter field: searches the SQL and error text"
+      },
+      "since": {
+        "value": "시작일",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, filter field: first date to include"
+      },
+      "until": {
+        "value": "종료일",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, filter field: last date, included"
+      },
+      "any": {
+        "value": "전체",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, outcome filter: no restriction"
+      },
+      "search": {
+        "value": "검색",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page: button that applies the filters"
+      },
+      "download": {
+        "value": "다운로드",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page: button that downloads the filtered records as a file"
+      },
+      "empty": {
+        "value": "일치하는 기록이 없습니다.",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page: shown instead of the table when nothing was found"
+      },
+      "older": {
+        "value": "이전 기록",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page: button to the next page of results"
+      },
+      "rows": {
+        "value": "행 수: {count}",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, details: rows sent to the browser"
+      },
+      "changed": {
+        "value": "영향 받음: {count}",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, details: rows affected as the database reports it, which some databases also do for a SELECT"
+      },
+      "duration": {
+        "value": "{count}ms",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, details: how long a statement ran, in milliseconds"
+      }
+    },
+    "outcome": {
+      "completed": {
+        "value": "완료됨",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table and filter: the statement finished"
+      },
+      "failed": {
+        "value": "실패",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table and filter: the statement ended with an error"
+      },
+      "cancelled": {
+        "value": "취소됨",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table and filter: the statement was stopped"
+      },
+      "unfinished": {
+        "value": "끝나지 않음",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table: the statement started and has no end yet; it is still running, or the server stopped before it ended"
+      },
+      "refused": {
+        "value": "거부됨",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table and filter: the server did not allow it"
+      }
+    }
+  },
+  "team_queries": {
+    "tab": {
+      "value": "팀 쿼리",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Sidebar tab beside Explorer: queries that colleagues share on the server"
+    },
+    "share_current": {
+      "value": "쿼리 공유",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Toolbar button: shares the query in the active tab with everyone who can open this profile"
+    },
+    "refresh": {
+      "value": "새로 고침",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Toolbar button: reads the list from the server again"
+    },
+    "filter_placeholder": {
+      "value": "이름, 작성자 또는 텍스트로 필터링",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Filter field above the list: placeholder text"
+    },
+    "name_placeholder": {
+      "value": "쿼리 이름",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Name field when sharing or renaming: placeholder text"
+    },
+    "loading": {
+      "value": "팀 쿼리를 불러오는 중…",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List area: shown while the list is being read"
+    },
+    "empty": {
+      "value": "아직 공유된 쿼리가 없습니다. 탭에서 쿼리를 작성한 다음 “쿼리 공유”를 선택하세요.",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List area: shown when there are no shared queries; Share query is the toolbar button"
+    },
+    "no_match": {
+      "value": "필터와 일치하는 쿼리가 없습니다.",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List area: shown when the filter hides every query"
+    },
+    "retry": {
+      "value": "다시 시도",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List area: button after the list could not be read"
+    },
+    "share_question": {
+      "value": "이 프로필을 열 수 있는 모든 사용자와 이 쿼리 공유",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: text above the name field when sharing"
+    },
+    "share": {
+      "value": "공유",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: button that shares the query"
+    },
+    "rename_question": {
+      "value": "모든 사용자에게 표시될 새 이름",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: text above the name field when renaming a shared query"
+    },
+    "rename": {
+      "value": "이름 바꾸기",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: button that renames the shared query"
+    },
+    "delete_question": {
+      "value": "모든 사용자에게서 “{name}” 쿼리를 삭제할까요?",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: question before a shared query is deleted; {name} is its name"
+    },
+    "delete": {
+      "value": "삭제",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: button that deletes the shared query"
+    },
+    "cancel": {
+      "value": "취소",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: button that closes the question without doing anything"
+    },
+    "menu": {
+      "tooltip": {
+        "value": "{name} 옵션",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row, three-dot button: tooltip and screen-reader label; {name} is the query's name"
+      },
+      "open": {
+        "value": "새 탭에서 열기",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: opens the query without running it"
+      },
+      "copy_link": {
+        "value": "링크 복사",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: copies an address that opens this query for a colleague"
+      },
+      "replace": {
+        "value": "활성 탭의 쿼리로 바꾸기",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: overwrites the shared text with the active tab's text"
+      },
+      "rename": {
+        "value": "이름 바꾸기…",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: asks for a new name for the shared query"
+      },
+      "delete": {
+        "value": "삭제…",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: asks before deleting the shared query"
+      }
+    },
+    "link_copied": {
+      "value": "링크를 복사했습니다",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: short notice in the corner after Copy link in the list row menu"
+    },
+    "error": {
+      "unreachable": {
+        "value": "서버에 연결할 수 없습니다. 네트워크 연결을 확인한 후 다시 시도하세요.",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: no answer from the server"
+      },
+      "signed_out": {
+        "value": "세션이 종료되었습니다. 다시 로그인하려면 이 페이지를 새로 고치세요.",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: the person's sign-in expired"
+      },
+      "not_found": {
+        "value": "이 쿼리가 더 이상 없거나 해당 프로필에 더 이상 접근할 수 없습니다.",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: the shared query was deleted or access was removed"
+      },
+      "not_yours": {
+        "value": "이 쿼리를 공유한 사용자나 관리자만 변경할 수 있습니다.",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: a change by someone else was refused"
+      },
+      "changed": {
+        "value": "쿼리를 불러온 후 다른 사용자가 이 쿼리를 변경했습니다. 이제 목록에 변경된 버전이 표시됩니다. 내용을 확인한 후 다시 시도하세요.",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: two people edited the same shared query"
+      },
+      "invalid": {
+        "value": "쿼리 이름(최대 200자)과 공유할 텍스트(최대 512 KB)를 입력하세요.",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: empty or too long name or query text"
+      },
+      "full": {
+        "value": "서버에 저장할 수 있는 팀 쿼리 수가 한도에 도달했습니다. 더 이상 사용하지 않는 쿼리를 삭제하세요.",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: the limit of shared queries is reached"
+      },
+      "server": {
+        "value": "서버에서 작업을 완료하지 못했습니다. 원인은 서버 로그에서 확인할 수 있습니다.",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: any other failure on the server"
+      }
+    }
   }
 }

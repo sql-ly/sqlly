@@ -25,6 +25,7 @@ pub mod fsmodel;
 pub mod graph;
 pub mod kql;
 pub mod message;
+pub mod redis;
 pub mod seclex;
 pub mod sqlcmd;
 pub mod sqlformat;

@@ -138,7 +138,7 @@ pub(crate) async fn dispatch_request(
             connection_key,
             cell_previews,
         } => {
-            let profile = resolve_profile!(connection, id, frames, pool);
+            let mut profile = resolve_profile!(connection, id, frames, pool);
             // Proxy mode enforces the catalog's SELECT-only policy here, before
             // a driver is even chosen: the browser's copy of the flag is
             // untrusted, and a refused statement must never reach the server.
@@ -155,6 +155,33 @@ pub(crate) async fn dispatch_request(
                         })
                         .await;
                     return true;
+                }
+                if profile.enforce_read_only {
+                    use sqlly_intel::query::safety;
+                    // The driver would refuse the same text, in words meant
+                    // for an AI session.
+                    if let Err(error) = safety::check_connection_policy_for(&profile, &sql) {
+                        let reason = error.to_string();
+                        let reason = reason
+                            .split_once(safety::READ_ONLY_REFUSAL_PREFIX)
+                            .map_or(reason.as_str(), |(_, rest)| {
+                                rest.trim_start_matches([';', ' '])
+                            });
+                        frames
+                            .send(EngineFrame::RequestFailed {
+                                id,
+                                error: read_only_policy_error(Some(reason)),
+                            })
+                            .await;
+                        return true;
+                    }
+                    // PostgreSQL takes a `SET` back with the transaction
+                    // around it. One that passed the gate changes only this
+                    // session and calls nothing, so on its own it runs
+                    // without.
+                    if safety::is_session_set_batch(profile.database_type, &sql) {
+                        profile.enforce_read_only = false;
+                    }
                 }
             }
             let buffer = row_buffer.unwrap_or(DEFAULT_ROW_BUFFER).max(1);

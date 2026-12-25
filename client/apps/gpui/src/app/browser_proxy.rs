@@ -253,6 +253,9 @@ impl AppView {
         if !session.open.is_empty() {
             self.open_launch_tabs(std::mem::take(&mut session.open), cx);
         }
+        if let Some(panel) = self.sidebar.read(cx).team_queries().cloned() {
+            panel.update(cx, |panel, cx| panel.open_linked(cx));
+        }
 
         // Follow the embedded license: trouble is announced the moment the
         // bridge pushes it, and recovery restores the normal status line.
@@ -346,5 +349,48 @@ impl AppView {
         Self::toast_update_outcome(Notification::info(message), cx);
         self.save_workspace_session(cx);
         cx.notify();
+    }
+
+    /// Open a team server's shared query, or hand its panel the active tab.
+    pub(super) fn handle_team_queries_event(
+        &mut self,
+        event: &crate::team_queries::TeamQueriesEvent,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::team_queries::{Draft, TeamQueriesEvent};
+        if let TeamQueriesEvent::Open(query) = event {
+            let profiles = ConnectionStore::global().list();
+            self.open_launch_tabs(vec![crate::team_queries::launch(query, &profiles)], cx);
+            return;
+        }
+        if matches!(event, TeamQueriesEvent::LinkCopied) {
+            let message = crate::localization::text("team_queries.link_copied");
+            Self::toast_update_outcome(
+                gpui_component::notification::Notification::success(message),
+                cx,
+            );
+            return;
+        }
+        let Some(panel) = self.sidebar.read(cx).team_queries().cloned() else {
+            return;
+        };
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let draft = Draft {
+            name: tab.name.clone(),
+            sql: tab.editor.read(cx).text().to_string(),
+            connection: self.active_profile.as_ref().map(|p| p.name.clone()),
+            database: self
+                .active_profile
+                .as_ref()
+                .and_then(|p| p.database.clone()),
+            revision: 0,
+        };
+        panel.update(cx, |panel, cx| match event {
+            TeamQueriesEvent::ReplaceRequested(query) => panel.replace(query, draft, cx),
+            _ => panel.name_new(draft, window, cx),
+        });
     }
 }

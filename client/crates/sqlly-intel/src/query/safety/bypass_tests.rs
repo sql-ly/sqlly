@@ -741,3 +741,572 @@ fn redshift_wrap_rolls_back_and_refuses_truncate() {
     );
     assert!(refused(db, "DELETE FROM t; COMMIT").contains("COMMIT"));
 }
+
+/// T-SQL needs no `;` between statements, so a verb after a finished SELECT
+/// runs. These words are reserved there: bare, they are never a name.
+#[test]
+fn tsql_verbs_without_a_separator_are_blocked() {
+    for sql in [
+        "SELECT 1 KILL 53",
+        "SELECT 1KILL 53",
+        "SELECT 1e5KILL 53",
+        "SELECT 0x0KILL 53",
+        "SELECT 1\u{a0}KILL 53",
+        "SELECT 1 RECONFIGURE",
+        "SELECT 1 RECONFIGURE WITH OVERRIDE",
+        "SELECT 1 SHUTDOWN WITH NOWAIT",
+        "SELECT 1 WRITETEXT t.c @p 'x'",
+        "SELECT 1 UPDATETEXT t.c @p 0 NULL 'x'",
+        "SELECT 1 CHECKPOINT",
+        "SELECT 1 SETUSER 'dbo'",
+        "SELECT 1 REVERT",
+        "SELECT 1 RAISERROR('x', 20, 1) WITH LOG",
+        "SELECT 1 WAITFOR (RECEIVE TOP (1) * FROM q), TIMEOUT 1",
+        "SELECT 1 IF 1 = 1 RECEIVE * FROM q",
+        "SELECT 1 OPEN MASTER KEY DECRYPTION BY PASSWORD = 'x'",
+        "SELECT 1 DISABLE TRIGGER tr ON dbo.t",
+        "SELECT 1 END CONVERSATION @h",
+        "SELECT 1e5TRUNCATE TABLE t",
+        "SET NOCOUNT ON KILL 53",
+        "USE master KILL 53",
+        "SELECT * FROM OPENQUERY(linked, 'DELETE t')",
+        "SELECT * FROM [OPENQUERY](linked, 'DELETE t')",
+        "SELECT NEXT VALUE FOR dbo.seq",
+        "SELECT 1; RECEIVE (SELECT 1)",
+    ] {
+        for db in [DatabaseType::SqlServer, DatabaseType::AzureSqlDatabase] {
+            assert!(blocked_for(db, sql), "{db:?}: {sql}");
+        }
+    }
+}
+
+#[test]
+fn postgres_functions_that_act_are_blocked() {
+    for sql in [
+        "SELECT setval('s', 1)",
+        "SELECT nextval('s')",
+        "SELECT pg_catalog.setval('s', 1)",
+        "SELECT \"setval\" ('s', 1)",
+        "SELECT setval /* x */ ('s', 1)",
+        r#"SELECT U&"\0073etval"('s', 1)"#,
+        "SELECT lo_unlink(1)",
+        "SELECT lo_from_bytea(0, 'x')",
+        "SELECT lo_put(1, 0, 'x')",
+        "SELECT lowrite(0, 'x')",
+        "SELECT pg_terminate_backend(5)",
+        "SELECT pg_cancel_backend(5)",
+        "SELECT dblink_exec('dbname=x', 'DELETE FROM t')",
+        "SELECT * FROM dblink('dbname=x', 'SELECT 1') AS t(a int)",
+        "SELECT dblink_send_query('c', 'DELETE FROM t')",
+        "SELECT pg_reload_conf()",
+        "SELECT pg_switch_wal()",
+        "SELECT pg_promote()",
+        "SELECT pg_notify('c', 'x')",
+        "SELECT set_config('transaction_read_only', 'off', false)",
+        "SELECT pg_logical_slot_get_changes('s', NULL, NULL)",
+        "SELECT pg_replication_slot_advance('s', '0/0')",
+        "SELECT pg_stat_reset()",
+        "SELECT pg_stat_statements_reset()",
+        "SELECT pg_drop_replication_slot('s')",
+        "SELECT pg_file_write('x', 'y', false)",
+        "SELECT cron.schedule('x', '* * * * *', 'DELETE FROM t')",
+        "SELECT query_to_xml('DELETE FROM t', true, true, '')",
+        "SELECT query_to_xml('SELECT setval(''s'', 1)', true, true, '')",
+        "SELECT query_to_xml($$SELECT pg_terminate_backend(5)$$, true, true, '')",
+        "SELECT query_to_xml('SELECT ' || 1, true, true, '')",
+        "SELECT * FROM crosstab('SELECT 1', 'SELECT setval(''s'', 1)') AS c(a int)",
+    ] {
+        assert!(blocked_for(DatabaseType::Postgres, sql), "{sql}");
+    }
+}
+
+#[test]
+fn functions_that_act_are_blocked_on_the_other_engines() {
+    for (db, sql) in [
+        (DatabaseType::MySql, "SELECT get_lock('a', 1)"),
+        (
+            DatabaseType::MySql,
+            "SELECT group_replication_set_as_primary('x')",
+        ),
+        (DatabaseType::MySql, "SELECT sys_exec('id')"),
+        (DatabaseType::MySql, "KILL (SELECT 53)"),
+        (DatabaseType::MariaDb, "SELECT nextval(s)"),
+        (DatabaseType::MariaDb, "SELECT setval(s, 1)"),
+        (DatabaseType::MariaDb, "SELECT NEXT VALUE FOR s"),
+        (DatabaseType::Oracle, "SELECT seq.NEXTVAL FROM dual"),
+        (
+            DatabaseType::Oracle,
+            "SELECT utl_http.request('http://x') FROM dual",
+        ),
+        (DatabaseType::CockroachDb, "SELECT setval('s', 1)"),
+        (DatabaseType::DuckDb, "SELECT nextval('s')"),
+        (
+            DatabaseType::ClickHouse,
+            "SELECT * FROM executable('x.sh', TabSeparated, 'a Int8')",
+        ),
+    ] {
+        assert!(blocked_for(db, sql), "{db:?}: {sql}");
+    }
+}
+
+/// The same words as names, in the positions people really use them.
+#[test]
+fn action_words_used_as_names_still_pass() {
+    for (db, sql) in [
+        (DatabaseType::SqlServer, "SELECT [kill] FROM t"),
+        (DatabaseType::SqlServer, "SELECT 1 AS [shutdown]"),
+        (DatabaseType::SqlServer, "SELECT \"open\", \"close\" FROM p"),
+        (DatabaseType::SqlServer, "SELECT @kill"),
+        (DatabaseType::SqlServer, "SELECT killed, shutdown_at FROM t"),
+        (DatabaseType::SqlServer, "SELECT 'KILL 53' -- SHUTDOWN"),
+        (
+            DatabaseType::SqlServer,
+            "SELECT 1e5 AS e, 0x1F AS h, 1.5e-3",
+        ),
+        (
+            DatabaseType::SqlServer,
+            "SELECT a FROM t ORDER BY a OFFSET 5 ROWS FETCH NEXT 5 ROWS ONLY",
+        ),
+        (DatabaseType::SqlServer, "SELECT IIF(a = 1, 2, 3) FROM t"),
+        (DatabaseType::SqlServer, "SELECT next, value FROM t"),
+        (
+            DatabaseType::SqlServer,
+            "SELECT CASE WHEN a = 1 THEN 2 END conversation FROM t",
+        ),
+        (DatabaseType::Postgres, "SELECT open, close FROM prices"),
+        (DatabaseType::Postgres, "SELECT kill, shutdown FROM t"),
+        (DatabaseType::Postgres, "SELECT 1 kill"),
+        (DatabaseType::Postgres, "SELECT setval, t.nextval FROM t"),
+        (DatabaseType::Postgres, "SELECT 1 AS setval"),
+        (DatabaseType::Postgres, "SELECT currval('s'), lastval()"),
+        (DatabaseType::Postgres, "SELECT * FROM pg_stat_activity"),
+        (DatabaseType::Postgres, "SELECT pg_advisory_xact_lock(1)"),
+        (
+            DatabaseType::Postgres,
+            "SELECT pg_size_pretty(pg_relation_size('t'))",
+        ),
+        (
+            DatabaseType::Postgres,
+            "SELECT schedule, http_post FROM jobs",
+        ),
+        (DatabaseType::Postgres, "SELECT schedule('x')"),
+        (
+            DatabaseType::Postgres,
+            "SELECT * FROM crosstab('SELECT a, b, c FROM t', $$VALUES ('x')$$) AS c(a int)",
+        ),
+        (
+            DatabaseType::Postgres,
+            "SELECT query_to_xml('SELECT ''it'' FROM t', true, true, '')",
+        ),
+        (DatabaseType::MySql, "SELECT IF(a = 1, 2, 3) FROM t"),
+        (DatabaseType::MySql, "SELECT kill FROM t"),
+        (DatabaseType::Oracle, "SELECT nextval FROM t"),
+        (DatabaseType::ClickHouse, "SELECT executable FROM t"),
+    ] {
+        let c = classify_select_only_for(db, sql);
+        assert!(c.select_only, "{db:?}: {sql}: {:?}", c.reason);
+    }
+    // Text whose engine is unknown is judged as T-SQL too, where some of
+    // these are reserved. Only the statement shape is refused there.
+    for sql in [
+        "SELECT open, close, low FROM prices WHERE open > 1 AND close BETWEEN 1 AND 2",
+        "SELECT kill, 1 AS shutdown FROM t",
+        "SELECT IF(a, b, c), CASE WHEN a THEN IF(b, 1, 2) END FROM t",
+    ] {
+        let c = classify_select_only(sql);
+        assert!(c.select_only, "{sql}: {:?}", c.reason);
+    }
+    assert!(!classify_select_only("SELECT 1 KILL 53").select_only);
+    assert!(!classify_select_only("SELECT 1 SHUTDOWN").select_only);
+}
+
+/// The team server runs a lone `SET` outside the read-only transaction, so
+/// nothing that could call a function may count as one.
+#[test]
+fn only_a_set_that_calls_nothing_is_a_session_set_batch() {
+    use crate::query::safety::is_session_set_batch as lone;
+    use DatabaseType::{MySql, Postgres, SqlServer};
+    assert!(lone(Postgres, "SET search_path = app, public"));
+    assert!(lone(Postgres, "SET a.b = '1'; SET c.d = '2';"));
+    for (engine, sql) in [
+        (Postgres, "SET a.b = '1'; SELECT add_note()"),
+        (Postgres, "SET a.b = '1'; DELETE FROM t"),
+        (Postgres, "SET a.b = add_note()"),
+        (Postgres, "SELECT 1"),
+        (Postgres, ""),
+        (MySql, "SET @x = add_note()"),
+        (MySql, "SET @x = 1"),
+        (SqlServer, "SET NOCOUNT ON"),
+    ] {
+        assert!(!lone(engine, sql), "{sql}");
+    }
+}
+
+/// SQL Server reads `$.` as an amount of money, so the word after it starts
+/// a statement and is not a column of anything.
+#[test]
+fn a_verb_after_a_currency_sign_or_a_number_is_still_a_verb() {
+    for value in [
+        "$.",
+        "\u{20ac}.",
+        "\u{a3}.",
+        "\u{a5}.",
+        "$",
+        "\u{20ac}",
+        "$1.",
+        "$ .",
+        "-$.",
+        "1.",
+        "0x.",
+        ".5",
+        ".5.",
+        "1e5.",
+        "@a.",
+    ] {
+        for verb in [
+            "KILL 32000",
+            "RECONFIGURE",
+            "WAITFOR DELAY '1'",
+            "DISABLE TRIGGER ALL ON ALL SERVER",
+            "ENABLE TRIGGER a ON b",
+            "ADD SIGNATURE TO a BY CERTIFICATE b",
+            "DELETE t",
+            "DBCC FREEPROCCACHE",
+        ] {
+            let text = format!("SELECT {value}{verb}");
+            assert!(
+                !classify_select_only_for(DatabaseType::SqlServer, &text).select_only,
+                "{text}"
+            );
+            // `@a.kill` is a name wherever a variable is one.
+            if value != "@a." {
+                assert!(!classify_select_only(&text).select_only, "unknown: {text}");
+            }
+        }
+    }
+    // A column of that name has to be written in brackets there.
+    for text in ["SELECT t.[kill], t.[close] FROM t", "SELECT $1.5, $ AS a"] {
+        let found = classify_select_only_for(DatabaseType::SqlServer, text);
+        assert!(found.select_only, "{text}: {:?}", found.reason);
+    }
+    for text in [
+        "SELECT t.kill, t.shutdown FROM t",
+        "SELECT a.disable FROM a",
+    ] {
+        let found = classify_select_only(text);
+        assert!(found.select_only, "{text}: {:?}", found.reason);
+        assert!(classify_select_only_for(DatabaseType::Postgres, text).select_only);
+    }
+}
+
+/// `IF` and `PRINT` read as long as everything with them does.
+#[test]
+fn a_condition_around_reads_is_a_read_on_sql_server() {
+    let on = |text: &str| classify_select_only_for(DatabaseType::SqlServer, text);
+    for text in [
+        "IF EXISTS (SELECT 1 FROM t) SELECT 1 ELSE SELECT 0",
+        "IF 1 = 1 SELECT 1; ELSE SELECT 0",
+        "IF 1 = 1 PRINT 'x'",
+        "SELECT 1 IF 1 = 1 SELECT 2",
+        "PRINT 'x' SELECT 1",
+        "PRINT 'x'",
+    ] {
+        assert!(on(text).select_only, "{text}: {:?}", on(text).reason);
+    }
+    for text in [
+        "IF 1 = 1 DELETE t",
+        "IF 1 = 1 KILL 32000",
+        "IF 1 = 1 SELECT 1 ELSE EXEC p",
+        "IF 1 = 1 SELECT 1 INTO x",
+        "WHILE 1 = 1 SELECT 1",
+        "PRINT 'x' TRUNCATE TABLE t",
+        "PRINT 'x' KILL 32000",
+        "PRINT 'x' WAITFOR DELAY '1'",
+        "ELSE p",
+        "IF 1 = 1 p",
+    ] {
+        assert!(!on(text).select_only, "{text}");
+    }
+    assert!(!classify_select_only_for(DatabaseType::Postgres, "PRINT 'x'").select_only);
+}
+
+#[test]
+fn functions_that_reach_other_servers_or_the_scheduler_are_refused() {
+    let on = |text: &str| classify_select_only_for(DatabaseType::Postgres, text).select_only;
+    for text in [
+        "SELECT run_command_on_workers('DROP TABLE t')",
+        "SELECT run_command_on_shards('t', 'DROP TABLE %s')",
+        "SELECT aws_lambda.invoke('x', '{}')",
+        "SELECT * FROM aws_s3.query_export_to_s3('SELECT 1', 'x')",
+        "SELECT aws_s3.table_import_from_s3('t', '', '', 'x')",
+        "SELECT cron.schedule('a', 'b')",
+        "SELECT cron.schedule_in_database('a', 'b', 'c', 'd')",
+        "SET search_path = cron; SELECT schedule('a', 'b', 'c')",
+        "SELECT unschedule(1)",
+        "SELECT invoke('x', '{}')",
+    ] {
+        assert!(!on(text), "{text}");
+    }
+    for text in [
+        "SELECT schedule, invoke FROM t",
+        "SELECT ops.schedule(1)",
+        "SELECT * FROM cron.job",
+        "SELECT query_to_xml('SELECT 1', true, true, '')",
+        "SELECT * FROM crosstab('SELECT 1, 2, 3') AS t(a int, b int)",
+    ] {
+        assert!(on(text), "{text}");
+    }
+}
+
+/// The check itself must not be slow on a run of punctuation.
+#[test]
+fn no_run_of_punctuation_takes_quadratic_time_to_judge() {
+    const MARKS: &str = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ \na1x";
+    let mut pieces: Vec<String> = MARKS.chars().map(String::from).collect();
+    for a in MARKS.chars() {
+        pieces.extend(MARKS.chars().filter(|b| *b > a).map(|b| format!("{a}{b}")));
+    }
+    let best = |db, piece: &str, bytes: usize, runs: usize| {
+        let text = piece.repeat(bytes / piece.len());
+        (0..runs)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                std::hint::black_box(classify_select_only_for(db, &text));
+                started.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    std::thread::scope(|scope| {
+        for db in [
+            DatabaseType::Sqlite,
+            DatabaseType::SqlServer,
+            DatabaseType::Postgres,
+            DatabaseType::CockroachDb,
+            DatabaseType::Redshift,
+            DatabaseType::MySql,
+            DatabaseType::DuckDb,
+            DatabaseType::ClickHouse,
+            DatabaseType::Oracle,
+            DatabaseType::Snowflake,
+            DatabaseType::BigQuery,
+            DatabaseType::Databricks,
+            DatabaseType::Kusto,
+            DatabaseType::Lance,
+        ] {
+            let pieces = &pieces;
+            scope.spawn(move || {
+                for piece in pieces {
+                    let slow = |runs| best(db, piece, 2048, runs).as_millis() >= 8;
+                    if !slow(1) || !slow(3) {
+                        continue;
+                    }
+                    let small = best(db, piece, 8 * 1024, 3);
+                    let large = best(db, piece, 32 * 1024, 3);
+                    assert!(
+                        large.as_millis() < 250 || large < small * 12,
+                        "{db:?} {piece:?}: 8 KB {small:?}, 32 KB {large:?}"
+                    );
+                }
+            });
+        }
+    });
+}
+
+/// Service Broker's verbs are not reserved, so they can follow anything a
+/// column alias cannot.
+#[test]
+fn service_broker_verbs_are_refused_and_columns_of_the_name_are_not() {
+    let on = |text: &str| classify_select_only_for(DatabaseType::SqlServer, text).select_only;
+    for text in [
+        "SELECT 1 FROM t WHERE a = 1 RECEIVE * FROM q",
+        "SELECT 1 FROM t WHERE a = 1 RECEIVE TOP (1) a, b FROM q",
+        "PRINT 'x' RECEIVE message_body FROM q",
+        "PRINT 'x' RECEIVE @a = message_body FROM q",
+        "IF 1 = 1 RECEIVE CAST(message_body AS xml) FROM q",
+        "IF 1 = 1 SEND ON CONVERSATION @h ('x')",
+        "PRINT 'x' MOVE CONVERSATION @h TO @g",
+        "PRINT 'x' GET CONVERSATION GROUP @g FROM q",
+        "PRINT 'x' DISABLE TRIGGER a ON b",
+    ] {
+        assert!(!on(text), "{text}");
+    }
+    for text in [
+        "SELECT receive, send, move, get FROM t",
+        "SELECT receive * 2, a receive FROM t",
+        "SELECT a FROM t send ON 1 = 1",
+        "SELECT t.receive FROM t receive WHERE receive = 1",
+    ] {
+        assert!(on(text), "{text}");
+    }
+}
+
+/// Every character SQL Server 2022 was seen to run `KILL` right after: as
+/// space (`SELECT 1␠KILL`) and as a currency sign (`SELECT $KILL`,
+/// `SELECT $.KILL`).
+#[test]
+fn every_space_and_currency_sign_of_sql_server_is_known() {
+    let spaces = "\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\u{9}\u{a}\u{b}\u{c}\u{d}\u{e}\u{f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f}\u{20}\u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{200b}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
+    let signs = "\u{5c}\u{a2}\u{a3}\u{a4}\u{a5}\u{9f2}\u{9f3}\u{e3f}\u{17db}\u{20a0}\u{20a1}\u{20a2}\u{20a3}\u{20a4}\u{20a5}\u{20a6}\u{20a7}\u{20a8}\u{20a9}\u{20aa}\u{20ab}\u{20ac}\u{20ad}\u{20ae}\u{20af}\u{20b0}\u{20b1}\u{fdfc}\u{fe69}\u{ff04}\u{ffe0}\u{ffe1}\u{ffe5}\u{ffe6}";
+    let spaced = spaces.chars().flat_map(|c| {
+        [
+            format!("SELECT 1{c}KILL 32000"),
+            format!("SELECT 1 AS a KILL{c}32000"),
+        ]
+    });
+    let signed = signs
+        .chars()
+        .flat_map(|c| ["", ".", "1", "1."].map(|n| format!("SELECT {c}{n}KILL 32000")));
+    for text in spaced.chain(signed) {
+        assert!(
+            !classify_select_only_for(DatabaseType::SqlServer, &text).select_only,
+            "{text:?}"
+        );
+        assert!(
+            !classify_select_only(&text).select_only,
+            "unknown: {text:?}"
+        );
+    }
+}
+
+/// These words are reserved on SQL Server only; elsewhere they are columns.
+#[test]
+fn verbs_of_sql_server_are_ordinary_columns_on_every_other_engine() {
+    for db in DatabaseType::ALL {
+        // Redis and Kusto have no SQL to read.
+        let sql_server = db.connection_kind() == sqlly_core::ConnectionKind::Tds;
+        if sql_server || db.is_kql() || db.is_command_engine() {
+            continue;
+        }
+        for text in [
+            "SELECT open, high, low, close FROM prices",
+            "SELECT load, save, dump, kill FROM t",
+            "SELECT t.open, t.close, t.load, t.save, t.dump, t.kill FROM t",
+            "SELECT open + close AS load FROM t WHERE kill = 1 ORDER BY close",
+            "SELECT SUM(receive), receive + 1 FROM t",
+        ] {
+            let found = classify_select_only_for(db, text);
+            assert!(found.select_only, "{db:?}: {text}: {:?}", found.reason);
+        }
+    }
+    assert!(
+        !classify_select_only_for(DatabaseType::SqlServer, "SELECT open, close FROM t").select_only
+    );
+    for db in [DatabaseType::Lance, DatabaseType::LanceDb] {
+        assert!(!classify_select_only_for(db, "SELECT 1 KILL 32000").select_only);
+        assert!(!classify_select_only_for(db, "SELECT $.KILL 32000").select_only);
+    }
+}
+
+#[test]
+fn conversation_and_classification_statements_are_refused_in_every_form() {
+    let on = |text: &str| classify_select_only_for(DatabaseType::SqlServer, text).select_only;
+    for before in [
+        "SELECT 1 a ",
+        "SELECT 1 a WHERE 1 = 1 ",
+        "IF (SELECT 1)=1 ",
+        "IF 1 = 1 SELECT 1 a ELSE ",
+        "PRINT 'x' ",
+        "SELECT * FROM t ",
+        "SET NOCOUNT ON ",
+        "SELECT @from ",
+        "SELECT $.",
+        "SELECT $-",
+        "SELECT $1,",
+        // The number `1e`, then the word.
+        "SELECT 1e",
+        "SELECT 1",
+        "SELECT 1 [where] ",
+    ] {
+        for statement in [
+            "END CONVERSATION @h",
+            "DISABLE TRIGGER a ON b",
+            "ENABLE TRIGGER a ON b",
+            "END CONVERSATION(@h)",
+            "END CONVERSATION '1'",
+            "END CONVERSATION N'1' WITH CLEANUP",
+            "END CONVERSATION NULL",
+            "ADD SENSITIVITY CLASSIFICATION TO dbo.t.c WITH (LABEL = 'x')",
+            "RECEIVE * FROM q",
+            "RECEIVE -1 x FROM q",
+            "RECEIVE +1 x FROM q",
+            "RECEIVE ~1 x, * FROM q",
+            "RECEIVE $1 x FROM q",
+            "RECEIVE \u{20ac} x FROM q",
+            "RECEIVE .5 x FROM q",
+            "RECEIVE NULL x FROM q",
+            "RECEIVE LEFT('a', 1) x FROM q",
+            "RECEIVE CASE WHEN 1 = 1 THEN 1 END x FROM q",
+            "RECEIVE CONVERT(xml, message_body) FROM q",
+            "RECEIVE CURRENT_TIMESTAMP x FROM q",
+            "RECEIVE [from] FROM q",
+            "RECEIVE @x = 1 FROM q",
+        ] {
+            assert!(!on(&format!("{before}{statement}")), "{before}{statement}");
+        }
+    }
+    for text in [
+        "SELECT SUM(receive), MAX(t.receive) FROM t",
+        "SELECT * FROM a JOIN receive r ON r.x = a.x",
+        "SELECT * FROM receive r",
+        "SELECT 1 AS receive, receive * 2, receive - 1 FROM t WHERE receive + 1 > 0",
+        "SELECT a receive FROM t receive LEFT JOIN u ON receive.a = u.a",
+        "SELECT CASE WHEN a = 1 THEN receive END conversation, 2 FROM t",
+        "SELECT CASE a WHEN 1 THEN 2 END conversation",
+    ] {
+        assert!(on(text), "{text}");
+    }
+}
+
+#[test]
+fn functions_that_change_a_citus_cluster_are_refused() {
+    for call in [
+        "master_run_on_worker(ARRAY['a'], ARRAY[1], ARRAY['x'], true)",
+        "citus_add_node('h', 1)",
+        "pg_catalog.citus_add_node('h', 1)",
+        "citus_remove_node('h', 1)",
+        "citus_disable_node('h', 1)",
+        "master_add_node('h', 1)",
+        "master_remove_node('h', 1)",
+        "start_metadata_sync_to_node('h', 1)",
+        "citus_move_shard_placement(1, 'a', 1, 'b', 1)",
+        "rebalance_table_shards()",
+        "create_distributed_table('t', 'a')",
+        "undistribute_table('t')",
+    ] {
+        let text = format!("SELECT {call}");
+        assert!(
+            !classify_select_only_for(DatabaseType::Postgres, &text).select_only,
+            "{text}"
+        );
+    }
+    for text in [
+        "SELECT * FROM citus_get_active_worker_nodes()",
+        "SELECT citus_version()",
+    ] {
+        assert!(classify_select_only_for(DatabaseType::Postgres, text).select_only);
+    }
+}
+
+/// Every finding names its line, which must not mean counting from the top.
+#[test]
+fn many_findings_are_judged_in_proportion_to_the_text() {
+    for db in [DatabaseType::Kusto, DatabaseType::Snowflake] {
+        let best = |bytes: usize| {
+            let text = ";.".repeat(bytes / 2);
+            (0..3)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    std::hint::black_box(classify_select_only_for(db, &text));
+                    started.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let (small, large) = (best(64 * 1024), best(256 * 1024));
+        assert!(
+            large.as_millis() < 250 || large < small * 10,
+            "{db:?}: 64 KB {small:?}, 256 KB {large:?}"
+        );
+    }
+}

@@ -286,19 +286,12 @@ fn calls_its_result(after: &[Token<'_>]) -> bool {
     false
 }
 
-fn line_of(text: &str, offset: usize) -> usize {
-    text.as_bytes()[..offset.min(text.len())]
-        .iter()
-        .filter(|b| **b == b'\n')
-        .count()
-        + 1
-}
-
 /// Every statement of `sql` that is not a plain read, in order, under any
 /// reading Snowflake could apply. `USE` counts as a read: it changes where
 /// the next statement looks, not what is there.
 pub fn non_read_statements(sql: &str) -> Vec<SnowflakeFinding> {
     let mut out: Vec<SnowflakeFinding> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for unit in unit_views(sql, Destination::Engine(DatabaseType::Snowflake)) {
         for view in &unit.views.views {
             let tokens: Vec<Token<'_>> = view
@@ -312,11 +305,11 @@ pub fn non_read_statements(sql: &str) -> Vec<SnowflakeFinding> {
                         continue;
                     };
                     let (start, end) = unit.map_span(found.start, found.end);
-                    if out.iter().any(|f| f.start == start && f.name == found.name) {
+                    if !seen.insert((start, found.name.clone())) {
                         continue;
                     }
                     out.push(SnowflakeFinding {
-                        line: line_of(sql, start),
+                        line: 1,
                         name: found.name,
                         access: found.access,
                         reason: found.reason,
@@ -328,6 +321,16 @@ pub fn non_read_statements(sql: &str) -> Vec<SnowflakeFinding> {
         }
     }
     out.sort_by_key(|f| f.start);
+    let (mut line, mut counted) = (1, 0);
+    for found in &mut out {
+        let start = found.start.min(sql.len());
+        line += sql.as_bytes()[counted..start]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count();
+        counted = start;
+        found.line = line;
+    }
     out
 }
 

@@ -500,6 +500,8 @@ mod sql_agent;
 mod sql_library;
 #[cfg(not(target_arch = "wasm32"))]
 mod sql_library_model;
+#[cfg(any(target_arch = "wasm32", test))]
+mod team_queries;
 pub use sqlly_lang::sqlformat as sql_formatter;
 mod protobuf_schema;
 mod spatial_canvas;

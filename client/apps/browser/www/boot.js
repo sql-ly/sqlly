@@ -588,7 +588,11 @@ async function fetchWasmWithProgress(url) {
       }),
     );
   }
-  const total = Number(response.headers.get('Content-Length')) || 0;
+  // On a compressed answer the length is the compressed one, while the bytes
+  // counted below are not.
+  const total = response.headers.get('Content-Encoding')
+    ? 0
+    : Number(response.headers.get('Content-Length')) || 0;
   if (!response.body) {
     return response;
   }

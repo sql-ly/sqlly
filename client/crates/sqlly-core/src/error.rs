@@ -207,6 +207,12 @@ impl serde::Serialize for StudioError {
     }
 }
 
+impl From<sqlly_lang::redis::RedisParseError> for StudioError {
+    fn from(error: sqlly_lang::redis::RedisParseError) -> Self {
+        StudioError::InvalidInput(error.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

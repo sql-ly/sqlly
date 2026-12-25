@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 
 pub mod activity;
 pub mod advanced_tools;
+#[cfg(test)]
+mod agent_script_safety_tests;
 pub mod backup;
 pub mod central_management;
 pub mod clickhouse_benchmark;

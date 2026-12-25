@@ -24,6 +24,10 @@ const EXTERNAL_KEY_PREFIX_ALLOWLIST: &[(&str, &str)] = &[
         "sqlly-datatable consumes these keys inside its external crate through the translator installed by GPUI; the dependency, installer, and behavior test are required below",
     ),
     (
+        "team.",
+        "the SQLly Embedded team server builds these keys in apps/relay (`self.t(\"access.who\")`, `outcome.{name}`); team_pages_contract_violations keeps its two-way catalog test in place",
+    ),
+    (
         "services.plans.",
         "the sqlly-intel plan core builds most of these keys from tables (`phrase!`, `step_phrases!`, `op!` and the finding templates) with `concat!` or a prefix, which no literal scan can see; its own tests check both directions against en.json (every key it can emit is there with the same value and location, and every catalog key is one it emits), and those tests are required below",
     ),
@@ -1466,6 +1470,27 @@ fn plan_core_contract_violations() -> Vec<String> {
         .collect()
 }
 
+/// The `team.` allowance holds only while the team server's own test checks
+/// its keys both ways and every template against its arguments.
+fn team_pages_contract_violations() -> Vec<String> {
+    let tests = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../relay/src/embedded/team/tests.rs"),
+    )
+    .expect("read team server tests")
+    .replace("\r\n", "\n");
+    [
+        "#[test]\nfn pages_are_complete_in_every_language()",
+        "\"{key} is not used\"",
+        "\"{key} is not in the catalog\"",
+    ]
+    .into_iter()
+    .filter(|required| !tests.contains(required))
+    .map(|required| {
+        format!("team.* external allowance requires apps/relay team tests contract `{required}`")
+    })
+    .collect()
+}
+
 #[test]
 fn direct_translation_keys_are_known_and_catalog_keys_are_referenced() {
     let catalog = catalog_keys();
@@ -1521,6 +1546,7 @@ fn direct_translation_keys_are_known_and_catalog_keys_are_referenced() {
     }
     violations.extend(datatable_contract_violations());
     violations.extend(plan_core_contract_violations());
+    violations.extend(team_pages_contract_violations());
 
     for key in catalog.difference(&referenced) {
         if let Some(justification) = allowed.get(key.as_str()) {

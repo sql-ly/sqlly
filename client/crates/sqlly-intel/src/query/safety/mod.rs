@@ -23,6 +23,7 @@ mod production;
 mod read_only;
 pub mod redis;
 pub mod redshift;
+mod side_effects;
 pub mod snowflake;
 mod statements;
 mod statistics;
@@ -31,8 +32,8 @@ pub use batch_lead::{BatchLeadViolation, tsql_batch_lead_violation};
 pub use classify::{
     BlockedSpan, DangerousArtifact, SafetyClassification, StatementKindHint, changes_schema_for,
     classify_select_only, classify_select_only_for, find_dangerous_artifact,
-    find_dangerous_artifact_for, is_single_statement_for, statement_kind_hint,
-    statement_kind_hint_for,
+    find_dangerous_artifact_for, is_session_set_batch, is_single_statement_for,
+    statement_kind_hint, statement_kind_hint_for,
 };
 pub use policy::{
     EffectiveSql, apply_connection_policy, apply_connection_policy_compile_only,

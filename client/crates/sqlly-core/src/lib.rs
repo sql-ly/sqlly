@@ -96,7 +96,7 @@ pub use profile_store::{
     PROFILE_EXPORT_VERSION, ProfileExportBundle, ProfileStore, export_profile,
 };
 pub use recovery::{RecoveredTab, RecoveryError, RecoverySnapshot};
-pub use redact::redact_sql;
+pub use redact::{mask_statement_secrets, redact_sql, strip_statement_values};
 pub use redis_sentinel::RedisSentinelConfig;
 pub use registered_servers::{
     GroupId, RegisteredServer, RegisteredServerError, RegisteredServerStore, ServerGroup,

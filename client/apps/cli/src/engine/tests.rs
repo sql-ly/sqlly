@@ -5868,3 +5868,65 @@ fn proxy_mode_refuses_host_local_lance_directories() {
             .contains("cannot be opened through a relay proxy")
     );
 }
+
+/// A team server's read-only grant carries `enforce_read_only` through the
+/// credential document, and the database refuses the write by itself.
+#[tokio::test]
+async fn proxy_mode_runs_enforced_connections_in_the_databases_read_only_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("enforced.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (10);")
+        .unwrap();
+    let document = serde_json::json!({
+        "format": "sqlly-credentials",
+        "version": 1,
+        "connections": [
+            { "name": "Enforced", "engine": "sqlite", "server": path.to_string_lossy(),
+              "safety": { "enforce_read_only": true } },
+            { "name": "Warehouse", "engine": "postgres", "server": "192.0.2.1",
+              "safety": { "enforce_read_only": true, "block_all_but_select": true },
+              "authentication": { "type": "sql-login", "username": "a", "password": "b" } }
+        ]
+    })
+    .to_string();
+    let catalog =
+        sqlly_core::credential_proxy::ProxyCatalog::from_credential_text(&document).unwrap();
+    let ids: Vec<String> = catalog
+        .profiles
+        .iter()
+        .map(|p| {
+            assert!(p.enforce_read_only);
+            proxy_connection_json(p.id.0)
+        })
+        .collect();
+    let pool = EnginePools::with_proxy(Some(Arc::new(catalog)));
+
+    let frames = dispatch_to_terminal(
+        &pool,
+        &execute_query_frame("q1", &ids[0], "SELECT n FROM t"),
+    )
+    .await;
+    assert!(failure_message(&frames).is_none(), "{frames:?}");
+    let frames = dispatch_to_terminal(
+        &pool,
+        &execute_query_frame("q2", &ids[0], "UPDATE t SET n = 0"),
+    )
+    .await;
+    let message = failure_message(&frames).expect("the database refuses");
+    assert!(message.contains("readonly"), "{message}");
+
+    // Refused before anything starts, and not in words meant for an AI.
+    for sql in [
+        "SELECT setval('s', 1)",
+        "SELECT pg_terminate_backend(5)",
+        "SELECT E'open",
+    ] {
+        let frames = dispatch_to_terminal(&pool, &execute_query_frame("q3", &ids[1], sql)).await;
+        assert_eq!(frames.len(), 1, "{sql}: {frames:?}");
+        let message = failure_message(&frames).unwrap();
+        assert!(message.contains("read-only by policy"), "{message}");
+        assert!(!message.contains("AI"), "{message}");
+    }
+}

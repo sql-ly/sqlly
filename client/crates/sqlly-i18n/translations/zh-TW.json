@@ -101742,5 +101742,531 @@
         "location": "Connection manager → tree toolbar: button that opens Discover Local Cloud Profiles."
       }
     }
+  },
+  "team": {
+    "nav": {
+      "workbench": {
+        "value": "工作台",
+        "location": "SQLly Embedded team server (web page in the browser) → Top navigation, and button on error pages: link to the page listing the profiles the person can open"
+      },
+      "sessions": {
+        "value": "工作階段",
+        "location": "SQLly Embedded team server (web page in the browser) → Top navigation, page title: link to the administrator page listing who is connected"
+      },
+      "access": {
+        "value": "存取權限",
+        "location": "SQLly Embedded team server (web page in the browser) → Top navigation, page title: link to the administrator page listing who may open what"
+      },
+      "audit": {
+        "value": "稽核日誌",
+        "location": "SQLly Embedded team server (web page in the browser) → Top navigation, page title: link to the page with the record of queries and sign-ins"
+      }
+    },
+    "sign_out": {
+      "value": "登出",
+      "location": "SQLly Embedded team server (web page in the browser) → Top bar: button that ends the person's session"
+    },
+    "sign_in_again": {
+      "value": "重新登入",
+      "location": "SQLly Embedded team server (web page in the browser) → Signed-out and sign-in error pages: button that starts the company sign-in"
+    },
+    "signed_in_as": {
+      "value": "目前登入身分：{user}",
+      "location": "SQLly Embedded team server (web page in the browser) → Workbench page: line under the title; {user} is a name or e-mail address"
+    },
+    "home": {
+      "title": {
+        "value": "選擇要開啟的設定檔",
+        "location": "SQLly Embedded team server (web page in the browser) → Workbench page: title above the list of profiles (named sets of database connections)"
+      }
+    },
+    "permission": {
+      "read_only": {
+        "value": "唯讀",
+        "location": "SQLly Embedded team server (web page in the browser) → Label next to a profile or session: only SELECT statements are allowed"
+      },
+      "read_write": {
+        "value": "讀寫",
+        "location": "SQLly Embedded team server (web page in the browser) → Label next to a profile or session: statements that change data are allowed"
+      }
+    },
+    "no_access": {
+      "title": {
+        "value": "你還沒有存取權限",
+        "location": "SQLly Embedded team server (web page in the browser) → Workbench page for a signed-in person no rule matches: the page title"
+      },
+      "body": {
+        "value": "你已登入，但沒有任何存取規則為你指派設定檔。請聯絡管理員，並告知此頁面顯示的內容。",
+        "location": "SQLly Embedded team server (web page in the browser) → Workbench page for a signed-in person no rule matches: the explanation under the title"
+      },
+      "groups": {
+        "value": "公司登入系統回報你屬於以下群組：{groups}",
+        "location": "SQLly Embedded team server (web page in the browser) → No-access page: lists the group names the identity provider sent; {groups} is a comma-separated list"
+      },
+      "no_groups": {
+        "value": "公司登入系統回報你不屬於任何群組。",
+        "location": "SQLly Embedded team server (web page in the browser) → No-access page: shown when the identity provider sent an empty group list"
+      },
+      "groups_missing": {
+        "value": "公司登入系統未傳送任何群組資訊，因此指定了群組的規則無法符合任何人。",
+        "location": "SQLly Embedded team server (web page in the browser) → No-access page: shown when the identity provider sent no group claim or header; a hint for the administrator"
+      },
+      "groups_left_out": {
+        "value": "由於你所屬的群組過多，公司登入系統未傳送你的群組。管理員可以限制要傳送的群組。",
+        "location": "SQLly Embedded team server (web page in the browser) → No-access page: shown when Entra ID omits the group list for people in many groups"
+      }
+    },
+    "signed_out": {
+      "title": {
+        "value": "你已登出",
+        "location": "SQLly Embedded team server (web page in the browser) → Signed-out page: the page title"
+      },
+      "body": {
+        "value": "如果你與他人共用這台電腦，請關閉此視窗。",
+        "location": "SQLly Embedded team server (web page in the browser) → Signed-out page: advice under the title"
+      }
+    },
+    "signing_out": {
+      "body": {
+        "value": "正在同時登出你的公司帳戶。",
+        "location": "SQLly Embedded team server (web page in the browser) → Signing-out page: text shown for a moment before the browser moves to the identity provider's own sign-out"
+      },
+      "continue": {
+        "value": "繼續",
+        "location": "SQLly Embedded team server (web page in the browser) → Signing-out page: button that moves on when the browser does not do so by itself"
+      }
+    },
+    "utc_note": {
+      "value": "時間均為 UTC 時間。",
+      "location": "SQLly Embedded team server (web page in the browser) → Sessions and Audit log pages: note below the tables"
+    },
+    "problem": {
+      "sign_in_title": {
+        "value": "你尚未登入",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page title: a sign-in did not finish or has ended"
+      },
+      "refused_title": {
+        "value": "你無法開啟此內容",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page title: the person lacks access to the page or profile"
+      },
+      "not_found_title": {
+        "value": "找不到頁面",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page title: unknown address"
+      },
+      "failed_title": {
+        "value": "操作未成功",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page title: the server could not do what was asked"
+      },
+      "provider": {
+        "value": "無法連線到公司登入系統，或其傳回了非預期的回應。請稍後再試。如果問題持續發生，管理員可以在伺服器記錄中找到原因。",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the identity provider failed"
+      },
+      "stale": {
+        "value": "此次登入耗時過長，或是在另一個分頁中發起的。請重新開始。",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the sign-in attempt expired or does not belong to this browser"
+      },
+      "declined": {
+        "value": "公司登入系統未允許你登入，或者你取消了登入。",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the identity provider returned an error"
+      },
+      "rejected": {
+        "value": "公司登入系統已回應，但該回應無法被接受。管理員可以在伺服器記錄中找到原因。",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the identity provider's answer failed a security check"
+      },
+      "proxy_sign_in": {
+        "value": "此伺服器需要由公司的登入代理告知你的身分，但代理沒有提供。請透過平常使用的網址開啟 SQLly，或聯絡管理員。",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the reverse proxy sent no usable identity headers"
+      },
+      "signed_out": {
+        "value": "你的工作階段已結束。請重新登入以繼續。",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: a button was pressed after the session expired"
+      },
+      "wrong_origin": {
+        "value": "此要求來自其他網站，因此已被忽略。請透過平常使用的網址開啟 SQLly。",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the browser's Origin header did not match this server"
+      },
+      "not_allowed": {
+        "value": "此頁面僅供管理員使用。如果你需要存取，請聯絡管理員。",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: a person without the administrator or auditor role opened an admin page"
+      },
+      "no_profile": {
+        "value": "該設定檔不存在，或者你無權開啟它。如果你需要它，請聯絡管理員。",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: unknown or forbidden profile; the wording must not reveal which"
+      },
+      "not_found": {
+        "value": "此網址沒有任何內容。",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: unknown address"
+      },
+      "no_query": {
+        "value": "此共用查詢已不存在，或屬於你無權開啟的設定檔。請詢問傳送連結給你的人。",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: a link to a shared query that was deleted or is not available to this person; the wording must not reveal which"
+      },
+      "unrecorded": {
+        "value": "由於無法寫入稽核日誌，此操作已被阻止。請管理員檢查伺服器的磁碟。",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the audit log cannot be written, so a sign-in or download is refused"
+      },
+      "audit_unreadable": {
+        "value": "無法讀取稽核日誌。原因請查看伺服器記錄。",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page error: the log files could not be read"
+      },
+      "bad_filter": {
+        "value": "有一個篩選條件無法識別。請以「年-月-日」格式輸入日期，例如 2026-12-24。",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page error: a filter value, usually a date, is not valid"
+      }
+    },
+    "socket": {
+      "signed_out": {
+        "value": "你的工作階段已結束。請重新載入此頁面以重新登入。",
+        "location": "SQLly Embedded team server → Workbench (SQLly in the browser): notification when the connection is refused because the person's sign-in expired"
+      },
+      "no_profile": {
+        "value": "你不再擁有此設定檔的存取權限。如果你需要它，請聯絡管理員。",
+        "location": "SQLly Embedded team server → Workbench (SQLly in the browser): notification when the connection is refused because no rule grants the profile"
+      },
+      "ended": {
+        "value": "管理員已關閉此工作台。請重新載入頁面以再次開啟。",
+        "location": "SQLly Embedded team server → Workbench (SQLly in the browser): an administrator pressed End on the Sessions page and the open page tried to reconnect"
+      },
+      "failed": {
+        "value": "無法啟動此工作階段。請再試一次，或請管理員查看伺服器記錄。",
+        "location": "SQLly Embedded team server → Workbench (SQLly in the browser): notification when the server could not prepare the session"
+      },
+      "license_domain": {
+        "value": "此伺服器的網址不在其 SQLly 授權的涵蓋範圍內。請管理員檢查授權綁定的網域。",
+        "location": "SQLly Embedded team server → Workbench (SQLly in the browser): notification when the license is bound to another domain"
+      }
+    },
+    "column": {
+      "person": {
+        "value": "人員",
+        "location": "SQLly Embedded team server (web page in the browser) → Table column and filter field: the signed-in person's user id"
+      },
+      "profile": {
+        "value": "設定檔",
+        "location": "SQLly Embedded team server (web page in the browser) → Table column: a named set of database connections"
+      },
+      "permission": {
+        "value": "權限",
+        "location": "SQLly Embedded team server (web page in the browser) → Table column: read-only or read and write"
+      },
+      "address": {
+        "value": "位址",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page, table column: the IP address the person connected from"
+      },
+      "since": {
+        "value": "開始時間",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page, table column: when the session started"
+      },
+      "time": {
+        "value": "時間",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table column: when it happened"
+      },
+      "event": {
+        "value": "事件",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table column: technical event name such as query.end"
+      },
+      "connection": {
+        "value": "連線",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table column and filter field: name of the database connection"
+      },
+      "outcome": {
+        "value": "結果",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table column and filter field: completed, failed, cancelled or refused"
+      },
+      "details": {
+        "value": "詳細資料",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table column: SQL text, row counts, duration and errors"
+      }
+    },
+    "sessions": {
+      "seats": {
+        "value": "已使用席次：{used}/{total}",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: line under the title; license seats"
+      },
+      "open_title": {
+        "value": "開啟的工作台",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: heading above the table of browser tabs with SQLly open"
+      },
+      "none_open": {
+        "value": "目前沒有人開啟 SQLly。",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: shown instead of the table when it is empty"
+      },
+      "signed_in_title": {
+        "value": "已登入",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: heading above the table of signed-in browsers"
+      },
+      "proxy_note": {
+        "value": "登入由你的代理處理，因此此伺服器不保留登入清單。",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: shown instead of the sign-in table when a reverse proxy handles sign-in"
+      },
+      "end": {
+        "value": "結束",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: button in a table row that ends that session"
+      },
+      "end_for": {
+        "value": "結束 {user} 的工作階段",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: screen-reader label of the End button in a table row"
+      }
+    },
+    "access": {
+      "intro": {
+        "value": "這些規則來自伺服器上的團隊檔案，檔案變更後幾秒內會重新讀取。不符合任何規則的人無法開啟任何內容。",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: introduction"
+      },
+      "file_problem": {
+        "value": "無法重新讀取團隊檔案，因此先前的規則仍然有效。{error}",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: warning after a faulty edit of the configuration file; {error} is a technical message"
+      },
+      "who": {
+        "value": "適用對象",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, table column: the groups and people a rule names"
+      },
+      "group": {
+        "value": "群組 {name}",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: one group in a list of groups and people"
+      },
+      "nobody": {
+        "value": "無",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: shown when a role has no groups or people"
+      },
+      "roles": {
+        "value": "角色",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: heading above the administrators and auditors"
+      },
+      "admins": {
+        "value": "管理員：工作階段、存取權限和稽核日誌",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: label before the groups and people with the administrator role"
+      },
+      "auditors": {
+        "value": "稽核員：僅限稽核日誌",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: label before the groups and people with the auditor role"
+      },
+      "check_title": {
+        "value": "檢查某人可以開啟的內容",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: heading above the form that tests the rules for a person"
+      },
+      "check_groups": {
+        "value": "群組（以逗號分隔）",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, check form: label of the field for group names"
+      },
+      "check": {
+        "value": "檢查",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, check form: button that tests the rules"
+      },
+      "check_none": {
+        "value": "沒有符合的規則，因此此人無法開啟任何內容。",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, check form: result when no rule gives the person anything"
+      },
+      "because_named": {
+        "value": "在規則中被直接指定",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, check result: the person is named in a rule, shown after a profile's name"
+      },
+      "because_group": {
+        "value": "透過群組 {name}",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, check result: the group that gives the person a profile, shown after its name"
+      }
+    },
+    "audit": {
+      "off": {
+        "value": "稽核日誌已關閉。使用 --audit-dir 啟動伺服器即可開啟。",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page: shown when no log is configured; --audit-dir is a command-line flag and stays as is"
+      },
+      "contains": {
+        "value": "文字包含",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, filter field: searches the SQL and error text"
+      },
+      "since": {
+        "value": "開始日期",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, filter field: first date to include"
+      },
+      "until": {
+        "value": "結束日期",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, filter field: last date, included"
+      },
+      "any": {
+        "value": "不限",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, outcome filter: no restriction"
+      },
+      "search": {
+        "value": "搜尋",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page: button that applies the filters"
+      },
+      "download": {
+        "value": "下載",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page: button that downloads the filtered records as a file"
+      },
+      "empty": {
+        "value": "沒有符合的記錄。",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page: shown instead of the table when nothing was found"
+      },
+      "older": {
+        "value": "較早的記錄",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page: button to the next page of results"
+      },
+      "rows": {
+        "value": "列數：{count}",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, details: rows sent to the browser"
+      },
+      "changed": {
+        "value": "受影響：{count}",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, details: rows affected as the database reports it, which some databases also do for a SELECT"
+      },
+      "duration": {
+        "value": "{count} 毫秒",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, details: how long a statement ran, in milliseconds"
+      }
+    },
+    "outcome": {
+      "completed": {
+        "value": "已完成",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table and filter: the statement finished"
+      },
+      "failed": {
+        "value": "失敗",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table and filter: the statement ended with an error"
+      },
+      "cancelled": {
+        "value": "已取消",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table and filter: the statement was stopped"
+      },
+      "unfinished": {
+        "value": "未結束",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table: the statement started and has no end yet; it is still running, or the server stopped before it ended"
+      },
+      "refused": {
+        "value": "已拒絕",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table and filter: the server did not allow it"
+      }
+    }
+  },
+  "team_queries": {
+    "tab": {
+      "value": "團隊查詢",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Sidebar tab beside Explorer: queries that colleagues share on the server"
+    },
+    "share_current": {
+      "value": "共用查詢",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Toolbar button: shares the query in the active tab with everyone who can open this profile"
+    },
+    "refresh": {
+      "value": "重新整理",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Toolbar button: reads the list from the server again"
+    },
+    "filter_placeholder": {
+      "value": "依名稱、作者或文字篩選",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Filter field above the list: placeholder text"
+    },
+    "name_placeholder": {
+      "value": "查詢名稱",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Name field when sharing or renaming: placeholder text"
+    },
+    "loading": {
+      "value": "正在載入團隊查詢…",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List area: shown while the list is being read"
+    },
+    "empty": {
+      "value": "還沒有人共用查詢。請在分頁中撰寫一個查詢，然後選擇「共用查詢」。",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List area: shown when there are no shared queries; Share query is the toolbar button"
+    },
+    "no_match": {
+      "value": "沒有符合篩選條件的查詢。",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List area: shown when the filter hides every query"
+    },
+    "retry": {
+      "value": "再試一次",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List area: button after the list could not be read"
+    },
+    "share_question": {
+      "value": "與所有可以開啟此設定檔的人共用此查詢",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: text above the name field when sharing"
+    },
+    "share": {
+      "value": "共用",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: button that shares the query"
+    },
+    "rename_question": {
+      "value": "新名稱（對所有人生效）",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: text above the name field when renaming a shared query"
+    },
+    "rename": {
+      "value": "重新命名",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: button that renames the shared query"
+    },
+    "delete_question": {
+      "value": "要為所有人刪除「{name}」嗎？",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: question before a shared query is deleted; {name} is its name"
+    },
+    "delete": {
+      "value": "刪除",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: button that deletes the shared query"
+    },
+    "cancel": {
+      "value": "取消",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: button that closes the question without doing anything"
+    },
+    "menu": {
+      "tooltip": {
+        "value": "{name} 的選項",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row, three-dot button: tooltip and screen-reader label; {name} is the query's name"
+      },
+      "open": {
+        "value": "在新分頁中開啟",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: opens the query without running it"
+      },
+      "copy_link": {
+        "value": "複製連結",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: copies an address that opens this query for a colleague"
+      },
+      "replace": {
+        "value": "以使用中分頁的查詢取代",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: overwrites the shared text with the active tab's text"
+      },
+      "rename": {
+        "value": "重新命名…",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: asks for a new name for the shared query"
+      },
+      "delete": {
+        "value": "刪除…",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: asks before deleting the shared query"
+      }
+    },
+    "link_copied": {
+      "value": "已複製連結",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: short notice in the corner after Copy link in the list row menu"
+    },
+    "error": {
+      "unreachable": {
+        "value": "無法連線到伺服器。請檢查網路連線，然後再試一次。",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: no answer from the server"
+      },
+      "signed_out": {
+        "value": "你的工作階段已結束。請重新載入此頁面以重新登入。",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: the person's sign-in expired"
+      },
+      "not_found": {
+        "value": "此查詢已不存在，或者你不再擁有其設定檔的存取權限。",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: the shared query was deleted or access was removed"
+      },
+      "not_yours": {
+        "value": "只有共用此查詢的人或管理員才能變更它。",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: a change by someone else was refused"
+      },
+      "changed": {
+        "value": "在你載入此查詢後，有人變更了它。清單現在顯示的是變更後的版本。請檢查後再試一次。",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: two people edited the same shared query"
+      },
+      "invalid": {
+        "value": "請為查詢輸入名稱（最多 200 個字元），並提供要共用的文字（最大 512 KB）。",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: empty or too long name or query text"
+      },
+      "full": {
+        "value": "伺服器上的團隊查詢數量已達上限。請刪除一些不再使用的查詢。",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: the limit of shared queries is reached"
+      },
+      "server": {
+        "value": "伺服器無法完成此操作。原因請查看伺服器記錄。",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: any other failure on the server"
+      }
+    }
   }
 }

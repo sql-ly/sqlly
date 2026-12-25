@@ -179,19 +179,34 @@ const PG_SIDE_EFFECT_FUNCTIONS: &[&str] = &[
     "PG_PROMOTE",
     "PG_NOTIFY",
     "SET_CONFIG",
-    "DBLINK",
-    "DBLINK_EXEC",
     "PG_ADVISORY_LOCK",
     "PG_ADVISORY_LOCK_SHARED",
     "PG_TRY_ADVISORY_LOCK",
     "PG_TRY_ADVISORY_LOCK_SHARED",
     "PG_LOGICAL_EMIT_MESSAGE",
     "LO_UNLINK",
+    "PG_COPY_LOGICAL_REPLICATION_SLOT",
+    "PG_COPY_PHYSICAL_REPLICATION_SLOT",
+    "PG_LOGICAL_SLOT_GET_BINARY_CHANGES",
+    "PG_LOGICAL_SLOT_GET_CHANGES",
+    "PG_LOG_BACKEND_MEMORY_CONTEXTS",
+    "PG_LOG_STANDBY_SNAPSHOT",
+    "PG_REPLICATION_SLOT_ADVANCE",
+    "PG_STAT_STATEMENTS_RESET",
+    "PG_SWITCH_XLOG",
+    "PG_SYNC_REPLICATION_SLOTS",
+    "PG_WAL_REPLAY_PAUSE",
+    "PG_WAL_REPLAY_RESUME",
 ];
 
 /// PostgreSQL function-name prefixes with the same problem as
 /// [`PG_SIDE_EFFECT_FUNCTIONS`] (families too long to list one by one).
 const PG_SIDE_EFFECT_PREFIXES: &[&str] = &[
+    "DBLINK",
+    "PG_ADVISORY_UNLOCK",
+    "PG_BUFFERCACHE_EVICT",
+    "PG_FILE_",
+    "PG_REPLICATION_ORIGIN_",
     "PG_STAT_RESET",
     "PG_BACKUP_",
     "PG_START_BACKUP",
@@ -337,13 +352,18 @@ fn tds_violation(name: &str, previous: &str) -> Option<&'static str> {
     None
 }
 
-fn pg_violation(name: &str) -> Option<&'static str> {
-    let last = name.rsplit('.').next().unwrap_or(name);
-    if PG_SIDE_EFFECT_FUNCTIONS.contains(&last)
+/// Whether the PostgreSQL function `name` (uppercase) acts even inside a
+/// read-only transaction.
+pub(super) fn pg_acts_in_read_only(name: &str) -> bool {
+    PG_SIDE_EFFECT_FUNCTIONS.contains(&name)
         || PG_SIDE_EFFECT_PREFIXES
             .iter()
-            .any(|prefix| last.starts_with(prefix))
-    {
+            .any(|prefix| name.starts_with(prefix))
+}
+
+fn pg_violation(name: &str) -> Option<&'static str> {
+    let last = name.rsplit('.').next().unwrap_or(name);
+    if pg_acts_in_read_only(last) {
         return Some("its effect is not undone by a read-only transaction");
     }
     None

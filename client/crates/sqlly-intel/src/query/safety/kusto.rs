@@ -104,10 +104,6 @@ pub fn verb_access(verb: &str) -> KustoAccess {
     }
 }
 
-fn line_of(text: &str, offset: usize) -> usize {
-    text[..offset.min(text.len())].matches('\n').count() + 1
-}
-
 /// Every statement in `text` that is not a plain read, in order.
 ///
 /// The text is judged in the form the cluster receives it: `-- sqlly`
@@ -118,14 +114,18 @@ pub fn non_read_statements(text: &str) -> Vec<KustoStatementAccess> {
     let text = &*sqlly_lang::kql::directives::normalize(text);
     let script = parse_script(text);
     let mut out = Vec::new();
+    // Statements come in order, so lines are counted on from the last one.
+    let (mut line, mut counted) = (1, 0);
     for statement in &script.statements {
         let body = statement.text(text);
+        line += text[counted..statement.start].matches('\n').count();
+        counted = statement.start;
         if statement.kind == StatementKind::Command {
             let verb = command_verb(body).unwrap_or_default();
             let access = verb_access(&verb);
             if access != KustoAccess::Read {
                 out.push(KustoStatementAccess {
-                    line: line_of(text, statement.start),
+                    line,
                     name: format!(".{verb}"),
                     access,
                     start: statement.start,
@@ -136,7 +136,7 @@ pub fn non_read_statements(text: &str) -> Vec<KustoStatementAccess> {
         }
         if let Some(plugin) = remote_plugin(body) {
             out.push(KustoStatementAccess {
-                line: line_of(text, statement.start),
+                line,
                 name: plugin,
                 access: KustoAccess::Write,
                 start: statement.start,

@@ -611,3 +611,55 @@ fn large_scripts_read_in_linear_time() {
         sql.len()
     );
 }
+
+/// Openers that never close used to cost a read of the whole rest each.
+#[test]
+fn unclosed_openers_do_not_make_reading_quadratic() {
+    for (engine, piece) in [
+        (LexEngine::TSql, "[ "),
+        (LexEngine::TSql, "/* "),
+        (LexEngine::MySql, r"'\"),
+        (LexEngine::ClickHouse, r#""\"#),
+    ] {
+        let sql = piece.repeat(2 * 1024 * 1024 / piece.len());
+        let views = views(&sql, LexTarget::Engine(engine));
+        assert_eq!(views.primary().shadow.len(), sql.len());
+    }
+    for engine in [LexEngine::Postgres, LexEngine::ClickHouse] {
+        let sql: String = (0..200_000).map(|n| format!("$a{n}$ ")).collect();
+        assert_eq!(
+            views(&sql, LexTarget::Engine(engine))
+                .primary()
+                .shadow
+                .len(),
+            sql.len()
+        );
+    }
+}
+
+/// Past the limit an opener is blanked and what follows it is code.
+#[test]
+fn text_after_many_unclosed_openers_is_still_judged() {
+    let sql = format!("SELECT 1 {} 'x' DROP TABLE t -- ' DELETE", "[ ".repeat(20));
+    let view = &views(&sql, LexTarget::Engine(LexEngine::TSql));
+    let shadow = &view.primary().shadow;
+    assert!(shadow.contains("DROP TABLE t"));
+    assert!(!shadow.contains("DELETE"));
+    assert!(view.ambiguity().is_some());
+}
+
+#[test]
+fn a_word_directly_after_a_number_is_a_word() {
+    for (sql, words) in [
+        ("SELECT 1e5DROP TABLE t", "DROP"),
+        ("SELECT 1.5E-3DROP TABLE t", "DROP"),
+        ("SELECT 0x1FKILL 5", "KILL"),
+        ("SELECT 1KILL 5", "KILL"),
+    ] {
+        let views = views(sql, LexTarget::Engine(LexEngine::TSql));
+        assert!(
+            views.primary().tokens().iter().any(|t| t.text == words),
+            "{sql}"
+        );
+    }
+}

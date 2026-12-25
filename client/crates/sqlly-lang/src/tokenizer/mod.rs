@@ -140,10 +140,7 @@ pub fn tokenize(sql: &str) -> Vec<Token<'_>> {
                 end: i,
             });
         } else if b.is_ascii_digit() {
-            i += 1;
-            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
-                i += 1;
-            }
+            i = number_end(bytes, i);
             tokens.push(Token {
                 kind: TokenKind::Number,
                 text: &sql[start..i],
@@ -225,6 +222,37 @@ fn next_char_len(sql: &str, start: usize) -> usize {
         .next()
         .map(|ch| ch.len_utf8())
         .unwrap_or(1)
+}
+
+/// End of the number that starts at `start`: `12.5`, `1e-5`, `0x1F`. Letters
+/// that are not part of it start a word of their own, because SQL Server runs
+/// `SELECT 1e5DROP TABLE t` as two statements.
+fn number_end(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    if bytes[start] == b'0' && matches!(bytes.get(i), Some(b'x' | b'X')) {
+        i += 1;
+        while bytes.get(i).is_some_and(u8::is_ascii_hexdigit) {
+            i += 1;
+        }
+        return i;
+    }
+    while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+        i += 1;
+    }
+    if matches!(bytes.get(i), Some(b'e' | b'E')) {
+        let mut exponent = i + 1;
+        if matches!(bytes.get(exponent), Some(b'+' | b'-')) {
+            exponent += 1;
+        }
+        // T-SQL also takes a bare `1e`, but so does `1 end` typed as `1end`.
+        if bytes.get(exponent).is_some_and(u8::is_ascii_digit) {
+            i = exponent;
+            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                i += 1;
+            }
+        }
+    }
+    i
 }
 
 fn is_identifier_start(b: u8) -> bool {

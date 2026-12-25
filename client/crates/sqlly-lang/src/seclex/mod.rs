@@ -56,7 +56,7 @@ mod scan;
 mod snowflake;
 mod units;
 
-pub use scan::{Construct, ConstructKind, Unclosed, Unterminated};
+pub use scan::{Construct, ConstructKind, Piece, Unclosed, Unterminated};
 pub use units::{ExecUnit, execution_units, split_top_level, strip_leading_trivia};
 
 /// A lexical grammar SQLLY models exactly.
@@ -304,6 +304,38 @@ pub fn views(sql: &str, target: LexTarget) -> Views {
         nul_at: sql.bytes().position(|b| b == 0),
         overflowed,
     }
+}
+
+/// One reading of a text that is not turned into a [`View`]: [`Self::walk`]
+/// hands out its pieces one by one and keeps nothing, so text of any size
+/// can be read.
+#[derive(Debug, Clone)]
+pub struct TextReading {
+    /// Whether this is the engine's default reading.
+    pub primary: bool,
+    rules: rules::Rules,
+}
+
+impl TextReading {
+    /// Every piece of `sql` in order as (start, end, piece). Returns the
+    /// first construct that never closes.
+    pub fn walk(&self, sql: &str, piece: impl FnMut(usize, usize, Piece)) -> Option<Unterminated> {
+        scan::walk(sql, &self.rules, piece)
+    }
+}
+
+/// The readings [`views`] would judge `sql` under for one engine, default
+/// first, and whether there were too many to list them all.
+pub fn text_readings(sql: &str, engine: LexEngine) -> (Vec<TextReading>, bool) {
+    let (readings, overflowed) = rules::readings(sql, engine);
+    let readings = readings
+        .into_iter()
+        .map(|r| TextReading {
+            primary: r.primary,
+            rules: r.rules,
+        })
+        .collect();
+    (readings, overflowed)
 }
 
 /// Convenience: [`views`] for a connection's engine.

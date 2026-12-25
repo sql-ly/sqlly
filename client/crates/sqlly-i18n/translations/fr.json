@@ -101742,5 +101742,531 @@
         "location": "Connection manager → tree toolbar: button that opens Discover Local Cloud Profiles."
       }
     }
+  },
+  "team": {
+    "nav": {
+      "workbench": {
+        "value": "Atelier",
+        "location": "SQLly Embedded team server (web page in the browser) → Top navigation, and button on error pages: link to the page listing the profiles the person can open"
+      },
+      "sessions": {
+        "value": "Sessions",
+        "location": "SQLly Embedded team server (web page in the browser) → Top navigation, page title: link to the administrator page listing who is connected"
+      },
+      "access": {
+        "value": "Accès",
+        "location": "SQLly Embedded team server (web page in the browser) → Top navigation, page title: link to the administrator page listing who may open what"
+      },
+      "audit": {
+        "value": "Journal d'audit",
+        "location": "SQLly Embedded team server (web page in the browser) → Top navigation, page title: link to the page with the record of queries and sign-ins"
+      }
+    },
+    "sign_out": {
+      "value": "Se déconnecter",
+      "location": "SQLly Embedded team server (web page in the browser) → Top bar: button that ends the person's session"
+    },
+    "sign_in_again": {
+      "value": "Se reconnecter",
+      "location": "SQLly Embedded team server (web page in the browser) → Signed-out and sign-in error pages: button that starts the company sign-in"
+    },
+    "signed_in_as": {
+      "value": "Connecté en tant que {user}",
+      "location": "SQLly Embedded team server (web page in the browser) → Workbench page: line under the title; {user} is a name or e-mail address"
+    },
+    "home": {
+      "title": {
+        "value": "Choisissez un profil à ouvrir",
+        "location": "SQLly Embedded team server (web page in the browser) → Workbench page: title above the list of profiles (named sets of database connections)"
+      }
+    },
+    "permission": {
+      "read_only": {
+        "value": "Lecture seule",
+        "location": "SQLly Embedded team server (web page in the browser) → Label next to a profile or session: only SELECT statements are allowed"
+      },
+      "read_write": {
+        "value": "Lecture et écriture",
+        "location": "SQLly Embedded team server (web page in the browser) → Label next to a profile or session: statements that change data are allowed"
+      }
+    },
+    "no_access": {
+      "title": {
+        "value": "Vous n'avez pas encore d'accès",
+        "location": "SQLly Embedded team server (web page in the browser) → Workbench page for a signed-in person no rule matches: the page title"
+      },
+      "body": {
+        "value": "Vous êtes connecté, mais aucune règle d'accès ne vous attribue de profil. Adressez-vous à votre administrateur et indiquez-lui ce qu'affiche cette page.",
+        "location": "SQLly Embedded team server (web page in the browser) → Workbench page for a signed-in person no rule matches: the explanation under the title"
+      },
+      "groups": {
+        "value": "La connexion de votre entreprise a indiqué ces groupes : {groups}",
+        "location": "SQLly Embedded team server (web page in the browser) → No-access page: lists the group names the identity provider sent; {groups} is a comma-separated list"
+      },
+      "no_groups": {
+        "value": "La connexion de votre entreprise a indiqué que vous n'appartenez à aucun groupe.",
+        "location": "SQLly Embedded team server (web page in the browser) → No-access page: shown when the identity provider sent an empty group list"
+      },
+      "groups_missing": {
+        "value": "La connexion de votre entreprise n'a transmis aucune information de groupe. Les règles qui désignent un groupe ne peuvent donc s'appliquer à personne.",
+        "location": "SQLly Embedded team server (web page in the browser) → No-access page: shown when the identity provider sent no group claim or header; a hint for the administrator"
+      },
+      "groups_left_out": {
+        "value": "La connexion de votre entreprise a omis vos groupes, car vous appartenez à un trop grand nombre d'entre eux. Votre administrateur peut limiter les groupes transmis.",
+        "location": "SQLly Embedded team server (web page in the browser) → No-access page: shown when Entra ID omits the group list for people in many groups"
+      }
+    },
+    "signed_out": {
+      "title": {
+        "value": "Vous êtes déconnecté",
+        "location": "SQLly Embedded team server (web page in the browser) → Signed-out page: the page title"
+      },
+      "body": {
+        "value": "Fermez cette fenêtre si vous partagez cet ordinateur.",
+        "location": "SQLly Embedded team server (web page in the browser) → Signed-out page: advice under the title"
+      }
+    },
+    "signing_out": {
+      "body": {
+        "value": "Déconnexion de votre compte d'entreprise également en cours.",
+        "location": "SQLly Embedded team server (web page in the browser) → Signing-out page: text shown for a moment before the browser moves to the identity provider's own sign-out"
+      },
+      "continue": {
+        "value": "Continuer",
+        "location": "SQLly Embedded team server (web page in the browser) → Signing-out page: button that moves on when the browser does not do so by itself"
+      }
+    },
+    "utc_note": {
+      "value": "Les heures sont en UTC.",
+      "location": "SQLly Embedded team server (web page in the browser) → Sessions and Audit log pages: note below the tables"
+    },
+    "problem": {
+      "sign_in_title": {
+        "value": "Vous n'êtes pas connecté",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page title: a sign-in did not finish or has ended"
+      },
+      "refused_title": {
+        "value": "Vous ne pouvez pas ouvrir ceci",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page title: the person lacks access to the page or profile"
+      },
+      "not_found_title": {
+        "value": "Page introuvable",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page title: unknown address"
+      },
+      "failed_title": {
+        "value": "L'opération n'a pas abouti",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page title: the server could not do what was asked"
+      },
+      "provider": {
+        "value": "La connexion de votre entreprise est injoignable ou a donné une réponse inattendue. Réessayez dans un instant. Si le problème persiste, votre administrateur en trouvera la cause dans le journal du serveur.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the identity provider failed"
+      },
+      "stale": {
+        "value": "Cette connexion a pris trop de temps ou a été lancée dans un autre onglet. Recommencez.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the sign-in attempt expired or does not belong to this browser"
+      },
+      "declined": {
+        "value": "La connexion de votre entreprise vous a été refusée, ou vous l'avez annulée.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the identity provider returned an error"
+      },
+      "rejected": {
+        "value": "La connexion de votre entreprise a répondu, mais la réponse n'a pas pu être acceptée. Votre administrateur en trouvera la cause dans le journal du serveur.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the identity provider's answer failed a security check"
+      },
+      "proxy_sign_in": {
+        "value": "Ce serveur attend du proxy de connexion de votre entreprise qu'il lui indique qui vous êtes, ce qui n'a pas été le cas. Ouvrez SQLly à son adresse habituelle ou adressez-vous à votre administrateur.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the reverse proxy sent no usable identity headers"
+      },
+      "signed_out": {
+        "value": "Votre session est terminée. Reconnectez-vous pour continuer.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: a button was pressed after the session expired"
+      },
+      "wrong_origin": {
+        "value": "Cette requête provenait d'un autre site et a donc été ignorée. Ouvrez SQLly à son adresse habituelle.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the browser's Origin header did not match this server"
+      },
+      "not_allowed": {
+        "value": "Cette page est réservée aux administrateurs. Si vous en avez besoin, adressez-vous à l'un d'eux.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: a person without the administrator or auditor role opened an admin page"
+      },
+      "no_profile": {
+        "value": "Ce profil n'existe pas ou vous n'êtes pas autorisé à l'ouvrir. Adressez-vous à votre administrateur si vous en avez besoin.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: unknown or forbidden profile; the wording must not reveal which"
+      },
+      "not_found": {
+        "value": "Il n'y a rien à cette adresse.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: unknown address"
+      },
+      "no_query": {
+        "value": "Cette requête partagée n’existe plus ou appartient à un profil que vous ne pouvez pas ouvrir. Demandez à la personne qui vous a envoyé le lien.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: a link to a shared query that was deleted or is not available to this person; the wording must not reveal which"
+      },
+      "unrecorded": {
+        "value": "L'opération a été interrompue, car elle n'a pas pu être inscrite dans le journal d'audit. Demandez à votre administrateur de vérifier le disque du serveur.",
+        "location": "SQLly Embedded team server (web page in the browser) → Error page: the audit log cannot be written, so a sign-in or download is refused"
+      },
+      "audit_unreadable": {
+        "value": "Le journal d'audit n'a pas pu être lu. Le journal du serveur en indique la raison.",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page error: the log files could not be read"
+      },
+      "bad_filter": {
+        "value": "L'un des filtres n'a pas pu être interprété. Indiquez les dates sous la forme année-mois-jour, par exemple 2026-12-24.",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page error: a filter value, usually a date, is not valid"
+      }
+    },
+    "socket": {
+      "signed_out": {
+        "value": "Votre session est terminée. Rechargez cette page pour vous reconnecter.",
+        "location": "SQLly Embedded team server → Workbench (SQLly in the browser): notification when the connection is refused because the person's sign-in expired"
+      },
+      "no_profile": {
+        "value": "Vous n'avez plus accès à ce profil. Adressez-vous à votre administrateur si vous en avez besoin.",
+        "location": "SQLly Embedded team server → Workbench (SQLly in the browser): notification when the connection is refused because no rule grants the profile"
+      },
+      "ended": {
+        "value": "Un administrateur a fermé cet atelier. Rechargez la page pour le rouvrir.",
+        "location": "SQLly Embedded team server → Workbench (SQLly in the browser): an administrator pressed End on the Sessions page and the open page tried to reconnect"
+      },
+      "failed": {
+        "value": "Cette session n'a pas pu démarrer. Réessayez ou demandez à votre administrateur de consulter le journal du serveur.",
+        "location": "SQLly Embedded team server → Workbench (SQLly in the browser): notification when the server could not prepare the session"
+      },
+      "license_domain": {
+        "value": "L'adresse de ce serveur n'est pas couverte par sa licence SQLly. Demandez à votre administrateur de vérifier le domaine sous licence.",
+        "location": "SQLly Embedded team server → Workbench (SQLly in the browser): notification when the license is bound to another domain"
+      }
+    },
+    "column": {
+      "person": {
+        "value": "Personne",
+        "location": "SQLly Embedded team server (web page in the browser) → Table column and filter field: the signed-in person's user id"
+      },
+      "profile": {
+        "value": "Profil",
+        "location": "SQLly Embedded team server (web page in the browser) → Table column: a named set of database connections"
+      },
+      "permission": {
+        "value": "Autorisation",
+        "location": "SQLly Embedded team server (web page in the browser) → Table column: read-only or read and write"
+      },
+      "address": {
+        "value": "Adresse",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page, table column: the IP address the person connected from"
+      },
+      "since": {
+        "value": "Depuis",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page, table column: when the session started"
+      },
+      "time": {
+        "value": "Heure",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table column: when it happened"
+      },
+      "event": {
+        "value": "Événement",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table column: technical event name such as query.end"
+      },
+      "connection": {
+        "value": "Connexion",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table column and filter field: name of the database connection"
+      },
+      "outcome": {
+        "value": "Résultat",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table column and filter field: completed, failed, cancelled or refused"
+      },
+      "details": {
+        "value": "Détails",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table column: SQL text, row counts, duration and errors"
+      }
+    },
+    "sessions": {
+      "seats": {
+        "value": "Postes utilisés : {used} sur {total}",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: line under the title; license seats"
+      },
+      "open_title": {
+        "value": "Ateliers ouverts",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: heading above the table of browser tabs with SQLly open"
+      },
+      "none_open": {
+        "value": "Personne n'a SQLly ouvert en ce moment.",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: shown instead of the table when it is empty"
+      },
+      "signed_in_title": {
+        "value": "Connectés",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: heading above the table of signed-in browsers"
+      },
+      "proxy_note": {
+        "value": "Votre proxy gère les connexions des utilisateurs ; ce serveur n'en conserve donc pas la liste.",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: shown instead of the sign-in table when a reverse proxy handles sign-in"
+      },
+      "end": {
+        "value": "Terminer",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: button in a table row that ends that session"
+      },
+      "end_for": {
+        "value": "Terminer la session de {user}",
+        "location": "SQLly Embedded team server (web page in the browser) → Sessions page: screen-reader label of the End button in a table row"
+      }
+    },
+    "access": {
+      "intro": {
+        "value": "Ces règles proviennent du fichier d'équipe sur le serveur et sont relues quelques secondes après sa modification. Une personne qui ne correspond à aucune règle ne peut rien ouvrir.",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: introduction"
+      },
+      "file_problem": {
+        "value": "Le fichier d'équipe n'a pas pu être relu ; les règles précédentes restent donc en vigueur. {error}",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: warning after a faulty edit of the configuration file; {error} is a technical message"
+      },
+      "who": {
+        "value": "Qui",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, table column: the groups and people a rule names"
+      },
+      "group": {
+        "value": "Groupe {name}",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: one group in a list of groups and people"
+      },
+      "nobody": {
+        "value": "Personne",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: shown when a role has no groups or people"
+      },
+      "roles": {
+        "value": "Rôles",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: heading above the administrators and auditors"
+      },
+      "admins": {
+        "value": "Administrateurs : sessions, accès et journal d'audit",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: label before the groups and people with the administrator role"
+      },
+      "auditors": {
+        "value": "Auditeurs : journal d'audit uniquement",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: label before the groups and people with the auditor role"
+      },
+      "check_title": {
+        "value": "Vérifier ce qu'une personne peut ouvrir",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page: heading above the form that tests the rules for a person"
+      },
+      "check_groups": {
+        "value": "Groupes, séparés par des virgules",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, check form: label of the field for group names"
+      },
+      "check": {
+        "value": "Vérifier",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, check form: button that tests the rules"
+      },
+      "check_none": {
+        "value": "Aucune règle ne correspond : cette personne ne peut donc rien ouvrir.",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, check form: result when no rule gives the person anything"
+      },
+      "because_named": {
+        "value": "par mention directe dans une règle",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, check result: the person is named in a rule, shown after a profile's name"
+      },
+      "because_group": {
+        "value": "par le groupe {name}",
+        "location": "SQLly Embedded team server (web page in the browser) → Access page, check result: the group that gives the person a profile, shown after its name"
+      }
+    },
+    "audit": {
+      "off": {
+        "value": "Le journal d'audit est désactivé. Démarrez le serveur avec --audit-dir pour l'activer.",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page: shown when no log is configured; --audit-dir is a command-line flag and stays as is"
+      },
+      "contains": {
+        "value": "Le texte contient",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, filter field: searches the SQL and error text"
+      },
+      "since": {
+        "value": "Du",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, filter field: first date to include"
+      },
+      "until": {
+        "value": "Au",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, filter field: last date, included"
+      },
+      "any": {
+        "value": "Tous",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, outcome filter: no restriction"
+      },
+      "search": {
+        "value": "Rechercher",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page: button that applies the filters"
+      },
+      "download": {
+        "value": "Télécharger",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page: button that downloads the filtered records as a file"
+      },
+      "empty": {
+        "value": "Aucun enregistrement ne correspond.",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page: shown instead of the table when nothing was found"
+      },
+      "older": {
+        "value": "Enregistrements plus anciens",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page: button to the next page of results"
+      },
+      "rows": {
+        "value": "Lignes : {count}",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, details: rows sent to the browser"
+      },
+      "changed": {
+        "value": "Affectées : {count}",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, details: rows affected as the database reports it, which some databases also do for a SELECT"
+      },
+      "duration": {
+        "value": "{count} ms",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, details: how long a statement ran, in milliseconds"
+      }
+    },
+    "outcome": {
+      "completed": {
+        "value": "Terminée",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table and filter: the statement finished"
+      },
+      "failed": {
+        "value": "Échec",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table and filter: the statement ended with an error"
+      },
+      "cancelled": {
+        "value": "Annulée",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table and filter: the statement was stopped"
+      },
+      "unfinished": {
+        "value": "Non terminée",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table: the statement started and has no end yet; it is still running, or the server stopped before it ended"
+      },
+      "refused": {
+        "value": "Refusée",
+        "location": "SQLly Embedded team server (web page in the browser) → Audit log page, table and filter: the server did not allow it"
+      }
+    }
+  },
+  "team_queries": {
+    "tab": {
+      "value": "Requêtes d'équipe",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Sidebar tab beside Explorer: queries that colleagues share on the server"
+    },
+    "share_current": {
+      "value": "Partager la requête",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Toolbar button: shares the query in the active tab with everyone who can open this profile"
+    },
+    "refresh": {
+      "value": "Actualiser",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Toolbar button: reads the list from the server again"
+    },
+    "filter_placeholder": {
+      "value": "Filtrer par nom, auteur ou texte",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Filter field above the list: placeholder text"
+    },
+    "name_placeholder": {
+      "value": "Nom de la requête",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Name field when sharing or renaming: placeholder text"
+    },
+    "loading": {
+      "value": "Chargement des requêtes d'équipe…",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List area: shown while the list is being read"
+    },
+    "empty": {
+      "value": "Personne n'a encore partagé de requête. Écrivez-en une dans un onglet, puis choisissez « Partager la requête ».",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List area: shown when there are no shared queries; Share query is the toolbar button"
+    },
+    "no_match": {
+      "value": "Aucune requête ne correspond au filtre.",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List area: shown when the filter hides every query"
+    },
+    "retry": {
+      "value": "Réessayer",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List area: button after the list could not be read"
+    },
+    "share_question": {
+      "value": "Partager cette requête avec toutes les personnes qui peuvent ouvrir ce profil",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: text above the name field when sharing"
+    },
+    "share": {
+      "value": "Partager",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: button that shares the query"
+    },
+    "rename_question": {
+      "value": "Nouveau nom pour tout le monde",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: text above the name field when renaming a shared query"
+    },
+    "rename": {
+      "value": "Renommer",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: button that renames the shared query"
+    },
+    "delete_question": {
+      "value": "Supprimer « {name} » pour tout le monde ?",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: question before a shared query is deleted; {name} is its name"
+    },
+    "delete": {
+      "value": "Supprimer",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: button that deletes the shared query"
+    },
+    "cancel": {
+      "value": "Annuler",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Band above the list: button that closes the question without doing anything"
+    },
+    "menu": {
+      "tooltip": {
+        "value": "Options pour {name}",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row, three-dot button: tooltip and screen-reader label; {name} is the query's name"
+      },
+      "open": {
+        "value": "Ouvrir dans un nouvel onglet",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: opens the query without running it"
+      },
+      "copy_link": {
+        "value": "Copier le lien",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: copies an address that opens this query for a colleague"
+      },
+      "replace": {
+        "value": "Remplacer par la requête de l'onglet actif",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: overwrites the shared text with the active tab's text"
+      },
+      "rename": {
+        "value": "Renommer…",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: asks for a new name for the shared query"
+      },
+      "delete": {
+        "value": "Supprimer…",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: asks before deleting the shared query"
+      }
+    },
+    "link_copied": {
+      "value": "Lien copié",
+      "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → List row menu: short notice in the corner after Copy link in the list row menu"
+    },
+    "error": {
+      "unreachable": {
+        "value": "Le serveur est injoignable. Vérifiez votre connexion, puis réessayez.",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: no answer from the server"
+      },
+      "signed_out": {
+        "value": "Votre session est terminée. Rechargez cette page pour vous reconnecter.",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: the person's sign-in expired"
+      },
+      "not_found": {
+        "value": "Cette requête n'existe plus ou vous n'avez plus accès à son profil.",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: the shared query was deleted or access was removed"
+      },
+      "not_yours": {
+        "value": "Seule la personne qui a partagé cette requête ou un administrateur peut la modifier.",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: a change by someone else was refused"
+      },
+      "changed": {
+        "value": "Quelqu'un a modifié cette requête après que vous l'avez chargée. La liste affiche désormais la version modifiée. Vérifiez-la, puis réessayez.",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: two people edited the same shared query"
+      },
+      "invalid": {
+        "value": "Donnez à la requête un nom de 200 caractères au maximum et un texte à partager de 512 Ko au maximum.",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: empty or too long name or query text"
+      },
+      "full": {
+        "value": "Le serveur contient déjà le nombre maximal de requêtes d'équipe autorisé. Supprimez celles qui ne servent plus.",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: the limit of shared queries is reached"
+      },
+      "server": {
+        "value": "Le serveur n'a pas pu effectuer l'opération. Son journal en indique la raison.",
+        "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: any other failure on the server"
+      }
+    }
   }
 }

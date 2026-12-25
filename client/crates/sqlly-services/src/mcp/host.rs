@@ -5809,17 +5809,21 @@ mod imp {
                 }),
                 queries.clone(),
             );
-            let err = host
-                .run_readonly_query(
-                    "dev",
-                    Some("app"),
-                    "SELECT * FROM OPENQUERY(linked, 'SELECT 1')",
-                    None,
-                    None,
-                )
-                .await
-                .unwrap_err();
-            assert!(err.contains("blocked: AI queries run read-only"), "{err}");
+            // The SELECT-only check refuses the first, and the stricter
+            // screen for AI queries what that lets through.
+            for (sql, said) in [
+                ("SELECT * FROM OPENQUERY(linked, 'SELECT 1')", "OPENQUERY"),
+                (
+                    "SELECT * FROM sp_unlisted",
+                    "blocked: AI queries run read-only",
+                ),
+            ] {
+                let err = host
+                    .run_readonly_query("dev", Some("app"), sql, None, None)
+                    .await
+                    .unwrap_err();
+                assert!(err.contains(said), "{err}");
+            }
             assert!(queries.executed.lock().unwrap().is_empty());
             // Audited as an error outcome carrying the plain reason.
             let records = audit.lock().unwrap();

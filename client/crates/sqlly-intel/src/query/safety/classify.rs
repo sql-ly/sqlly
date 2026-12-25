@@ -4,11 +4,12 @@
 //! reading of it (see `statements`): a text is SELECT-only only when it is
 //! SELECT-only however the destination engine could read it.
 
+use super::side_effects::{SideEffect, first_side_effect};
 use super::statements::{Destination, UnitViews, keyword_sequences, statement_words, unit_views};
 use super::statistics::is_statistics_sentinel;
 use crate::query::tokenizer::TokenKind;
 use sqlly_core::DatabaseType;
-use sqlly_lang::seclex::View;
+use sqlly_lang::seclex::{LexEngine, View};
 
 /// Byte range (into the original SQL) of the statement a classifier flagged, so
 /// the editor can highlight the exact offending statement inline.
@@ -75,7 +76,10 @@ impl SafetyClassification {
         {
             message = message.with_arg("keyword", keyword);
         } else if let Some(artifact) = reason.split("statement uses server-side artifact ").nth(1) {
-            message = message.with_arg("artifact", artifact.split(' ').next().unwrap_or(artifact));
+            message = message.with_arg(
+                "artifact",
+                artifact.split(" (as ").next().unwrap_or(artifact),
+            );
         } else if key == "services.safety.classify.redis_write" {
             if let Some((line, command)) = reason.split_once(": ") {
                 message = message
@@ -214,7 +218,7 @@ fn kind_hint(sql: &str, dest: Destination) -> StatementKindHint {
 /// SELECT-only classification when the destination engine is unknown: the
 /// text must be SELECT-only under every modelled engine's reading.
 pub fn classify_select_only(sql: &str) -> SafetyClassification {
-    classify(sql, Destination::Anywhere)
+    classify(sql, Destination::Anywhere, 0)
 }
 
 /// SELECT-only classification for text bound for `db`: every execution unit
@@ -261,7 +265,7 @@ pub fn classify_select_only_for(db: DatabaseType, sql: &str) -> SafetyClassifica
     if db.is_http_warehouse() {
         return classify_http_warehouse(db, sql);
     }
-    let classification = classify(sql, Destination::Engine(db));
+    let classification = classify(sql, Destination::Engine(db), 0);
     if classification.select_only
         && db.connection_kind() == sqlly_core::ConnectionKind::RedshiftWire
         && let Some(found) = super::redshift::first_side_effect(sql)
@@ -293,7 +297,8 @@ fn classify_http_warehouse(db: DatabaseType, sql: &str) -> SafetyClassification 
     }
 }
 
-pub(super) fn classify(sql: &str, dest: Destination) -> SafetyClassification {
+/// `depth`: how many texts of SQL inside SQL surround `sql`.
+pub(super) fn classify(sql: &str, dest: Destination, depth: usize) -> SafetyClassification {
     let units = unit_views(sql, dest);
     if units.is_empty() {
         return SafetyClassification::blocked("empty query".to_string(), None);
@@ -312,7 +317,7 @@ pub(super) fn classify(sql: &str, dest: Destination) -> SafetyClassification {
             );
         }
         for view in &unit.views.views {
-            match classify_view(unit, view) {
+            match classify_view(unit, view, dest, depth) {
                 ViewVerdict::Blocked(classification) => return classification,
                 ViewVerdict::SelectOnly { statements } => saw_statement |= statements > 0,
             }
@@ -333,7 +338,7 @@ enum ViewVerdict {
     Blocked(SafetyClassification),
 }
 
-fn classify_view(unit: &UnitViews, view: &View) -> ViewVerdict {
+fn classify_view(unit: &UnitViews, view: &View, dest: Destination, depth: usize) -> ViewVerdict {
     let text = &unit.unit.text;
     let reading = |reason: String| {
         if view.primary {
@@ -343,7 +348,7 @@ fn classify_view(unit: &UnitViews, view: &View) -> ViewVerdict {
         }
     };
     let mut counted = 0usize;
-    for statement in keyword_sequences(view) {
+    for statement in statement_words(view) {
         let (start, end) = unit.map_span(statement.start, statement.end);
         let span = Some(BlockedSpan { start, end });
         // The Include Statistics sentinels the app adds around a run are
@@ -353,6 +358,30 @@ fn classify_view(unit: &UnitViews, view: &View) -> ViewVerdict {
             continue;
         }
         counted += 1;
+        // `IF … SELECT … ELSE SELECT …` and `PRINT`: they read when nothing in
+        // them is a verb, and the scan for verbs below covers the whole text.
+        let conditional = view.engine == LexEngine::TSql
+            && match statement.words.first().map(String::as_str) {
+                Some("PRINT") => true,
+                Some("IF" | "ELSE") => statement
+                    .words
+                    .iter()
+                    .any(|word| matches!(word.as_str(), "SELECT" | "PRINT")),
+                _ => false,
+            };
+        if conditional {
+            if let Some(keyword) = statement
+                .keywords
+                .iter()
+                .find(|keyword| is_mutating_keyword(keyword))
+            {
+                return ViewVerdict::Blocked(SafetyClassification::blocked(
+                    reading(format!("statement contains mutating keyword {keyword}")),
+                    span,
+                ));
+            }
+            continue;
+        }
         let Some(first) = statement.keywords.first() else {
             return ViewVerdict::Blocked(SafetyClassification::blocked(
                 reading("statement could not be classified as SELECT".to_string()),
@@ -363,7 +392,7 @@ fn classify_view(unit: &UnitViews, view: &View) -> ViewVerdict {
         // reports or plans, never data: allowed when every option it sets is
         // on the safe list. Its own `SET` is the only mutating keyword it may
         // carry.
-        if first == "SET" {
+        if first == "SET" && statement.words.first() == Some(first) {
             let statement_text = &text[statement.start..statement.end];
             if !set_segments_are_session_scoped(statement_text) {
                 return ViewVerdict::Blocked(SafetyClassification::blocked(
@@ -412,6 +441,17 @@ fn classify_view(unit: &UnitViews, view: &View) -> ViewVerdict {
                 span,
             ));
         }
+        // `KILL (SELECT 53)`: the first keyword is not the statement when a
+        // word that is none comes before it.
+        if let Some(lead) = statement.words.first()
+            && lead != first
+            && !READ_LEADS.contains(&lead.as_str())
+        {
+            return ViewVerdict::Blocked(SafetyClassification::blocked(
+                reading(format!("statement starts with {lead}, not SELECT")),
+                span,
+            ));
+        }
     }
 
     // Statements can be read-shaped and still reach the server's file system
@@ -428,10 +468,62 @@ fn classify_view(unit: &UnitViews, view: &View) -> ViewVerdict {
             Some(BlockedSpan { start, end }),
         ));
     }
+    if let Some(effect) = first_side_effect(text, view, dest, depth) {
+        let (reason, artifact) = match effect {
+            SideEffect::Verb(a) => (format!("statement contains mutating keyword {}", a.name), a),
+            SideEffect::Function(a) => {
+                (format!("statement uses server-side artifact {}", a.name), a)
+            }
+        };
+        let (start, end) = unit.map_span(artifact.span.start, artifact.span.end);
+        return ViewVerdict::Blocked(SafetyClassification::blocked(
+            reading(reason),
+            Some(BlockedSpan { start, end }),
+        ));
+    }
     ViewVerdict::SelectOnly {
         statements: counted,
     }
 }
+
+/// Whether `sql` holds nothing but `SET` statements, under every reading, for
+/// an engine that takes a `SET` back with the transaction around it. Its `SET`
+/// takes no expression there, so it calls nothing; elsewhere `SET @x = f()`
+/// runs a function and the answer is no. Says nothing about what is set: ask
+/// [`classify_select_only_for`] first.
+pub fn is_session_set_batch(db: DatabaseType, sql: &str) -> bool {
+    use sqlly_core::ConnectionKind::{PostgresWire, RedshiftWire};
+    if !matches!(db.connection_kind(), PostgresWire | RedshiftWire) || sql.contains('(') {
+        return false;
+    }
+    let units = unit_views(sql, Destination::Engine(db));
+    !units.is_empty()
+        && units.iter().all(|u| {
+            u.views.ambiguity().is_none()
+                && u.views.views.iter().all(|view| {
+                    let statements = statement_words(view);
+                    !statements.is_empty()
+                        && statements.iter().all(|s| {
+                            s.words.first().is_some_and(|w| w == "SET")
+                                && !s.words.iter().any(|w| w == "SELECT" || w == "WITH")
+                        })
+                })
+        })
+}
+
+/// Words outside the keyword table that may come before the `SELECT` of a
+/// statement that only reads. `DELIMITER` is an instruction to a MySQL client
+/// that no server runs.
+const READ_LEADS: &[&str] = &[
+    "ANALYZE",
+    "DELIMITER",
+    "DESC",
+    "DESCRIBE",
+    "EXPLAIN",
+    "SHOW",
+    "SUMMARIZE",
+    "VALUES",
+];
 
 /// Whether `sql` is exactly one statement for `db`: one execution unit, read
 /// unambiguously, and a single `;`-delimited statement under every lexical
@@ -780,7 +872,7 @@ fn split_top_level_commas(text: &str) -> Vec<&str> {
     items
 }
 
-fn is_mutating_keyword(keyword: &str) -> bool {
+pub(super) fn is_mutating_keyword(keyword: &str) -> bool {
     matches!(
         keyword,
         "ALTER"

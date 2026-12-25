@@ -159,6 +159,10 @@ impl Drop for WsTransport {
 fn close_socket(id: u64) {
     SOCKETS.with(|sockets| {
         if let Some(entry) = sockets.borrow_mut().remove(&id) {
+            // The browser reports the close later, when these are gone.
+            entry.socket.set_onmessage(None);
+            entry.socket.set_onclose(None);
+            entry.socket.set_onerror(None);
             let _ = entry.socket.close();
         }
     });

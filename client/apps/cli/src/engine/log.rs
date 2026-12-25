@@ -27,7 +27,8 @@ use std::io::Write as _;
 pub(crate) const ENGINE_LOG_ENABLED: bool = true;
 
 /// Environment variable that overrides the engine log file path. When unset (or
-/// empty) the default path [`default_engine_log_path`] is used.
+/// empty) the default path [`default_engine_log_path`] is used; `off` writes
+/// no log at all (a bridge with an audit log keeps no second copy of the SQL).
 pub(crate) const ENGINE_LOG_ENV: &str = "SQLLY_ENGINE_LOG";
 
 /// Default location for the engine correlation log under the user's data
@@ -49,7 +50,7 @@ pub(crate) fn default_engine_log_path() -> PathBuf {
                     .map(|home| home.join(".local").join("share"))
                     .unwrap_or_else(std::env::temp_dir)
             });
-        return base.join("sqlly").join("sqlly-engine.log");
+        base.join("sqlly").join("sqlly-engine.log")
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -149,13 +150,14 @@ pub(crate) struct EngineLog {
 
 impl EngineLog {
     /// Resolve the logger, honoring the [`ENGINE_LOG_ENABLED`] compile switch.
-    /// Returns `None` when logging is compiled out, so callers can skip all
+    /// Returns `None` when logging is compiled out or turned off, so callers can skip all
     /// work behind a single `if let Some(log)`.
     pub(crate) fn resolve() -> Option<EngineLog> {
         if !ENGINE_LOG_ENABLED {
             return None;
         }
         let path = match std::env::var_os(ENGINE_LOG_ENV) {
+            Some(value) if value.eq_ignore_ascii_case("off") => return None,
             Some(value) if !value.is_empty() => PathBuf::from(value),
             _ => default_engine_log_path(),
         };

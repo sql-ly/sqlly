@@ -30,7 +30,7 @@ sqlly-services = { workspace = true }
 sqlly-retrieval = { workspace = true }
 sqlly-fabric = { workspace = true }
 sqlly-intel = { workspace = true }
-sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.54.0" }
+sqlly-i18n = { path = "../../crates/sqlly-i18n", version = "1.55.0" }
 sqlly-core = { workspace = true }
 sqlly-ai = { workspace = true }
 sqlly-lang = { workspace = true }
@@ -143,7 +143,7 @@ sqlly-remote = { workspace = true }
 sqlly-services = { workspace = true }
 sqlly-wire = { workspace = true }
 # `SQLLY mcp`: the app serves the CLI's MCP server itself.
-sqlly-cli = { path = "../cli", version = "1.43.0" }
+sqlly-cli = { path = "../cli", version = "1.44.0" }
 sqlly-engines = { workspace = true }
 sqlly-lance = { workspace = true }
 sqlly-diagram-introspection = { path = "../../crates/sqlly-diagram-introspection", features = ["native"], version = "1.56.0" }
@@ -205,6 +205,9 @@ web-sys = { version = "0.3", features = [
     "Blob",
     "BlobPropertyBag",
     "Url",
+    # A team server's shared queries (team_queries.rs).
+    "RequestInit",
+    "Response",
 ] }
 wasm-bindgen = "0.2"
 js-sys = "0.3"
