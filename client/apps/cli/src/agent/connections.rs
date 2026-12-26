@@ -188,6 +188,29 @@ pub fn inherited_safety(store: &StoreFile, profile: &ConnectionProfile) -> (bool
     )
 }
 
+/// Whether everything on a connection is rolled back, by its own setting or
+/// by its client's, project's or environment's.
+pub fn inherited_rollback(store: &StoreFile, profile: &ConnectionProfile) -> bool {
+    let flag = |safety: &serde_json::Value| {
+        safety
+            .get("use_outer_transaction_rollback_scope")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    };
+    let group = |rows: &[GroupRow], name: &Option<String>| {
+        let name = name.as_deref().map(str::trim).unwrap_or_default();
+        rows.iter()
+            .any(|row| !name.is_empty() && row.name.eq_ignore_ascii_case(name) && flag(&row.safety))
+    };
+    profile.auto_wrap_rollback
+        || group(&store.clients, &profile.client)
+        || group(&store.projects, &profile.project)
+        || profile
+            .environment
+            .find_entity(&store.environments, |row| &row.name)
+            .is_some_and(|row| flag(&row.safety))
+}
+
 pub fn summary(profile: &ConnectionProfile) -> serde_json::Value {
     serde_json::json!({
         "id": profile.id.0,

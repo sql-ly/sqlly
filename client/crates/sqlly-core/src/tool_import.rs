@@ -48,6 +48,8 @@ pub enum ToolFileKind {
     DbGateEnv,
     /// Kusto.Explorer `UserConnections.xml` (Azure Data Explorer clusters).
     KustoExplorerUserConnectionsXml,
+    /// Toad for Oracle `Connections.xml`.
+    ToadConnectionsXml,
 }
 
 pub mod ads_profile;
@@ -57,6 +59,7 @@ pub mod kusto_explorer;
 pub mod pg_service;
 pub mod pgadmin;
 pub mod redis_insight;
+pub mod toad;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedConnection {
@@ -241,6 +244,8 @@ pub struct ToolImportPreview {
     pub kind: Option<ToolFileKind>,
     pub connections: Vec<ImportedConnection>,
     pub skipped: Vec<SkippedConnection>,
+    /// Names of settings the imported entries have and SQLLY leaves behind.
+    pub not_carried: Vec<String>,
     /// Connections in `connections` that do not come over whole, and what
     /// they lose.
     pub notes: Vec<SkippedConnection>,
@@ -304,6 +309,23 @@ pub fn dedupe_key(engine: DatabaseType, server: &str, port: u16, database: Optio
     )
 }
 
+/// [`dedupe_key`], but two logins on one Oracle database are two
+/// connections: each user is a schema of its own.
+pub fn login_dedupe_key(
+    engine: DatabaseType,
+    server: &str,
+    port: u16,
+    database: Option<&str>,
+    username: Option<&str>,
+) -> String {
+    let mut key = dedupe_key(engine, server, port, database);
+    if engine == DatabaseType::Oracle {
+        key.push('|');
+        key.push_str(&username.unwrap_or_default().to_ascii_lowercase());
+    }
+    key
+}
+
 pub fn detect_kind(file_name: &str, contents: &str) -> Option<ToolFileKind> {
     let lower = file_name.to_ascii_lowercase();
     if (lower.ends_with(".json") || lower.ends_with(".jsonc"))
@@ -322,6 +344,10 @@ pub fn detect_kind(file_name: &str, contents: &str) -> Option<ToolFileKind> {
     }
     if lower.ends_with(".xml") && kusto_explorer::looks_like(contents) {
         return Some(ToolFileKind::KustoExplorerUserConnectionsXml);
+    }
+    // Before the Navicat check, which takes any XML with these element names.
+    if lower.ends_with(".xml") && toad::looks_like(contents) {
+        return Some(ToolFileKind::ToadConnectionsXml);
     }
     if lower.ends_with(".xml") && contents.contains("<data-source") {
         return Some(ToolFileKind::JetBrainsDataSourcesXml);
@@ -510,6 +536,7 @@ pub fn parse_tool_file_bytes(
         ToolFileKind::KustoExplorerUserConnectionsXml => {
             kusto_explorer::parse(&kusto_explorer::decode(bytes)?)
         }
+        ToolFileKind::ToadConnectionsXml => toad::parse(&kusto_explorer::decode(bytes)?),
         other => {
             let contents = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
             parse_tool_file(other, contents)
@@ -531,6 +558,7 @@ pub fn parse_tool_file(kind: ToolFileKind, contents: &str) -> Result<ToolImportP
         ToolFileKind::PgServiceConf => pg_service::parse(contents),
         ToolFileKind::DbGateEnv => dbgate::parse(contents),
         ToolFileKind::KustoExplorerUserConnectionsXml => kusto_explorer::parse(contents),
+        ToolFileKind::ToadConnectionsXml => toad::parse(contents),
         ToolFileKind::RedisInsightConnectionsJson => Err(
             "Redis Insight exports carry passwords and certificates; import them with redis_insight::convert and the credential importer"
                 .into(),
@@ -1493,7 +1521,14 @@ pub fn preview_to_bundle(
             .parsed
             .port
             .unwrap_or_else(|| default_port(conn.parsed.engine));
-        if existing.contains(&conn.dedupe_key()) || !seen.insert(conn) {
+        let key = login_dedupe_key(
+            conn.parsed.engine,
+            &conn.parsed.server,
+            port,
+            conn.parsed.database.as_deref(),
+            conn.parsed.username.as_deref(),
+        );
+        if existing.contains(&key) || existing.contains(&conn.dedupe_key()) || !seen.insert(conn) {
             skipped.push(SkippedConnection {
                 name: conn.name.clone(),
                 reason: skip_reason(

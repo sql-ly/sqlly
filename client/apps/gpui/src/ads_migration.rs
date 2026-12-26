@@ -246,13 +246,15 @@ impl Shortcuts {
         }
     }
 
-    /// Every key in use, with the command it runs.
+    /// Every key in use, with the command it runs. Keys that only work inside
+    /// the PL/SQL debugger panel leave the key free everywhere else.
     fn owners(&self) -> Vec<(Chord, Command)> {
         let app = crate::keybindings::resolved_app_bindings(&self.app)
             .into_iter()
             .flat_map(|(id, bindings)| {
                 bindings
                     .iter()
+                    .filter(|b| b.when.as_deref() != Some(crate::plsql_debugger::keys::KEY_CONTEXT))
                     .filter_map(crate::keybindings::gpui_chord)
                     .filter_map(|strokes| chord(&strokes))
                     .map(|chord| (chord, Command::App(id.clone())))

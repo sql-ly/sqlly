@@ -13480,7 +13480,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-browser"
-version = "1.69.1"
+version = "1.70.0"
 dependencies = [
  "chrono",
  "console_error_panic_hook",
@@ -13507,7 +13507,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-cli"
-version = "1.44.0"
+version = "1.45.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -13554,7 +13554,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-core"
-version = "1.41.0"
+version = "1.42.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -13820,7 +13820,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-engines"
-version = "1.52.0"
+version = "1.53.0"
 dependencies = [
  "arrow 59.3.3",
  "async-http-proxy",
@@ -13890,7 +13890,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-gpui"
-version = "1.69.1"
+version = "1.70.0"
 dependencies = [
  "ab_glyph",
  "async-trait",
@@ -13990,7 +13990,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-i18n"
-version = "1.55.0"
+version = "1.56.0"
 dependencies = [
  "criterion",
  "serde",
@@ -13999,7 +13999,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-intel"
-version = "1.52.0"
+version = "1.53.0"
 dependencies = [
  "async-trait",
  "chrono",

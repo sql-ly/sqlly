@@ -11,6 +11,7 @@ pub mod doctor;
 pub mod dump_database;
 pub mod format;
 pub mod notebook;
+pub mod plsql_debug;
 pub mod profiler;
 pub mod query;
 pub mod restore_file;
@@ -250,7 +251,7 @@ pub(crate) fn print_json<T: Serialize>(value: &T) {
 pub async fn dispatch_agent(cli: &crate::Cli) -> Option<ExitCode> {
     use crate::Commands::{
         Bacpac, Connections, Context, Dacpac, Databases, Doctor, DumpDatabase, MigrateAds,
-        Notebook, Profiler, Query, RestoreFile, RunFile, Schema, SecuritySim, Transfer,
+        Notebook, PlsqlDebug, Profiler, Query, RestoreFile, RunFile, Schema, SecuritySim, Transfer,
     };
     let code = match &cli.command {
         Notebook { action } => notebook::dispatch(action, cli.json).await,
@@ -258,6 +259,7 @@ pub async fn dispatch_agent(cli: &crate::Cli) -> Option<ExitCode> {
         Profiler { action } => profiler::dispatch(action, cli.json).await,
         SecuritySim { action } => security_sim::dispatch(action, cli.json).await,
         Doctor => doctor::run(cli.json).await,
+        PlsqlDebug(args) => plsql_debug::run(args.as_ref().clone(), cli.json).await,
         Databases { action } => dacpac::dispatch_databases(action, cli.json).await,
         Dacpac { action } => dacpac::dispatch_dacpac(action, cli.json).await,
         Bacpac { action } => dacpac::dispatch_bacpac(action, cli.json).await,

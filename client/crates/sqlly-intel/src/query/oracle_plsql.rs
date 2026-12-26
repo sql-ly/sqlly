@@ -105,13 +105,13 @@ pub fn plsql_name_key(name: &str) -> String {
 }
 
 #[derive(Debug, Clone)]
-struct Tok {
+pub(crate) struct Tok {
     /// Upper-cased text; quoted identifiers and strings keep theirs, so they
     /// can never be taken for a keyword.
-    upper: String,
-    start: usize,
-    end: usize,
-    line: usize,
+    pub(crate) upper: String,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) line: usize,
     first_on_line: bool,
 }
 
@@ -155,7 +155,7 @@ fn plain_string_end(bytes: &[u8], at: usize) -> usize {
     bytes.len()
 }
 
-fn tokenize_plsql(sql: &str) -> Vec<Tok> {
+pub(crate) fn tokenize_plsql(sql: &str) -> Vec<Tok> {
     let bytes = sql.as_bytes();
     let len = bytes.len();
     let mut i = 0;

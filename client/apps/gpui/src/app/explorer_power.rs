@@ -379,6 +379,7 @@ impl AppView {
             ai_generation: self.mutation_review_generation,
             notebook_cell: None,
             notebook_target: None,
+            debugger: false,
             multi_targets: None,
             redis_wholesale: false,
             skip_flush: false,

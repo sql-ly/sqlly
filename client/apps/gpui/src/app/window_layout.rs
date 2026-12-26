@@ -233,8 +233,10 @@ impl AppView {
             || self.is_resizing_history_panel
             || self.is_resizing_split
             || self.is_resizing_cell_detail
-            || self.kql_debugger_drag.is_some();
+            || self.kql_debugger_drag.is_some()
+            || self.plsql_debugger_drag.is_some();
         self.kql_debugger_drag = None;
+        self.plsql_debugger_drag = None;
         self.is_resizing_sidebar = false;
         self.is_resizing_ai = false;
         self.is_resizing_results = false;

@@ -115,6 +115,8 @@ mod general_feedback;
 mod kql_debugger;
 #[cfg(not(target_arch = "wasm32"))]
 mod mcp_proposals;
+#[cfg(not(target_arch = "wasm32"))]
+mod plsql_debugger;
 mod saved_charts;
 mod security_simulator;
 mod sql_to_kql;
@@ -1033,6 +1035,8 @@ pub struct AppView {
     history_resize_tab: usize,
     /// Pipeline debugger divider drag: `(tab, start x, start width)`.
     kql_debugger_drag: Option<(usize, f32, f32)>,
+    /// The same for the PL/SQL debugger's divider.
+    plsql_debugger_drag: Option<(usize, f32, f32)>,
     /// Query version history preferences (enabled, idle seal interval, result
     /// storage, caps, git local history). Cached copy reloaded when the
     /// preferences window closes.
@@ -1755,6 +1759,7 @@ impl AppView {
             ddl_resize_tab: 0,
             history_resize_tab: 0,
             kql_debugger_drag: None,
+            plsql_debugger_drag: None,
             query_history_prefs: crate::preferences::QueryHistoryPreferences::load(),
             #[cfg(not(target_arch = "wasm32"))]
             result_cache_prefs: crate::preferences::ResultCachePreferences::load(),
@@ -2808,6 +2813,33 @@ impl AppView {
         g!(ToggleHistoryPanel, handle_toggle_history_panel_action);
         #[cfg(not(target_arch = "wasm32"))]
         g!(ToggleKqlDebugger, handle_toggle_kql_debugger_action);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use crate::plsql_debugger::keys;
+            macro_rules! debugger {
+                ($($action:ident => $handler:ident),+ $(,)?) => {$(
+                    cx.on_action(move |action: &keys::$action, cx| {
+                        // Deferred for the same reason as `g!` above.
+                        let action = action.clone();
+                        cx.defer(move |cx| {
+                            AppView::update_active_app_view(cx, |view, win, cx| {
+                                view.$handler(&action, win, cx);
+                            });
+                        });
+                    });
+                )+};
+            }
+            debugger!(
+                ToggleBreakpoint => handle_plsql_toggle_breakpoint,
+                Continue => handle_plsql_continue,
+                StepOver => handle_plsql_step_over,
+                StepInto => handle_plsql_step_into,
+                StepOut => handle_plsql_step_out,
+                RunToCursor => handle_plsql_run_to_cursor,
+                AddWatch => handle_plsql_add_watch,
+                StopDebugging => handle_plsql_stop,
+            );
+        }
         #[cfg(not(target_arch = "wasm32"))]
         g!(HistoryPrevVersion, handle_history_prev_version_action);
         #[cfg(not(target_arch = "wasm32"))]
@@ -6830,6 +6862,25 @@ impl AppView {
         });
         #[cfg(target_arch = "wasm32")]
         let kql_debugger_icon: Option<AnyElement> = None;
+        // Oracle tabs: the PL/SQL debugger toggle, in the same place.
+        #[cfg(not(target_arch = "wasm32"))]
+        let plsql_debugger_icon = self.plsql_debugger_available().then(|| {
+            let debugger_this = this.clone();
+            Self::command_bar_icon(
+                "qbar-plsql-debugger",
+                AppIcon::Inspect,
+                Self::plsql_debugger_tooltip(),
+                move |_, window, app| {
+                    debugger_this.update(app, |this, cx| {
+                        let active = this.active_tab;
+                        this.toggle_plsql_debugger(active, window, cx);
+                    });
+                },
+            )
+            .into_any_element()
+        });
+        #[cfg(target_arch = "wasm32")]
+        let plsql_debugger_icon: Option<AnyElement> = None;
         // Narrow editor column: the lowest-priority icons move into ⋮ so Run
         // always stays on the bar (measured one frame behind).
         use command_bar_fit::{BarAction, Part};
@@ -6847,6 +6898,9 @@ impl AppView {
         if kql_debugger_icon.is_some() {
             present.push(BarAction::KqlDebugger);
         }
+        if plsql_debugger_icon.is_some() {
+            present.push(BarAction::PlsqlDebugger);
+        }
         if explain_options.is_some() {
             present.push(BarAction::ExplainOptions);
         }
@@ -6858,6 +6912,7 @@ impl AppView {
         );
         let shows = |a: BarAction| !hidden.contains(&a);
         let kql_debugger_icon = kql_debugger_icon.filter(|_| shows(BarAction::KqlDebugger));
+        let plsql_debugger_icon = plsql_debugger_icon.filter(|_| shows(BarAction::PlsqlDebugger));
         let moved_actions = hidden.clone();
         let moved_this = this.clone();
         if kql_time_chip.is_none() {
@@ -6928,6 +6983,7 @@ impl AppView {
                 ))
             })
             .children(kql_debugger_icon)
+            .children(plsql_debugger_icon)
             .children(explain_options.filter(|_| shows(BarAction::ExplainOptions)))
             .children(kql_time_chip)
             .child({
@@ -8992,7 +9048,9 @@ impl AppView {
         // spans the editor and the results so its stage list and detail stay
         // usable with the output panel open.
         #[cfg(not(target_arch = "wasm32"))]
-        let kql_debugger_section = self.kql_debugger_section(tab_idx, pane_tag, cx);
+        let kql_debugger_section = self
+            .kql_debugger_section(tab_idx, pane_tag, cx)
+            .or_else(|| self.plsql_debugger_section(tab_idx, pane_tag, cx));
         #[cfg(target_arch = "wasm32")]
         let kql_debugger_section: Option<gpui::Div> = None;
         let with_kql_debugger = move |column: gpui::Div| -> AnyElement {
@@ -9906,6 +9964,7 @@ impl Render for AppView {
                     || self.is_resizing_ddl_panel
                     || self.is_resizing_history_panel
                     || self.kql_debugger_drag.is_some()
+                    || self.plsql_debugger_drag.is_some()
                     || (self.is_resizing_cell_detail
                         && matches!(
                             self.formatting.cell_detail_side,
@@ -9929,6 +9988,7 @@ impl Render for AppView {
                     && !self.is_resizing_ddl_panel
                     && !self.is_resizing_history_panel
                     && self.kql_debugger_drag.is_none()
+                    && self.plsql_debugger_drag.is_none()
                     && !self.is_resizing_results
                     && !self.is_resizing_log
                     && !self.is_resizing_cell_detail,
@@ -9990,6 +10050,10 @@ impl Render for AppView {
                 #[cfg(not(target_arch = "wasm32"))]
                 if this.kql_debugger_drag.is_some() {
                     this.drag_kql_debugger(f32::from(ev.position.x), cx);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if this.plsql_debugger_drag.is_some() {
+                    this.drag_plsql_debugger(f32::from(ev.position.x), cx);
                 }
                 if this.is_resizing_cell_detail {
                     match this.formatting.cell_detail_side {

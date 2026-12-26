@@ -964,6 +964,11 @@ pub struct QueryTab {
     /// Width of the pipeline debugger panel in logical pixels.
     #[cfg(not(target_arch = "wasm32"))]
     pub kql_debugger_width: f32,
+    /// Per-tab PL/SQL debugger panel (right of the editor).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub plsql_debugger: Option<Entity<crate::plsql_debugger::PlsqlDebuggerPanel>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub plsql_debugger_width: f32,
     /// Debounce token for the idle edit-seal timer: each keystroke bumps it,
     /// and a stale timer no-ops when its captured token no longer matches.
     pub history_seal_token: u64,
@@ -1085,6 +1090,10 @@ impl QueryTab {
             kql_debugger: None,
             #[cfg(not(target_arch = "wasm32"))]
             kql_debugger_width: crate::kql_debugger::DEFAULT_PANEL_WIDTH,
+            #[cfg(not(target_arch = "wasm32"))]
+            plsql_debugger: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            plsql_debugger_width: crate::plsql_debugger::DEFAULT_PANEL_WIDTH,
             history_seal_token: 0,
             transaction_mode: TransactionMode::default(),
             sqlcmd_mode: false,

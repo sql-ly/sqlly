@@ -463,3 +463,130 @@ fn publish_profiles_round_trip_without_secrets() {
     assert!(!dir.join("Nightly.publish.xml").exists());
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// DDL commits at once, so "rolled back" would not be true of it.
+#[test]
+fn plsql_debug_refuses_ddl_before_connecting() {
+    for program in ["DROP TABLE t", "/* x */ truncate table t", "GRANT DBA TO x"] {
+        let (status, stdout, stderr) = run(&["plsql-debug", "ora", "--run", program], &[]);
+        assert_eq!(status, 2, "{program}: {stdout}{stderr}");
+        assert!(stderr.contains("commits at once"), "{program}: {stderr}");
+    }
+}
+
+/// `--allow-writes` and `--compile-debug` do not lift a connection's own
+/// protection. The refusal comes before anything connects.
+#[test]
+fn plsql_debug_honours_the_connections_own_protection() {
+    let dir = std::env::temp_dir().join(format!("sqlly-plsql-own-{}", uuid::Uuid::new_v4()));
+    let store = dir.join("connections.json");
+    write_store(
+        &store,
+        &[sqlite_profile(
+            "ora",
+            &dir.join("unused"),
+            ConnectionEnvironment::Dev,
+        )],
+    );
+    let base: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&store).unwrap()).unwrap();
+    let store_path = store.to_string_lossy().to_string();
+    let env = [("SQLLY_CONNECTIONS_FILE", store_path.as_str())];
+    for (flag, message) in [
+        ("block_all_but_select", "SELECT-only"),
+        ("auto_wrap_rollback", "SELECT-only"),
+        ("production_override", "production"),
+    ] {
+        let mut file = base.clone();
+        let profile = &mut file["profiles"][0];
+        profile["database_type"] =
+            serde_json::to_value(sqlly_lang::sqlmodel::DatabaseType::Oracle).unwrap();
+        profile["server"] = "127.0.0.1".into();
+        profile["port"] = 1.into();
+        for own in ["block_all_but_select", "auto_wrap_rollback"] {
+            profile[own] = false.into();
+        }
+        profile[flag] = true.into();
+        fs::write(&store, file.to_string()).unwrap();
+        let (status, stdout, stderr) = run(
+            &[
+                "--json",
+                "plsql-debug",
+                "ora",
+                "--allow-writes",
+                "--compile-debug",
+                "--break",
+                "APP.PKG:3",
+                "--run",
+                "BEGIN app.pkg.run; END;",
+            ],
+            &env,
+        );
+        assert_eq!(status, 3, "{flag}: {stdout}{stderr}");
+        let value: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+        assert_eq!(value["error"]["code"], "policy_refused", "{flag}");
+        assert!(stdout.contains(message), "{flag}: {stdout}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Protection set on a project covers its connections, whatever their own
+/// flags say. The refusal comes before anything connects.
+#[test]
+fn plsql_debug_honours_what_a_project_hands_down() {
+    let dir = std::env::temp_dir().join(format!("sqlly-plsql-debug-{}", uuid::Uuid::new_v4()));
+    let store = dir.join("connections.json");
+    write_store(
+        &store,
+        &[sqlite_profile(
+            "ora",
+            &dir.join("unused"),
+            ConnectionEnvironment::Dev,
+        )],
+    );
+    let base: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&store).unwrap()).unwrap();
+    let store_path = store.to_string_lossy().to_string();
+    let env = [("SQLLY_CONNECTIONS_FILE", store_path.as_str())];
+    for flag in [
+        "is_production",
+        "only_allow_select",
+        "use_outer_transaction_rollback_scope",
+    ] {
+        let mut file = base.clone();
+        let profile = &mut file["profiles"][0];
+        profile["database_type"] =
+            serde_json::to_value(sqlly_lang::sqlmodel::DatabaseType::Oracle).unwrap();
+        profile["server"] = "127.0.0.1".into();
+        profile["port"] = 1.into();
+        profile["project"] = "Billing".into();
+        file["projects"] = serde_json::json!([{ "name": "Billing", "safety": { flag: true } }]);
+        fs::write(&store, file.to_string()).unwrap();
+        let (status, stdout, stderr) = run(
+            &[
+                "--json",
+                "plsql-debug",
+                "ora",
+                "--allow-writes",
+                "--run",
+                "BEGIN NULL; END;",
+            ],
+            &env,
+        );
+        assert_eq!(status, 3, "{flag}: {stdout}{stderr}");
+        let value: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+        assert_eq!(value["error"]["code"], "policy_refused", "{flag}");
+        assert!(!stdout.contains("--allow-writes"), "{flag}: {stdout}");
+        // Without protection, what is missing is the flag.
+        file["projects"] = serde_json::json!([]);
+        fs::write(&store, file.to_string()).unwrap();
+        let (status, stdout, _) = run(
+            &["--json", "plsql-debug", "ora", "--run", "BEGIN NULL; END;"],
+            &env,
+        );
+        assert_eq!(status, 3, "{stdout}");
+        assert!(stdout.contains("--allow-writes"), "{stdout}");
+        assert!(stdout.contains("autonomous transaction"), "{stdout}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

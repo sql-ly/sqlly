@@ -695,6 +695,15 @@ impl ConnectionStore {
         self.inner.write().profiles.push(profile);
     }
 
+    /// Edit (`Some`) or delete (`None`) a connection without saving anything,
+    /// so a test never writes the connections file.
+    #[cfg(test)]
+    pub fn change_in_memory(&self, id: Uuid, profile: Option<ConnectionProfile>) {
+        let mut guard = self.inner.write();
+        guard.profiles.retain(|p| p.id.0 != id);
+        guard.profiles.extend(profile);
+    }
+
     /// Whether `id` was added with [`Self::add_unsaved`].
     #[cfg(test)]
     pub fn is_unsaved(&self, id: Uuid) -> bool {

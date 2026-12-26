@@ -24,6 +24,8 @@ pub(crate) struct PendingMutationReview {
     /// The connection and read-only mode that notebook cell runs under, so
     /// the confirmed run lands on the same target.
     pub(crate) notebook_target: Option<crate::notebook::connection::CellRunTarget>,
+    /// Confirming starts this tab's PL/SQL debugger instead of a run.
+    pub(crate) debugger: bool,
     /// When set, confirming runs on these connection ids instead of the active profile.
     pub(crate) multi_targets: Option<Vec<uuid::Uuid>>,
     /// The reviewed Redis script discards every key of a database, so the

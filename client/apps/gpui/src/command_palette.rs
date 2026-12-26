@@ -1362,6 +1362,77 @@ impl CommandRegistry {
                 "kql", "kusto", "pipeline", "debug", "stage", "step", "preview",
             ],
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "history.previousVersion".to_string(),
+            title: "Previous Version of This Query".to_string(),
+            category: CommandCategory::Edit,
+            keywords: vec!["history", "recall", "previous", "statement", "older"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "history.nextVersion".to_string(),
+            title: "Next Version of This Query".to_string(),
+            category: CommandCategory::Edit,
+            keywords: vec!["history", "recall", "next", "statement", "newer"],
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            reg.register(ShellCommand {
+                id: "view.togglePlsqlDebugger".to_string(),
+                title: "Debug PL/SQL".to_string(),
+                category: CommandCategory::View,
+                keywords: vec!["plsql", "oracle", "debug", "breakpoint", "step", "package"],
+            });
+            reg.register(ShellCommand {
+                id: "plsql.toggleBreakpoint".to_string(),
+                title: "PL/SQL Debugger: Toggle Breakpoint".to_string(),
+                category: CommandCategory::View,
+                keywords: vec!["plsql", "oracle", "debug", "breakpoint", "step"],
+            });
+            reg.register(ShellCommand {
+                id: "plsql.continue".to_string(),
+                title: "PL/SQL Debugger: Start or Continue".to_string(),
+                category: CommandCategory::View,
+                keywords: vec!["plsql", "oracle", "debug", "breakpoint", "step"],
+            });
+            reg.register(ShellCommand {
+                id: "plsql.stepOver".to_string(),
+                title: "PL/SQL Debugger: Step Over".to_string(),
+                category: CommandCategory::View,
+                keywords: vec!["plsql", "oracle", "debug", "breakpoint", "step"],
+            });
+            reg.register(ShellCommand {
+                id: "plsql.stepInto".to_string(),
+                title: "PL/SQL Debugger: Step Into".to_string(),
+                category: CommandCategory::View,
+                keywords: vec!["plsql", "oracle", "debug", "breakpoint", "step"],
+            });
+            reg.register(ShellCommand {
+                id: "plsql.stepOut".to_string(),
+                title: "PL/SQL Debugger: Step Out".to_string(),
+                category: CommandCategory::View,
+                keywords: vec!["plsql", "oracle", "debug", "breakpoint", "step"],
+            });
+            reg.register(ShellCommand {
+                id: "plsql.runToCursor".to_string(),
+                title: "PL/SQL Debugger: Run to Selected Line".to_string(),
+                category: CommandCategory::View,
+                keywords: vec!["plsql", "oracle", "debug", "breakpoint", "step"],
+            });
+            reg.register(ShellCommand {
+                id: "plsql.addWatch".to_string(),
+                title: "PL/SQL Debugger: Add Watch".to_string(),
+                category: CommandCategory::View,
+                keywords: vec!["plsql", "oracle", "debug", "breakpoint", "step"],
+            });
+            reg.register(ShellCommand {
+                id: "plsql.stop".to_string(),
+                title: "PL/SQL Debugger: Stop".to_string(),
+                category: CommandCategory::View,
+                keywords: vec!["plsql", "oracle", "debug", "breakpoint", "step"],
+            });
+        }
         reg.register(ShellCommand {
             id: "view.toggleSidebar".to_string(),
             title: "Toggle Sidebar".to_string(),

@@ -532,6 +532,80 @@ pub fn export_vscode_snippets(snippets: &[UserSnippet]) -> String {
     out
 }
 
+/// Reads a Toad Auto Replace file: `string=replacement string`, one per line.
+/// The replacement is literal text, so characters that mean something in a
+/// snippet body are escaped. Also answers with the numbers of the lines that
+/// are not such a pair, or whose string a snippet prefix cannot hold.
+pub fn import_toad_auto_replace(text: &str) -> Result<(Vec<UserSnippet>, Vec<usize>), String> {
+    let (mut out, mut unused) = (Vec::new(), Vec::new());
+    for (at, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let pair = line
+            .split_once('=')
+            .map(|(prefix, replacement)| (prefix.trim(), replacement.trim()))
+            .filter(|(prefix, replacement)| {
+                !prefix.is_empty()
+                    && !prefix.contains(char::is_whitespace)
+                    && !replacement.is_empty()
+                    && !replacement.contains('\0')
+            });
+        match pair {
+            Some((prefix, replacement)) => out.push(UserSnippet {
+                prefix: prefix.to_string(),
+                body: replacement.replace('\\', "\\\\").replace('$', "\\$"),
+                description: "Toad Auto Replace".to_string(),
+            }),
+            None => unused.push(at + 1),
+        }
+    }
+    if out.is_empty() {
+        return Err(crate::localization::text(
+            "settings.snippets.toad.no_entries",
+        ));
+    }
+    Ok((out, unused))
+}
+
+/// Reads a snippet file's bytes; what the status line must add comes second.
+pub type ReadSnippets = Result<(Vec<UserSnippet>, Option<String>), String>;
+
+pub fn read_vscode_file(bytes: Vec<u8>) -> ReadSnippets {
+    let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+    Ok((import_vscode_snippets(&text)?, None))
+}
+
+pub fn read_toad_auto_replace_file(bytes: Vec<u8>) -> ReadSnippets {
+    let mut notes = Vec::new();
+    // Toad writes plain text in the code page of its own Windows.
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => {
+            let (text, encoding, _) = encoding_rs::WINDOWS_1252.decode(error.as_bytes());
+            if encoding == encoding_rs::WINDOWS_1252 {
+                notes.push(crate::localization::text(
+                    "settings.snippets.toad.read_as_windows",
+                ));
+            }
+            text.into_owned()
+        }
+    };
+    let (snippets, unused) = import_toad_auto_replace(&text)?;
+    if !unused.is_empty() {
+        const SHOWN: usize = 20;
+        let mut lines: Vec<String> = unused.iter().take(SHOWN).map(usize::to_string).collect();
+        if unused.len() > SHOWN {
+            lines.push("…".to_string());
+        }
+        notes.push(crate::localization::format(
+            "settings.snippets.toad.lines_not_used",
+            &[("lines", lines.join(", "))],
+        ));
+    }
+    Ok((snippets, (!notes.is_empty()).then(|| notes.join(" "))))
+}
+
 /// Appends imported snippets whose prefix isn't already taken (case-
 /// insensitive, as prefix expansion matches). Returns (added, skipped).
 pub fn merge_imported_snippets(
@@ -555,6 +629,50 @@ pub fn merge_imported_snippets(
 #[cfg(test)]
 mod vscode_tests {
     use super::*;
+
+    #[test]
+    fn imports_toad_auto_replace_pairs_as_literal_text() {
+        let text = "\u{feff}ACT = ACTIVITY_CENTERS\r\naax=AAX_ACCESSGROUP_APPLICATION\r\n\
+                    \r\nnot a pair\r\nempty=\r\nsess=SELECT * FROM v$session WHERE sid = 1\r\n";
+        let (got, unused) = import_toad_auto_replace(text).unwrap();
+        assert_eq!(unused, [4, 5]);
+        let pairs: Vec<(String, String)> = got
+            .iter()
+            .map(|s| (s.prefix.clone(), parse_snippet(&s.body).unwrap().text))
+            .collect();
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(
+            pairs,
+            [
+                pair("ACT", "ACTIVITY_CENTERS"),
+                pair("aax", "AAX_ACCESSGROUP_APPLICATION"),
+                pair("sess", "SELECT * FROM v$session WHERE sid = 1"),
+            ]
+        );
+        assert!(import_toad_auto_replace("nothing here").is_err());
+    }
+
+    #[test]
+    fn toad_files_say_what_was_guessed_or_left_out() {
+        let (_, note) = read_toad_auto_replace_file(b"a=b\n".to_vec()).unwrap();
+        assert_eq!(note, None);
+        let (got, note) =
+            read_toad_auto_replace_file(b"caf=caf\xe9\nnot a pair\n".to_vec()).unwrap();
+        assert_eq!(got[0].body, "café");
+        let note = note.unwrap();
+        assert!(
+            note.contains("Windows-1252") && note.contains('2'),
+            "{note}"
+        );
+        let utf16: Vec<u8> = "\u{feff}a=é"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let (got, note) = read_toad_auto_replace_file(utf16).unwrap();
+        assert_eq!((got[0].body.as_str(), note), ("é", None));
+        // VS Code always writes UTF-8, so anything else is an error there.
+        assert!(read_vscode_file(b"{\"a\": \"\xe9\"}".to_vec()).is_err());
+    }
 
     #[test]
     fn imports_jsonc_with_comments_arrays_and_scopes() {

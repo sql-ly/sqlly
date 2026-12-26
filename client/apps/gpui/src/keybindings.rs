@@ -45,8 +45,8 @@ const PAGE_UP_KEY: char = char::from_u32(0xF72C).unwrap();
 const PAGE_DOWN_KEY: char = char::from_u32(0xF72D).unwrap();
 const LEFT_KEY: char = char::from_u32(0xF702).unwrap();
 const RIGHT_KEY: char = char::from_u32(0xF703).unwrap();
-const UP_KEY: char = char::from_u32(0xF700).unwrap();
-const DOWN_KEY: char = char::from_u32(0xF701).unwrap();
+pub(crate) const UP_KEY: char = char::from_u32(0xF700).unwrap();
+pub(crate) const DOWN_KEY: char = char::from_u32(0xF701).unwrap();
 const ESC: char = char::from_u32(0x1B).unwrap();
 const BACKSPACE_KEY: char = '\u{8}';
 const DELETE_KEY: char = char::from_u32(0xF728).unwrap();
@@ -471,6 +471,9 @@ pub enum ShortcutProfile {
     MacOSNative,
     #[serde(rename = "ssms")]
     Ssms,
+    /// See [`crate::toad_keys`].
+    #[serde(rename = "toad")]
+    Toad,
     #[serde(rename = "custom")]
     Custom,
 }
@@ -487,6 +490,7 @@ impl ShortcutProfile {
                 crate::localization::text("settings.keybindings.profile.platform_native")
             }
             Self::Ssms => "SSMS".to_string(),
+            Self::Toad => "Toad for Oracle".to_string(),
             Self::Custom => crate::localization::text("settings.keybindings.profile.custom"),
         }
     }
@@ -886,6 +890,18 @@ pub fn default_bindings() -> HashMap<String, Vec<KeyBinding>> {
             results_pane(KeyStroke::function_key(6)),
         ],
     );
+    for id in [
+        "query.explainEstimated",
+        "query.history",
+        #[cfg(not(target_arch = "wasm32"))]
+        "history.previousVersion",
+        #[cfg(not(target_arch = "wasm32"))]
+        "history.nextVersion",
+    ] {
+        m.insert(id.into(), Vec::new());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::plsql_debugger::keys::insert_defaults(&mut m);
     m
 }
 
@@ -910,7 +926,8 @@ pub fn ssms_overrides() -> HashMap<String, KeyBinding> {
 /// 1. If custom overrides exist for this command (non-empty), use them (capped
 ///    at `MAX_BINDINGS_PER_COMMAND`).
 /// 2. Else if the SSMS profile is active and an SSMS override exists, use it.
-/// 3. Else fall back to the default bindings.
+/// 3. Else the Toad profile's own bindings, when that profile is active.
+/// 4. Else fall back to the default bindings.
 pub fn resolve_bindings(
     command_id: &str,
     profile: ShortcutProfile,
@@ -931,6 +948,11 @@ pub fn resolve_bindings(
         && let Some(override_binding) = ssms.get(command_id)
     {
         return vec![override_binding.clone()];
+    }
+    if profile == ShortcutProfile::Toad
+        && let Some(toad) = toad_overrides_table().get(command_id)
+    {
+        return toad.clone();
     }
     defaults.get(command_id).cloned().unwrap_or_default()
 }
@@ -1200,6 +1222,15 @@ pub fn register_app_keybindings_from(settings: &KeybindingSettings, cx: &mut App
             }
             "notebook.editCell" => load_binding(&stroke, crate::notebook::EditCell, ctx, cx),
             "notebook.stop" => load_binding(&stroke, crate::app::StopNotebookRun, ctx, cx),
+            "query.history" => load_binding(&stroke, crate::app::ShowQueryHistory, ctx, cx),
+            "history.previousVersion" => {
+                load_binding(&stroke, crate::app::HistoryPrevVersion, ctx, cx)
+            }
+            "history.nextVersion" => load_binding(&stroke, crate::app::HistoryNextVersion, ctx, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            id if crate::plsql_debugger::keys::is_command(id) => {
+                crate::plsql_debugger::keys::load(id, &stroke, ctx, cx)
+            }
             "query.cancel" => load_binding(&stroke, crate::app::CancelActiveQuery, ctx, cx),
             "transaction.commit" => load_binding(&stroke, crate::app::CommitTransaction, ctx, cx),
             "transaction.rollback" => {
@@ -1365,6 +1396,12 @@ fn default_bindings_table() -> &'static HashMap<String, Vec<KeyBinding>> {
     TABLE.get_or_init(default_bindings)
 }
 
+fn toad_overrides_table() -> &'static HashMap<String, Vec<KeyBinding>> {
+    static TABLE: std::sync::OnceLock<HashMap<String, Vec<KeyBinding>>> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(crate::toad_keys::app_overrides)
+}
+
 fn ssms_overrides_table() -> &'static HashMap<String, KeyBinding> {
     static TABLE: std::sync::OnceLock<HashMap<String, KeyBinding>> = std::sync::OnceLock::new();
     TABLE.get_or_init(ssms_overrides)
@@ -1444,6 +1481,16 @@ pub fn shortcut_glyphs(command_id: &str) -> String {
         cache.insert(cache_key, glyphs.clone());
     }
     glyphs
+}
+
+/// The profile this process runs with: the registered one, or the saved one
+/// before registration.
+pub fn active_profile() -> ShortcutProfile {
+    let active = ACTIVE_SETTINGS
+        .read()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|settings| settings.profile));
+    active.unwrap_or_else(|| load_keybinding_settings(&keybindings_path()).profile)
 }
 
 /// Replace the process-wide active settings and drop every memoized hint,

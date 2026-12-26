@@ -117,6 +117,9 @@ actions!(
         DuplicateLine,
         JoinLines,
         GoToNextError,
+        GoToDefinition,
+        MakeCode,
+        StripCode,
         QualifyIdentifier,
     ]
 );
@@ -181,6 +184,7 @@ pub(crate) mod oracle_lint;
 pub(crate) mod perf_fixture;
 #[cfg(test)]
 mod perf_tests;
+mod program_code;
 mod redis_key_hover;
 mod render;
 mod shaping;
@@ -8178,6 +8182,7 @@ impl SqlEditor {
     /// caret the right-click placed.
     fn standard_context_items(&self) -> Vec<StandardContextItem> {
         use StandardContextItem::{Command, Separator, Submenu};
+        use sqlly_intel::query::program_code::CodeLanguage;
         let has_selection = self.has_selection();
         let has_text = !self.content.is_empty();
         let sql_engine = !self.database_type.is_command_engine()
@@ -8209,12 +8214,12 @@ impl SqlEditor {
             ("Cut Line", "Copy Line")
         };
         vec![
-            cmd("Go to Definition", sql_engine, |e, _w, cx| {
-                cx.emit(SqlEditorEvent::DdlNavigationRequested {
-                    offset: e.cursor,
-                    sql: e.content.clone(),
-                });
-            }),
+            act(
+                "Go to Definition",
+                sql_engine,
+                Box::new(GoToDefinition),
+                |e, w, cx| e.handle_go_to_definition(&GoToDefinition, w, cx),
+            ),
             cmd("Run Statement", runnable, |e, _w, cx| {
                 cx.emit(SqlEditorEvent::RunStatementAt { offset: e.cursor });
             }),
@@ -8291,6 +8296,33 @@ impl SqlEditor {
                         Box::new(FormatSql),
                         |e, _w, cx| e.format_sql_buffer(cx),
                     ),
+                ],
+            },
+            Submenu {
+                label: "Program Code",
+                items: vec![
+                    cmd("PL/SQL", runnable, |e, _w, cx| {
+                        e.copy_as_code(CodeLanguage::PlSql, cx)
+                    }),
+                    cmd("Java", runnable, |e, _w, cx| {
+                        e.copy_as_code(CodeLanguage::Java, cx)
+                    }),
+                    cmd("C#", runnable, |e, _w, cx| {
+                        e.copy_as_code(CodeLanguage::CSharp, cx)
+                    }),
+                    cmd("Visual Basic", runnable, |e, _w, cx| {
+                        e.copy_as_code(CodeLanguage::VisualBasic, cx)
+                    }),
+                    cmd("JavaScript", runnable, |e, _w, cx| {
+                        e.copy_as_code(CodeLanguage::JavaScript, cx)
+                    }),
+                    cmd("Python", runnable, |e, _w, cx| {
+                        e.copy_as_code(CodeLanguage::Python, cx)
+                    }),
+                    Separator,
+                    act("Strip Code", has_text, Box::new(StripCode), |e, w, cx| {
+                        e.handle_strip_code(&StripCode, w, cx)
+                    }),
                 ],
             },
             Submenu {

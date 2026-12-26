@@ -25,7 +25,12 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let active = self.active_tab;
-        self.toggle_kql_debugger(active, window, cx);
+        // One shortcut for "debug this tab"; its engine picks the debugger.
+        if self.plsql_debugger_available() {
+            self.toggle_plsql_debugger(active, window, cx);
+        } else {
+            self.toggle_kql_debugger(active, window, cx);
+        }
     }
 
     pub(super) fn toggle_kql_debugger(

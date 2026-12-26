@@ -430,3 +430,124 @@ fn kusto_explorer_user_connections_fixture() {
         parse_tool_file_bytes(ToolFileKind::KustoExplorerUserConnectionsXml, &utf16).unwrap();
     assert_eq!(again.connections.len(), 4);
 }
+
+#[test]
+fn toad_connections_fixture() {
+    let text = fixture("ToadConnections.xml");
+    assert_eq!(
+        detect_kind("Connections.xml", &text),
+        Some(ToolFileKind::ToadConnectionsXml)
+    );
+    // Navicat's file has the same element names but keeps its own kind.
+    assert_eq!(
+        detect_kind("connections.xml", &fixture("connections.ncx")),
+        Some(ToolFileKind::NavicatNcx)
+    );
+    let preview = parse_tool_file_bytes(ToolFileKind::ToadConnectionsXml, text.as_bytes()).unwrap();
+    let find = |name: &str| {
+        preview
+            .connections
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+
+    let app = find("APP_OWNER@db1.example.com:1521/orders");
+    assert_eq!(app.parsed.engine, DatabaseType::Oracle);
+    assert_eq!(app.parsed.server, "db1.example.com");
+    assert_eq!(app.parsed.port, Some(1521));
+    assert_eq!(app.parsed.database.as_deref(), Some("orders"));
+    assert_eq!(app.parsed.username.as_deref(), Some("APP_OWNER"));
+    assert_eq!(app.group.as_deref(), Some("Finance"));
+    assert!(app.had_password);
+    assert_eq!(app.parsed.password, None);
+    assert!(!format!("{preview:?}").contains("0123456789ABCDEF"));
+
+    let sys = find("SYS@db1.example.com:1521/orders");
+    assert_eq!(
+        sys.parsed.oracle_options.as_ref().unwrap().session_role,
+        sqlly_core::OracleSessionRole::Sysdba
+    );
+    let alias = find("Reporting");
+    assert_eq!(alias.parsed.server, "PROD_TNS");
+    assert_eq!(alias.parsed.database, None);
+    let sid = find("LEGACY@old.example.com");
+    assert_eq!(sid.parsed.port, Some(1526));
+    assert_eq!(sid.parsed.database.as_deref(), Some("SID:ORCL"));
+
+    let skipped: Vec<_> = preview
+        .skipped
+        .iter()
+        .map(|s| (s.name.as_str(), s.reason.fallback()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            ("DIRECTORY@hr.example.com", "LDAP is not supported"),
+            ("NOWHERE", "no host"),
+        ]
+    );
+
+    // AutoConnect is False, so nothing is lost by leaving it out.
+    assert_eq!(preview.not_carried, ["Color"]);
+
+    // Two users on one database are two connections; a second run adds none.
+    let (bundle, _) = preview_to_bundle(&preview, &HashSet::new());
+    assert_eq!(bundle.profiles.len(), 4);
+    let existing = preview
+        .connections
+        .iter()
+        .map(|c| {
+            sqlly_core::login_dedupe_key(
+                c.parsed.engine,
+                &c.parsed.server,
+                c.parsed.port.unwrap_or(1521),
+                c.parsed.database.as_deref(),
+                c.parsed.username.as_deref(),
+            )
+        })
+        .collect();
+    let (again, skipped) = preview_to_bundle(&preview, &existing);
+    assert!(again.profiles.is_empty());
+    assert_eq!(skipped.len(), 6);
+}
+
+/// A default in place of a value SQLLY cannot read would sign in to another
+/// port or with another role than the user saved.
+#[test]
+fn toad_entries_with_unreadable_settings_are_skipped_with_the_reason() {
+    let text = r#"<Connections>
+      <Connection><User>A</User><Host>db</Host><Port>15x1</Port><Sid>X</Sid></Connection>
+      <Connection><User>B</User><Host>db</Host><Port>1521</Port><Sid>X</Sid>
+        <ConnectionMode>SYSMAGIC</ConnectionMode></Connection>
+      <Connection Protocol="TCPS"><User>C</User><Host>db</Host><Sid>X</Sid></Connection>
+    </Connections>"#;
+    let preview = parse_tool_file_bytes(ToolFileKind::ToadConnectionsXml, text.as_bytes()).unwrap();
+    let reasons: Vec<_> = preview
+        .skipped
+        .iter()
+        .map(|s| s.reason.fallback())
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "the connection URL has an invalid port: 15x1",
+            "SYSMAGIC is not supported"
+        ]
+    );
+    assert_eq!(preview.connections.len(), 1);
+    assert_eq!(preview.not_carried, ["Protocol"]);
+}
+
+#[test]
+fn toad_connections_can_be_utf16() {
+    let text = fixture("ToadConnections.xml").replace("utf-8", "utf-16");
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    assert_eq!(
+        detect_kind("Connections.xml", &sqlly_core::tool_file_text(&bytes)),
+        Some(ToolFileKind::ToadConnectionsXml)
+    );
+    let preview = parse_tool_file_bytes(ToolFileKind::ToadConnectionsXml, &bytes).unwrap();
+    assert_eq!(preview.connections.len(), 4);
+}

@@ -11925,6 +11925,10 @@
         "zoom_reset": {
           "location": "Command Palette → Commands list → View category: command name that resets the query editor zoom to 100 percent; use the platform’s standard “Actual Size” menu wording.",
           "value": "Actual Size"
+        },
+        "toggle_plsql_debugger": {
+          "value": "Debug PL/SQL",
+          "location": "Command Palette → Commands list → View category: command name that shows or hides the PL/SQL debugger panel on an Oracle query tab."
         }
       },
       "window": {
@@ -11949,6 +11953,50 @@
         "extent_xray": {
           "value": "Extent X-ray…",
           "location": "Command Palette → Tools commands: command title that opens the read-only Extent X-ray tab for the Azure Data Explorer table selected in the server explorer."
+        }
+      },
+      "history": {
+        "previous_version": {
+          "value": "Previous Version of This Query",
+          "location": "Command Palette → Commands list → Edit category: command name that puts the previous version of the statement at the cursor back in the editor."
+        },
+        "next_version": {
+          "value": "Next Version of This Query",
+          "location": "Command Palette → Commands list → Edit category: command name that puts the next version of the statement at the cursor back in the editor."
+        }
+      },
+      "plsql": {
+        "toggle_breakpoint": {
+          "value": "PL/SQL Debugger: Toggle Breakpoint",
+          "location": "Command Palette → Commands list → View category: command name for the PL/SQL debugger panel of an Oracle query tab that sets or clears a breakpoint on the selected line."
+        },
+        "continue": {
+          "value": "PL/SQL Debugger: Start or Continue",
+          "location": "Command Palette → Commands list → View category: command name for the PL/SQL debugger panel of an Oracle query tab that starts the program or runs it to the next breakpoint."
+        },
+        "step_over": {
+          "value": "PL/SQL Debugger: Step Over",
+          "location": "Command Palette → Commands list → View category: command name for the PL/SQL debugger panel of an Oracle query tab that runs one line without going into calls."
+        },
+        "step_into": {
+          "value": "PL/SQL Debugger: Step Into",
+          "location": "Command Palette → Commands list → View category: command name for the PL/SQL debugger panel of an Oracle query tab that runs one line and goes into the call on it."
+        },
+        "step_out": {
+          "value": "PL/SQL Debugger: Step Out",
+          "location": "Command Palette → Commands list → View category: command name for the PL/SQL debugger panel of an Oracle query tab that runs until the current routine returns."
+        },
+        "run_to_cursor": {
+          "value": "PL/SQL Debugger: Run to Selected Line",
+          "location": "Command Palette → Commands list → View category: command name for the PL/SQL debugger panel of an Oracle query tab that runs to the line selected in the source."
+        },
+        "add_watch": {
+          "value": "PL/SQL Debugger: Add Watch",
+          "location": "Command Palette → Commands list → View category: command name for the PL/SQL debugger panel of an Oracle query tab that puts the cursor in the watch field."
+        },
+        "stop": {
+          "value": "PL/SQL Debugger: Stop",
+          "location": "Command Palette → Commands list → View category: command name for the PL/SQL debugger panel of an Oracle query tab that ends the run."
         }
       }
     },
@@ -17920,6 +17968,14 @@
       "unfold_all": {
         "value": "Unfold All",
         "location": "Editor → Right-click menu (standard commands): command in the Folding submenu: expand every folded region."
+      },
+      "program_code_submenu": {
+        "location": "Query editor → right-click menu: submenu whose items copy the SQL as a string literal in a programming language, or turn such code back into SQL.",
+        "value": "Program Code"
+      },
+      "strip_code": {
+        "location": "Query editor → right-click menu → Program Code submenu, and Settings → Keybindings: replaces a selected string literal from program code with the SQL inside it.",
+        "value": "Strip Code to SQL"
       }
     },
     "date_helper": {
@@ -19378,6 +19434,28 @@
       "user_badge": {
         "location": "Tools menu → Template Explorer dialog → Template list: tiny tag shown at the right end of a row marking a template the user created (as opposed to a built-in one). Very short, lower case.",
         "value": "user"
+      }
+    },
+    "program_code": {
+      "nothing_to_copy": {
+        "location": "Query editor → right-click menu → Program Code → a language: status bar message when the editor has no SQL to copy.",
+        "value": "There is no SQL to copy."
+      },
+      "copied": {
+        "location": "Query editor → right-click menu → Program Code → a language: status bar message; the SQL is on the clipboard as a string literal; {language} is the programming language name, such as Java.",
+        "value": "Copied the SQL as {language} code."
+      },
+      "no_string": {
+        "location": "Query editor → right-click menu → Program Code → Strip Code to SQL: status bar message when the selected text holds no string literal.",
+        "value": "Select code that contains the SQL as a string."
+      },
+      "not_code": {
+        "location": "Query editor → right-click menu → Program Code → Strip Code to SQL: status bar message when the text does not read as program code.",
+        "value": "This does not read as program code that builds a string, so nothing was changed. Select just the code with the SQL in it."
+      },
+      "unclear_escapes": {
+        "value": "SQLLY cannot tell what a backslash means in this \"\"\" string: C#, Java and Python differ, and the code does not show for certain which one it is. Nothing was changed. Copy the SQL out by hand.",
+        "location": "Query editor → right-click menu → Program Code → Strip Code to SQL: status bar message when the meaning of a backslash in a \"\"\" string depends on an unknown language."
       }
     }
   },
@@ -59079,6 +59157,68 @@
           "value": "only the first {limit} were read"
         }
       }
+    },
+    "plsql_debug": {
+      "read_only_connection": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error: the connection forbids changes, so nothing is run or recompiled.",
+        "value": "This connection is read-only, SELECT-only or always rolled back, so SQLLY will not run or recompile PL/SQL on it."
+      },
+      "production_connection": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error on a connection marked as production whose writes are locked.",
+        "value": "This connection is marked as production. Debugging holds locks while you think, and recompiling affects everyone using the code."
+      },
+      "source_not_found": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error after typing a name in the Open code box.",
+        "value": "No procedure, function, package body, type body or trigger with that name is visible to you."
+      },
+      "missing_privilege": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error when Oracle refuses debugging for lack of a privilege; keep ORA-01031, the GRANT statement and DEBUG unchanged.",
+        "value": "Oracle refused to debug (ORA-01031). Ask a DBA to run: GRANT DEBUG CONNECT SESSION TO your user. To debug code in another schema you also need DEBUG on that object."
+      },
+      "different_instances": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error on an Oracle RAC cluster; keep RAC unchanged.",
+        "value": "The two debugging sessions landed on different RAC instances. Connect to one instance directly, for example with a service that runs on a single node."
+      },
+      "protocol_error": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error when Oracle's own debugger fails; the run has ended.",
+        "value": "Oracle's debugger answered with an error. SQLLY stopped the program and rolled back its open changes."
+      },
+      "still_stopping": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error after Stop when Oracle has not ended the running call yet.",
+        "value": "Oracle has not ended the program yet. SQLLY closed its sessions, and Oracle rolls the work back as soon as the current call finishes. Until then its locks stay in place."
+      },
+      "assign_refused": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: error after typing a new value for a variable.",
+        "value": "Oracle did not accept that value. Text needs quotes, and the type must match the variable."
+      },
+      "not_paused": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: error when a value is changed while the program runs.",
+        "value": "The program is running. Variables can be changed only while it is stopped."
+      },
+      "partly_compiled": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: compiling for debug failed part-way; {error} is Oracle's error, {units} the units already recompiled.",
+        "value": "{error} Already recompiled: {units}."
+      },
+      "one_block": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: the tab holds other statements beside the block, which would not run.",
+        "value": "The debugger runs one block at a time, and this text holds other statements too. Move them to another tab, then start again."
+      },
+      "commit_unknown": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: Oracle answered Commit with an error, so nobody knows whether it was saved; {error} is Oracle's text.",
+        "value": "Oracle did not confirm the commit: {error}. The changes may or may not be saved, so check the data before you run this again."
+      },
+      "ended_without_answer": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: the debugger broke off without a result, so the state of the data is unknown.",
+        "value": "The debugger stopped without saying how the program ended. Check the data before you run it again."
+      },
+      "not_debuggable": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: message when the text to debug is not a block or a data change.",
+        "value": "The debugger runs a PL/SQL block, CALL, INSERT, UPDATE, DELETE or MERGE. Run anything else from the editor: DDL, for example, commits at once."
+      },
+      "session_lost": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: message when the connection to the debugged program broke. {error} is the database error.",
+        "value": "SQLLY lost the program's session: {error} Oracle rolls back what the program had not committed."
+      }
     }
   },
   "settings": {
@@ -62483,6 +62623,10 @@
         "validate_sql": {
           "location": "Settings → Workspace → Keyboard Shortcuts → Editor Actions list: name of the SQL editor action that checks the query text for SQL errors without running it and marks problems in the editor, shown as the row name beside its rebindable shortcut cell.",
           "value": "Validate SQL"
+        },
+        "make_code": {
+          "location": "Settings → Keybindings → Editor section: name of the action that copies the SQL as a string literal for the last used programming language.",
+          "value": "Copy SQL as Program Code"
         }
       },
       "heading": {
@@ -64859,6 +65003,24 @@
         "slot_must_be_1_through_9": {
           "location": "Settings → Editor → Snippets & Quick Actions → Quick actions: inline error under the Slot dropdown (and on Save) when a quick action’s stored slot number is outside the range 1 to 9.",
           "value": "Slot must be 1 through 9."
+        }
+      },
+      "toad": {
+        "import_button": {
+          "location": "Settings → Editor → Snippets & Quick Actions → Snippets: button below the snippet list that opens a file chooser to read a Toad for Oracle Auto Replace list; keep “Toad” unchanged.",
+          "value": "Import from Toad…"
+        },
+        "no_entries": {
+          "location": "Settings → Editor → Snippets & Quick Actions → Import from Toad: error under the import buttons when the chosen file has no usable lines; keep “Auto Replace” and the string=replacement form recognizable.",
+          "value": "No Auto Replace entries found. The file needs one string=replacement pair per line."
+        },
+        "lines_not_used": {
+          "location": "Settings → Editor → Snippets & Quick Actions → Import from Toad: added to the result under the buttons; {lines} lists line numbers of the file.",
+          "value": "Lines not used, because they are not a string=replacement pair or the string has a space: {lines}."
+        },
+        "read_as_windows": {
+          "location": "Settings → Editor → Snippets & Quick Actions → Import from Toad: added to the result under the buttons when the file is not UTF-8 and its encoding had to be guessed.",
+          "value": "The file is not UTF-8, so it was read as Windows-1252. Check any accented letters."
         }
       }
     },
@@ -67443,7 +67605,7 @@
       },
       "import_tools_supported": {
         "location": "File menu → Import From Other Tools → Preview dialog: dimmed intro text above the connection list naming the supported source files of each other tool; keep product and file names unchanged.",
-        "value": "Supported: DataGrip dataSources.xml, DBeaver data-sources.json, TablePlus Connections.plist or .tableplusconnection export, Navicat .ncx export, pgAdmin servers.json, Azure Data Studio or VS Code settings.json, Kusto.Explorer UserConnections.xml, DbGate .env file, and PostgreSQL pg_service.conf."
+        "value": "Supported: DataGrip dataSources.xml, DBeaver data-sources.json, TablePlus Connections.plist or .tableplusconnection export, Navicat .ncx export, pgAdmin servers.json, Azure Data Studio or VS Code settings.json, Toad for Oracle Connections.xml, Kusto.Explorer UserConnections.xml, DbGate .env file, and PostgreSQL pg_service.conf."
       },
       "import_tools_title": {
         "location": "File menu → Import From Other Tools → Preview dialog: dialog title of the preview that lists connections found in another tool’s file before they are imported.",
@@ -67479,7 +67641,7 @@
       },
       "import_tools_unrecognized": {
         "location": "File menu → Import From Other Tools: status-bar error shown when the chosen file is not a recognized connection file, listing supported formats per tool and explaining that password-protected TablePlus exports cannot be read.",
-        "value": "Not a recognized connection file. Supported: dataSources.xml (DataGrip), data-sources.json (DBeaver), Connections.plist or an unprotected .tableplusconnection export (TablePlus), .ncx exports (Navicat), Redis Insight database exports, servers.json (pgAdmin), settings.json (Azure Data Studio or VS Code), UserConnections.xml (Kusto.Explorer), connection .env files (DbGate), and pg_service.conf (PostgreSQL). Password-protected TablePlus exports cannot be read — export again without a file password."
+        "value": "Not a recognized connection file. Supported: dataSources.xml (DataGrip), data-sources.json (DBeaver), Connections.plist or an unprotected .tableplusconnection export (TablePlus), .ncx exports (Navicat), Redis Insight database exports, servers.json (pgAdmin), settings.json (Azure Data Studio or VS Code), Connections.xml (Toad for Oracle), UserConnections.xml (Kusto.Explorer), connection .env files (DbGate), and pg_service.conf (PostgreSQL). Password-protected TablePlus exports cannot be read — export again without a file password."
       },
       "library_choose_folder": {
         "location": "Sidebar → SQL Library → Change root folder → System open panel: confirm-button label (and prompt) of the native folder chooser used to pick the SQL Library root folder; imperative.",
@@ -67712,6 +67874,10 @@
       "notebook_browser_save_failed": {
         "value": "Save failed: {error}",
         "location": "Browser version → Save Notebook: error shown when the notebook cannot be written to the file chosen in the browser; {error} is the browser's error."
+      },
+      "import_not_carried": {
+        "location": "File menu → Import From Other Tools → Preview dialog: dimmed row naming settings of the other tool that SQLLY leaves behind; {settings} is a list of that tool's own names.",
+        "value": "Settings not carried over: {settings}"
       }
     },
     "foreign_keys": {
@@ -102266,6 +102432,476 @@
       "server": {
         "value": "The server could not do that. Its log says why.",
         "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: any other failure on the server"
+      }
+    }
+  },
+  "plsql_debugger": {
+    "panel": {
+      "title": {
+        "location": "Oracle query tab → PL/SQL debugger panel → header: title of the panel.",
+        "value": "PL/SQL Debugger"
+      },
+      "close_tooltip": {
+        "location": "Oracle query tab → PL/SQL debugger panel → header: tooltip of the X button in the header.",
+        "value": "Close debugger"
+      },
+      "divider_label": {
+        "location": "Oracle query tab → PL/SQL debugger panel → header: label of the divider between the source code and the lower tabs.",
+        "value": "Program state"
+      },
+      "divider": {
+        "value": "PL/SQL Debugger",
+        "location": "Oracle query tab → PL/SQL debugger panel → divider: name of the divider between the editor and the panel."
+      }
+    },
+    "shell": {
+      "toolbar_tooltip": {
+        "location": "Oracle query tab → PL/SQL debugger panel → panel message: tooltip of the query toolbar button that opens the panel on Oracle tabs, and its entry in the ⋮ overflow menu.",
+        "value": "Debug PL/SQL"
+      },
+      "not_oracle_status": {
+        "location": "Oracle query tab → PL/SQL debugger panel → panel message: status bar message when the command is used on a tab that is not an Oracle query tab.",
+        "value": "The PL/SQL debugger needs a query tab connected to Oracle."
+      },
+      "closed_while_running": {
+        "location": "Oracle query tab → PL/SQL debugger panel → panel message: status bar message after closing the panel during a run.",
+        "value": "Debugger closed. The program is being stopped and its open changes rolled back."
+      }
+    },
+    "toolbar": {
+      "start": {
+        "location": "Oracle query tab → PL/SQL debugger panel → toolbar: button that runs the tab's block under the debugger.",
+        "value": "Start"
+      },
+      "continue": {
+        "location": "Oracle query tab → PL/SQL debugger panel → toolbar: button, shown while a run is in progress, that runs to the next breakpoint.",
+        "value": "Continue"
+      },
+      "step_over": {
+        "location": "Oracle query tab → PL/SQL debugger panel → button: run the current line without entering the code it calls.",
+        "value": "Step Over"
+      },
+      "step_into": {
+        "location": "Oracle query tab → PL/SQL debugger panel → button: run the current line and enter the code it calls.",
+        "value": "Step Into"
+      },
+      "step_out": {
+        "location": "Oracle query tab → PL/SQL debugger panel → button: run until the current routine returns.",
+        "value": "Step Out"
+      },
+      "run_to_line": {
+        "location": "Oracle query tab → PL/SQL debugger panel → button: run until the line selected in the source view.",
+        "value": "Run to Line"
+      },
+      "stop": {
+        "location": "Oracle query tab → PL/SQL debugger panel → toolbar: button that ends the run and rolls it back.",
+        "value": "Stop"
+      },
+      "stop_at_start": {
+        "location": "Oracle query tab → PL/SQL debugger panel → checkbox: pause on the first line of the block.",
+        "value": "Stop at first line"
+      },
+      "stop_on_exceptions": {
+        "location": "Oracle query tab → PL/SQL debugger panel → checkbox: pause wherever an exception is raised.",
+        "value": "Stop on exceptions"
+      }
+    },
+    "status": {
+      "idle": {
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status when nothing runs.",
+        "value": "Not running"
+      },
+      "starting": {
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status while sessions open or code compiles.",
+        "value": "Starting…"
+      },
+      "running": {
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status while the program runs.",
+        "value": "Running…"
+      },
+      "paused": {
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status while the program is paused after a step.",
+        "value": "Paused"
+      },
+      "breakpoint": {
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status while paused at a breakpoint.",
+        "value": "Paused at a breakpoint"
+      },
+      "exception": {
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status while paused where an exception was raised; {code} is Oracle's error code such as ORA-01403.",
+        "value": "Paused where {code} was raised"
+      },
+      "deciding": {
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status after the program finished, while Commit or Roll Back is awaited.",
+        "value": "Finished, waiting for Commit or Roll Back"
+      }
+    },
+    "outcome": {
+      "committed": {
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status after Commit.",
+        "value": "Finished and committed"
+      },
+      "rolled_back": {
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status after Roll Back.",
+        "value": "Finished. Its open changes were rolled back."
+      },
+      "stopped": {
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status after Stop.",
+        "value": "Stopped. Its open changes were rolled back."
+      },
+      "failed": {
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status after the program ended with an error; {error} is Oracle's error text.",
+        "value": "Failed, and its open changes were rolled back: {error}"
+      },
+      "own_commits": {
+        "location": "Oracle query tab → PL/SQL debugger panel → header: second line of the status after a rollback; COMMIT is the SQL statement.",
+        "value": "Work in an autonomous transaction stays."
+      },
+      "transaction_ended": {
+        "location": "Oracle query tab → PL/SQL debugger panel: warning under the result when the program committed, rolled back or ran DDL itself.",
+        "value": "The program ended its transaction itself, with COMMIT, ROLLBACK or DDL. What it changed before that may be saved, so check the data."
+      }
+    },
+    "production": {
+      "title": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: question before the first run on an unlocked production connection.",
+        "value": "Debug on production?"
+      },
+      "body": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: text under the production question.",
+        "value": "The program really runs here. Every row it changes stays locked while you are paused, and other sessions wait. Compiling for debug replaces code that others are using."
+      },
+      "confirm": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: button that confirms debugging on production.",
+        "value": "Debug on Production"
+      }
+    },
+    "compile": {
+      "title": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: question before recompiling code with debug information.",
+        "value": "Compile with debug information?"
+      },
+      "title_without": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: question before recompiling code without debug information.",
+        "value": "Compile without debug information?"
+      },
+      "body": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: text shown below the exact ALTER … COMPILE statements.",
+        "value": "This replaces the compiled code for everyone on this database. The source does not change."
+      },
+      "confirm": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: button that runs the compile statements shown.",
+        "value": "Compile"
+      },
+      "confirm_and_start": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: button that runs the compile statements shown, then starts the program.",
+        "value": "Compile and Start"
+      },
+      "cancel": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: button that dismisses a question without acting.",
+        "value": "Cancel"
+      }
+    },
+    "decide": {
+      "title": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: notice after the program finished.",
+        "value": "The program finished. Keep its changes?"
+      },
+      "body": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: text under the finished notice; the program's open transaction waits at most 10 minutes.",
+        "value": "Its rows stay locked until you choose. After 10 minutes, or when you close the debugger, SQLLY rolls back. What the program committed itself is already saved."
+      },
+      "roll_back": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: button that discards the program's changes.",
+        "value": "Roll Back"
+      },
+      "commit": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: button that keeps the program's changes.",
+        "value": "Commit"
+      }
+    },
+    "caller": {
+      "title": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: notice when the tab holds CREATE code; {name} is the procedure, function, package or trigger.",
+        "value": "This tab defines {name}. To debug it, call it from a block."
+      },
+      "body": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: text above one button per routine; a button opens a new tab.",
+        "value": "Pick a routine to open a calling block in a new tab. Your breakpoints come along. Fill in the values, then start."
+      },
+      "trigger_body": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: text when the tab holds a trigger or code without routines.",
+        "value": "Open a tab with a statement that makes it run, such as an INSERT for a trigger, and debug that."
+      }
+    },
+    "source": {
+      "block": {
+        "location": "Oracle query tab → PL/SQL debugger panel → source view: tab above the source view, and call stack entry, for the block in the query tab.",
+        "value": "This tab"
+      },
+      "open_placeholder": {
+        "location": "Oracle query tab → PL/SQL debugger panel → source view: placeholder of the box that loads stored code; the example is a schema and object name.",
+        "value": "Open code: OWNER.NAME"
+      },
+      "empty": {
+        "location": "Oracle query tab → PL/SQL debugger panel → source view: text in the empty source view.",
+        "value": "Nothing to show yet. Open a procedure or package by name, or write a block in the editor."
+      },
+      "has_debug": {
+        "location": "Oracle query tab → PL/SQL debugger panel → note beside the compile button: the unit can be stepped through.",
+        "value": "Compiled with debug information"
+      },
+      "no_debug": {
+        "location": "Oracle query tab → PL/SQL debugger panel → note beside the compile button: breakpoints will not work in this unit.",
+        "value": "No debug information"
+      },
+      "invalid": {
+        "location": "Oracle query tab → PL/SQL debugger panel → note beside the compile button: the unit has compile errors.",
+        "value": "Invalid: it does not compile"
+      },
+      "compile_with": {
+        "location": "Oracle query tab → PL/SQL debugger panel → source view: button that asks to recompile the unit with debug information.",
+        "value": "Compile for Debug…"
+      },
+      "compile_without": {
+        "location": "Oracle query tab → PL/SQL debugger panel → source view: button that asks to recompile the unit without debug information.",
+        "value": "Remove Debug Info…"
+      },
+      "wrapped": {
+        "location": "Oracle query tab → PL/SQL debugger panel: state of a wrapped unit beside its source, and the message when a breakpoint is set in one.",
+        "value": "Wrapped: Oracle hides this code, so it cannot be debugged"
+      },
+      "low_level": {
+        "location": "Oracle query tab → PL/SQL debugger panel: state of a unit without debug information that was compiled at a low optimization level. {level} is 0 or 1.",
+        "value": "No debug information. Compiled at optimization level {level}"
+      },
+      "compound_trigger": {
+        "location": "Oracle query tab → PL/SQL debugger panel → note beside the compile button: the unit is a compound trigger, where Oracle ignores most breakpoints.",
+        "value": "Compound trigger: Oracle stops only in its first section and at exceptions"
+      },
+      "stale": {
+        "location": "Oracle query tab → PL/SQL debugger panel → note beside the compile button: reading the unit's code again failed, so the code shown is an earlier copy.",
+        "value": "Could not be read again, may be out of date"
+      }
+    },
+    "tabs": {
+      "variables": {
+        "location": "Oracle query tab → PL/SQL debugger panel → lower tabs: lower tab with the variables in scope.",
+        "value": "Variables"
+      },
+      "stack": {
+        "location": "Oracle query tab → PL/SQL debugger panel → lower tabs: lower tab with the call stack and the breakpoints.",
+        "value": "Call Stack"
+      },
+      "output": {
+        "location": "Oracle query tab → PL/SQL debugger panel → lower tabs: lower tab with DBMS_OUTPUT lines.",
+        "value": "Output"
+      }
+    },
+    "variables": {
+      "not_paused": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: Variables tab text while the program is not paused.",
+        "value": "Variables appear here when the program pauses."
+      },
+      "none": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: Variables tab text when nothing is in scope on the current line.",
+        "value": "No variables in scope on this line."
+      },
+      "change": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: button on a row that edits its value.",
+        "value": "Change"
+      },
+      "set": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: button that assigns the typed value.",
+        "value": "Set"
+      },
+      "value_placeholder": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: placeholder of the box for a new value; the examples are PL/SQL expressions.",
+        "value": "New value, such as 42 or 'text'"
+      },
+      "watch_placeholder": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: placeholder of the box that adds a watch.",
+        "value": "Add a watch: variable, package.variable or record.field"
+      },
+      "remove_watch": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: tooltip of the X on a watched row.",
+        "value": "Remove watch"
+      },
+      "cancel": {
+        "value": "Cancel",
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables: button that closes the field for a new value without setting it."
+      }
+    },
+    "variable_value": {
+      "truncated": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: a long value cut short; {text} is its beginning.",
+        "value": "{text}… (cut short)"
+      },
+      "collection": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: value of a collection; {count} is its number of elements, {indexes} the first index numbers.",
+        "value": "{count} elements, indexes {indexes}"
+      },
+      "unavailable": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: Oracle has no value for this name here.",
+        "value": "not available on this line"
+      },
+      "unreadable": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: Oracle cannot show values of this type, such as a whole record.",
+        "value": "cannot be shown; watch one field or element"
+      },
+      "watch_unavailable": {
+        "value": "not found here; a package variable needs its specification compiled with debug information",
+        "location": "Oracle query tab → PL/SQL Debugger → Variables: shown instead of the value of a watch that Oracle cannot find; package variables need the package specification compiled with debug information."
+      },
+      "collection_count": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables: a collection whose indexes are not listed. {count} is the number of elements.",
+        "value": "{count} elements"
+      }
+    },
+    "stack": {
+      "not_paused": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Call Stack tab: Call Stack tab text while the program is not paused.",
+        "value": "The call stack appears here when the program pauses."
+      },
+      "line": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Call Stack tab: line number of a frame.",
+        "value": "line {line}"
+      },
+      "outer_not_shown": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Call Stack tab: last row when the stack is too deep to show whole; {count} is how many outer calls are missing.",
+        "value": "Outer calls not shown: {count}"
+      }
+    },
+    "breakpoint": {
+      "heading": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Call Stack tab: heading above the list of breakpoints.",
+        "value": "Breakpoints"
+      },
+      "waiting": {
+        "location": "Oracle query tab → PL/SQL debugger panel → breakpoint: breakpoint tooltip and list note before a run.",
+        "value": "Set when the program starts"
+      },
+      "set": {
+        "location": "Oracle query tab → PL/SQL debugger panel → breakpoint tooltip and list note: Oracle accepted it.",
+        "value": "Active"
+      },
+      "no_code": {
+        "location": "Oracle query tab → PL/SQL debugger panel → breakpoint tooltip and list note: Oracle found nothing to stop at.",
+        "value": "No executable code on this line"
+      },
+      "no_debug_info": {
+        "location": "Oracle query tab → PL/SQL debugger panel → breakpoint tooltip and list note: the unit must be compiled for debug.",
+        "value": "This code has no debug information. Compile it for debug first."
+      },
+      "rejected": {
+        "location": "Oracle query tab → PL/SQL debugger panel → breakpoint: breakpoint tooltip and list note; {code} is the DBMS_DEBUG result number.",
+        "value": "Oracle refused this breakpoint (code {code})"
+      },
+      "remove": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Call Stack tab: tooltip of the X on a breakpoint.",
+        "value": "Remove breakpoint"
+      }
+    },
+    "output": {
+      "later": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Output tab: Output tab text during a run.",
+        "value": "DBMS_OUTPUT lines appear here when the program ends."
+      },
+      "none": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Output tab: Output tab text when there is no output.",
+        "value": "No DBMS_OUTPUT lines."
+      },
+      "incomplete": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Output tab: warning below the lines when some DBMS_OUTPUT text is missing or cut short.",
+        "value": "Some output is missing or cut short."
+      }
+    },
+    "problem": {
+      "not_connected": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error when no connection is chosen for the tab.",
+        "value": "Connect this tab to Oracle first."
+      },
+      "connection_deleted": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error when the connection was deleted while the panel was open.",
+        "value": "This connection was deleted, so nothing more can run on it. Stop and Roll Back still work."
+      },
+      "relay_connection": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error on a connection that goes through the SQLLY relay.",
+        "value": "The debugger needs a direct connection. This one goes through a relay."
+      },
+      "nothing_to_run": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error after Start on an empty tab.",
+        "value": "Write a block to run in the editor first, such as BEGIN my_procedure(1); END;"
+      },
+      "needs_a_caller": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error after Start on a tab that holds CREATE code.",
+        "value": "This tab defines code. Pick one of its routines above to open a calling block."
+      },
+      "code_differs": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error when a breakpoint is set from the editor but the database stores different code.",
+        "value": "The code in this tab is not what the database has. Run it first so the lines match, then set the breakpoint."
+      },
+      "no_breakpoint_here": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error when a breakpoint is set outside stored code.",
+        "value": "Select a line in stored code first. Oracle has no breakpoints in the calling block; use Stop at first line there."
+      },
+      "production_locked": {
+        "value": "This connection is marked as production and its writes are locked. Unlock them in the bar above the editor, then try again.",
+        "location": "Oracle query tab → PL/SQL Debugger: error after Start or a compile on a production connection whose writes are locked; the unlock buttons are in the bar above the editor."
+      },
+      "code_changed": {
+        "location": "Oracle query tab → PL/SQL debugger panel: message when stored code under a breakpoint changed on the server. {units} lists the units.",
+        "value": "The code of {units} changed on the server. Check that your breakpoints are still on the right lines."
+      },
+      "still_running": {
+        "value": "A program is still running. Finish or stop it first, then compile.",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: a compile was refused because a debug run is still open."
+      }
+    },
+    "levels": {
+      "unreadable": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: the file with the optimization levels SQLLY saved cannot be read; the reason follows.",
+        "value": "The saved optimization levels could not be read. SQLLY leaves the file as it is."
+      },
+      "rename": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: button under the unreadable file message that renames the file so that a new one can be started.",
+        "value": "Rename the File"
+      },
+      "not_compiled": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: compiling for debug was stopped because the old optimization level cannot be saved.",
+        "value": "Nothing was compiled, because SQLLY could not save the code's current optimization level. Rename the file, then try again."
+      },
+      "choose": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: text above the level buttons when removing debug information; {level} is the current level, 0 to 3.",
+        "value": "This code is at optimization level {level} now. Which level should it have?"
+      },
+      "keep": {
+        "location": "Oracle query tab → PL/SQL debugger panel → button: leaves the optimization level unchanged; {level} is the current level.",
+        "value": "Keep {level}"
+      },
+      "use": {
+        "location": "Oracle query tab → PL/SQL debugger panel → button: picks another optimization level; {level} is 0 to 3.",
+        "value": "Level {level}"
+      },
+      "saved": {
+        "value": "SQLLY saved level {level} for this code on {date}, before compiling it for debugging.",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: line under the level question when removing debug information; {level} is the level SQLLY saved, 0 to 3, and {date} the date and time it did."
+      },
+      "choose_unknown": {
+        "value": "SQLLY could not read this code's current optimization level. Which level should it have?",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: text above the level buttons when Oracle does not report the current level."
+      },
+      "keep_unknown": {
+        "value": "Keep Current Level",
+        "location": "Oracle query tab → PL/SQL debugger panel → button: leaves the optimization level unchanged when it could not be read."
+      },
+      "not_cleared": {
+        "value": "The debug information was removed, but SQLLY could not clear the optimization level it had saved for this code: {error}",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: the compile without debug information worked, but the file with the saved level could not be written; {error} is the reason."
+      },
+      "not_saved": {
+        "value": "Nothing was compiled, because SQLLY could not save the code's current optimization level: {error}",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: compiling for debug was stopped because the old optimization level could not be read or written down; {error} is the reason."
       }
     }
   }

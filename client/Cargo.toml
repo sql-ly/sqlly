@@ -39,7 +39,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.69.1"
+version = "1.70.0"
 edition = "2024"
 license = "PolyForm-Small-Business-1.0.0 OR LicenseRef-SQLly-Commercial"
 rust-version = "1.96"
@@ -136,12 +136,12 @@ miniz_oxide = "0.9"
 calamine = { version = "0.39", default-features = false, features = ["dates"] }
 lopdf = { version = "0.47", default-features = false }
 
-sqlly-core = { path = "crates/sqlly-core", version = "1.41.0" }
+sqlly-core = { path = "crates/sqlly-core", version = "1.42.0" }
 sqlly-lance = { path = "crates/sqlly-lance", version = "0.4.0" }
 sqlly-retrieval = { path = "crates/sqlly-retrieval", version = "0.3.0" }
 sqlly-ai = { path = "crates/sqlly-ai", version = "1.20.0" }
-sqlly-engines = { path = "crates/sqlly-engines", version = "1.52.0" }
-sqlly-intel = { path = "crates/sqlly-intel", version = "1.52.0" }
+sqlly-engines = { path = "crates/sqlly-engines", version = "1.53.0" }
+sqlly-intel = { path = "crates/sqlly-intel", version = "1.53.0" }
 sqlly-lang = { path = "crates/sqlly-lang", version = "1.37.0" }
 sqlly-testkit = { path = "crates/sqlly-testkit", version = "1.6.0" }
 sqlly-services = { path = "crates/sqlly-services", version = "1.71.0" }

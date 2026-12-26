@@ -121,8 +121,8 @@ pub use tool_export::{ToolExport, ToolExportFormat, export_for_tool};
 #[cfg(not(target_arch = "wasm32"))]
 pub use tool_import::{
     ImportedConnection, SkippedConnection, ToolFileKind, ToolImportPreview, dedupe_key,
-    detect_kind, parse_tableplus_groups_plist, parse_tableplus_plist_with_groups, parse_tool_file,
-    parse_tool_file_bytes, preview_to_bundle, tool_file_text,
+    detect_kind, login_dedupe_key, parse_tableplus_groups_plist, parse_tableplus_plist_with_groups,
+    parse_tool_file, parse_tool_file_bytes, preview_to_bundle, tool_file_text,
 };
 pub use warehouse::{
     BigQuerySettings, DatabricksSettings, RedshiftDeployment, RedshiftSettings, SnowflakeSettings,

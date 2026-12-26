@@ -233,6 +233,7 @@ fn profile(
             group_color: None,
         }],
         skipped: Vec::new(),
+        not_carried: Vec::new(),
         notes: Vec::new(),
     };
     let (bundle, _) = preview_to_bundle(&preview, &HashSet::new());

@@ -322,6 +322,7 @@ impl PreferencesWindow {
                 crate::keybindings::ShortcutProfile::MacOSNative,
             ),
             ("kb-profile-ssms", crate::keybindings::ShortcutProfile::Ssms),
+            ("kb-profile-toad", crate::keybindings::ShortcutProfile::Toad),
             (
                 "kb-profile-custom",
                 crate::keybindings::ShortcutProfile::Custom,
@@ -442,7 +443,8 @@ impl PreferencesWindow {
         }
 
         // Build editor keybinding rows.
-        let editor_defaults = crate::editor_keybindings::default_bindings();
+        let editor_defaults =
+            crate::editor_keybindings::with_profile_defaults(active_profile.unwrap_or_default());
         let editor_overrides = self.editor_keybindings_overrides.as_ref();
         let editor_search = self.keybindings_search.to_lowercase();
         let editor_rows: Vec<(&str, Vec<String>, Vec<String>, bool)> =

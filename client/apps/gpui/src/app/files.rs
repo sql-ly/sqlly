@@ -8,6 +8,8 @@ use gpui::Styled;
 pub(super) struct PendingToolImport {
     pub bundle: sqlly_core::ProfileExportBundle,
     pub skipped: Vec<sqlly_core::SkippedConnection>,
+    /// Settings of the source that are left behind, by name.
+    pub not_carried: Vec<String>,
     /// What connections in the bundle lose on the way.
     pub notes: Vec<sqlly_core::SkippedConnection>,
     pub has_ssh_handler: bool,
@@ -1585,11 +1587,12 @@ impl AppView {
                         .list()
                         .iter()
                         .map(|p| {
-                            sqlly_core::dedupe_key(
+                            sqlly_core::login_dedupe_key(
                                 p.database_type,
                                 &p.server,
                                 p.port,
                                 p.database.as_deref(),
+                                p.authentication.username(),
                             )
                         })
                         .collect();
@@ -1604,6 +1607,7 @@ impl AppView {
                 Ok(ToolImportResult::Preview(PendingToolImport {
                     bundle,
                     skipped,
+                    not_carried: preview.not_carried,
                     notes,
                     has_ssh_handler,
                     kind,
@@ -1826,6 +1830,18 @@ impl AppView {
             );
         }
 
+        if !pending.not_carried.is_empty() {
+            rows.push(
+                div()
+                    .text_size(px(Theme::font_size()))
+                    .text_color(Theme::text_dim())
+                    .child(crate::localization::format(
+                        "shell.files.import_not_carried",
+                        &[("settings", pending.not_carried.join(", "))],
+                    ))
+                    .into_any_element(),
+            );
+        }
         for note in &pending.notes {
             rows.push(
                 div()
@@ -1851,6 +1867,7 @@ impl AppView {
                 | sqlly_core::ToolFileKind::AzureDataStudioSettingsJson
                 | sqlly_core::ToolFileKind::PgServiceConf
                 | sqlly_core::ToolFileKind::DbGateEnv
+                | sqlly_core::ToolFileKind::ToadConnectionsXml
         );
         let notes = if pending.kind == sqlly_core::ToolFileKind::KustoExplorerUserConnectionsXml {
             // Kusto.Explorer connections sign in with Microsoft Entra; any

@@ -256,6 +256,8 @@ mod param_history;
 mod pg_oauth_dialog;
 #[cfg(not(target_arch = "wasm32"))]
 mod pg_oauth_token;
+#[cfg(not(target_arch = "wasm32"))]
+mod plsql_debugger;
 mod query_builder;
 mod query_builder_model;
 #[cfg(not(target_arch = "wasm32"))]
@@ -523,6 +525,7 @@ mod template_explorer;
 mod terminal_launch;
 mod theme;
 mod tip_of_the_day;
+mod toad_keys;
 mod tool_dialog;
 mod tool_output;
 mod tooltip;

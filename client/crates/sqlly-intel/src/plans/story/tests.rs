@@ -399,10 +399,13 @@ fn a_two_thousand_node_plan_is_analysed_narrated_and_laid_out_quickly() {
         "2,000-node plan took {best:?}, over the {limit} ms guard"
     );
 
-    // Doubling the plan must not quadruple the time. A busy machine can slow
-    // one of the two sizes for all of a few runs, so time them side by side and
-    // keep the fastest of each until they settle.
-    let double = large(4000);
+    // Eight times the nodes take about 8 times as long when the work grows with
+    // the plan and 64 times when it grows with its square. The large plan can
+    // also outgrow a shared processor cache, which alone costs about 3 times, so
+    // the sizes are far enough apart to tell the two from each other. They are
+    // timed side by side, keeping the fastest of each until they settle.
+    let small = large(500);
+    let big = large(4000);
     let time = |plan: &ExecutionPlan| {
         let start = std::time::Instant::now();
         let analysis = analyze_plan(plan);
@@ -410,21 +413,22 @@ fn a_two_thousand_node_plan_is_analysed_narrated_and_laid_out_quickly() {
         let _ = plan_diagram(plan, &analysis, &DiagramOptions::default());
         start.elapsed()
     };
-    let linear = |single: std::time::Duration, double: std::time::Duration| {
-        double.as_secs_f64() < single.as_secs_f64() * 3.2 + 0.005
+    let linear = |small: std::time::Duration, big: std::time::Duration| {
+        big.as_secs_f64() < small.as_secs_f64() * 32.0
     };
-    let mut best_double = std::time::Duration::MAX;
+    let mut best_small = std::time::Duration::MAX;
+    let mut best_big = std::time::Duration::MAX;
     for round in 0..40 {
-        best = best.min(time(&plan));
-        best_double = best_double.min(time(&double));
-        if round >= 4 && linear(best, best_double) {
+        best_small = best_small.min(time(&small));
+        best_big = best_big.min(time(&big));
+        if round >= 4 && linear(best_small, best_big) {
             break;
         }
     }
-    println!("{} nodes: {:?}", double.nodes.len(), best_double);
+    println!("{} nodes: {:?}", big.nodes.len(), best_big);
     assert!(
-        linear(best, best_double),
-        "4,000 nodes took {best_double:?} against {best:?} for 2,000: not linear"
+        linear(best_small, best_big),
+        "4,000 nodes took {best_big:?} against {best_small:?} for 500: not linear"
     );
 }
 

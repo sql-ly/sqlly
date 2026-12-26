@@ -15,6 +15,7 @@ pub(super) enum BarAction {
     Format,
     RefreshSchema,
     KqlDebugger,
+    PlsqlDebugger,
     /// The Explain options popover. It has no ⋮ fallback (a popover cannot
     /// open from a menu), so it is the first to go; the plan options stay
     /// reachable again once the column widens.
@@ -23,11 +24,12 @@ pub(super) enum BarAction {
 
 /// The first entry leaves the bar first: everything here also has a
 /// shortcut or palette command, Run has neither alternative on screen.
-pub(super) const DROP_ORDER: [BarAction; 5] = [
+pub(super) const DROP_ORDER: [BarAction; 6] = [
     BarAction::ExplainOptions,
     BarAction::RefreshSchema,
     BarAction::Format,
     BarAction::KqlDebugger,
+    BarAction::PlsqlDebugger,
     BarAction::Save,
 ];
 
@@ -187,6 +189,7 @@ impl super::AppView {
             BarAction::Format,
             BarAction::RefreshSchema,
             BarAction::KqlDebugger,
+            BarAction::PlsqlDebugger,
         ] {
             if !moved.contains(&action) {
                 continue;
@@ -196,6 +199,7 @@ impl super::AppView {
                 BarAction::Format => "shell.query_tools.overflow_format",
                 BarAction::RefreshSchema => "shell.query_tools.overflow_refresh_schema",
                 BarAction::KqlDebugger => "shell.query_tools.overflow_kql_debugger",
+                BarAction::PlsqlDebugger => "plsql_debugger.shell.toolbar_tooltip",
                 BarAction::ExplainOptions => continue,
             };
             let this = this.clone();
@@ -216,6 +220,13 @@ impl super::AppView {
                             {
                                 let active = this.active_tab;
                                 this.toggle_kql_debugger(active, window, cx);
+                            }
+                        }
+                        BarAction::PlsqlDebugger => {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            {
+                                let active = this.active_tab;
+                                this.toggle_plsql_debugger(active, window, cx);
                             }
                         }
                         BarAction::ExplainOptions => {}

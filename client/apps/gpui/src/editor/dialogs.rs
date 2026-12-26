@@ -105,6 +105,8 @@ pub(super) fn catalog_context_label(id: &str) -> Option<String> {
         "Format" => crate::localization::text("editor.context_menu.format_submenu"),
         "Format Document" => crate::localization::text("editor.context_menu.format_document"),
         "Format Selection" => crate::localization::text("editor.context_menu.format_selection"),
+        "Program Code" => crate::localization::text("editor.context_menu.program_code_submenu"),
+        "Strip Code" => crate::localization::text("editor.context_menu.strip_code"),
         "Folding" => crate::localization::text("editor.context_menu.folding_submenu"),
         "Fold All" => crate::localization::text("editor.context_menu.fold_all"),
         "Unfold All" => crate::localization::text("editor.context_menu.unfold_all"),

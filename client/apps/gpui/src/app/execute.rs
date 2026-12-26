@@ -599,6 +599,29 @@ impl AppView {
         mcp_write_unlock(self.mcp_production_write.as_ref(), tab_id, sql, profile)
     }
 
+    /// A tab that shows a saved result has nothing to run.
+    pub(super) fn say_snapshot_is_read_only(&mut self) {
+        self.set_status(
+            StatusLevel::Info,
+            crate::localization::text("shell.execute.snapshot_read_only"),
+        );
+    }
+
+    /// The change waits for an answer in the review dialog.
+    pub(super) fn say_review_is_open(&mut self, waits_for_ai: bool) {
+        if waits_for_ai {
+            self.set_status(
+                StatusLevel::Busy,
+                crate::localization::text("shell.execute.generating_ai_review"),
+            );
+        } else {
+            self.set_status(
+                StatusLevel::Info,
+                crate::localization::text("shell.execute.confirm_mutation"),
+            );
+        }
+    }
+
     pub(super) fn query_cancelled_status(&mut self, _cx: &mut Context<Self>) {
         self.set_status(
             StatusLevel::Info,
@@ -995,10 +1018,7 @@ impl AppView {
         }
         if self.tabs.get(tab_idx).is_some_and(|tab| tab.snapshot_only) {
             self.pending.run_statement_offset = None;
-            self.set_status(
-                StatusLevel::Info,
-                crate::localization::text("shell.execute.snapshot_read_only"),
-            );
+            self.say_snapshot_is_read_only();
             cx.notify();
             return;
         }
@@ -1244,22 +1264,15 @@ impl AppView {
                         _ => None,
                     },
                     notebook_target: notebook_target.clone(),
+                    debugger: false,
                     multi_targets: None,
                     redis_wholesale,
                     skip_flush: false,
                     profile_id: redis_wholesale.then_some(profile.id.0),
                 });
+                self.say_review_is_open(ai_review_required);
                 if ai_review_required {
-                    self.set_status(
-                        StatusLevel::Busy,
-                        crate::localization::text("shell.execute.generating_ai_review"),
-                    );
                     self.spawn_ai_mutation_review(user_sql.clone(), generation, cx);
-                } else {
-                    self.set_status(
-                        StatusLevel::Info,
-                        crate::localization::text("shell.execute.confirm_mutation"),
-                    );
                 }
                 cx.notify();
                 return;
@@ -2540,6 +2553,7 @@ impl AppView {
                     redis_wholesale: false,
                     skip_flush: false,
                     profile_id: None,
+                    debugger: false,
                     multi_targets: Some(
                         target_ids
                             .iter()
@@ -3419,6 +3433,7 @@ mod run_gate_tests {
             ai_generation: 1,
             notebook_cell: None,
             notebook_target: None,
+            debugger: false,
             multi_targets: None,
             redis_wholesale: false,
             skip_flush: false,
@@ -4929,6 +4944,15 @@ impl AppView {
                     profile.confirm_redis_flush_commands = false;
                     store.update(id, profile);
                 }
+            }
+            if review.debugger {
+                self.pending.mutation_review = None;
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(tab_idx) = self.tab_index_by_id(&review.tab_id) {
+                    self.answer_debug_review(tab_idx, review.sql, Ok(()), cx);
+                }
+                cx.notify();
+                return;
             }
             if let Some(tab_idx) = self.tab_index_by_id(&review.tab_id) {
                 if let Some(ids) = review.multi_targets.clone() {

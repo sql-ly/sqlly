@@ -5,3 +5,4 @@
 
 pub mod binds;
 pub mod lint;
+pub mod scope;

@@ -16,6 +16,7 @@ Commands:
   bacpac         Export a SQL Server database with its rows to a BACPAC, or create a database from one
   doctor         Report CLI health: config paths, keyring, drivers, and saved connections
   transfer       Copy table rows (and optionally structure) from one saved connection to another
+  plsql-debug    Debug Oracle PL/SQL: run a block and print the call stack and variables at every breakpoint
   run-file       Stream a .sql file to a connection statement by statement (GO batches on SQL Server)
   dump-database  Write a whole database as a SQL dump: the portable built-in dump, or pg_dump/mysqldump with --native
   restore-file   Restore a PostgreSQL custom/tar archive through pg_restore. Plain-SQL files (any engine) belong to `run-file` and are refused with a hint

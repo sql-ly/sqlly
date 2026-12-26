@@ -7905,6 +7905,12 @@ fn every_standard_context_menu_label_is_in_the_catalog(cx: &mut gpui::TestAppCon
     });
     view.read_with(cx, |e, _| ids(&e.standard_context_items(), &mut all));
     assert!(all.len() >= 20, "{all:?}");
+    // A programming language has the same name in every catalog.
+    all.retain(|id| {
+        !sqlly_intel::query::program_code::CodeLanguage::ALL
+            .iter()
+            .any(|language| language.label() == *id)
+    });
     for id in all {
         assert!(
             dialogs::catalog_context_label(id).is_some(),
@@ -7963,9 +7969,13 @@ fn context_menu_carries_the_standard_editing_commands(cx: &mut gpui::TestAppCont
         assert!(!enabled("Format Selection"));
         assert!(enabled("Paste") && enabled("Format Document"));
         // Every command that mirrors a keyboard action carries it, so the
-        // menu can show the shortcut; the two event-emitting ones do not.
+        // menu can show the shortcut; Run Statement and the Program Code
+        // languages have none.
         for (label, _, has_action) in &items {
-            let expect = !matches!(*label, "Go to Definition" | "Run Statement");
+            let expect = *label != "Run Statement"
+                && !sqlly_intel::query::program_code::CodeLanguage::ALL
+                    .iter()
+                    .any(|language| language.label() == *label);
             assert_eq!(*has_action, expect, "{label}");
         }
     });

@@ -193,6 +193,21 @@ impl PreferencesWindow {
     /// the new snippets are kept once the pane is saved, like any other edit.
     #[cfg(not(target_arch = "wasm32"))]
     fn import_vscode_snippets(&mut self, cx: &mut Context<Self>) {
+        self.import_snippets_with(crate::snippets::read_vscode_file, cx);
+    }
+
+    /// Toad's exported Auto Replace list.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn import_toad_auto_replace(&mut self, cx: &mut Context<Self>) {
+        self.import_snippets_with(crate::snippets::read_toad_auto_replace_file, cx);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn import_snippets_with(
+        &mut self,
+        read: fn(Vec<u8>) -> crate::snippets::ReadSnippets,
+        cx: &mut Context<Self>,
+    ) {
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -208,34 +223,34 @@ impl PreferencesWindow {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let parsed = std::fs::read_to_string(&path)
+            let parsed = std::fs::read(&path)
+                .map_err(|error| error.to_string())
+                .and_then(read)
                 .map_err(|error| {
                     crate::localization::format(
                         "settings.snippets.vscode.read_failed",
-                        &[
-                            ("path", &path.display().to_string()),
-                            ("error", &error.to_string()),
-                        ],
+                        &[("path", &path.display().to_string()), ("error", &error)],
                     )
-                })
-                .and_then(|text| crate::snippets::import_vscode_snippets(&text));
+                });
             this.update(cx, |this, cx| {
                 this.snippet_transfer_status = Some(match parsed {
-                    Ok(imported) => {
+                    Ok((imported, note)) => {
                         let (added, skipped) = crate::snippets::merge_imported_snippets(
                             &mut this.snippet_prefs.snippets,
                             imported,
                         );
-                        (
-                            false,
-                            crate::localization::format(
-                                "settings.snippets.vscode.imported",
-                                &[
-                                    ("added", &added.to_string()),
-                                    ("skipped", &skipped.to_string()),
-                                ],
-                            ),
-                        )
+                        let mut status = crate::localization::format(
+                            "settings.snippets.vscode.imported",
+                            &[
+                                ("added", &added.to_string()),
+                                ("skipped", &skipped.to_string()),
+                            ],
+                        );
+                        if let Some(note) = note {
+                            status.push(' ');
+                            status.push_str(&note);
+                        }
+                        (false, status)
                     }
                     Err(error) => (true, error),
                 });
@@ -353,6 +368,12 @@ impl PreferencesWindow {
                         &crate::localization::text("settings.snippets.vscode.import_button"),
                         cx,
                         |this, _window, cx| this.import_vscode_snippets(cx),
+                    ))
+                    .child(self.quiet_button(
+                        "snippet-import-toad",
+                        &crate::localization::text("settings.snippets.toad.import_button"),
+                        cx,
+                        |this, _window, cx| this.import_toad_auto_replace(cx),
                     ))
                     .child(self.quiet_button(
                         "snippet-export-vscode",

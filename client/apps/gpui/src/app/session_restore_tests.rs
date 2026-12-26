@@ -1101,6 +1101,7 @@ fn canceling_a_notebook_tab_cancels_its_cell_queries_and_closes_its_review(
                 ai_generation: 0,
                 notebook_cell: Some("cell_1".into()),
                 notebook_target: None,
+                debugger: false,
                 multi_targets: None,
                 redis_wholesale: false,
                 skip_flush: false,

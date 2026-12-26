@@ -117,6 +117,13 @@ pub(crate) fn param_history_path() -> PathBuf {
     p
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn plsql_levels_path() -> PathBuf {
+    let mut p = preferences_path();
+    p.push("plsql-optimize-levels.json");
+    p
+}
+
 fn query_resume_path() -> PathBuf {
     let mut p = preferences_path();
     p.push("query-resume.json");

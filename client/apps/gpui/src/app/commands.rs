@@ -790,6 +790,25 @@ impl AppView {
                     self.toggle_history_panel(active, cx);
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            "history.previousVersion" => {
+                self.handle_history_prev_version_action(&HistoryPrevVersion, window, cx)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "history.nextVersion" => {
+                self.handle_history_next_version_action(&HistoryNextVersion, window, cx)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            "view.togglePlsqlDebugger" => {
+                let active = self.active_tab;
+                self.toggle_plsql_debugger(active, window, cx);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            id if Self::plsql_command(id).is_some() => {
+                if let Some(command) = Self::plsql_command(id) {
+                    self.run_plsql_command(command, window, cx);
+                }
+            }
             "view.toggleKqlDebugger" => {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -1395,6 +1414,17 @@ impl AppView {
         "view.closeSplit",
         "view.toggleHistoryPanel",
         "view.toggleKqlDebugger",
+        "history.previousVersion",
+        "history.nextVersion",
+        "view.togglePlsqlDebugger",
+        "plsql.toggleBreakpoint",
+        "plsql.continue",
+        "plsql.stepOver",
+        "plsql.stepInto",
+        "plsql.stepOut",
+        "plsql.runToCursor",
+        "plsql.addWatch",
+        "plsql.stop",
         "view.toggleSidebar",
         "view.toggleAiPanel",
         "view.toggleAiVisibility",

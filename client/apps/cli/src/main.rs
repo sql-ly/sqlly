@@ -199,6 +199,10 @@ enum Commands {
         #[arg(long, required = true)]
         table: Vec<String>,
     },
+    /// Debug Oracle PL/SQL: run a block and print the call stack and variables at every breakpoint.
+    ///
+    /// Nothing is committed without --commit. Refused on production and read-only connections.
+    PlsqlDebug(Box<agent::plsql_debug::PlsqlDebugArgs>),
     /// Stream a .sql file to a connection statement by statement (GO batches on SQL Server).
     RunFile {
         /// Saved connection name or id (see `connections list`).

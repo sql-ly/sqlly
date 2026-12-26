@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Connections>
+  <Folder Name="Finance">
+    <Connection type="Oracle">
+      <User><![CDATA[APP_OWNER]]></User>
+      <Server>db1.example.com:1521/orders</Server>
+      <Password>0123456789ABCDEF</Password>
+      <AutoConnect>False</AutoConnect>
+      <Color>255</Color>
+    </Connection>
+    <Connection type="Oracle">
+      <User>SYS</User>
+      <Server>db1.example.com:1521/orders</Server>
+      <ConnectionMode>SYSDBA</ConnectionMode>
+    </Connection>
+  </Folder>
+  <Connection type="Oracle">
+    <User>REPORTS</User>
+    <Server>PROD_TNS</Server>
+    <Alias>Reporting</Alias>
+  </Connection>
+  <Connection type="Oracle">
+    <User>LEGACY</User>
+    <Host>old.example.com</Host>
+    <Port>1526</Port>
+    <Sid>ORCL</Sid>
+  </Connection>
+  <Connection type="Oracle">
+    <User>DIRECTORY</User>
+    <Server>hr.example.com</Server>
+    <ConnectionType>LDAP</ConnectionType>
+  </Connection>
+  <Connection type="Oracle">
+    <User>NOWHERE</User>
+  </Connection>
+</Connections>

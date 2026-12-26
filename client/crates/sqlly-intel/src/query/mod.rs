@@ -3,6 +3,7 @@ pub mod error;
 pub mod executor;
 pub mod pg_procedure;
 pub mod procedure;
+pub mod program_code;
 pub mod result;
 pub mod safety;
 pub mod session;

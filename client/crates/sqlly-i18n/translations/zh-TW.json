@@ -11925,6 +11925,10 @@
         "zoom_reset": {
           "value": "實際大小",
           "location": "Command Palette → Commands list → View category: command name that resets the query editor zoom to 100 percent; use the platform’s standard “Actual Size” menu wording."
+        },
+        "toggle_plsql_debugger": {
+          "value": "偵錯 PL/SQL",
+          "location": "Command Palette → Commands list → View category: command name that shows or hides the PL/SQL debugger panel on an Oracle query tab."
         }
       },
       "window": {
@@ -11949,6 +11953,50 @@
         "extent_xray": {
           "value": "Extent X 光透視…",
           "location": "Command Palette → Tools commands: command title that opens the read-only Extent X-ray tab for the Azure Data Explorer table selected in the server explorer."
+        }
+      },
+      "history": {
+        "previous_version": {
+          "value": "此查詢的上一個版本",
+          "location": "Command Palette → Commands list → Edit category: command name that puts the previous version of the statement at the cursor back in the editor."
+        },
+        "next_version": {
+          "value": "此查詢的下一個版本",
+          "location": "Command Palette → Commands list → Edit category: command name that puts the next version of the statement at the cursor back in the editor."
+        }
+      },
+      "plsql": {
+        "toggle_breakpoint": {
+          "value": "PL/SQL 偵錯工具：切換中斷點",
+          "location": "Command Palette → Commands list → View category: command name for the PL/SQL debugger panel of an Oracle query tab that sets or clears a breakpoint on the selected line."
+        },
+        "continue": {
+          "value": "PL/SQL 偵錯工具：開始 / 繼續",
+          "location": "Command Palette → Commands list → View category: command name for the PL/SQL debugger panel of an Oracle query tab that starts the program or runs it to the next breakpoint."
+        },
+        "step_over": {
+          "value": "PL/SQL 偵錯工具：不進入函式",
+          "location": "Command Palette → Commands list → View category: command name for the PL/SQL debugger panel of an Oracle query tab that runs one line without going into calls."
+        },
+        "step_into": {
+          "value": "PL/SQL 偵錯工具：逐步執行",
+          "location": "Command Palette → Commands list → View category: command name for the PL/SQL debugger panel of an Oracle query tab that runs one line and goes into the call on it."
+        },
+        "step_out": {
+          "value": "PL/SQL 偵錯工具：跳離函式",
+          "location": "Command Palette → Commands list → View category: command name for the PL/SQL debugger panel of an Oracle query tab that runs until the current routine returns."
+        },
+        "run_to_cursor": {
+          "value": "PL/SQL 偵錯工具：執行到所選行",
+          "location": "Command Palette → Commands list → View category: command name for the PL/SQL debugger panel of an Oracle query tab that runs to the line selected in the source."
+        },
+        "add_watch": {
+          "value": "PL/SQL 偵錯工具：新增監看",
+          "location": "Command Palette → Commands list → View category: command name for the PL/SQL debugger panel of an Oracle query tab that puts the cursor in the watch field."
+        },
+        "stop": {
+          "value": "PL/SQL 偵錯工具：停止",
+          "location": "Command Palette → Commands list → View category: command name for the PL/SQL debugger panel of an Oracle query tab that ends the run."
         }
       }
     },
@@ -17920,6 +17968,14 @@
       "unfold_all": {
         "value": "全部展開",
         "location": "Editor → Right-click menu (standard commands): command in the Folding submenu: expand every folded region."
+      },
+      "program_code_submenu": {
+        "value": "程式碼",
+        "location": "Query editor → right-click menu: submenu whose items copy the SQL as a string literal in a programming language, or turn such code back into SQL."
+      },
+      "strip_code": {
+        "value": "從程式碼擷取 SQL",
+        "location": "Query editor → right-click menu → Program Code submenu, and Settings → Keybindings: replaces a selected string literal from program code with the SQL inside it."
       }
     },
     "date_helper": {
@@ -19378,6 +19434,28 @@
       "user_badge": {
         "value": "使用者",
         "location": "Tools menu → Template Explorer dialog → Template list: tiny tag shown at the right end of a row marking a template the user created (as opposed to a built-in one). Very short, lower case."
+      }
+    },
+    "program_code": {
+      "nothing_to_copy": {
+        "value": "沒有可複製的 SQL。",
+        "location": "Query editor → right-click menu → Program Code → a language: status bar message when the editor has no SQL to copy."
+      },
+      "copied": {
+        "value": "已將 SQL 複製為 {language} 程式碼。",
+        "location": "Query editor → right-click menu → Program Code → a language: status bar message; the SQL is on the clipboard as a string literal; {language} is the programming language name, such as Java."
+      },
+      "no_string": {
+        "value": "請選取以字串形式包含 SQL 的程式碼。",
+        "location": "Query editor → right-click menu → Program Code → Strip Code to SQL: status bar message when the selected text holds no string literal."
+      },
+      "not_code": {
+        "location": "Query editor → right-click menu → Program Code → Strip Code to SQL: status bar message when the text does not read as program code.",
+        "value": "這段文字不像是建構字串的程式碼，因此未做任何變更。請只選取包含 SQL 的程式碼。"
+      },
+      "unclear_escapes": {
+        "value": "無法判斷此 \"\"\" 字串中反斜線的意義：C#、Java 和 Python 的處理方式不同，而程式碼無法確定是哪種語言。未做任何變更。請手動複製 SQL。",
+        "location": "Query editor → right-click menu → Program Code → Strip Code to SQL: status bar message when the meaning of a backslash in a \"\"\" string depends on an unknown language."
       }
     }
   },
@@ -59079,6 +59157,68 @@
           "value": "只讀取了前 {limit} 個"
         }
       }
+    },
+    "plsql_debug": {
+      "read_only_connection": {
+        "value": "此連線為唯讀、僅限 SELECT 或一律復原，因此 SQLLY 不會在其上執行或重新編譯 PL/SQL。",
+        "location": "Oracle query tab → PL/SQL debugger panel → error: the connection forbids changes, so nothing is run or recompiled."
+      },
+      "production_connection": {
+        "value": "此連線已標示為正式環境。偵錯會在您思考時持續保有鎖定，重新編譯會影響所有使用該程式碼的人。",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error on a connection marked as production whose writes are locked."
+      },
+      "source_not_found": {
+        "value": "您看不到具有該名稱的程序、函式、套件主體、類型主體或觸發程序。",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error after typing a name in the Open code box."
+      },
+      "missing_privilege": {
+        "value": "Oracle 拒絕偵錯 (ORA-01031)。請要求 DBA 為您的使用者執行 GRANT DEBUG CONNECT SESSION TO。若要偵錯其他結構描述中的程式碼，還需要該物件的 DEBUG 權限。",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error when Oracle refuses debugging for lack of a privilege; keep ORA-01031, the GRANT statement and DEBUG unchanged."
+      },
+      "different_instances": {
+        "value": "兩個偵錯工作階段落在不同的 RAC 執行個體上。請直接連線到一個執行個體，例如使用只在單一節點上執行的服務。",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error on an Oracle RAC cluster; keep RAC unchanged."
+      },
+      "protocol_error": {
+        "value": "Oracle 的偵錯工具傳回錯誤。SQLLY 已停止程式並回復其未認可的變更。",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error when Oracle's own debugger fails; the run has ended."
+      },
+      "still_stopping": {
+        "value": "Oracle 尚未結束該程式。SQLLY 已關閉其工作階段，目前的呼叫結束後 Oracle 會立即復原這些工作。在此之前，鎖定會一直保留。",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error after Stop when Oracle has not ended the running call yet."
+      },
+      "assign_refused": {
+        "value": "Oracle 未接受該值。文字需要加引號，且類型必須與變數相符。",
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: error after typing a new value for a variable."
+      },
+      "not_paused": {
+        "value": "程式正在執行。只有在停止時才能變更變數。",
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: error when a value is changed while the program runs."
+      },
+      "partly_compiled": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: compiling for debug failed part-way; {error} is Oracle's error, {units} the units already recompiled.",
+        "value": "{error} 已重新編譯：{units}。"
+      },
+      "one_block": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: the tab holds other statements beside the block, which would not run.",
+        "value": "偵錯工具一次只執行一個區塊，而此文字中還有其他陳述式。請將它們移到另一個分頁，然後重新啟動。"
+      },
+      "commit_unknown": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: Oracle answered Commit with an error, so nobody knows whether it was saved; {error} is Oracle's text.",
+        "value": "Oracle 未確認提交：{error}。變更可能已儲存，也可能未儲存，請在再次執行前檢查資料。"
+      },
+      "ended_without_answer": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: the debugger broke off without a result, so the state of the data is unknown.",
+        "value": "偵錯工具已停止，但未說明程式如何結束。請在再次執行前檢查資料。"
+      },
+      "not_debuggable": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: message when the text to debug is not a block or a data change.",
+        "value": "偵錯工具可執行 PL/SQL 區塊、CALL、INSERT、UPDATE、DELETE 或 MERGE。其他陳述式請在編輯器中執行：例如 DDL 會立即認可。"
+      },
+      "session_lost": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: message when the connection to the debugged program broke. {error} is the database error.",
+        "value": "SQLLY 與程式的工作階段已中斷：{error} Oracle 會回復程式尚未認可的內容。"
+      }
     }
   },
   "settings": {
@@ -62483,6 +62623,10 @@
         "validate_sql": {
           "value": "驗證 SQL",
           "location": "Settings → Workspace → Keyboard Shortcuts → Editor Actions list: name of the SQL editor action that checks the query text for SQL errors without running it and marks problems in the editor, shown as the row name beside its rebindable shortcut cell."
+        },
+        "make_code": {
+          "value": "將 SQL 複製為程式碼",
+          "location": "Settings → Keybindings → Editor section: name of the action that copies the SQL as a string literal for the last used programming language."
         }
       },
       "heading": {
@@ -64859,6 +65003,24 @@
         "slot_must_be_1_through_9": {
           "value": "插槽必須介於 1 至 9 之間。",
           "location": "Settings → Editor → Snippets & Quick Actions → Quick actions: inline error under the Slot dropdown (and on Save) when a quick action’s stored slot number is outside the range 1 to 9."
+        }
+      },
+      "toad": {
+        "import_button": {
+          "value": "從 Toad 匯入…",
+          "location": "Settings → Editor → Snippets & Quick Actions → Snippets: button below the snippet list that opens a file chooser to read a Toad for Oracle Auto Replace list; keep “Toad” unchanged."
+        },
+        "no_entries": {
+          "value": "找不到 Auto Replace 項目。檔案中每行應有一組「字串=取代內容」。",
+          "location": "Settings → Editor → Snippets & Quick Actions → Import from Toad: error under the import buttons when the chosen file has no usable lines; keep “Auto Replace” and the string=replacement form recognizable."
+        },
+        "lines_not_used": {
+          "location": "Settings → Editor → Snippets & Quick Actions → Import from Toad: added to the result under the buttons; {lines} lists line numbers of the file.",
+          "value": "未使用的行（不是 string=replacement 配對，或字串包含空格）：{lines}。"
+        },
+        "read_as_windows": {
+          "location": "Settings → Editor → Snippets & Quick Actions → Import from Toad: added to the result under the buttons when the file is not UTF-8 and its encoding had to be guessed.",
+          "value": "檔案不是 UTF-8，已依 Windows-1252 讀取。請檢查非英文字元。"
         }
       }
     },
@@ -67442,7 +67604,7 @@
         "location": "File menu → Import From Other Tools: status-bar success message after confirming the preview when exactly one connection was imported; {imported} is 1, {skipped} the number of connections skipped."
       },
       "import_tools_supported": {
-        "value": "支援的格式：DataGrip dataSources.xml、DBeaver data-sources.json、TablePlus Connections.plist 或 .tableplusconnection 匯出、Navicat .ncx 匯出、pgAdmin servers.json、Azure Data Studio 或 VS Code settings.json、Kusto.Explorer UserConnections.xml、DbGate .env 檔案，以及 PostgreSQL pg_service.conf。",
+        "value": "支援的格式：DataGrip dataSources.xml、DBeaver data-sources.json、TablePlus Connections.plist 或 .tableplusconnection 匯出、Navicat .ncx 匯出、pgAdmin servers.json、Azure Data Studio 或 VS Code settings.json、Toad for Oracle Connections.xml、Kusto.Explorer UserConnections.xml、DbGate .env 檔案，以及 PostgreSQL pg_service.conf。",
         "location": "File menu → Import From Other Tools → Preview dialog: dimmed intro text above the connection list naming the supported source files of each other tool; keep product and file names unchanged."
       },
       "import_tools_title": {
@@ -67478,7 +67640,7 @@
         "location": "Browser preview → File menu → Import From Other Tools: feature name inserted into the “not available in the browser” status-bar error when importing from DataGrip, DBeaver and similar tools in the web version."
       },
       "import_tools_unrecognized": {
-        "value": "無法辨識的連線檔案。支援的檔案包括：dataSources.xml（DataGrip）、data-sources.json（DBeaver）、Connections.plist 或未受保護的 .tableplusconnection 匯出檔（TablePlus）、.ncx 匯出檔（Navicat）、Redis Insight 資料庫匯出、servers.json（pgAdmin）、settings.json（Azure Data Studio 或 VS Code）、UserConnections.xml（Kusto.Explorer）、連線 .env 檔案（DbGate），以及 pg_service.conf（PostgreSQL）。受密碼保護的 TablePlus 匯出檔無法讀取 — 請重新匯出，不要設定檔案密碼。",
+        "value": "無法辨識的連線檔案。支援的檔案包括：dataSources.xml（DataGrip）、data-sources.json（DBeaver）、Connections.plist 或未受保護的 .tableplusconnection 匯出檔（TablePlus）、.ncx 匯出檔（Navicat）、Redis Insight 資料庫匯出、servers.json（pgAdmin）、settings.json（Azure Data Studio 或 VS Code）、Connections.xml（Toad for Oracle）、UserConnections.xml（Kusto.Explorer）、連線 .env 檔案（DbGate），以及 pg_service.conf（PostgreSQL）。受密碼保護的 TablePlus 匯出檔無法讀取 — 請重新匯出，不要設定檔案密碼。",
         "location": "File menu → Import From Other Tools: status-bar error shown when the chosen file is not a recognized connection file, listing supported formats per tool and explaining that password-protected TablePlus exports cannot be read."
       },
       "library_choose_folder": {
@@ -67712,6 +67874,10 @@
       "notebook_browser_save_failed": {
         "value": "儲存失敗：{error}",
         "location": "Browser version → Save Notebook: error shown when the notebook cannot be written to the file chosen in the browser; {error} is the browser's error."
+      },
+      "import_not_carried": {
+        "location": "File menu → Import From Other Tools → Preview dialog: dimmed row naming settings of the other tool that SQLLY leaves behind; {settings} is a list of that tool's own names.",
+        "value": "不會匯入的設定：{settings}"
       }
     },
     "foreign_keys": {
@@ -102266,6 +102432,476 @@
       "server": {
         "value": "伺服器無法完成此操作。原因請查看伺服器記錄。",
         "location": "SQLly in the browser, served by an Embedded team server → Sidebar → Team queries panel → Error message: any other failure on the server"
+      }
+    }
+  },
+  "plsql_debugger": {
+    "panel": {
+      "title": {
+        "value": "PL/SQL 偵錯工具",
+        "location": "Oracle query tab → PL/SQL debugger panel → header: title of the panel."
+      },
+      "close_tooltip": {
+        "value": "關閉偵錯工具",
+        "location": "Oracle query tab → PL/SQL debugger panel → header: tooltip of the X button in the header."
+      },
+      "divider_label": {
+        "value": "程式狀態",
+        "location": "Oracle query tab → PL/SQL debugger panel → header: label of the divider between the source code and the lower tabs."
+      },
+      "divider": {
+        "value": "PL/SQL 偵錯工具",
+        "location": "Oracle query tab → PL/SQL debugger panel → divider: name of the divider between the editor and the panel."
+      }
+    },
+    "shell": {
+      "toolbar_tooltip": {
+        "value": "偵錯 PL/SQL",
+        "location": "Oracle query tab → PL/SQL debugger panel → panel message: tooltip of the query toolbar button that opens the panel on Oracle tabs, and its entry in the ⋮ overflow menu."
+      },
+      "not_oracle_status": {
+        "value": "PL/SQL 偵錯工具需要已連線到 Oracle 的查詢分頁。",
+        "location": "Oracle query tab → PL/SQL debugger panel → panel message: status bar message when the command is used on a tab that is not an Oracle query tab."
+      },
+      "closed_while_running": {
+        "value": "偵錯工具已關閉。正在停止程式並回復其未認可的變更。",
+        "location": "Oracle query tab → PL/SQL debugger panel → panel message: status bar message after closing the panel during a run."
+      }
+    },
+    "toolbar": {
+      "start": {
+        "value": "開始",
+        "location": "Oracle query tab → PL/SQL debugger panel → toolbar: button that runs the tab's block under the debugger."
+      },
+      "continue": {
+        "value": "繼續",
+        "location": "Oracle query tab → PL/SQL debugger panel → toolbar: button, shown while a run is in progress, that runs to the next breakpoint."
+      },
+      "step_over": {
+        "value": "不進入函式",
+        "location": "Oracle query tab → PL/SQL debugger panel → button: run the current line without entering the code it calls."
+      },
+      "step_into": {
+        "value": "逐步執行",
+        "location": "Oracle query tab → PL/SQL debugger panel → button: run the current line and enter the code it calls."
+      },
+      "step_out": {
+        "value": "跳離函式",
+        "location": "Oracle query tab → PL/SQL debugger panel → button: run until the current routine returns."
+      },
+      "run_to_line": {
+        "value": "執行到所選行",
+        "location": "Oracle query tab → PL/SQL debugger panel → button: run until the line selected in the source view."
+      },
+      "stop": {
+        "value": "停止",
+        "location": "Oracle query tab → PL/SQL debugger panel → toolbar: button that ends the run and rolls it back."
+      },
+      "stop_at_start": {
+        "value": "在第一行停止",
+        "location": "Oracle query tab → PL/SQL debugger panel → checkbox: pause on the first line of the block."
+      },
+      "stop_on_exceptions": {
+        "value": "遇到例外時停止",
+        "location": "Oracle query tab → PL/SQL debugger panel → checkbox: pause wherever an exception is raised."
+      }
+    },
+    "status": {
+      "idle": {
+        "value": "未執行",
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status when nothing runs."
+      },
+      "starting": {
+        "value": "正在啟動…",
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status while sessions open or code compiles."
+      },
+      "running": {
+        "value": "正在執行…",
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status while the program runs."
+      },
+      "paused": {
+        "value": "已暫停",
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status while the program is paused after a step."
+      },
+      "breakpoint": {
+        "value": "在中斷點暫停",
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status while paused at a breakpoint."
+      },
+      "exception": {
+        "value": "在引發 {code} 的位置暫停",
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status while paused where an exception was raised; {code} is Oracle's error code such as ORA-01403."
+      },
+      "deciding": {
+        "value": "已完成，等待認可或回復",
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status after the program finished, while Commit or Roll Back is awaited."
+      }
+    },
+    "outcome": {
+      "committed": {
+        "value": "已完成並提交",
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status after Commit."
+      },
+      "rolled_back": {
+        "value": "已完成。未認可的變更已回復。",
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status after Roll Back."
+      },
+      "stopped": {
+        "value": "已停止。未認可的變更已回復。",
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status after Stop."
+      },
+      "failed": {
+        "value": "失敗，未認可的變更已回復：{error}",
+        "location": "Oracle query tab → PL/SQL debugger panel → header: header status after the program ended with an error; {error} is Oracle's error text."
+      },
+      "own_commits": {
+        "location": "Oracle query tab → PL/SQL debugger panel → header: second line of the status after a rollback; COMMIT is the SQL statement.",
+        "value": "自主交易中的變更會保留。"
+      },
+      "transaction_ended": {
+        "location": "Oracle query tab → PL/SQL debugger panel: warning under the result when the program committed, rolled back or ran DDL itself.",
+        "value": "程式自行結束了交易（COMMIT、ROLLBACK 或 DDL）。先前的變更可能已儲存，請檢查資料。"
+      }
+    },
+    "production": {
+      "title": {
+        "value": "在正式環境中偵錯？",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: question before the first run on an unlocked production connection."
+      },
+      "body": {
+        "value": "程式會在這裡實際執行。暫停期間，它變更的每一列都會保持鎖定，其他工作階段會等待。為偵錯而編譯會取代他人正在使用的程式碼。",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: text under the production question."
+      },
+      "confirm": {
+        "value": "在正式環境中偵錯",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: button that confirms debugging on production."
+      }
+    },
+    "compile": {
+      "title": {
+        "value": "編譯並包含偵錯資訊？",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: question before recompiling code with debug information."
+      },
+      "title_without": {
+        "value": "編譯但不包含偵錯資訊？",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: question before recompiling code without debug information."
+      },
+      "body": {
+        "value": "這會為此資料庫的所有使用者取代已編譯的程式碼。原始碼不變。",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: text shown below the exact ALTER … COMPILE statements."
+      },
+      "confirm": {
+        "value": "編譯",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: button that runs the compile statements shown."
+      },
+      "confirm_and_start": {
+        "value": "編譯並啟動",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: button that runs the compile statements shown, then starts the program."
+      },
+      "cancel": {
+        "value": "取消",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: button that dismisses a question without acting."
+      }
+    },
+    "decide": {
+      "title": {
+        "value": "程式已完成。保留其變更？",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: notice after the program finished."
+      },
+      "body": {
+        "value": "在您選擇之前，這些資料列會保持鎖定。10 分鐘後或關閉偵錯工具時，SQLLY 會回復。程式自行認可的內容已經儲存。",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: text under the finished notice; the program's open transaction waits at most 10 minutes."
+      },
+      "roll_back": {
+        "value": "復原",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: button that discards the program's changes."
+      },
+      "commit": {
+        "value": "提交",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: button that keeps the program's changes."
+      }
+    },
+    "caller": {
+      "title": {
+        "value": "此分頁定義了 {name}。若要偵錯，請從一個區塊呼叫它。",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: notice when the tab holds CREATE code; {name} is the procedure, function, package or trigger."
+      },
+      "body": {
+        "value": "選擇一個常式，在新分頁中開啟呼叫區塊。中斷點會一併帶過去。填好值後啟動。",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: text above one button per routine; a button opens a new tab."
+      },
+      "trigger_body": {
+        "value": "開啟一個分頁，寫入會觸發它執行的陳述式（例如觸發程序對應的 INSERT），然後偵錯該陳述式。",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: text when the tab holds a trigger or code without routines."
+      }
+    },
+    "source": {
+      "block": {
+        "value": "此分頁",
+        "location": "Oracle query tab → PL/SQL debugger panel → source view: tab above the source view, and call stack entry, for the block in the query tab."
+      },
+      "open_placeholder": {
+        "value": "開啟程式碼：OWNER.NAME",
+        "location": "Oracle query tab → PL/SQL debugger panel → source view: placeholder of the box that loads stored code; the example is a schema and object name."
+      },
+      "empty": {
+        "value": "尚無內容可顯示。請依名稱開啟程序或套件，或在編輯器中撰寫一個區塊。",
+        "location": "Oracle query tab → PL/SQL debugger panel → source view: text in the empty source view."
+      },
+      "has_debug": {
+        "value": "編譯時包含偵錯資訊",
+        "location": "Oracle query tab → PL/SQL debugger panel → note beside the compile button: the unit can be stepped through."
+      },
+      "no_debug": {
+        "value": "無偵錯資訊",
+        "location": "Oracle query tab → PL/SQL debugger panel → note beside the compile button: breakpoints will not work in this unit."
+      },
+      "invalid": {
+        "value": "無效：無法編譯",
+        "location": "Oracle query tab → PL/SQL debugger panel → note beside the compile button: the unit has compile errors."
+      },
+      "compile_with": {
+        "value": "為偵錯編譯…",
+        "location": "Oracle query tab → PL/SQL debugger panel → source view: button that asks to recompile the unit with debug information."
+      },
+      "compile_without": {
+        "value": "移除偵錯資訊…",
+        "location": "Oracle query tab → PL/SQL debugger panel → source view: button that asks to recompile the unit without debug information."
+      },
+      "wrapped": {
+        "location": "Oracle query tab → PL/SQL debugger panel: state of a wrapped unit beside its source, and the message when a breakpoint is set in one.",
+        "value": "已包裝（wrapped）：Oracle 隱藏了此程式碼，因此無法偵錯"
+      },
+      "low_level": {
+        "location": "Oracle query tab → PL/SQL debugger panel: state of a unit without debug information that was compiled at a low optimization level. {level} is 0 or 1.",
+        "value": "無偵錯資訊。以最佳化層級 {level} 編譯"
+      },
+      "compound_trigger": {
+        "location": "Oracle query tab → PL/SQL debugger panel → note beside the compile button: the unit is a compound trigger, where Oracle ignores most breakpoints.",
+        "value": "複合觸發程序：Oracle 只在第一個區段和發生例外狀況時停止"
+      },
+      "stale": {
+        "location": "Oracle query tab → PL/SQL debugger panel → note beside the compile button: reading the unit's code again failed, so the code shown is an earlier copy.",
+        "value": "無法重新讀取，可能已過時"
+      }
+    },
+    "tabs": {
+      "variables": {
+        "value": "變數",
+        "location": "Oracle query tab → PL/SQL debugger panel → lower tabs: lower tab with the variables in scope."
+      },
+      "stack": {
+        "value": "呼叫堆疊",
+        "location": "Oracle query tab → PL/SQL debugger panel → lower tabs: lower tab with the call stack and the breakpoints."
+      },
+      "output": {
+        "value": "輸出",
+        "location": "Oracle query tab → PL/SQL debugger panel → lower tabs: lower tab with DBMS_OUTPUT lines."
+      }
+    },
+    "variables": {
+      "not_paused": {
+        "value": "程式暫停時，變數會顯示在這裡。",
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: Variables tab text while the program is not paused."
+      },
+      "none": {
+        "value": "此行的範圍內沒有變數。",
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: Variables tab text when nothing is in scope on the current line."
+      },
+      "change": {
+        "value": "變更",
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: button on a row that edits its value."
+      },
+      "set": {
+        "value": "設定",
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: button that assigns the typed value."
+      },
+      "value_placeholder": {
+        "value": "新值，例如 42 或 'text'",
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: placeholder of the box for a new value; the examples are PL/SQL expressions."
+      },
+      "watch_placeholder": {
+        "value": "新增監看：變數、package.variable 或 record.field",
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: placeholder of the box that adds a watch."
+      },
+      "remove_watch": {
+        "value": "移除監看",
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: tooltip of the X on a watched row."
+      },
+      "cancel": {
+        "value": "取消",
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables: button that closes the field for a new value without setting it."
+      }
+    },
+    "variable_value": {
+      "truncated": {
+        "value": "{text}…（已截斷）",
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: a long value cut short; {text} is its beginning."
+      },
+      "collection": {
+        "value": "{count} 個元素，索引 {indexes}",
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: value of a collection; {count} is its number of elements, {indexes} the first index numbers."
+      },
+      "unavailable": {
+        "value": "在此行無法使用",
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: Oracle has no value for this name here."
+      },
+      "unreadable": {
+        "value": "無法顯示；請監看單一欄位或元素",
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables tab: Oracle cannot show values of this type, such as a whole record."
+      },
+      "watch_unavailable": {
+        "value": "此處找不到；套件變數需要以偵錯資訊編譯套件規格",
+        "location": "Oracle query tab → PL/SQL Debugger → Variables: shown instead of the value of a watch that Oracle cannot find; package variables need the package specification compiled with debug information."
+      },
+      "collection_count": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Variables: a collection whose indexes are not listed. {count} is the number of elements.",
+        "value": "{count} 個元素"
+      }
+    },
+    "stack": {
+      "not_paused": {
+        "value": "程式暫停時，呼叫堆疊會顯示在這裡。",
+        "location": "Oracle query tab → PL/SQL debugger panel → Call Stack tab: Call Stack tab text while the program is not paused."
+      },
+      "line": {
+        "value": "第 {line} 行",
+        "location": "Oracle query tab → PL/SQL debugger panel → Call Stack tab: line number of a frame."
+      },
+      "outer_not_shown": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Call Stack tab: last row when the stack is too deep to show whole; {count} is how many outer calls are missing.",
+        "value": "未顯示的外層呼叫：{count}"
+      }
+    },
+    "breakpoint": {
+      "heading": {
+        "value": "中斷點",
+        "location": "Oracle query tab → PL/SQL debugger panel → Call Stack tab: heading above the list of breakpoints."
+      },
+      "waiting": {
+        "value": "程式啟動時設定",
+        "location": "Oracle query tab → PL/SQL debugger panel → breakpoint: breakpoint tooltip and list note before a run."
+      },
+      "set": {
+        "value": "已生效",
+        "location": "Oracle query tab → PL/SQL debugger panel → breakpoint tooltip and list note: Oracle accepted it."
+      },
+      "no_code": {
+        "value": "此行沒有可執行的程式碼",
+        "location": "Oracle query tab → PL/SQL debugger panel → breakpoint tooltip and list note: Oracle found nothing to stop at."
+      },
+      "no_debug_info": {
+        "value": "此程式碼沒有偵錯資訊。請先為偵錯編譯。",
+        "location": "Oracle query tab → PL/SQL debugger panel → breakpoint tooltip and list note: the unit must be compiled for debug."
+      },
+      "rejected": {
+        "value": "Oracle 拒絕了此中斷點（代碼 {code}）",
+        "location": "Oracle query tab → PL/SQL debugger panel → breakpoint: breakpoint tooltip and list note; {code} is the DBMS_DEBUG result number."
+      },
+      "remove": {
+        "value": "移除中斷點",
+        "location": "Oracle query tab → PL/SQL debugger panel → Call Stack tab: tooltip of the X on a breakpoint."
+      }
+    },
+    "output": {
+      "later": {
+        "value": "程式結束時，DBMS_OUTPUT 的內容會顯示在這裡。",
+        "location": "Oracle query tab → PL/SQL debugger panel → Output tab: Output tab text during a run."
+      },
+      "none": {
+        "value": "沒有 DBMS_OUTPUT 內容。",
+        "location": "Oracle query tab → PL/SQL debugger panel → Output tab: Output tab text when there is no output."
+      },
+      "incomplete": {
+        "location": "Oracle query tab → PL/SQL debugger panel → Output tab: warning below the lines when some DBMS_OUTPUT text is missing or cut short.",
+        "value": "部分輸出缺少或遭截斷。"
+      }
+    },
+    "problem": {
+      "not_connected": {
+        "value": "請先將此分頁連線到 Oracle。",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error when no connection is chosen for the tab."
+      },
+      "connection_deleted": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error when the connection was deleted while the panel was open.",
+        "value": "此連線已刪除，無法再於其上執行任何內容。您仍可停止程式並復原變更。"
+      },
+      "relay_connection": {
+        "value": "偵錯工具需要直接連線。此連線經過轉送。",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error on a connection that goes through the SQLLY relay."
+      },
+      "nothing_to_run": {
+        "value": "請先在編輯器中撰寫要執行的區塊，例如 BEGIN my_procedure(1); END;",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error after Start on an empty tab."
+      },
+      "needs_a_caller": {
+        "value": "此分頁定義了程式碼。請在上方選擇一個常式以開啟呼叫區塊。",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error after Start on a tab that holds CREATE code."
+      },
+      "code_differs": {
+        "value": "此分頁中的程式碼與資料庫中的不同。請先執行它以使行號一致，再設定中斷點。",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error when a breakpoint is set from the editor but the database stores different code."
+      },
+      "no_breakpoint_here": {
+        "value": "請先選擇預存程式碼中的一行。Oracle 不支援在呼叫區塊中設定中斷點；請在那裡使用「在第一行停止」。",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: error when a breakpoint is set outside stored code."
+      },
+      "production_locked": {
+        "value": "此連線標示為生產環境，寫入已鎖定。請在編輯器上方的列中解除鎖定，然後再試一次。",
+        "location": "Oracle query tab → PL/SQL Debugger: error after Start or a compile on a production connection whose writes are locked; the unlock buttons are in the bar above the editor."
+      },
+      "code_changed": {
+        "location": "Oracle query tab → PL/SQL debugger panel: message when stored code under a breakpoint changed on the server. {units} lists the units.",
+        "value": "{units} 的程式碼已在伺服器上變更。請檢查中斷點是否仍在正確的行上。"
+      },
+      "still_running": {
+        "value": "程式仍在執行。請先完成或停止它，然後再編譯。",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: a compile was refused because a debug run is still open."
+      }
+    },
+    "levels": {
+      "unreadable": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: the file with the optimization levels SQLLY saved cannot be read; the reason follows.",
+        "value": "無法讀取已儲存的最佳化層級。SQLLY 不會變更該檔案。"
+      },
+      "rename": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: button under the unreadable file message that renames the file so that a new one can be started.",
+        "value": "重新命名檔案"
+      },
+      "not_compiled": {
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: compiling for debug was stopped because the old optimization level cannot be saved.",
+        "value": "未編譯任何內容，因為 SQLLY 無法儲存程式碼目前的最佳化層級。請重新命名該檔案，然後再試一次。"
+      },
+      "choose": {
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: text above the level buttons when removing debug information; {level} is the current level, 0 to 3.",
+        "value": "此程式碼目前的最佳化層級為 {level}。應使用哪個層級？"
+      },
+      "keep": {
+        "location": "Oracle query tab → PL/SQL debugger panel → button: leaves the optimization level unchanged; {level} is the current level.",
+        "value": "保留 {level}"
+      },
+      "use": {
+        "location": "Oracle query tab → PL/SQL debugger panel → button: picks another optimization level; {level} is 0 to 3.",
+        "value": "層級 {level}"
+      },
+      "saved": {
+        "value": "SQLLY 於 {date} 在為偵錯編譯此程式碼之前儲存了層級 {level}。",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: line under the level question when removing debug information; {level} is the level SQLLY saved, 0 to 3, and {date} the date and time it did."
+      },
+      "choose_unknown": {
+        "value": "無法讀取此程式碼目前的最佳化層級。應使用哪個層級？",
+        "location": "Oracle query tab → PL/SQL debugger panel → notice: text above the level buttons when Oracle does not report the current level."
+      },
+      "keep_unknown": {
+        "value": "保留目前層級",
+        "location": "Oracle query tab → PL/SQL debugger panel → button: leaves the optimization level unchanged when it could not be read."
+      },
+      "not_cleared": {
+        "value": "偵錯資訊已移除，但 SQLLY 無法清除為此程式碼儲存的最佳化層級：{error}",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: the compile without debug information worked, but the file with the saved level could not be written; {error} is the reason."
+      },
+      "not_saved": {
+        "value": "未編譯任何內容，因為 SQLLY 無法儲存程式碼目前的最佳化層級：{error}",
+        "location": "Oracle query tab → PL/SQL debugger panel → error line: compiling for debug was stopped because the old optimization level could not be read or written down; {error} is the reason."
       }
     }
   }

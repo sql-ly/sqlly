@@ -27,7 +27,7 @@ use gpui::{App, KeyBinding};
 use serde::{Deserialize, Serialize};
 
 use crate::editor::*;
-use crate::keybindings::{load_binding, parse_keystroke};
+use crate::keybindings::{ShortcutProfile, load_binding, parse_keystroke};
 use crate::preferences::preferences_path;
 
 /// A single action's keystrokes in the JSON file: either a bare string
@@ -157,6 +157,9 @@ pub const KNOWN_ACTIONS: &[&str] = &[
     "ColumnSelectDown",
     "GoToLine",
     "GoToNextError",
+    "GoToDefinition",
+    "MakeCode",
+    "StripCode",
     "QualifyIdentifier",
     "MoveLineUp",
     "MoveLineDown",
@@ -413,6 +416,20 @@ pub fn default_bindings() -> EditorKeybindingMap {
     m
 }
 
+/// The defaults as `profile` changes them.
+pub fn with_profile_defaults(profile: ShortcutProfile) -> EditorKeybindingMap {
+    let mut map = default_bindings();
+    if profile == ShortcutProfile::Toad {
+        map.extend(crate::toad_keys::editor_overrides());
+    }
+    map
+}
+
+/// The defaults of the profile this process registered.
+fn active_defaults() -> EditorKeybindingMap {
+    with_profile_defaults(crate::keybindings::active_profile())
+}
+
 /// Validate a chord string by parsing each whitespace-separated stroke.
 /// Mirrors the split `KeyBinding::new` performs, so a `true` result guarantees
 /// `KeyBinding::new` will not panic. Empty / whitespace-only input is rejected
@@ -451,7 +468,7 @@ fn merge_overrides(
 /// Load the resolved editor keybindings: defaults merged with JSON overrides
 /// from `keybindings.json` (if present and parseable). Missing file = defaults.
 pub fn load_editor_keybindings() -> EditorKeybindingMap {
-    let defaults = default_bindings();
+    let defaults = active_defaults();
     #[cfg(target_arch = "wasm32")]
     let read_result = read_keybindings_bytes();
     #[cfg(not(target_arch = "wasm32"))]
@@ -513,7 +530,7 @@ pub fn load_editor_overrides() -> EditorKeybindingMap {
 /// disk. This is the same replacement rule startup uses and lets Preferences
 /// reject a conflict before persisting it.
 pub fn resolve_editor_overrides(overrides: &EditorKeybindingMap) -> EditorKeybindingMap {
-    let mut resolved = default_bindings();
+    let mut resolved = active_defaults();
     for (name, strokes) in overrides {
         if !KNOWN_ACTIONS.contains(&name.as_str()) {
             continue;
@@ -666,6 +683,9 @@ pub fn editor_action_display_name(name: &str) -> String {
         "ToggleLineComment" => {
             crate::localization::text("settings.keybindings.editor_action.toggle_line_comment")
         }
+        "GoToDefinition" => crate::localization::text("editor.context_menu.go_to_definition"),
+        "MakeCode" => crate::localization::text("settings.keybindings.editor_action.make_code"),
+        "StripCode" => crate::localization::text("editor.context_menu.strip_code"),
         "AddLineComment" => {
             crate::localization::text("settings.keybindings.editor_action.add_line_comment")
         }
@@ -865,6 +885,9 @@ fn binding_for(name: &str, stroke: &str, cx: &App) -> Option<KeyBinding> {
         "SelectPageDown" => load_binding(stroke, SelectPageDown, ctx, cx)?,
         "SelectPageUp" => load_binding(stroke, SelectPageUp, ctx, cx)?,
         "ToggleLineComment" => load_binding(stroke, ToggleLineComment, ctx, cx)?,
+        "GoToDefinition" => load_binding(stroke, GoToDefinition, ctx, cx)?,
+        "MakeCode" => load_binding(stroke, MakeCode, ctx, cx)?,
+        "StripCode" => load_binding(stroke, StripCode, ctx, cx)?,
         "AddLineComment" => load_binding(stroke, AddLineComment, ctx, cx)?,
         "RemoveLineComment" => load_binding(stroke, RemoveLineComment, ctx, cx)?,
         "ToggleBlockComment" => load_binding(stroke, ToggleBlockComment, ctx, cx)?,

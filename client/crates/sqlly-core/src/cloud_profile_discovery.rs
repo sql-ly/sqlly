@@ -102,6 +102,7 @@ impl CloudDiscoveryResult {
             kind: None,
             connections: self.profiles.iter().map(|p| p.connection.clone()).collect(),
             skipped: self.skipped.clone(),
+            not_carried: Vec::new(),
             notes: Vec::new(),
         }
     }
@@ -112,6 +113,7 @@ impl CloudDiscoveryResult {
             kind: None,
             connections: self.profiles.into_iter().map(|p| p.connection).collect(),
             skipped: self.skipped,
+            not_carried: Vec::new(),
             notes: Vec::new(),
         }
     }
