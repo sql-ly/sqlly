@@ -129,10 +129,44 @@ impl AiRunInputs {
         &self,
         connections: BTreeMap<String, sqlly_services::notebook_security::ConnectionFacts>,
     ) -> NotebookContext {
+        use crate::preferences::MaskingRulesFile as _;
+        let store = crate::connection::ConnectionStore::global();
+        let rules = crate::masking_rules::MaskingRules::load();
+        let masked = sqlly_services::notebook_agent::context::columns_masked_by_rules(
+            &self.doc,
+            &self.outputs,
+            &rules,
+            |_, output| {
+                let id = output.provenance.connection_id;
+                id.and_then(|id| store.masking(id))
+                    .unwrap_or_else(|| store.masking_of_any())
+            },
+        );
+        // An error can quote what the cell read from another one, where a masked
+        // column may have a new name.
+        let reads: String = self
+            .doc
+            .cells
+            .iter()
+            .map(|cell| format!("{}\n", cell.source))
+            .collect();
+        let mut runtime = self.runtime.clone();
+        for (id, state) in &mut runtime {
+            if let (Some(error), Some(cell)) = (&mut state.error, self.doc.cell(id)) {
+                *error = sqlly_services::masking::mask_error_values_from(
+                    &rules,
+                    &store.masking_of_any(),
+                    &reads,
+                    &cell.source,
+                    error,
+                );
+            }
+        }
         NotebookContext {
+            masked,
             doc: self.doc.clone(),
             outputs: self.outputs.clone(),
-            runtime: self.runtime.clone(),
+            runtime,
             trust: self.trust.clone(),
             connections,
             ai_cell: self.ai_cell.clone(),
@@ -620,6 +654,7 @@ impl NotebookView {
     /// then the accepted read-only runs through the normal run path.
     pub(crate) fn ai_apply(&mut self, id: &str, cx: &mut Context<Self>) {
         let ctx = NotebookContext {
+            masked: Default::default(),
             doc: self.doc.model().clone(),
             outputs: BTreeMap::new(),
             runtime: BTreeMap::new(),

@@ -18,6 +18,7 @@ use super::policy::MAX_CELL_CHARS_HARD_CAP;
 use super::rate_limit::RateClass;
 use super::rules::{MASKED, column_is_masked};
 use super::windowing::clamp_limit;
+use crate::masking::columns_for_ai_by_name;
 
 /// Rows one search or query may return, whatever the policy allows.
 const MAX_LANCE_ROWS: usize = 100;
@@ -289,7 +290,11 @@ impl McpHost {
         }
         // A renamed column is found through the statement that renamed it.
         let renamed = match sql {
-            Some(sql) => self.hidden_columns(&session.profile, sql, &columns).await,
+            Some(sql) => {
+                let own = &session.profile.masking;
+                let traced = columns_for_ai_by_name(&session.masking, own, sql, &columns);
+                self.hide_traced(session, traced).await
+            }
             None => vec![false; columns.len()],
         };
         let hidden = |name: &str| {

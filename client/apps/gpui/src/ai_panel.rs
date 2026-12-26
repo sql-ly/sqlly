@@ -1,5 +1,6 @@
 // Browser build: swap tokio's channels/spawn for the reactor-free shim so
 // the `tokio::` paths below compile unchanged.
+use crate::ai_history_prompt::{AiPrompt, MaskedText};
 use crate::tooltip::AppTooltip;
 #[cfg(target_arch = "wasm32")]
 use crate::wasm_tokio as tokio;
@@ -341,7 +342,7 @@ fn bounded_prompt_sql(sql: &str) -> String {
 /// is quoted on its own, the full script is offered only as context, and the
 /// model is told to return just that statement corrected — so an answer can
 /// replace the statement without duplicating the rest of the script.
-fn explain_error_prompt(error: &str, sql: &str, failing_statement: Option<&str>) -> String {
+fn explain_error_prompt(error: &MaskedText, sql: &str, failing_statement: Option<&str>) -> String {
     let error = error.trim();
     let sql = sql.trim();
     let failing = failing_statement.map(str::trim).filter(|s| !s.is_empty());
@@ -654,11 +655,16 @@ impl AiPanel {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn prompt_for_test(&self) -> &str {
+        &self.prompt
+    }
+
     /// Open the Ask lane seeded with an arbitrary prompt (already composed by
     /// the caller). Used by the plan-explanation flow.
-    pub fn open_ask_with_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
+    pub fn open_ask_with_prompt(&mut self, prompt: AiPrompt, cx: &mut Context<Self>) {
         self.active_section = AiSection::AskSchema;
-        self.prompt = prompt;
+        self.prompt = prompt.to_string();
         self.error_fix = None;
         self.pending_input_sync = true;
         cx.notify();
@@ -673,7 +679,7 @@ impl AiPanel {
     /// offer "Replace failing statement".
     pub fn open_explain_error(
         &mut self,
-        error: &str,
+        error: &MaskedText,
         sql: &str,
         context: Option<ErrorFixContext>,
         cx: &mut Context<Self>,
@@ -1041,7 +1047,8 @@ impl AiPanel {
         system_parts.push(format!("SQL dialect: {:?}", profile.database_type.family()));
         let system = system_parts.join("\n\n");
         let host = ServicesToolHost::new(
-            profile.clone(),
+            crate::connection::ConnectionStore::global().with_current_masking(profile.clone()),
+            <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load(),
             services.metadata.clone(),
             services.queries.clone(),
         );
@@ -5521,6 +5528,10 @@ mod tests {
         )
     }
 
+    fn boom() -> MaskedText {
+        MaskedText::new(&Default::default(), "SELECT 1", "boom")
+    }
+
     fn fix_context() -> ErrorFixContext {
         let run_sql = "SELECT 1;\nSELECT Nmae FROM users;".to_string();
         let start = run_sql.find("SELECT Nmae").unwrap();
@@ -5540,21 +5551,21 @@ mod tests {
     #[test]
     fn explain_error_prompt_asks_for_only_the_failing_statement() {
         let ctx = fix_context();
-        let prompt = explain_error_prompt(&ctx.error, &ctx.run_sql, ctx.failing_statement());
+        let prompt = explain_error_prompt(&boom(), &ctx.run_sql, ctx.failing_statement());
         assert!(prompt.contains("The statement that failed:\nSELECT Nmae FROM users"));
         assert!(prompt.contains("for context only:\nSELECT 1;"));
         assert!(prompt.contains("ONLY the corrected version of the statement that failed"));
 
         // A one-statement run is not quoted twice.
-        let single = explain_error_prompt("boom", "SELECT x;", Some("SELECT x"));
+        let single = explain_error_prompt(&boom(), "SELECT x;", Some("SELECT x"));
         assert_eq!(single.matches("SELECT x").count(), 1, "{single}");
 
         // Without a located statement: the run SQL, no scoping instruction.
-        let unlocated = explain_error_prompt("boom", "GET x", None);
+        let unlocated = explain_error_prompt(&boom(), "GET x", None);
         assert!(unlocated.contains("The SQL that failed:\nGET x"));
         assert!(!unlocated.contains("ONLY"));
         let huge = "x".repeat(EXPLAIN_ERROR_MAX_SQL + 10);
-        assert!(explain_error_prompt("boom", &huge, None).ends_with("-- (truncated)"));
+        assert!(explain_error_prompt(&boom(), &huge, None).ends_with("-- (truncated)"));
     }
 
     #[test]
@@ -5575,7 +5586,7 @@ mod tests {
     fn error_fix_arms_for_the_question_and_disarms_on_follow_up(cx: &mut gpui::TestAppContext) {
         let (view, cx) = make_panel(cx);
         view.update(cx, |panel, cx| {
-            panel.open_explain_error("boom", "SELECT 1", Some(fix_context()), cx);
+            panel.open_explain_error(&boom(), "SELECT 1", Some(fix_context()), cx);
             assert!(!panel.error_fix_answers_armed(), "not asked yet");
             panel.note_user_turn_for_error_fix();
             assert!(panel.error_fix_answers_armed());
@@ -5590,13 +5601,13 @@ mod tests {
             panel.note_user_turn_for_error_fix();
             assert!(panel.error_fix.is_none(), "a follow-up question disarms");
 
-            panel.open_explain_error("boom", "SELECT 1", Some(fix_context()), cx);
+            panel.open_explain_error(&boom(), "SELECT 1", Some(fix_context()), cx);
             panel.note_user_turn_for_error_fix();
             panel.disarm_error_fix(cx);
             assert!(!panel.error_fix_answers_armed());
 
             // No context (the failing tab is gone): explain-only.
-            panel.open_explain_error("boom", "SELECT 1", None, cx);
+            panel.open_explain_error(&boom(), "SELECT 1", None, cx);
             panel.note_user_turn_for_error_fix();
             assert!(!panel.error_fix_answers_armed());
         });

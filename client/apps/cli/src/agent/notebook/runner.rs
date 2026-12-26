@@ -446,17 +446,19 @@ impl<'a> Exec<'a> {
     }
 
     fn provenance(&self, target: &SlotTarget, sql: &str) -> Provenance {
-        let (database, environment) = match target {
+        let (connection_id, database, environment) = match target {
             SlotTarget::Remote { profile, .. } => (
+                Some(profile.id.0),
                 profile.database.clone(),
                 serde_json::to_value(profile.environment)
                     .ok()
                     .and_then(|v| v.as_str().map(str::to_string)),
             ),
-            SlotTarget::Local => (None, None),
+            SlotTarget::Local => (None, None, None),
         };
         Provenance {
             connection_label: target.label(),
+            connection_id,
             database,
             environment,
             extracted_at: Some(Utc::now()),

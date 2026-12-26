@@ -29,10 +29,11 @@ use super::host::{
 use super::memory;
 use super::proposals::{Proposal, ProposalKind, new_proposal, write_proposal};
 use super::rate_limit::RateClass;
-use super::rules::{column_is_masked, identifiers};
+use super::rules::identifiers;
 use super::schema_model::{JoinStep, Link, Model, Routine, Table};
 use crate::catalog::TenantScopePolicy;
 use crate::identifier_quoting::qualified_identifier;
+use crate::masking::table_column_is_masked;
 use crate::notebook_security::redact::mask_secrets;
 
 /// How long a schema is reused before it is read again.
@@ -372,27 +373,38 @@ impl McpHost {
         judge_tenant_scope(tenant.fail_closed, checked)
     }
 
-    pub(in crate::mcp) async fn mentions_table_with_masked_columns(
+    /// Whether one of `tables` has a masked column. Assumes so when a table or
+    /// its columns are not known.
+    pub(in crate::mcp) async fn any_table_has_masked_columns(
         &self,
         session: &Session,
-        sql: &str,
+        tables: &[(Option<String>, String)],
     ) -> bool {
-        // Without a schema there is no telling, so assume the worst.
+        if tables.is_empty() {
+            return false;
+        }
         let Ok(model) = self.schema(session).await else {
             return true;
         };
-        let words = identifiers(sql);
-        model.tables.iter().any(|table| {
-            words
+        let own = &session.profile.masking;
+        tables.iter().any(|(schema, name)| {
+            let mut known = model
+                .tables
                 .iter()
-                .any(|word| word.eq_ignore_ascii_case(&table.name))
-                && table.columns.iter().any(|column| {
-                    column_is_masked(
-                        &session.masking,
-                        &session.profile,
-                        &table.name,
-                        &column.name,
-                    )
+                .filter(|table| {
+                    let schema = schema.as_ref();
+                    table.name.eq_ignore_ascii_case(name)
+                        && schema.is_none_or(|own| table.schema.eq_ignore_ascii_case(own))
+                })
+                .peekable();
+            known.peek().is_none()
+                || known.any(|table| {
+                    let masked = |column: &str| {
+                        let schema = Some(table.schema.as_str()).filter(|s| !s.is_empty());
+                        table_column_is_masked(&session.masking, own, schema, &table.name, column)
+                    };
+                    table.columns.is_empty()
+                        || table.columns.iter().any(|column| masked(&column.name))
                 })
         })
     }

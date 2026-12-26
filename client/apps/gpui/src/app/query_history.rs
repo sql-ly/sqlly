@@ -341,6 +341,7 @@ impl AppView {
         let dir = crate::query_version_history::VersionStore::base_dir().join(&key);
         let caps = self.query_history_prefs.caps();
         let engine = results.read(cx).results_engine();
+        let connections = results.read(cx).result_connections();
         cx.spawn(async move |this, cx| {
             let updated = cx
                 .background_executor()
@@ -350,7 +351,7 @@ impl AppView {
                         .unwrap_or_else(|e| e.into_inner());
                     let mut store =
                         crate::query_version_history::VersionStore::open(dir, caps).ok()?;
-                    let _ = store.attach_results(&version_id, &sets, engine);
+                    let _ = store.attach_results(&version_id, &sets, engine, connections);
                     Some(store)
                 })
                 .await;
@@ -416,14 +417,14 @@ impl AppView {
         if has_results {
             let stored = self.history_store_for_tab(tab_idx).and_then(|store| {
                 let sets = store.load_results(&version_id).ok().flatten()?;
-                Some((sets, store.results_engine(&version_id)))
+                let origin = crate::results::ResultOrigin {
+                    connections: store.results_connections(&version_id),
+                    sql: Some(entry.sql.clone()),
+                };
+                Some((sets, store.results_engine(&version_id), origin))
             });
-            let (sets, engine) = match stored {
-                Some((sets, engine)) => (Some(sets), engine),
-                None => (None, None),
-            };
-            match (self.tabs.get(tab_idx), sets) {
-                (Some(tab), Some(sets)) => {
+            match (self.tabs.get(tab_idx), stored) {
+                (Some(tab), Some((sets, engine, origin))) => {
                     let banner = crate::localization::format(
                         "shell.history.viewing_results_banner",
                         &[(
@@ -436,7 +437,7 @@ impl AppView {
                     // now); unknown for versions stored before that.
                     tab.results.update(cx, |r, cx| {
                         r.set_results_engine(engine);
-                        r.set_historical_results(banner, sets, cx)
+                        r.set_historical_results(banner, sets, origin, cx)
                     });
                 }
                 _ => {

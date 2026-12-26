@@ -1624,7 +1624,7 @@ impl AppView {
                 &profile,
             )));
             r.set_fk_label_context(Some(profile.clone()), Some(services));
-            r.set_masking_overrides(profile.masking.clone());
+            r.set_masking_sources([&profile]);
             r.start_query(cx);
             r.run_generation()
         });
@@ -2663,8 +2663,8 @@ impl AppView {
                     &spec.profile,
                 )));
                 r.set_fk_label_context(Some(spec.profile.clone()), first_services.clone());
-                r.set_masking_overrides(spec.profile.masking.clone());
             }
+            r.set_masking_sources(specs.iter().map(|spec| &spec.profile));
             r.start_query(cx);
             r.run_generation()
         });

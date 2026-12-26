@@ -208,6 +208,9 @@ async fn runs_record_reuse_and_compare() {
         sources.contains(&"Sales") && sources.contains(&"CRM"),
         "{sources:?}"
     );
+    // What the app goes by to find the masks of the connection.
+    let known = |source: &sqlly_services::notebook::Provenance| source.connection_id.is_some();
+    assert!(outputs["c_joined"].provenance.sources.iter().all(known));
 
     // Stale mode: nothing changed, so everything is reused.
     let mut stale = args.clone();

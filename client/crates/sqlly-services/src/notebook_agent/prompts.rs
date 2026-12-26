@@ -263,6 +263,7 @@ mod tests {
         secret.default = Some(serde_json::json!("vault://x"));
         doc.parameters.push(secret);
         NotebookContext {
+            masked: Default::default(),
             trust: TrustDecision::untrusted(&doc),
             doc,
             outputs: BTreeMap::new(),

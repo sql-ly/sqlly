@@ -1588,6 +1588,8 @@ pub fn preview_to_bundle(
             block_all_but_select: conn.read_only,
             confirm_data_changes: false,
             allow_unbounded_mutations: true,
+            production_override: None,
+            masking: Default::default(),
             database_type: conn.parsed.engine,
             statement_timeout_seconds: None,
             startup_sql: None,

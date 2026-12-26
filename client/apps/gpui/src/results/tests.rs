@@ -1800,7 +1800,9 @@ fn historical_results_install_banner_and_dismiss_clears(cx: &mut gpui::TestAppCo
                 }],
                 rows: vec![vec![CellValue::I64(1)]],
                 rows_affected: None,
+                masked: Vec::new(),
             }],
+            ResultOrigin::default(),
             cx,
         );
     });
@@ -1828,6 +1830,7 @@ fn start_query_clears_historical_banner(cx: &mut gpui::TestAppContext) {
         view.set_historical_results(
             "Viewing results from 14:32:07 — Run to refresh".to_string(),
             vec![],
+            ResultOrigin::default(),
             cx,
         );
         view.start_query(cx);
@@ -2066,7 +2069,9 @@ fn historical_results_block_row_editing(cx: &mut gpui::TestAppContext) {
                 }],
                 rows: vec![vec![CellValue::I64(1)]],
                 rows_affected: None,
+                masked: Vec::new(),
             }],
+            ResultOrigin::default(),
             cx,
         );
         // Must return before emitting EditRowRequested — and must not
@@ -2228,7 +2233,8 @@ fn bare_results_view() -> ResultsView {
         masking_rules: None,
         masking_rules_fallback: std::cell::OnceCell::new(),
         selection_stats_cache: std::cell::RefCell::new(HashMap::new()),
-        masking_overrides: MaskingOverrides::default(),
+        masking_sources: Vec::new(),
+        masking_applied: Default::default(),
         revealed: Vec::new(),
         revealed_cells: Vec::new(),
         column_profiles: Vec::new(),
@@ -2272,6 +2278,7 @@ fn bare_results_view() -> ResultsView {
         editor: None,
         layout_mode: LayoutMode::default(),
         query_sql: None,
+        mask_memo: Default::default(),
         query_changed_since_run: false,
         auto_refresh_secs: None,
         elapsed_ticker: None,
@@ -8209,6 +8216,38 @@ fn auto_mask_applies_to_grid_text(cx: &mut gpui::TestAppContext) {
     });
 }
 
+/// A page or refresh does not work the masks out again; a new statement does.
+#[gpui::test]
+fn masks_are_worked_out_once_for_a_result(cx: &mut gpui::TestAppContext) {
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    view.update(cx, |view, cx| {
+        pin_default_masking(view);
+        view.set_query_sql("SELECT id, password FROM a", cx);
+        view.handle_event(password_result_set(), cx);
+        assert_eq!(view.masked_columns(0), vec![1]);
+        // What it remembers is what it goes by.
+        let mut memo = view.mask_memo.borrow_mut();
+        memo.as_mut()
+            .unwrap()
+            .masked
+            .values_mut()
+            .for_each(|masked| *masked = false);
+        drop(memo);
+        assert!(view.masked_columns(0).is_empty());
+        view.set_query_sql("SELECT id, password FROM b", cx);
+        assert_eq!(view.masked_columns(0), vec![1]);
+        let mut memo = view.mask_memo.borrow_mut();
+        let memo = memo.as_mut().unwrap();
+        memo.masked.values_mut().for_each(|masked| *masked = false);
+        memo.overrides.include.push(sqlly_core::MaskRule {
+            pattern: "other".into(),
+            scope: sqlly_core::RuleScope::ColumnName,
+        });
+    });
+    view.read_with(cx, |view, _| assert_eq!(view.masked_columns(0), vec![1]));
+}
+
 #[gpui::test]
 fn reveal_column_shows_raw_then_rerun_remasks(cx: &mut gpui::TestAppContext) {
     ensure_components_initialized(cx);
@@ -9241,10 +9280,8 @@ fn suggestion_absent_without_provider(cx: &mut gpui::TestAppContext) {
         assert!(view.masked_columns(0).is_empty());
         let baseline = effective_formatting(
             &view.formatting_or_load(),
-            &view.masking_rules_or_load(),
-            &view.masking_overrides,
+            &vec![false; view.result_sets[0].columns.len()],
             &view.result_sets[0].columns,
-            None,
             &HashSet::new(),
         );
         assert_eq!(
@@ -12018,3 +12055,217 @@ fn staged_insert_shows_in_an_empty_result_grid(cx: &mut gpui::TestAppContext) {
 
 #[path = "shell_perf_bench.rs"]
 mod shell_perf_bench;
+
+/// Masks `name` on the connection a view's results came from, and draws the
+/// next frame.
+fn mask_names_elsewhere(
+    view: &gpui::Entity<ResultsView>,
+    profile: &sqlly_core::ConnectionProfile,
+    cx: &mut gpui::VisualTestContext,
+) {
+    crate::connection::ConnectionStore::global()
+        .override_masking(profile.id.0, "name", true)
+        .unwrap();
+    cx.update(|_, cx| cx.refresh_windows());
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| assert_eq!(v.masked_columns(0), vec![1]));
+}
+
+fn store_with_one_connection(
+    dir: &tempfile::TempDir,
+) -> (
+    crate::connection::TestStoreGuard,
+    sqlly_core::ConnectionProfile,
+) {
+    use crate::connection::{ConnectionStore, TestStoreGuard};
+    let store = ConnectionStore::from_path(dir.path().join("c.json"));
+    let guard = TestStoreGuard::with(store);
+    let profile = ConnectionStore::create_sql_login("X", "db", 1, None, "u", "", true, false);
+    ConnectionStore::global().add(profile.clone());
+    (guard, profile)
+}
+
+/// Whether any resident row of slot 0 shows a name. A mask leaves the last
+/// four characters, so `row1` tells nothing.
+fn shows_a_name(view: &ResultsView, cx: &gpui::App) -> bool {
+    let grid = view.grid_views[0].as_ref().expect("grid").clone();
+    let state = grid.read(cx).state.read(cx);
+    let formats = state.config.resolve_all(&state.data.columns);
+    let column = state.data.columns.iter().position(|c| c.name == "name");
+    let column = column.expect("the name column");
+    state.data.rows.iter().any(|row| {
+        let (text, _) = sqlly_datatable::format::format_cell(&row[column], &formats[column]);
+        text.starts_with("row") && text.len() > 4 || text == "Alice"
+    })
+}
+
+#[gpui::test]
+fn masking_a_column_while_rows_stream_covers_every_batch(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, profile) = store_with_one_connection(&dir);
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_, cx| ResultsView::new(cx));
+    view.update(cx, |v, cx| {
+        v.set_masking_sources([&profile]);
+        v.handle_event(QueryEvent::Started, cx);
+        v.handle_event(two_column_result_set(), cx);
+        v.handle_event(rows_batch(0..50), cx);
+    });
+    cx.run_until_parked();
+    mask_names_elsewhere(&view, &profile, cx);
+    view.read_with(cx, |v, cx| assert!(!shows_a_name(v, cx)));
+    view.update(cx, |v, cx| {
+        v.handle_event(rows_batch(50..100), cx);
+        v.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |v, cx| {
+        assert!(!shows_a_name(v, cx));
+        let grid = v.grid_views[0].as_ref().unwrap().read(cx);
+        assert_eq!(grid.state.read(cx).display_row_count(), 100);
+    });
+}
+
+#[gpui::test]
+fn a_mask_stays_on_screen_when_its_connection_is_gone(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, profile) = store_with_one_connection(&dir);
+    let (view, cx) = make_results_view_with_data(cx);
+    view.update(cx, |v, _| v.set_masking_sources([&profile]));
+    // Masked and deleted while this tab was in the background.
+    let store = crate::connection::ConnectionStore::global();
+    store.override_masking(profile.id.0, "name", true).unwrap();
+    store.remove(profile.id.0);
+    assert!(store.masking(profile.id.0).is_none());
+    view.update(cx, |v, cx| v.sync_masking(cx));
+    cx.run_until_parked();
+    view.read_with(cx, |v, cx| assert!(!shows_a_name(v, cx)));
+}
+
+#[gpui::test]
+fn samples_for_the_ai_hold_only_columns_traced_to_unmasked_ones(cx: &mut gpui::TestAppContext) {
+    use crate::ai_inline_run::trace_cases::{HARMLESS, LEAKS, reads_of_a_masked_column};
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, profile) = store_with_one_connection(&dir);
+    crate::connection::ConnectionStore::global()
+        .override_masking(profile.id.0, "email", true)
+        .unwrap();
+    let (view, cx) = make_results_view_with_data(cx);
+    view.update(cx, |v, _| {
+        v.set_masking_sources([&profile]);
+        let mut hidden = |sql: &str, columns: &[&str]| {
+            v.query_sql = Some(sql.into());
+            v.result_sets[0].columns = columns
+                .iter()
+                .map(|name| sqlly_core::ResultColumn {
+                    name: name.to_string(),
+                    data_type: "text".into(),
+                    nullable: true,
+                })
+                .collect();
+            v.columns_read_from_masked(0)
+        };
+        for (sql, columns) in LEAKS {
+            assert!(hidden(sql, columns).contains(&(columns.len() - 1)), "{sql}");
+        }
+        for sql in reads_of_a_masked_column() {
+            assert!(hidden(&sql, &["x"]).contains(&0), "{sql}");
+        }
+        for (sql, columns) in HARMLESS {
+            assert!(hidden(sql, columns).is_empty(), "{sql}");
+        }
+    });
+}
+
+#[gpui::test]
+fn masking_a_column_keeps_staged_edits(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, profile) = store_with_one_connection(&dir);
+    let (view, cx) = make_results_view_with_data(cx);
+    view.update(cx, |v, _| v.set_masking_sources([&profile]));
+    let edit = crate::pending_changes::CellEdit::Value(CellValue::String("Bobby".into()));
+    stage_manual_name_edit(&view, cx, 3, "Bob", edit.clone());
+    mask_names_elsewhere(&view, &profile, cx);
+    view.read_with(cx, |v, cx| {
+        assert!(!shows_a_name(v, cx));
+        let key = crate::pending_changes::RowKey::new(vec![CellValue::I64(3)]);
+        assert_eq!(v.pending.current().dirty[&key]["name"], edit);
+        assert!(v.staged_change_script().contains("Bobby"));
+    });
+}
+
+#[gpui::test]
+fn masking_a_column_covers_a_spilled_result(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, profile) = store_with_one_connection(&dir);
+    let total = 20_000usize;
+    let spill_file = write_test_spill(total);
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_, cx| ResultsView::new(cx));
+    view.update(cx, |v, cx| {
+        v.perf_prefs = crate::preferences::PerformancePreferences::default();
+        v.set_masking_sources([&profile]);
+        v.handle_event(QueryEvent::Started, cx);
+        v.handle_event(two_column_result_set(), cx);
+        v.handle_event(rows_batch(0..100), cx);
+        v.handle_event(spill_manifest_event(&spill_file, total), cx);
+        v.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |v, cx| assert!(shows_a_name(v, cx), "not masked yet"));
+    mask_names_elsewhere(&view, &profile, cx);
+    view.read_with(cx, |v, cx| {
+        assert!(!shows_a_name(v, cx));
+        let grid = v.grid_views[0].as_ref().unwrap().read(cx);
+        let state = grid.state.read(cx);
+        assert_eq!(state.display_row_count(), total, "still the full set");
+        assert!(!state.data.rows.is_empty());
+    });
+    let _ = std::fs::remove_file(spill_file);
+}
+
+/// The shell draws the results from gpui's frame cache. A command chosen in
+/// the grid's menu, such as masking a column, still has to run at once.
+#[gpui::test]
+fn a_menu_command_runs_when_the_view_is_cached(cx: &mut gpui::TestAppContext) {
+    struct Shell(gpui::Entity<ResultsView>);
+    impl gpui::Render for Shell {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            let results = self.0.clone();
+            gpui::div()
+                .size_full()
+                .child(results.cached(gpui::StyleRefinement::default().size_full()))
+        }
+    }
+    let (view, cx) = make_results_view_with_data(cx);
+    cx.update(|window, cx| {
+        let shell = view.clone();
+        window.replace_root(cx, |_, _| Shell(shell));
+    });
+    cx.run_until_parked();
+    let state = view.read_with(cx, |v, cx| {
+        v.grid_views[0].as_ref().unwrap().read(cx).state.clone()
+    });
+    let (origin, header) = state.read_with(cx, |s, _| (s.bounds.origin, s.header_height));
+    cx.simulate_mouse_down(
+        origin + gpui::point(px(90.0), px(header * 0.5)),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    // What choosing a row does.
+    state.update(cx, |s, cx| {
+        assert!(s.context_menu.take().is_some(), "the menu is open");
+        s.pending_action = Some((sqlly_datatable::MenuAction::SelectColumn, 1));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    state.read_with(cx, |s, _| {
+        assert!(s.pending_action.is_none(), "the command ran");
+    });
+}

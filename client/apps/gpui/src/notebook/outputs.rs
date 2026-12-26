@@ -181,6 +181,7 @@ pub fn read_results(results: &ResultsView, cap: usize) -> Option<ResultSnapshot>
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ResultSource {
     pub connection_label: String,
+    pub connection_id: Option<uuid::Uuid>,
     pub database: Option<String>,
     pub environment: Option<ConnectionEnvironment>,
     pub sql: Option<String>,
@@ -200,6 +201,7 @@ pub fn environment_name(environment: ConnectionEnvironment) -> &'static str {
 pub fn provenance(source: &ResultSource, now: chrono::DateTime<chrono::Utc>) -> Provenance {
     Provenance {
         connection_label: source.connection_label.clone(),
+        connection_id: source.connection_id,
         database: source.database.clone(),
         environment: source.environment.map(|e| environment_name(e).to_string()),
         extracted_at: Some(now),
@@ -257,6 +259,7 @@ pub fn derived_output(
         .unwrap_or(Completeness::Complete);
     let provenance = Provenance {
         connection_label: String::new(),
+        connection_id: None,
         database: None,
         environment: None,
         extracted_at: Some(chrono::Utc::now()),
@@ -392,6 +395,7 @@ mod tests {
         assert_eq!(derived.provenance.sources[0].connection_label, "Sales");
         let source = ResultSource {
             connection_label: "Sales".into(),
+            connection_id: None,
             database: Some("Northwind".into()),
             environment: Some(ConnectionEnvironment::Production),
             sql: Some("SELECT 1".into()),

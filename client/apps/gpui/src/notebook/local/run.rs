@@ -906,8 +906,15 @@ impl NotebookView {
             columns: output.columns.clone(),
             rows: output.rows.as_ref().clone(),
             rows_affected: None,
+            masked: Vec::new(),
         };
-        results.update(cx, |r, cx| r.set_historical_results(banner, vec![set], cx));
+        let origin = crate::results::ResultOrigin {
+            connections: output.provenance.connection_id.into_iter().collect(),
+            sql: self.doc.cell_by_id(id).map(|cell| cell.source.to_string()),
+        };
+        results.update(cx, |r, cx| {
+            r.set_historical_results(banner, vec![set], origin, cx)
+        });
     }
 
     /// Every cell kept encrypted on disk gets its saved result back when

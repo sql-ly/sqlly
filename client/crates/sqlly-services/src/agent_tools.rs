@@ -8,26 +8,35 @@ use sqlly_core::{CellValue, ConnectionProfile};
 use sqlly_intel::query::safety::classify_select_only_for;
 use sqlly_lang::sqlmodel::DatabaseType;
 
+use crate::masking::{
+    MASKED, MaskingRules, columns_for_ai, mask_error_values, table_column_is_masked,
+};
 use crate::metadata::{MetadataNode, MetadataService};
 use crate::query::{QueryEvent, QueryExecutor};
 
 const MAX_LIST_TABLE_LINES: usize = 400;
 
-/// Executes the four built-in agent tools against real services.
+/// Executes the four built-in agent tools against real services. Whatever it
+/// returns goes to a model, so values of masked columns never leave it.
 pub struct ServicesToolHost {
     profile: ConnectionProfile,
+    masking: MaskingRules,
     metadata: Arc<dyn MetadataService>,
     queries: Arc<dyn QueryExecutor>,
 }
 
 impl ServicesToolHost {
+    /// `profile` carries the connection's own masks, `masking` the rules for
+    /// every connection.
     pub fn new(
         profile: ConnectionProfile,
+        masking: MaskingRules,
         metadata: Arc<dyn MetadataService>,
         queries: Arc<dyn QueryExecutor>,
     ) -> Self {
         Self {
             profile,
+            masking,
             metadata,
             queries,
         }
@@ -116,9 +125,47 @@ impl ServicesToolHost {
 
     /// Turn an engine refusal under the read-only mode into the plain message
     /// the tool result should carry; any other error passes through.
-    fn explain_error(profile: &ConnectionProfile, message: String) -> String {
-        sqlly_intel::query::safety::explain_read_only_refusal(profile.database_type, &message)
-            .unwrap_or(message)
+    fn explain_error(&self, sql: &str, message: String) -> String {
+        let engine = self.profile.database_type;
+        sqlly_intel::query::safety::explain_read_only_refusal(engine, &message).unwrap_or_else(
+            || mask_error_values(&self.masking, &self.profile.masking, sql, &message),
+        )
+    }
+
+    /// The columns of `sql`'s result whose values must not reach the model.
+    async fn hidden_columns(&self, sql: &str, columns: &[String]) -> Vec<bool> {
+        let traced = columns_for_ai(&self.masking, &self.profile.masking, sql, columns);
+        let may_be_masked = match &traced.tables {
+            Some(tables) if traced.hidden != traced.named => {
+                self.any_table_has_masked_columns(tables).await
+            }
+            _ => true,
+        };
+        traced.hide(may_be_masked)
+    }
+
+    /// Whether one of `tables` has a masked column. Assumes so when its
+    /// columns cannot be listed.
+    async fn any_table_has_masked_columns(&self, tables: &[(Option<String>, String)]) -> bool {
+        for (schema, table) in tables {
+            let Ok(database) = self.database() else {
+                return true;
+            };
+            let schema = schema.clone().unwrap_or_else(|| self.default_schema());
+            let columns = self
+                .metadata
+                .list_columns(&self.profile, database, &schema, table)
+                .await
+                .unwrap_or_default();
+            let masked = |column: &str| {
+                let (rules, own) = (&self.masking, &self.profile.masking);
+                table_column_is_masked(rules, own, Some(&schema), table, column)
+            };
+            if columns.is_empty() || columns.iter().any(|column| masked(&column.name)) {
+                return true;
+            }
+        }
+        false
     }
 
     async fn collect_limited_rows(
@@ -136,7 +183,7 @@ impl ServicesToolHost {
             .queries
             .execute(&profile, sql, 256)
             .await
-            .map_err(|error| Self::explain_error(&profile, error.to_string()))?;
+            .map_err(|error| self.explain_error(sql, error.to_string()))?;
         let task_id = handle.task_id.clone();
         let mut events = handle.events;
         let mut columns: Vec<String> = Vec::new();
@@ -175,7 +222,7 @@ impl ServicesToolHost {
                     }
                 }
                 QueryEvent::Error { message } => {
-                    return Err(Self::explain_error(&profile, message));
+                    return Err(self.explain_error(sql, message));
                 }
                 QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
                 _ => {}
@@ -283,7 +330,15 @@ impl AgentToolHost for ServicesToolHost {
                 "refused: {reason}; only SELECT statements may run in agent mode"
             ));
         }
-        let (columns, rows, more) = self.collect_limited_rows(sql, limit).await?;
+        let (columns, mut rows, more) = self.collect_limited_rows(sql, limit).await?;
+        let hidden = self.hidden_columns(sql, &columns).await;
+        for row in &mut rows {
+            for (cell, hidden) in row.iter_mut().zip(&hidden) {
+                if *hidden && cell != "NULL" {
+                    *cell = MASKED.into();
+                }
+            }
+        }
         let mut rendered = Self::render_pipe_table(&columns, &rows, more);
         if more {
             rendered.push_str("\n(note: only the first result set is shown)");
@@ -342,14 +397,25 @@ mod tests {
             Ok(vec![])
         }
 
+        // A column called `users.email` is in that table only.
         async fn list_columns(
             &self,
             _profile: &ConnectionProfile,
             _database: &str,
             _schema: &str,
-            _object: &str,
+            object: &str,
         ) -> sqlly_core::StudioResult<Vec<MetadataNode>> {
-            Ok(self.columns.clone())
+            Ok(self
+                .columns
+                .iter()
+                .filter_map(|node| match node.name.split_once('.') {
+                    Some((table, name)) => (table == object).then(|| MetadataNode {
+                        name: name.to_string(),
+                        ..node.clone()
+                    }),
+                    None => Some(node.clone()),
+                })
+                .collect())
         }
 
         async fn list_procedure_parameters(
@@ -478,6 +544,7 @@ mod tests {
     async fn readonly_query_refuses_non_select_without_executing() {
         let host = ServicesToolHost::new(
             profile(DatabaseType::SqlServer),
+            MaskingRules::default(),
             Arc::new(FakeMetadata {
                 tables: vec![],
                 columns: vec![],
@@ -563,6 +630,7 @@ mod tests {
         });
         let host = ServicesToolHost::new(
             profile(db_type),
+            MaskingRules::default(),
             Arc::new(FakeMetadata {
                 tables: vec![],
                 columns: vec![],
@@ -645,6 +713,7 @@ mod tests {
         let cancelled = Arc::clone(&queries);
         let host = ServicesToolHost::new(
             profile(DatabaseType::SqlServer),
+            MaskingRules::default(),
             Arc::new(FakeMetadata {
                 tables: vec![],
                 columns: vec![],
@@ -669,6 +738,7 @@ mod tests {
         });
         let host = ServicesToolHost::new(
             profile(DatabaseType::SqlServer),
+            MaskingRules::default(),
             Arc::new(FakeMetadata {
                 tables: vec![],
                 columns: vec![],
@@ -686,6 +756,7 @@ mod tests {
         });
         let host = ServicesToolHost::new(
             profile(DatabaseType::Postgres),
+            MaskingRules::default(),
             Arc::new(FakeMetadata {
                 tables: vec![],
                 columns: vec![],
@@ -703,6 +774,7 @@ mod tests {
         profile.database = None;
         let host = ServicesToolHost::new(
             profile,
+            MaskingRules::default(),
             Arc::new(FakeMetadata {
                 tables: vec![],
                 columns: vec![],
@@ -715,5 +787,184 @@ mod tests {
         );
         let err = host.list_tables(None).await.unwrap_err();
         assert!(err.contains("connect to a database"));
+    }
+
+    /// Answers every query with the same result, or with an error.
+    struct Fixed {
+        columns: Vec<&'static str>,
+        row: Vec<CellValue>,
+        error: Option<&'static str>,
+    }
+
+    #[async_trait]
+    impl QueryExecutor for Fixed {
+        async fn execute(
+            &self,
+            _profile: &ConnectionProfile,
+            _sql: &str,
+            _row_buffer: usize,
+        ) -> sqlly_core::StudioResult<crate::query::QueryHandle> {
+            let (tx, rx) = mpsc::channel(4);
+            let columns = self.columns.iter().map(|name| sqlly_core::ResultColumn {
+                name: name.to_string(),
+                data_type: "text".into(),
+                nullable: true,
+            });
+            let events = match self.error {
+                Some(message) => vec![QueryEvent::Error {
+                    message: message.into(),
+                }],
+                None => vec![
+                    QueryEvent::ResultSet {
+                        index: 0,
+                        columns: columns.collect(),
+                    },
+                    QueryEvent::Rows {
+                        index: 0,
+                        rows: vec![self.row.clone()],
+                    },
+                    QueryEvent::Completed { elapsed_ms: 1 },
+                ],
+            };
+            for event in events {
+                tx.try_send(event).unwrap();
+            }
+            Ok(crate::query::QueryHandle {
+                task_id: "fixed".into(),
+                events: rx,
+            })
+        }
+
+        async fn cancel(&self, _task_id: &str) -> sqlly_core::StudioResult<()> {
+            Ok(())
+        }
+    }
+
+    /// A host on a connection that masks `email`.
+    fn masking_host(queries: Fixed, columns: Vec<&str>) -> ServicesToolHost {
+        let mut profile = profile(DatabaseType::Postgres);
+        profile.masking.include.push(sqlly_core::MaskRule {
+            pattern: "email".into(),
+            scope: sqlly_core::RuleScope::ColumnName,
+        });
+        let columns = columns
+            .into_iter()
+            .map(|name| MetadataNode::new(name, sqlly_core::ObjectKind::Column));
+        ServicesToolHost::new(
+            profile,
+            MaskingRules::default(),
+            Arc::new(FakeMetadata {
+                tables: vec![],
+                columns: columns.collect(),
+            }),
+            Arc::new(queries),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_model_never_gets_the_values_of_masked_columns() {
+        let text = |s: &str| CellValue::String(s.into());
+        let host = |columns, row| {
+            let queries = Fixed {
+                columns,
+                row,
+                error: None,
+            };
+            masking_host(queries, vec!["id", "email"])
+        };
+        let two = host(
+            vec!["id", "email"],
+            vec![CellValue::I64(7), text("ann@x.org")],
+        );
+        let sample = two.get_sample_rows("public.users", 5).await.unwrap();
+        assert!(sample.contains("7 | [masked]"), "{sample}");
+
+        for sql in [
+            "SELECT email AS x FROM users",
+            "SELECT upper(email) AS x FROM users",
+            "SELECT x FROM (SELECT email AS x FROM users) t",
+            "SELECT row_to_json(u) AS x FROM users u",
+        ] {
+            let one = host(vec!["x"], vec![text("ann@x.org")]);
+            let out = one.run_readonly_query(sql, 5).await.unwrap();
+            assert!(!out.contains("ann@x.org"), "{sql}: {out}");
+        }
+        let one = host(vec!["city"], vec![text("Oslo")]);
+        let out = one.run_readonly_query("SELECT city FROM users", 5).await;
+        assert!(out.unwrap().contains("Oslo"));
+    }
+
+    #[tokio::test]
+    async fn a_model_gets_only_columns_traced_to_unmasked_ones() {
+        use crate::masking::trace_tests::cases::{HARMLESS, LEAKS, reads_of_a_masked_column};
+        use crate::masking::trace_tests::{leaks_of_a_table_rule, names, table_rule};
+        let text = |s: &str| CellValue::String(s.into());
+        let host = |metadata: Vec<&'static str>, columns: &[&'static str]| {
+            let queries = Fixed {
+                columns: columns.to_vec(),
+                row: columns.iter().map(|_| text("ann@x.org")).collect(),
+                error: None,
+            };
+            masking_host(queries, metadata)
+        };
+        // Only `users` has a masked column.
+        let tables = vec!["id", "city", "users.email"];
+        for (sql, columns) in LEAKS {
+            let one = host(tables.clone(), columns);
+            let hidden = one.hidden_columns(sql, &names(columns)).await;
+            assert_eq!(hidden.last(), Some(&true), "{sql}");
+        }
+        for sql in reads_of_a_masked_column() {
+            let one = host(tables.clone(), &["x"]);
+            // The policy may refuse it, which returns nothing either.
+            let out = one.run_readonly_query(&sql, 5).await.unwrap_or_default();
+            assert!(!out.contains("ann@x.org"), "{sql}: {out}");
+            let hidden = one.hidden_columns(&sql, &names(&["x"])).await;
+            assert_eq!(hidden, [true], "{sql}");
+        }
+        for (sql, columns) in HARMLESS {
+            let one = host(tables.clone(), columns);
+            let hidden = one.hidden_columns(sql, &names(columns)).await;
+            assert!(!hidden.contains(&true), "{sql}");
+        }
+        for sql in leaks_of_a_table_rule() {
+            for pattern in ["users.email", "users.*"] {
+                let mut one = host(tables.clone(), &["x"]);
+                one.profile.masking = table_rule(pattern);
+                let out = one.run_readonly_query(&sql, 5).await.unwrap_or_default();
+                assert!(!out.contains("ann@x.org"), "{sql}: {out}");
+                let hidden = one.hidden_columns(&sql, &names(&["x"])).await;
+                assert_eq!(hidden, [true], "{sql}");
+            }
+        }
+        let sql = "SELECT id, NULL AS x FROM t UNION ALL SELECT * FROM users";
+        let out = host(vec!["id", "email"], &["id", "x"]);
+        let out = out.run_readonly_query(sql, 5).await.unwrap();
+        assert!(
+            out.contains("ann@x.org | [masked]") || out.contains("[masked] | [masked]"),
+            "{out}"
+        );
+        // No table read has a masked column.
+        let sql = "SELECT max(id::text) AS m, to_json(t) AS j FROM t";
+        let one = host(vec!["id", "city"], &["m", "j"]);
+        assert_eq!(
+            one.hidden_columns(sql, &names(&["m", "j"])).await,
+            [false, false]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_error_does_not_tell_a_model_a_masked_value() {
+        let queries = Fixed {
+            columns: vec![],
+            row: vec![],
+            error: Some("invalid input syntax for type integer: \"ann@x.org\""),
+        };
+        let error = masking_host(queries, vec!["email"])
+            .run_readonly_query("SELECT email::int FROM users", 5)
+            .await
+            .unwrap_err();
+        assert!(!error.contains("ann@x.org"), "{error}");
+        assert!(error.contains("invalid input syntax"), "{error}");
     }
 }

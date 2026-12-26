@@ -9,15 +9,15 @@
 //! consumer. Pure request/response logic lives here; the per-pane switch,
 //! the spawn cadence, and the ordering live with the pane.
 //!
-//! Privacy: rows are sent as-is — SQL text (truncated), login, host, and
-//! wait info included — so callers must gate on `allow_row_data` AND an
+//! Privacy: rows are sent with login, host and wait info, the SQL text without
+//! its values and truncated, and masked columns hidden, so callers must gate on `allow_row_data` AND an
 //! explicit per-pane opt-in. Durations are pre-formatted into readable
 //! strings in code because the model is unreliable at arithmetic and dates.
 
 use std::collections::BTreeMap;
 
 use sqlly_ai::catalog::{Answer, DecisionProvider, DecisionRequest, Question};
-use sqlly_core::{CellValue, ResultColumn};
+use sqlly_core::{CellValue, DatabaseType, ResultColumn};
 
 /// Rows sent per triage request, at most. Callers pass their visible cap.
 pub const TRIAGE_MAX_ROWS: usize = 100;
@@ -71,7 +71,10 @@ fn row_question_id(index: usize) -> String {
 /// Whether the column's values are SQL-ish free text worth truncating.
 fn is_sql_text_column(column: &ResultColumn) -> bool {
     let name = column.name.to_ascii_lowercase();
-    (name.contains("query") || name.contains("sql") || name.contains("text"))
+    (["query", "sql", "text", "statement", "command", "cmd", "arg"]
+        .iter()
+        .any(|word| name.contains(word))
+        || name == "info")
         && !name.contains("handle")
 }
 
@@ -139,7 +142,7 @@ fn duration_seconds(column: &ResultColumn, value: &CellValue) -> Option<i64> {
     }
 }
 
-fn cell_json(value: &CellValue, truncate_sql: bool) -> serde_json::Value {
+fn cell_json(value: &CellValue, sql_text: bool, engine: DatabaseType) -> serde_json::Value {
     match value {
         CellValue::Null => serde_json::Value::Null,
         CellValue::Bool(v) => (*v).into(),
@@ -148,8 +151,12 @@ fn cell_json(value: &CellValue, truncate_sql: bool) -> serde_json::Value {
             .map(serde_json::Value::Number)
             .unwrap_or(serde_json::Value::Null),
         CellValue::String(v) => {
-            if truncate_sql && v.chars().count() > SQL_TEXT_CHAR_CAP {
-                v.chars().take(SQL_TEXT_CHAR_CAP).collect::<String>().into()
+            if sql_text {
+                // Somebody else's statement: its literals are stored values.
+                // When they cannot be told apart, nothing of it is sent.
+                sqlly_core::statement_outline(v, Some(engine))
+                    .map(|v| v.chars().take(SQL_TEXT_CHAR_CAP).collect::<String>())
+                    .into()
             } else {
                 v.clone().into()
             }
@@ -159,13 +166,16 @@ fn cell_json(value: &CellValue, truncate_sql: bool) -> serde_json::Value {
 }
 
 /// The single decision request behind one triage pass: the pane's context
-/// sentence plus one object per row (SQL text truncated, durations doubled
+/// sentence plus one object per row (SQL text without its
+/// values and truncated, `masked` columns hidden, durations doubled
 /// into pre-formatted readable strings), and one act/watch/ignore `Choice`
 /// per row. `None` when there is nothing to triage.
 pub fn triage_request(
     context: &str,
+    engine: DatabaseType,
     columns: &[ResultColumn],
     rows: &[Vec<CellValue>],
+    masked: &[bool],
     max_rows: usize,
 ) -> Option<DecisionRequest> {
     if rows.is_empty() || columns.is_empty() || max_rows == 0 {
@@ -176,10 +186,14 @@ pub fn triage_request(
     let mut questions = BTreeMap::new();
     for (index, row) in rows.iter().take(max_rows).enumerate() {
         let mut entry = serde_json::Map::new();
-        for (column, value) in columns.iter().zip(row) {
+        for (index, (column, value)) in columns.iter().zip(row).enumerate() {
+            if masked.get(index).copied().unwrap_or(false) {
+                entry.insert(column.name.clone(), crate::tool_dialog::MASKED_CELL.into());
+                continue;
+            }
             entry.insert(
                 column.name.clone(),
-                cell_json(value, is_sql_text_column(column)),
+                cell_json(value, is_sql_text_column(column), engine),
             );
             // The model is unreliable at arithmetic and dates: give it the
             // duration as words next to the raw number.
@@ -222,11 +236,13 @@ pub fn triage_request(
 pub async fn triage_rows(
     decider: &dyn DecisionProvider,
     context: &str,
+    engine: DatabaseType,
     columns: &[ResultColumn],
     rows: &[Vec<CellValue>],
+    masked: &[bool],
     max_rows: usize,
 ) -> Option<Vec<(Attention, f32)>> {
-    let request = triage_request(context, columns, rows, max_rows)?;
+    let request = triage_request(context, engine, columns, rows, masked, max_rows)?;
     let sent = rows.len().min(max_rows);
     let response = decider.decide(request).await.ok()?;
     Some(
@@ -269,8 +285,15 @@ mod tests {
     fn caps_rows() {
         let columns = vec![col("session_id", "int")];
         let rows: Vec<Vec<CellValue>> = (0..150).map(|i| vec![CellValue::I64(i)]).collect();
-        let request =
-            triage_request("Sessions", &columns, &rows, TRIAGE_MAX_ROWS).expect("request");
+        let request = triage_request(
+            "Sessions",
+            DatabaseType::Postgres,
+            &columns,
+            &rows,
+            &[],
+            TRIAGE_MAX_ROWS,
+        )
+        .expect("request");
         assert_eq!(request.questions.len(), TRIAGE_MAX_ROWS);
         // context + one entry per sent row
         assert_eq!(state_object(&request).len(), TRIAGE_MAX_ROWS + 1);
@@ -281,8 +304,15 @@ mod tests {
     fn truncates_sql() {
         let columns = vec![col("query_text", "nvarchar(max)")];
         let rows = vec![vec![CellValue::String("x".repeat(2_000))]];
-        let request =
-            triage_request("Sessions", &columns, &rows, TRIAGE_MAX_ROWS).expect("request");
+        let request = triage_request(
+            "Sessions",
+            DatabaseType::Postgres,
+            &columns,
+            &rows,
+            &[],
+            TRIAGE_MAX_ROWS,
+        )
+        .expect("request");
         let sent = state_object(&request)["r0"]["query_text"]
             .as_str()
             .expect("string");
@@ -293,8 +323,15 @@ mod tests {
     fn durations_are_preformatted_strings() {
         let columns = vec![col("session_id", "int"), col("seconds_running", "bigint")];
         let rows = vec![vec![CellValue::I64(51), CellValue::I64(14 * 60)]];
-        let request =
-            triage_request("Sessions", &columns, &rows, TRIAGE_MAX_ROWS).expect("request");
+        let request = triage_request(
+            "Sessions",
+            DatabaseType::Postgres,
+            &columns,
+            &rows,
+            &[],
+            TRIAGE_MAX_ROWS,
+        )
+        .expect("request");
         assert_eq!(
             state_object(&request)["r0"]["running_for"],
             serde_json::Value::from("14 min")
@@ -333,13 +370,64 @@ mod tests {
                 },
             ),
         ]));
-        let verdicts = triage_rows(&stub, "Sessions", &columns, &rows, 2)
-            .await
-            .expect("verdicts");
+        let verdicts = triage_rows(
+            &stub,
+            "Sessions",
+            DatabaseType::Postgres,
+            &columns,
+            &rows,
+            &[],
+            2,
+        )
+        .await
+        .expect("verdicts");
         // Only two rows were sent; r2's scripted answer is never requested.
         assert_eq!(
             verdicts,
             vec![(Attention::Act, 0.9), (Attention::Ignore, 0.8)]
         );
+    }
+
+    #[test]
+    fn neither_masked_columns_nor_literals_are_sent() {
+        let columns = vec![
+            col("login", "text"),
+            col("info", "text"),
+            col("state", "text"),
+        ];
+        let rows = vec![vec![
+            CellValue::String("ann".into()),
+            CellValue::String("SELECT 1 FROM users WHERE email = 'ann@x.org'".into()),
+            CellValue::String("running".into()),
+        ]];
+        let request = triage_request(
+            "Sessions",
+            DatabaseType::Postgres,
+            &columns,
+            &rows,
+            &[true],
+            10,
+        )
+        .expect("request");
+        let sent = &state_object(&request)["r0"];
+        assert_eq!(sent["login"], crate::tool_dialog::MASKED_CELL);
+        assert_eq!(sent["state"], "running");
+        assert!(sent["info"].as_str().unwrap().contains("FROM users"));
+        assert!(!format!("{sent}").contains("ann"), "{sent}");
+
+        let columns = [col("query_text", "text")];
+        let sent = |text: &str, engine| {
+            let rows = [vec![CellValue::String(text.into())]];
+            let request = triage_request("Sessions", engine, &columns, &rows, &[], 10);
+            state_object(&request.expect("request"))["r0"]["query_text"].clone()
+        };
+        let postgres = "SELECT 1 FROM t WHERE a = $$ann$$ AND b = 4711 AND c = E'\\'ann'";
+        let out = sent(postgres, DatabaseType::Postgres).to_string();
+        assert!(out.contains("FROM t"), "{out}");
+        assert!(!out.contains("ann") && !out.contains("4711"), "{out}");
+        assert_eq!(sent("GET user:ann", DatabaseType::Redis), "GET");
+        // Cut off by the server inside a literal.
+        let cut = sent("SELECT 1 FROM t WHERE a = 'an", DatabaseType::Postgres);
+        assert!(cut.is_null(), "{cut}");
     }
 }

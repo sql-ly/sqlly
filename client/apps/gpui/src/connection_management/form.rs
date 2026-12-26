@@ -1349,24 +1349,6 @@ pub(super) fn lance_profile_shape(
 }
 
 pub(super) fn carry_unexposed_fields(profile: &mut ConnectionProfile, source: &ConnectionProfile) {
-    if !profile.database_type.is_lance() {
-        profile.route = source.route.clone();
-        profile.ssh_tunnel = source.ssh_tunnel.clone();
-        profile.tunnel_profile = source.tunnel_profile;
-        profile.transport = source.transport.clone();
-        profile.confirm_data_changes = source.confirm_data_changes;
-        profile.allow_unbounded_mutations = source.allow_unbounded_mutations;
-        profile.production_override = source.production_override;
-        profile.rollback_policy_defaulted = source.rollback_policy_defaulted;
-    }
-    profile.provenance = source.provenance;
-    profile.status = source.status.clone();
-    profile.favorite = source.favorite;
-    profile.application_name = source.application_name.clone();
-    profile.masking = source.masking.clone();
-    profile.redis_db_aliases = source.redis_db_aliases.clone();
-    profile.redis_visible_databases = source.redis_visible_databases.clone();
-    profile.hidden_schemas = source.hidden_schemas.clone();
-    profile.display_time_zone = source.display_time_zone.clone();
-    profile.redis_entra_user = source.redis_entra_user.clone();
+    use crate::connection::{ProfileForm, carry_hidden_fields};
+    carry_hidden_fields(ProfileForm::Inline, profile, source);
 }

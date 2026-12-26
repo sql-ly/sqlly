@@ -167,6 +167,9 @@ impl NotebookView {
             .effective_connection(id)
             .and_then(|slot| slot.database.clone());
         let source = ResultSource {
+            connection_id: choice
+                .as_ref()
+                .and_then(|c| uuid::Uuid::parse_str(&c.profile_id).ok()),
             connection_label: choice.as_ref().map(|c| c.label.clone()).unwrap_or_default(),
             database: slot_database.or_else(|| choice.as_ref().and_then(|c| c.database.clone())),
             environment: choice.as_ref().map(|c| c.environment),

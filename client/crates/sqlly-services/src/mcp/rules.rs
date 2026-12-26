@@ -8,13 +8,11 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 use sqlly_core::ConnectionProfile;
-use sqlly_intel::query::column_provenance::StatementProvenance;
 
 use crate::catalog::TenantScopePolicy;
+pub use crate::masking::MASKED;
+pub(in crate::mcp) use crate::masking::identifiers;
 use crate::masking::{MaskingRules, should_mask};
-
-/// What a masked cell reads as.
-pub const MASKED: &str = "[masked]";
 
 /// Files older than this had tenant scoping reset by the app on load.
 const TENANT_SCOPE_RESET_VERSION: u32 = 2;
@@ -111,152 +109,10 @@ pub fn column_is_masked(
     should_mask(rules, &profile.masking, column, Some(table))
 }
 
-/// Which result columns to mask.
-///
-/// A column is masked when its own name matches a rule, or when the column it
-/// was read from does (`SELECT ssn AS x`). When the statement mentions a
-/// masked column and a result column's source cannot be traced, that result
-/// column is masked too: hiding a harmless value is better than showing a
-/// secret one.
-pub fn masked_columns(
-    rules: &MaskingRules,
-    profile: &ConnectionProfile,
-    sql: &str,
-    columns: &[String],
-    whole_rows: bool,
-) -> Vec<bool> {
-    if !rules.enabled {
-        return vec![false; columns.len()];
-    }
-    let words = identifiers(sql);
-    // A `table.column` rule counts when both of its names appear.
-    let mentions_masked = whole_rows
-        || words.iter().any(|name| {
-            should_mask(rules, &profile.masking, name, None)
-                || words
-                    .iter()
-                    .take(MAX_TABLE_WORDS)
-                    .any(|table| should_mask(rules, &profile.masking, name, Some(table)))
-        });
-    // With one SELECT there is no derived table or CTE to rename a column on
-    // the way out, so the select list alone names the source.
-    let single_select = words
-        .iter()
-        .filter(|word| word.eq_ignore_ascii_case("select"))
-        .count()
-        == 1;
-    let provenance = StatementProvenance::parse(sql);
-    columns
-        .iter()
-        .enumerate()
-        .map(|(index, name)| {
-            if should_mask(rules, &profile.masking, name, None) {
-                return true;
-            }
-            let occurrences = columns
-                .iter()
-                .filter(|other| other.eq_ignore_ascii_case(name))
-                .count();
-            let Some(provenance) = provenance.as_ref() else {
-                return mentions_masked;
-            };
-            if let Some(origin) = provenance.resolve_origin(name, index, occurrences) {
-                let table = origin.table.last().map(String::as_str);
-                return should_mask(rules, &profile.masking, &origin.column, table);
-            }
-            match provenance.resolve(name, index, occurrences) {
-                Some(source) if single_select => {
-                    should_mask(rules, &profile.masking, &source.column, None)
-                }
-                _ => mentions_masked,
-            }
-        })
-        .collect()
-}
-
-/// Words considered as the table half of a `table.column` rule.
-const MAX_TABLE_WORDS: usize = 200;
-
-/// Whether `sql` turns a whole row into one value (JSON, XML, a record), which
-/// returns columns the statement never names.
-pub fn serializes_whole_rows(sql: &str) -> bool {
-    identifiers(sql).iter().any(|word| {
-        let word = word.to_ascii_lowercase();
-        word.contains("json") || word.contains("xml") || word == "hstore" || word == "text"
-    })
-}
-
-/// Identifier-shaped words in `sql`, string literals and comments left out.
-pub(in crate::mcp) fn identifiers(sql: &str) -> Vec<String> {
-    let chars: Vec<char> = sql.chars().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '\'' {
-            i += 1;
-            while i < chars.len() {
-                if chars[i] == '\'' {
-                    if chars.get(i + 1) == Some(&'\'') {
-                        i += 2;
-                        continue;
-                    }
-                    break;
-                }
-                i += 1;
-            }
-            i += 1;
-        } else if c == '-' && chars.get(i + 1) == Some(&'-') {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-        } else if c == '/' && chars.get(i + 1) == Some(&'*') {
-            i += 2;
-            while i < chars.len() {
-                if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                    i += 2;
-                    break;
-                }
-                i += 1;
-            }
-        } else if c == '$' && chars.get(i + 1) == Some(&'$') {
-            i += 2;
-            while i < chars.len() {
-                if chars[i] == '$' && chars.get(i + 1) == Some(&'$') {
-                    i += 2;
-                    break;
-                }
-                i += 1;
-            }
-        } else if let Some(close) = match c {
-            '[' => Some(']'),
-            '"' => Some('"'),
-            '`' => Some('`'),
-            _ => None,
-        } {
-            let start = i + 1;
-            i = start;
-            while i < chars.len() && chars[i] != close {
-                i += 1;
-            }
-            out.push(chars[start..i].iter().collect());
-            i += 1;
-        } else if c.is_alphabetic() || c == '_' {
-            let start = i;
-            while i < chars.len() && (chars[i].is_alphanumeric() || matches!(chars[i], '_' | '$')) {
-                i += 1;
-            }
-            out.push(chars[start..i].iter().collect());
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::masking::columns_for_ai;
     use sqlly_core::{SecretProvider, SecretRef};
 
     fn profile() -> ConnectionProfile {
@@ -273,7 +129,7 @@ mod tests {
 
     fn masked(sql: &str, columns: &[&str]) -> Vec<bool> {
         let columns: Vec<String> = columns.iter().map(|c| c.to_string()).collect();
-        masked_columns(&MaskingRules::default(), &profile(), sql, &columns, false)
+        columns_for_ai(&MaskingRules::default(), &profile().masking, sql, &columns).hidden
     }
 
     #[test]
@@ -317,7 +173,7 @@ mod tests {
         };
         let sql = "SELECT password FROM users";
         assert_eq!(
-            masked_columns(&off, &profile(), sql, &columns, false),
+            columns_for_ai(&off, &profile().masking, sql, &columns).hidden,
             [false]
         );
         let mut exempt = profile();
@@ -326,7 +182,7 @@ mod tests {
             scope: sqlly_core::RuleScope::ColumnName,
         });
         assert_eq!(
-            masked_columns(&MaskingRules::default(), &exempt, sql, &columns, false),
+            columns_for_ai(&MaskingRules::default(), &exempt.masking, sql, &columns).hidden,
             [false]
         );
     }

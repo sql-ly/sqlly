@@ -504,3 +504,74 @@ fn an_applied_ai_group_is_one_structural_undo_step(cx: &mut TestAppContext) {
         "a second undo through the AI button does nothing"
     );
 }
+
+/// The error of a cell that reads another cell's result can quote a masked
+/// column that got a new name there, and a result belongs to its connection
+/// whatever that is called now.
+#[test]
+fn errors_and_results_of_masked_columns_stay_out_of_the_context() {
+    use crate::connection::{ConnectionStore, TestStoreGuard};
+    use sqlly_core::{CellValue, ResultColumn};
+    let dir = tempfile::tempdir().unwrap();
+    let _store = TestStoreGuard::with(ConnectionStore::from_path(dir.path().join("c.json")));
+    let store = ConnectionStore::global();
+    let make = |name: &str| {
+        let profile = ConnectionStore::create_sql_login(name, "db", 1, None, "u", "", true, false);
+        store.add(profile.clone());
+        profile.id.0
+    };
+    // `users` was called Sales when the cell ran; now another one is.
+    let (users, _) = (make("Users"), make("Sales"));
+    store.override_masking(users, "email", true).unwrap();
+
+    let mut doc = ai_doc();
+    let ids: Vec<String> = doc.cells.iter().map(|c| c.id.clone()).take(2).collect();
+    let sources = [
+        "SELECT email AS x FROM users",
+        "SELECT CAST(x AS int) FROM a",
+    ];
+    for (cell, source) in doc.cells.iter_mut().zip(sources) {
+        cell.kind = sqlly_services::notebook::CellKind::Sql;
+        cell.source = source.into();
+    }
+    let provenance = sqlly_services::notebook::Provenance {
+        connection_label: "Sales".into(),
+        connection_id: Some(users),
+        ..Default::default()
+    };
+    let output = crate::notebook::outputs::output_from_snapshot(
+        crate::notebook::outputs::ResultSnapshot {
+            columns: vec![ResultColumn {
+                name: "email".into(),
+                data_type: "text".into(),
+                nullable: true,
+            }],
+            rows: vec![vec![CellValue::String("ann@x.org".into())]],
+            logical_rows: 1,
+            spilled: false,
+        },
+        10,
+        "run_1".into(),
+        sqlly_services::notebook::fingerprint::Fingerprint("f".into()),
+        provenance,
+        1,
+    );
+    let failed = sqlly_services::notebook_agent::context::CellRuntime {
+        error: Some("invalid input syntax for type integer: \"ann@x.org\"".into()),
+        ..Default::default()
+    };
+    let inputs = super::AiRunInputs {
+        trust: sqlly_services::notebook_security::TrustDecision::untrusted(&doc),
+        doc,
+        outputs: [(ids[0].clone(), output)].into(),
+        runtime: [(ids[1].clone(), failed)].into(),
+        request: Default::default(),
+        ai_cell: String::new(),
+        previous: None,
+    };
+    let context = inputs.context(Default::default());
+    assert!(context.masked[&ids[0]].contains(&0), "by id, not by name");
+    let error = context.runtime[&ids[1]].error.as_deref().unwrap();
+    assert!(error.contains("invalid input syntax"), "{error}");
+    assert!(!error.contains("ann@"), "{error}");
+}

@@ -164,7 +164,7 @@ impl AppView {
                 &profile,
             )));
             r.set_fk_label_context(Some(profile.clone()), Some(services));
-            r.set_masking_overrides(profile.masking.clone());
+            r.set_masking_sources([&profile]);
             r.start_query(cx);
             r.run_generation()
         });

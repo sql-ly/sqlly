@@ -9,10 +9,9 @@
 
 use std::collections::HashSet;
 
-use sqlly_core::{CellValue, MaskingOverrides, ResultColumn};
+use sqlly_core::{CellValue, ResultColumn};
 use sqlly_lang::sqlmodel::DatabaseType;
 
-use crate::masking_rules::{MaskingRules, should_mask};
 use crate::preferences::{
     ColumnFormat, DateFormat, DateTimeZoneMode, EpochFormat, EpochUnit, MaskFormat,
     ResultFormattingPreferences, ResultKind, ResultTextAlignment,
@@ -1443,14 +1442,12 @@ pub fn inject_directive_masks(
 }
 
 /// Copy of `prefs` with an auto-mask `ColumnFormat` injected for every column that
-/// `masking_rules::should_mask` selects and that has no explicit override, minus the
+/// `masked` selects (by position) and that has no explicit override, minus the
 /// columns in `revealed`. Explicit user overrides always win.
 pub fn effective_formatting(
     prefs: &ResultFormattingPreferences,
-    rules: &MaskingRules,
-    overrides: &MaskingOverrides,
+    masked: &[bool],
     columns: &[ResultColumn],
-    table: Option<&str>,
     revealed: &HashSet<usize>,
 ) -> ResultFormattingPreferences {
     let mut out = prefs.clone();
@@ -1458,7 +1455,7 @@ pub fn effective_formatting(
         if revealed.contains(&i) {
             continue;
         }
-        if !should_mask(rules, overrides, &column.name, table) {
+        if !masked.get(i).copied().unwrap_or(true) {
             continue;
         }
         out.column_overrides

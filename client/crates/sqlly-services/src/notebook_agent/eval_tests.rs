@@ -358,6 +358,7 @@ fn fixture(refunds: Completeness) -> NotebookContext {
     trust.connections = BTreeMap::from([("conn_dev".to_string(), Some("p_conn_dev".to_string()))]);
     trust.pending_connections = vec!["conn_prod".into()];
     NotebookContext {
+        masked: Default::default(),
         doc,
         outputs,
         runtime,
@@ -991,6 +992,7 @@ async fn eval_build_proposals_apply_as_one_attributed_undoable_group() {
     }
     let before = doc.clone();
     let apply_ctx = NotebookContext {
+        masked: Default::default(),
         doc: doc.clone(),
         ..ctx
     };

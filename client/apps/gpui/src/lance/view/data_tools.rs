@@ -273,9 +273,10 @@ impl LanceTableView {
     }
 
     fn is_sensitive(&self, column: &str) -> bool {
+        let saved = crate::connection::ConnectionStore::global().masking(self.profile.id.0);
         crate::masking_rules::should_mask(
             &self.tools.masking,
-            &self.profile.masking,
+            saved.as_ref().unwrap_or(&self.profile.masking),
             column,
             Some(&self.table),
         )

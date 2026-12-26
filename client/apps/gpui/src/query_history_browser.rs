@@ -499,6 +499,7 @@ impl QueryHistoryBrowser {
     ) -> crate::ai_history_prompt::HistoryAnalysisInput<'_> {
         crate::ai_history_prompt::HistoryAnalysisInput {
             sql: &entry.sql,
+            engine: crate::connection::ConnectionStore::global().engine_of(&entry.server),
             server: &entry.server,
             database: entry.database.as_deref(),
             timestamp: &entry.timestamp,

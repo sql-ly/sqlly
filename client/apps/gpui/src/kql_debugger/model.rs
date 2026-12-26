@@ -445,6 +445,11 @@ impl DebuggerModel {
         self.results.get(stage).and_then(Option::as_ref)
     }
 
+    /// The whole query.
+    pub fn source(&self) -> &str {
+        &self.src
+    }
+
     /// The stage's own source text.
     pub fn stage_text(&self, stage: usize) -> &str {
         self.plan

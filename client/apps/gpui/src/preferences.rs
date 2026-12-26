@@ -4696,6 +4696,15 @@ fn media_search_encoder_prefs_path() -> PathBuf {
     p
 }
 
+static MASKING_RULES_REVISION: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Changes whenever the masking rules are saved, so results on screen know to
+/// load them again.
+pub(crate) fn masking_rules_revision() -> usize {
+    MASKING_RULES_REVISION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Loading and saving [`MaskingRules`] with the app's other settings files.
 pub(crate) trait MaskingRulesFile {
     fn load() -> Self;
@@ -4833,6 +4842,7 @@ impl PreferencesStore {
     pub fn set_masking_rules(&self, prefs: MaskingRules) {
         self.inner.write().masking_rules = prefs.clone();
         prefs.save();
+        MASKING_RULES_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn export(&self) -> ExportPreferences {

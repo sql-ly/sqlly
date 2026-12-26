@@ -737,6 +737,10 @@ mod tests {
             pattern: "ssn".into(),
             scope: sqlly_core::RuleScope::ColumnName,
         });
+        source.tls_trust_os_roots = true;
+        source.enforce_read_only = true;
+        source.confirm_redis_flush_commands = false;
+        source.redis_key_delimiter = Some("/".into());
         source.hide_schema("app", "staging");
         source.display_time_zone = Some(sqlly_core::DisplayTimeZone::Named("Asia/Tokyo".into()));
 
@@ -777,6 +781,10 @@ mod tests {
         assert_eq!(rebuilt.tunnel_profile, source.tunnel_profile);
         assert_eq!(rebuilt.transport, source.transport);
         assert_eq!(rebuilt.masking, source.masking);
+        assert!(rebuilt.tls_trust_os_roots);
+        assert!(rebuilt.enforce_read_only);
+        assert!(!rebuilt.confirm_redis_flush_commands);
+        assert_eq!(rebuilt.redis_key_delimiter, source.redis_key_delimiter);
         assert_eq!(rebuilt.hidden_schemas, source.hidden_schemas);
         assert_eq!(rebuilt.display_time_zone, source.display_time_zone);
     }

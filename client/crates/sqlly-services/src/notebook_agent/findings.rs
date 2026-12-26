@@ -321,7 +321,7 @@ fn output_text(ctx: &NotebookContext, id: &str) -> String {
         return String::new();
     };
     let mut text = String::new();
-    for row in super::context::masked_rows(output, output.rows.len()) {
+    for row in super::context::masked_rows(ctx, id, output.rows.len()) {
         for value in row {
             text.push_str(&match value {
                 sqlly_core::CellValue::Null => "NULL".to_string(),
@@ -498,6 +498,7 @@ mod tests {
             },
         );
         NotebookContext {
+            masked: Default::default(),
             trust: TrustDecision::untrusted(&doc),
             doc,
             outputs,

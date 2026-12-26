@@ -2,9 +2,10 @@
 //! sent. Everything that came from a database, a file or another author
 //! passes through `notebook_security::prompt` (fenced, markers defused,
 //! invisible characters removed); sensitive parameter values and
-//! sensitive-looking columns are never included; secrets are masked.
+//! sensitive-looking columns are never included, nor those the masking rules
+//! hide; secrets are masked.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -12,6 +13,9 @@ use sqlly_core::{CellValue, DatabaseType};
 
 use crate::analytics::profile::{KeyCandidate, ProfileOptions, profile_output};
 use crate::analytics::{Completeness as ViewCompleteness, OutputView};
+use crate::masking::{
+    MaskRule, MaskingOverrides, MaskingRules, RuleScope, columns_for_ai, settings_columns,
+};
 use crate::notebook::cells::ai::ObservedOutput;
 use crate::notebook::fingerprint::FingerprintParts;
 use crate::notebook::{CellKind, CellOutput, CellStatus, Completeness, NotebookDoc};
@@ -45,6 +49,9 @@ pub struct CellRuntime {
 pub struct NotebookContext {
     pub doc: NotebookDoc,
     pub outputs: BTreeMap<String, CellOutput>,
+    /// Columns of each output that the masking rules hide, from
+    /// [`columns_masked_by_rules`].
+    pub masked: BTreeMap<String, BTreeSet<usize>>,
     pub runtime: BTreeMap<String, CellRuntime>,
     pub trust: TrustDecision,
     /// Facts per connection slot ([`CURRENT_CONNECTION`] is the tab's).
@@ -264,20 +271,126 @@ pub fn view_completeness(output: &CellOutput) -> ViewCompleteness {
     }
 }
 
-/// Indexes of columns whose values never reach a model.
-pub fn hidden_columns(output: &CellOutput) -> Vec<usize> {
+/// Per cell, the columns that the masking rules hide.
+///
+/// `overrides` gives the masks of the connection an output came from. A
+/// column computed from a hidden one is hidden too, and so is a column that
+/// takes over the name of one hidden in another cell: cells read each other.
+pub fn columns_masked_by_rules(
+    doc: &NotebookDoc,
+    outputs: &BTreeMap<String, CellOutput>,
+    rules: &MaskingRules,
+    overrides: impl Fn(&str, &CellOutput) -> MaskingOverrides,
+) -> BTreeMap<String, BTreeSet<usize>> {
+    let mut hidden: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    loop {
+        let known = names.len();
+        for (id, output) in outputs {
+            let mut own = overrides(id, output);
+            own.include.extend(names.iter().map(|name| MaskRule {
+                pattern: name.clone(),
+                scope: RuleScope::ColumnName,
+            }));
+            let columns: Vec<String> = output.columns.iter().map(|c| c.name.clone()).collect();
+            let cell = doc.cell(id);
+            let source = cell.map_or_else(String::new, |cell| quoted_references(&cell.source));
+            let masked = match cell {
+                Some(cell) if cell.kind != CellKind::Sql => {
+                    // What a chart or transform reads is in its settings.
+                    let mut settings = vec![source];
+                    let mut expressions = Vec::new();
+                    spec_strings(&cell.spec, &mut settings, &mut expressions);
+                    let steps =
+                        (0..=expressions.len() + settings.len()).map(|n| format!("step_{n}"));
+                    let cells = doc
+                        .cells
+                        .iter()
+                        .map(|cell| cell.relation_name().to_string());
+                    let tables: Vec<String> = cells.chain(steps).collect();
+                    settings_columns(rules, &own, &settings, &expressions, &tables, &columns)
+                }
+                _ => columns_for_ai(rules, &own, &source, &columns).hide(true),
+            };
+            for (index, _) in masked.iter().enumerate().filter(|(_, masked)| **masked) {
+                hidden.entry(id.clone()).or_default().insert(index);
+                names.insert(columns[index].to_lowercase());
+            }
+        }
+        if names.len() == known {
+            return hidden;
+        }
+    }
+}
+
+/// The strings in a cell's settings, and apart from them the expressions a
+/// transform computes.
+fn spec_strings(
+    spec: &serde_json::Value,
+    settings: &mut Vec<String>,
+    expressions: &mut Vec<String>,
+) {
+    match spec {
+        serde_json::Value::String(text) => settings.push(quoted_references(text)),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                spec_strings(item, settings, expressions);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, item) in map {
+                match item {
+                    serde_json::Value::String(text) if key == "expression" => {
+                        expressions.push(quoted_references(text));
+                    }
+                    _ => spec_strings(item, settings, expressions),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `{{cell}}` as one quoted name, so that the statement around it parses.
+fn quoted_references(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(start) = rest.find("{{") {
+        let Some(end) = rest[start..].find("}}").map(|at| start + at + 2) else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        out.push('"');
+        out.push_str(&rest[start..end].replace('"', ""));
+        out.push('"');
+        rest = &rest[end..];
+    }
+    out + rest
+}
+
+/// Indexes of a cell's result columns whose values never reach a model.
+pub fn hidden_columns(ctx: &NotebookContext, id: &str) -> Vec<usize> {
+    let Some(output) = ctx.outputs.get(id) else {
+        return Vec::new();
+    };
+    let masked = ctx.masked.get(id);
     output
         .columns
         .iter()
         .enumerate()
-        .filter(|(_, c)| looks_sensitive_column(&c.name))
+        .filter(|(i, c)| {
+            looks_sensitive_column(&c.name) || masked.is_some_and(|masked| masked.contains(i))
+        })
         .map(|(i, _)| i)
         .collect()
 }
 
 /// The output's rows with sensitive columns replaced by a marker.
-pub fn masked_rows(output: &CellOutput, max: usize) -> Vec<Vec<CellValue>> {
-    let hidden = hidden_columns(output);
+pub fn masked_rows(ctx: &NotebookContext, id: &str, max: usize) -> Vec<Vec<CellValue>> {
+    let Some(output) = ctx.outputs.get(id) else {
+        return Vec::new();
+    };
+    let hidden = hidden_columns(ctx, id);
     output
         .rows
         .iter()
@@ -316,7 +429,7 @@ fn number(value: f64) -> String {
 /// sanitized rows. Sensitive columns are profiled by name only.
 pub fn output_summary(ctx: &NotebookContext, id: &str, sample_rows: usize) -> Option<String> {
     let output = ctx.outputs.get(id)?;
-    let hidden = hidden_columns(output);
+    let hidden = hidden_columns(ctx, id);
     let completeness = view_completeness(output);
     let mut header = format!(
         "cell {id}: run {}, {} rows, completeness {:?}, freshness {:?}",
@@ -383,7 +496,7 @@ pub fn output_summary(ctx: &NotebookContext, id: &str, sample_rows: usize) -> Op
         UntrustedSource::ResultMetadata,
     ));
     if sample_rows > 0 {
-        let rows = masked_rows(output, sample_rows);
+        let rows = masked_rows(ctx, id, sample_rows);
         text.push('\n');
         text.push_str(&sanitize_result_summary(
             &output.columns,
@@ -427,8 +540,8 @@ pub fn sensitive_present(ctx: &NotebookContext) -> bool {
     ctx.doc.parameters.iter().any(|p| p.is_redacted())
         || ctx
             .outputs
-            .values()
-            .any(|output| !hidden_columns(output).is_empty())
+            .keys()
+            .any(|id| !hidden_columns(ctx, id).is_empty())
 }
 
 /// Business terms that mean different things to different teams.
@@ -567,7 +680,7 @@ pub fn exclusions(ctx: &NotebookContext) -> Vec<Exclusion> {
         });
     }
     for (cell, output) in &ctx.outputs {
-        for i in hidden_columns(output) {
+        for i in hidden_columns(ctx, cell) {
             out.push(Exclusion::SensitiveColumn {
                 cell: cell.clone(),
                 column: output.columns[i].name.clone(),
@@ -641,6 +754,7 @@ mod tests {
             ),
         );
         NotebookContext {
+            masked: Default::default(),
             trust: TrustDecision::untrusted(&doc),
             doc,
             outputs,
@@ -710,5 +824,145 @@ mod tests {
         let seen = observed(&a, None);
         assert_eq!(seen.row_count, 1);
         assert!(seen.complete);
+    }
+
+    #[test]
+    fn columns_the_masking_rules_hide_never_reach_a_model() {
+        let mut doc = NotebookDoc::new("t", &mut SeededIds(3));
+        doc.cells.clear();
+        let cell = |id: &str, kind, source: &str| {
+            let mut cell = Cell::new(id, kind, ExecutionPolicy::default());
+            cell.source = source.into();
+            cell
+        };
+        doc.cells = vec![
+            cell("a", CellKind::Sql, "SELECT id, email AS x FROM users"),
+            cell(
+                "b",
+                CellKind::Sql,
+                "SELECT x, count(*) AS n FROM a GROUP BY x",
+            ),
+            cell("c", CellKind::Sql, "SELECT city FROM users"),
+        ];
+        let text = |s: &str| CellValue::String(s.into());
+        let outputs = BTreeMap::from([
+            (
+                "a".to_string(),
+                output(
+                    &["id", "x"],
+                    vec![vec![CellValue::I64(1), text("ann@x.org")]],
+                ),
+            ),
+            (
+                "b".to_string(),
+                output(
+                    &["x", "n"],
+                    vec![vec![text("ann@x.org"), CellValue::I64(1)]],
+                ),
+            ),
+            ("c".to_string(), output(&["city"], vec![vec![text("Oslo")]])),
+        ]);
+        let masked = columns_masked_by_rules(&doc, &outputs, &MaskingRules::default(), |_, _| {
+            MaskingOverrides {
+                include: vec![MaskRule {
+                    pattern: "email".into(),
+                    scope: RuleScope::ColumnName,
+                }],
+                exclude: vec![],
+            }
+        });
+        assert_eq!(masked["a"], BTreeSet::from([1]));
+        assert!(masked["b"].contains(&0));
+        assert!(!masked.contains_key("c"));
+
+        let ctx = NotebookContext {
+            doc,
+            outputs,
+            masked,
+            ..ctx()
+        };
+        for id in ["a", "b"] {
+            let summary = output_summary(&ctx, id, 5).unwrap();
+            assert!(!summary.contains("ann@x.org"), "{summary}");
+        }
+        assert!(output_summary(&ctx, "c", 5).unwrap().contains("Oslo"));
+        assert!(sensitive_present(&ctx));
+    }
+
+    #[test]
+    fn harmless_columns_stay_when_a_cell_mentions_text_or_json() {
+        let mut doc = NotebookDoc::new("t", &mut SeededIds(4));
+        doc.cells.clear();
+        let mut query = Cell::new("a", CellKind::Sql, ExecutionPolicy::default());
+        query.source = "SELECT count(*) AS total, max(id::text) AS m FROM t".into();
+        let mut chart = Cell::new("b", CellKind::Chart, ExecutionPolicy::default());
+        chart.spec = serde_json::json!({"x": "m", "axis": "text", "format": "json"});
+        doc.cells = vec![query, chart];
+        let row = || vec![vec![CellValue::I64(3), CellValue::String("7".into())]];
+        let outputs = BTreeMap::from([
+            ("a".to_string(), output(&["total", "m"], row())),
+            ("b".to_string(), output(&["total", "m"], row())),
+        ]);
+        let hidden = |doc: &NotebookDoc| {
+            columns_masked_by_rules(doc, &outputs, &MaskingRules::default(), |_, _| {
+                MaskingOverrides::default()
+            })
+        };
+        assert!(hidden(&doc).is_empty());
+        doc.cells[0].source = "SELECT 1 AS total, to_json(t) AS m FROM t".into();
+        assert!(hidden(&doc)["a"].contains(&1));
+    }
+
+    #[test]
+    fn a_cell_gives_only_columns_traced_to_unmasked_ones() {
+        use crate::masking::trace_tests::cases::{HARMLESS, LEAKS, reads_of_a_masked_column};
+        use crate::masking::trace_tests::email_masked;
+        let masked = |kind: CellKind, source: &str, spec: serde_json::Value, columns: &[&str]| {
+            let mut doc = NotebookDoc::new("t", &mut SeededIds(5));
+            doc.cells.clear();
+            let mut cell = Cell::new("a", kind, ExecutionPolicy::default());
+            cell.source = source.into();
+            cell.spec = spec;
+            doc.cells = vec![cell];
+            let row = columns.iter().map(|_| CellValue::Null).collect();
+            let outputs = BTreeMap::from([("a".to_string(), output(columns, vec![row]))]);
+            let own = |_: &str, _: &CellOutput| email_masked();
+            let masked = columns_masked_by_rules(&doc, &outputs, &MaskingRules::default(), own);
+            masked.get("a").cloned().unwrap_or_default()
+        };
+        let sql = |source: &str, columns: &[&str]| {
+            masked(CellKind::Sql, source, serde_json::Value::Null, columns)
+        };
+        for (source, columns) in LEAKS {
+            assert!(
+                sql(source, columns).contains(&(columns.len() - 1)),
+                "{source}"
+            );
+        }
+        for source in reads_of_a_masked_column() {
+            assert!(!sql(&source, &["x"]).is_empty(), "{source}");
+        }
+        for (source, columns) in HARMLESS {
+            assert!(sql(source, columns).is_empty(), "{source}");
+        }
+        assert!(
+            sql(
+                "SELECT id AS x FROM {{orders}} WHERE id > {{param.n}}",
+                &["x"]
+            )
+            .is_empty()
+        );
+        assert!(!sql("SELECT {{top_customer}} AS x", &["x"]).is_empty());
+        assert!(!sql("SELECT '{{top_customer}}' AS x", &["x"]).is_empty());
+
+        let transform = |expression: &str| {
+            let step = serde_json::json!({"op": "compute", "name": "x", "expression": expression});
+            let spec = serde_json::json!({"title": "Total (all)", "steps": [step]});
+            masked(CellKind::Transform, "", spec, &["id", "x"])
+        };
+        assert!(transform("round(price * 1.2)").is_empty());
+        for expression in ["to_json(step_1)", "a", "upper(email)", "own_macro(id)"] {
+            assert!(!transform(expression).is_empty(), "{expression}");
+        }
     }
 }

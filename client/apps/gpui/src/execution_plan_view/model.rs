@@ -189,7 +189,10 @@ pub(crate) fn severity_rank(severity: FindingSeverity) -> u8 {
 /// the digest (headline, ranked findings, heaviest steps, all capped) is unit
 /// tested without a window. Returns `None` when there are no statements. The
 /// digest never includes the raw plan document.
-pub(crate) fn ai_explain_prompt_for(statements: &[StatementPlans]) -> Option<String> {
+pub(crate) fn ai_explain_prompt_for(
+    statements: &[StatementPlans],
+    masking: &sqlly_core::MaskingOverrides,
+) -> Option<crate::ai_history_prompt::AiPrompt> {
     if statements.is_empty() {
         return None;
     }
@@ -249,5 +252,25 @@ pub(crate) fn ai_explain_prompt_for(statements: &[StatementPlans]) -> Option<Str
             }
         }
     }
-    Some(out)
+    let sql: Vec<&str> = statements
+        .iter()
+        .map(|statement| match statement.statement_text.trim() {
+            // A plan that does not say its statement may have read anything.
+            "" => "*",
+            text => text,
+        })
+        .collect();
+    let values: Vec<&str> = statements
+        .iter()
+        .flat_map(|statement| &statement.plan.parameters)
+        .flat_map(|parameter| [&parameter.compiled_value, &parameter.runtime_value])
+        .flatten()
+        .map(|value| value.trim())
+        .collect();
+    Some(crate::ai_history_prompt::AiPrompt::plan_digest(
+        masking,
+        &sql.join(";\n"),
+        &values,
+        &out,
+    ))
 }

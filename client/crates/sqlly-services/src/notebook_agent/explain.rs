@@ -445,6 +445,7 @@ mod tests {
             parts: [("c1".to_string(), parts(params))].into(),
         };
         let mut ctx = NotebookContext {
+            masked: Default::default(),
             doc,
             outputs: BTreeMap::new(),
             runtime: BTreeMap::new(),

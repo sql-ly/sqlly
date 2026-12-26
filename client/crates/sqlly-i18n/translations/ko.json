@@ -68433,6 +68433,10 @@
         "value": "결과를 쿼리에 잠갔습니다. 지시문으로 표현하지 못한 내용은 메시지 탭을 참고하세요. ⌘Z로 실행 취소할 수 있습니다.",
         "location": "Workbench → Status bar: success message after locking results into the query when some settings could not be written; points to the Messages tab for details and mentions the undo shortcut (⌘Z)."
       },
+      "mask_connection_unknown": {
+        "value": "이 결과가 어느 연결에서 왔는지 알 수 없어 아무것도 저장하지 않았습니다. 모든 곳에서 이 열을 마스킹하려면 '마스킹 규칙'을 사용하세요.",
+        "location": "Workbench → Status bar: warning after choosing to always or never mask a column on this connection, from the results grid menu, when the connection the result came from is not known (an opened file or an old saved result). “Masking rules” is the menu item that opens the settings."
+      },
       "settings_already_applied": {
         "value": "쿼리에 결과 {result_set}에 대한 설정이 이미 적용되어 있습니다.",
         "location": "Workbench → Status bar: info message shown when Result Settings or the result name menu asks for settings the query already contains; {result_set} is the result set’s number."

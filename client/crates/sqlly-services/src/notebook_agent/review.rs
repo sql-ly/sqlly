@@ -613,7 +613,7 @@ fn check_cell(b: &mut Builder<'_>, cell: &Cell) {
                 None,
             );
         }
-        let hidden: Vec<String> = hidden_columns(output)
+        let hidden: Vec<String> = hidden_columns(ctx, &cell.id)
             .into_iter()
             .map(|i| output.columns[i].name.clone())
             .collect();
@@ -797,6 +797,7 @@ mod tests {
         let mut doc = NotebookDoc::new("t", &mut SeededIds(7));
         doc.cells = cells;
         NotebookContext {
+            masked: Default::default(),
             trust: TrustDecision::untrusted(&doc),
             doc,
             outputs: outputs

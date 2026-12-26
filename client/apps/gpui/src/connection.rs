@@ -240,6 +240,12 @@ pub struct ConnectionStore {
     /// could not be read, so startup can tell the user instead of the
     /// connection silently not appearing.
     provisioning_warnings: RwLock<Vec<String>>,
+    /// Columns masked or unmasked in a proxied session, in order. Nothing
+    /// else keeps them when a reconnect brings a new listing.
+    session_masking: RwLock<Vec<SessionMask>>,
+    /// The connections that are gone, for the masks of their results still on
+    /// screen.
+    departed: RwLock<std::collections::HashMap<Uuid, Departed>>,
 }
 
 /// Whether this session's connections come from a relay proxy (see
@@ -262,12 +268,242 @@ pub fn connection_is_provisioned(id: Uuid) -> bool {
         .is_some_and(|profile| is_provisioned(&profile))
 }
 
+/// The form a profile was built from, for [`carry_hidden_fields`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProfileForm {
+    /// The connection dialog.
+    Dialog,
+    /// The shorter form in Manage Connections.
+    Inline,
+}
+
+/// Copy onto `profile`, just built from `form`, what that form has no control
+/// for from `source`, the connection it was opened on (or the copy of it).
+///
+/// Every field is named, without `..`: a new one does not compile until it is
+/// decided here. Leaving one out silently resets it on every save, which is
+/// how saving a connection once deleted its masks.
+pub(crate) fn carry_hidden_fields(
+    form: ProfileForm,
+    profile: &mut ConnectionProfile,
+    source: &ConnectionProfile,
+) {
+    let ConnectionProfile {
+        // On both forms.
+        id: _,
+        name: _,
+        server: _,
+        port: _,
+        database: _,
+        database_type,
+        environment,
+        client: _,
+        project: _,
+        authentication: _,
+        encrypt: _,
+        trust_server_certificate: _,
+        tls_mode: _,
+        tls_ca_file: _,
+        tls_client_cert_file: _,
+        tls_client_key_file: _,
+        timeout_seconds: _,
+        auto_wrap_rollback,
+        block_all_but_select,
+        entra_account: _,
+        startup_sql: _,
+        notes: _,
+        engine_auto_detect: _,
+        lance_remote: _,
+        warehouse: _,
+        oracle_options: _,
+        // Fetched again for each session.
+        runtime_entra_access_token: _,
+        runtime_cloud_iam_token: _,
+        runtime_database_user: _,
+        // On neither.
+        masking,
+        provenance,
+        status,
+        favorite,
+        application_name,
+        redis_db_aliases,
+        redis_visible_databases,
+        hidden_schemas,
+        confirm_redis_flush_commands,
+        redis_continue_on_error,
+        enforce_read_only,
+        rollback_policy_defaulted,
+        // Only on the dialog.
+        route,
+        ssh_tunnel,
+        tunnel_profile,
+        transport,
+        confirm_data_changes,
+        allow_unbounded_mutations,
+        production_override,
+        display_time_zone,
+        redis_entra_user,
+        redis_key_delimiter,
+        redis_sentinel,
+        redis_cluster,
+        tls_trust_os_roots,
+        tls_direct,
+        clickhouse_native_port,
+        // Only on the inline form.
+        statement_timeout_seconds,
+    } = source;
+    let lance = profile.database_type.is_lance();
+    let same_engine = profile.database_type == *database_type;
+
+    profile.masking = masking.clone();
+    profile.provenance = *provenance;
+    profile.status = status.clone();
+    profile.favorite = *favorite;
+    profile.application_name = application_name.clone();
+    profile.redis_db_aliases = redis_db_aliases.clone();
+    profile.redis_visible_databases = redis_visible_databases.clone();
+    profile.hidden_schemas = hidden_schemas.clone();
+    profile.confirm_redis_flush_commands = *confirm_redis_flush_commands;
+    profile.redis_continue_on_error = *redis_continue_on_error;
+    // On a Lance connection this only follows Select-only, which both forms show.
+    let follows_select_only = database_type.is_lance() && *block_all_but_select;
+    if !lance {
+        profile.enforce_read_only |= *enforce_read_only && !follows_select_only;
+        if form == ProfileForm::Inline
+            || (profile.auto_wrap_rollback == *auto_wrap_rollback
+                && profile.environment == *environment)
+        {
+            profile.rollback_policy_defaulted = *rollback_policy_defaulted;
+        }
+    }
+    match form {
+        ProfileForm::Dialog => profile.statement_timeout_seconds = *statement_timeout_seconds,
+        ProfileForm::Inline => {
+            if !lance {
+                profile.route = route.clone();
+                profile.ssh_tunnel = ssh_tunnel.clone();
+                profile.tunnel_profile = *tunnel_profile;
+                profile.transport = transport.clone();
+                profile.confirm_data_changes = *confirm_data_changes;
+                profile.allow_unbounded_mutations = *allow_unbounded_mutations;
+                profile.production_override = *production_override;
+            }
+            profile.display_time_zone = display_time_zone.clone();
+            profile.redis_entra_user = redis_entra_user.clone();
+            if same_engine {
+                profile.redis_key_delimiter = redis_key_delimiter.clone();
+                profile.redis_sentinel = redis_sentinel.clone();
+                profile.redis_cluster = redis_cluster.clone();
+                profile.tls_trust_os_roots = *tls_trust_os_roots;
+                profile.tls_direct = *tls_direct;
+                profile.clickhouse_native_port = *clickhouse_native_port;
+            }
+        }
+    }
+}
+
+/// Always mask `column` (`include`), or never.
+pub(crate) fn override_masking(
+    masking: &mut sqlly_core::MaskingOverrides,
+    column: &str,
+    include: bool,
+) {
+    let (add, remove) = if include {
+        (&mut masking.include, &mut masking.exclude)
+    } else {
+        (&mut masking.exclude, &mut masking.include)
+    };
+    remove.retain(|rule| rule.pattern != column);
+    if !add.iter().any(|rule| rule.pattern == column) {
+        add.push(sqlly_core::MaskRule {
+            pattern: column.to_string(),
+            scope: sqlly_core::RuleScope::ColumnName,
+        });
+    }
+}
+
+/// What is still needed of a connection that is no longer listed.
+#[derive(Clone)]
+struct Departed {
+    server: String,
+    database: Option<String>,
+    masking: sqlly_core::MaskingOverrides,
+}
+
+impl Departed {
+    fn new(profile: &ConnectionProfile) -> Self {
+        Self {
+            server: profile.server.clone(),
+            database: profile.database.clone(),
+            masking: profile.masking.clone(),
+        }
+    }
+}
+
+/// A column masked (`include`) or unmasked in a proxied session, and what its
+/// connection was then: the credential file can rename or move the entry
+/// before the next listing, and both change its id.
+struct SessionMask {
+    id: Uuid,
+    name: String,
+    server: String,
+    database: Option<String>,
+    column: String,
+    include: bool,
+}
+
+impl SessionMask {
+    /// Whether this still holds for `profile`. When only part of it matches,
+    /// the column stays masked but is not unmasked.
+    fn applies_to(&self, profile: &ConnectionProfile) -> bool {
+        let entry = profile.id.0 == self.id;
+        let database = profile.server == self.server && profile.database == self.database;
+        if self.include {
+            entry || profile.name == self.name || database
+        } else {
+            // The id is a place in the list and a name; what is behind it may
+            // be another server now.
+            entry && database
+        }
+    }
+}
+
 static PROCESS_STORE: OnceLock<ConnectionStore> = OnceLock::new();
+
+#[cfg(test)]
+thread_local! {
+    static TEST_STORE: std::cell::Cell<Option<&'static ConnectionStore>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Until dropped, [`ConnectionStore::global`] is another store on this
+/// thread: one that a relay proxy filled cannot be shared with other tests.
+#[cfg(test)]
+pub(crate) struct TestStoreGuard(());
+
+#[cfg(test)]
+impl TestStoreGuard {
+    pub(crate) fn with(store: ConnectionStore) -> Self {
+        TEST_STORE.set(Some(Box::leak(Box::new(store))));
+        Self(())
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestStoreGuard {
+    fn drop(&mut self) {
+        TEST_STORE.set(None);
+    }
+}
 
 impl ConnectionStore {
     /// Process-wide store — loads `connections.json` once (including password
     /// migration). All UI mutations share this instance.
     pub fn global() -> &'static ConnectionStore {
+        #[cfg(test)]
+        if let Some(store) = TEST_STORE.get() {
+            return store;
+        }
         PROCESS_STORE.get_or_init(Self::load_default)
     }
 
@@ -340,6 +576,8 @@ impl ConnectionStore {
             proxied: AtomicBool::new(false),
             unsaved: RwLock::new(std::collections::HashSet::new()),
             provisioning_warnings: RwLock::new(Vec::new()),
+            session_masking: Default::default(),
+            departed: Default::default(),
         }
     }
 
@@ -361,7 +599,8 @@ impl ConnectionStore {
     /// Replace every connection and label with the relay proxy's listing and
     /// lock the store: from here on nothing is persisted and every mutator
     /// is a no-op, so the browser can never drift from what the proxy serves.
-    /// Health/status notes on the proxied profiles still update in memory.
+    /// Health/status notes on the proxied profiles and the columns masked in
+    /// this session still update in memory.
     /// Only the browser build has a proxy session to feed it; the desktop
     /// build compiles it for its unit test.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -429,7 +668,16 @@ impl ConnectionStore {
         }
         data.environments = environments;
         self.proxied.store(true, Ordering::SeqCst);
-        *self.inner.write() = data;
+        for mask in self.session_masking.read().iter() {
+            for profile in &mut data.profiles {
+                if mask.applies_to(profile) {
+                    override_masking(&mut profile.masking, &mask.column, mask.include);
+                }
+            }
+        }
+        let before = std::mem::replace(&mut *self.inner.write(), data);
+        let gone = before.profiles.iter().map(|p| (p.id.0, Departed::new(p)));
+        self.departed.write().extend(gone);
     }
 
     /// Seeds the four fixed-UUID built-in environments when a loaded store has
@@ -657,6 +905,17 @@ impl ConnectionStore {
         true
     }
 
+    /// The engine of the connections called `server` or to it, when they agree.
+    pub fn engine_of(&self, server: &str) -> Option<sqlly_core::DatabaseType> {
+        let mut engines = self
+            .list()
+            .into_iter()
+            .filter(|own| own.server == server || own.name == server)
+            .map(|own| own.database_type);
+        let first = engines.next()?;
+        engines.all(|other| other == first).then_some(first)
+    }
+
     pub fn list(&self) -> Vec<ConnectionProfile> {
         self.inner.read().profiles.clone()
     }
@@ -764,6 +1023,84 @@ impl ConnectionStore {
         self.persist();
     }
 
+    /// Always mask `column` of a connection (`include`), or never, and change
+    /// nothing else about it. A proxied or provisioned connection keeps this
+    /// for the session. Returns its masking, or `None` when it is not listed.
+    pub fn override_masking(
+        &self,
+        id: Uuid,
+        column: &str,
+        include: bool,
+    ) -> Option<sqlly_core::MaskingOverrides> {
+        let mut guard = self.inner.write();
+        let existing = guard.profiles.iter_mut().find(|p| p.id.0 == id)?;
+        override_masking(&mut existing.masking, column, include);
+        let masking = existing.masking.clone();
+        if self.is_proxied() {
+            self.session_masking.write().push(SessionMask {
+                id,
+                name: existing.name.clone(),
+                server: existing.server.clone(),
+                database: existing.database.clone(),
+                column: column.to_string(),
+                include,
+            });
+        }
+        drop(guard);
+        self.persist();
+        Some(masking)
+    }
+
+    /// [`Self::masking`], or what it was when the connection went away and
+    /// what is masked by now on another one to the same database: a renamed
+    /// entry of a credential file is a new connection.
+    pub fn last_masking(&self, id: Uuid) -> Option<sqlly_core::MaskingOverrides> {
+        if let Some(masking) = self.masking(id) {
+            return Some(masking);
+        }
+        let gone = self.departed.read().get(&id).cloned()?;
+        let mut masking = gone.masking;
+        for profile in &self.inner.read().profiles {
+            if profile.server == gone.server && profile.database == gone.database {
+                masking.include.extend(profile.masking.include.clone());
+            }
+        }
+        // Masked by either means masked.
+        let included = masking.include.clone();
+        masking.exclude.retain(|rule| !included.contains(rule));
+        Some(masking)
+    }
+
+    /// The masks saved on a connection now, whatever an older copy of its
+    /// profile says. `None` when it is not listed.
+    pub fn masking(&self, id: Uuid) -> Option<sqlly_core::MaskingOverrides> {
+        let guard = self.inner.read();
+        let profile = guard.profiles.iter().find(|p| p.id.0 == id)?;
+        Some(profile.masking.clone())
+    }
+
+    /// `profile` with its masks as saved now.
+    pub fn with_current_masking(&self, mut profile: ConnectionProfile) -> ConnectionProfile {
+        if let Some(masking) = self.masking(profile.id.0) {
+            profile.masking = masking;
+        }
+        profile
+    }
+
+    /// The masks for values of an unknown connection: those of every
+    /// connection. Nothing is exempt, since it could be another's exemption.
+    pub fn masking_of_any(&self) -> sqlly_core::MaskingOverrides {
+        let mut any = sqlly_core::MaskingOverrides::default();
+        for profile in &self.inner.read().profiles {
+            for rule in &profile.masking.include {
+                if !any.include.contains(rule) {
+                    any.include.push(rule.clone());
+                }
+            }
+        }
+        any
+    }
+
     /// Persist a successful connection test without rewriting any connection
     /// fields (and, in particular, without ever hydrating a secret into the
     /// JSON-backed profile).
@@ -847,6 +1184,9 @@ impl ConnectionStore {
             return;
         }
         let mut guard = self.inner.write();
+        if let Some(gone) = guard.profiles.iter().find(|p| p.id.0 == id) {
+            self.departed.write().insert(id, Departed::new(gone));
+        }
         guard.profiles.retain(|p| p.id.0 != id);
         drop(guard);
         self.persist();
@@ -3477,5 +3817,145 @@ mod proxied_tests {
         store.remove_client(store.clients()[0].id);
         assert_eq!(store.clients().len(), 1);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn override_masking_changes_only_the_masks_and_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.json");
+        let store = ConnectionStore::from_path(&path);
+        let profile =
+            ConnectionStore::create_sql_login("a", "db", 5432, None, "u", "", true, false);
+        let id = profile.id.0;
+        store.add(profile);
+        store.set_favorite(id, true);
+        let include = |store: &ConnectionStore| store.masking(id).unwrap().include.len();
+        store.override_masking(id, "Customer No.", true).unwrap();
+        assert_eq!(include(&store), 1);
+        assert_eq!(include(&ConnectionStore::from_path(&path)), 1);
+        assert!(store.get(id).unwrap().favorite);
+        let masking = store.override_masking(id, "Customer No.", false).unwrap();
+        assert!(masking.include.is_empty());
+        assert_eq!(masking.exclude.len(), 1);
+        assert_eq!(store.override_masking(Uuid::new_v4(), "x", true), None);
+    }
+
+    #[test]
+    fn values_of_an_unknown_connection_get_every_connections_masks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConnectionStore::from_path(dir.path().join("connections.json"));
+        for (name, column, include) in [
+            ("a", "email", true),
+            ("b", "phone", true),
+            ("c", "email", false),
+        ] {
+            let mut profile =
+                ConnectionStore::create_sql_login(name, "db", 5432, None, "u", "", true, false);
+            override_masking(&mut profile.masking, column, include);
+            store.add(profile);
+        }
+        let any = store.masking_of_any();
+        assert_eq!(any.include.len(), 2);
+        assert!(any.exclude.is_empty());
+    }
+
+    /// The connections of a relay proxy cannot be edited, but what somebody
+    /// masks stays masked: after a reconnect, and when the credential file
+    /// renamed or moved the entry meanwhile, which gives it another id.
+    #[test]
+    fn masks_stay_in_a_proxied_session() {
+        use sqlly_core::credential_proxy::{ProxyCatalog, proxy_profile_id};
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConnectionStore::from_path(dir.path().join("c.json"));
+        let entry = |index: usize, name: &str, server: &str| {
+            let mut profile =
+                ConnectionStore::create_sql_login(name, server, 5432, None, "u", "", true, false);
+            profile.id = proxy_profile_id(index, name);
+            profile
+        };
+        let listing = |profiles: &[ConnectionProfile]| ProxyCatalog {
+            profiles: profiles.to_vec(),
+            ..Default::default()
+        };
+        let (ops, crm) = (entry(0, "Ops", "db1"), entry(1, "CRM", "db2"));
+        let first = listing(&[ops.clone(), crm.clone()]);
+        let patterns = |id: Uuid| -> Vec<String> {
+            let masking = store.masking(id).unwrap();
+            masking.include.into_iter().map(|r| r.pattern).collect()
+        };
+        store.replace_with_proxied(&first);
+        for column in ["email", "phone", "city"] {
+            store.override_masking(ops.id.0, column, true).unwrap();
+        }
+        store.override_masking(ops.id.0, "city", false).unwrap();
+        store.replace_with_proxied(&first);
+        assert_eq!(patterns(ops.id.0), ["email", "phone"]);
+        assert!(patterns(crm.id.0).is_empty());
+
+        // Moved below the other entry, then renamed.
+        let (moved, renamed) = (entry(1, "Ops", "db1"), entry(0, "Operations", "db1"));
+        let crm_first = entry(0, "CRM", "db2");
+        store.replace_with_proxied(&listing(&[crm_first.clone(), moved.clone()]));
+        assert!(patterns(crm_first.id.0).is_empty());
+        // The unmasking was for the exact entry; unsure means masked.
+        assert_eq!(patterns(moved.id.0), ["email", "phone", "city"]);
+        store.replace_with_proxied(&listing(std::slice::from_ref(&renamed)));
+        assert_eq!(patterns(renamed.id.0), ["email", "phone", "city"]);
+        // Results that still know the old id follow a mask set on the new one.
+        store.override_masking(renamed.id.0, "zip", true).unwrap();
+        for (id, covered) in [(ops.id.0, true), (crm.id.0, false)] {
+            let masking = store.last_masking(id).unwrap();
+            let zip = masking.include.iter().any(|rule| rule.pattern == "zip");
+            assert_eq!(zip, covered);
+        }
+        assert!(!dir.path().join("c.json").exists(), "nothing is saved");
+
+        // The same place and name, but another server or database.
+        for (server, database) in [("db9", None), ("db1", Some("archive"))] {
+            store.replace_with_proxied(&first);
+            store.override_masking(ops.id.0, "city", false).unwrap();
+            let mut swapped = entry(0, "Ops", server);
+            swapped.database = database.map(str::to_string);
+            swapped.masking.include.push(sqlly_core::MaskRule {
+                pattern: "city".into(),
+                scope: sqlly_core::RuleScope::ColumnName,
+            });
+            store.replace_with_proxied(&listing(std::slice::from_ref(&swapped)));
+            assert!(patterns(swapped.id.0).contains(&"city".to_string()));
+        }
+    }
+
+    /// Select-only is the choice both forms show; a Lance connection's runtime
+    /// read-only flag only repeats it.
+    #[test]
+    fn only_clearing_select_only_makes_a_former_lance_connection_writable() {
+        let engine = sqlly_core::DatabaseType::Lance;
+        let lance = ConnectionProfile::lance_local("files", "/data/files.lance", engine).unwrap();
+        assert!(lance.block_all_but_select && lance.enforce_read_only);
+        let postgres = |select_only: bool| {
+            let mut profile =
+                ConnectionStore::create_sql_login("pg", "db", 5432, None, "u", "", true, false);
+            profile.database_type = sqlly_core::DatabaseType::Postgres;
+            profile.block_all_but_select = select_only;
+            profile
+        };
+        for form in [ProfileForm::Dialog, ProfileForm::Inline] {
+            let mut cleared = postgres(false);
+            carry_hidden_fields(form, &mut cleared, &lance);
+            assert!(!cleared.block_all_but_select && !cleared.enforce_read_only);
+            let mut kept = postgres(true);
+            carry_hidden_fields(form, &mut kept, &lance);
+            assert!(kept.block_all_but_select);
+            // Read-only that no form shows stays.
+            let mut hidden = lance.clone();
+            hidden.block_all_but_select = false;
+            let mut source = postgres(true);
+            source.enforce_read_only = true;
+            for source in [&hidden, &source] {
+                let mut profile = postgres(false);
+                carry_hidden_fields(form, &mut profile, source);
+                assert!(profile.enforce_read_only);
+            }
+        }
     }
 }

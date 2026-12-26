@@ -34,6 +34,13 @@ pub struct CachedResultMeta {
     pub result_sets: usize,
     pub rows: usize,
     pub bytes: u64,
+    /// The connections the results came from, whose masks hide their columns.
+    /// Empty when unknown.
+    #[serde(default)]
+    pub connections: Vec<uuid::Uuid>,
+    /// Per result set, [`SnapshotSet::masked`].
+    #[serde(default)]
+    pub masked: Vec<Vec<usize>>,
 }
 
 /// The engine a cache entry's `engine` names (written with
@@ -49,6 +56,7 @@ pub struct CacheInput {
     pub engine: String,
     pub query: String,
     pub completed_unix_ms: i64,
+    pub connections: Vec<uuid::Uuid>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -147,6 +155,8 @@ impl ResultCache {
             result_sets: sets.len(),
             rows,
             bytes: gz.len() as u64,
+            connections: meta_input.connections,
+            masked: sets.iter().map(|set| set.masked.clone()).collect(),
         };
 
         let mut entries = self.try_list()?;
@@ -175,7 +185,8 @@ impl ResultCache {
         }
         let gz = std::fs::read(&payload_path).map_err(|e| e.to_string())?;
         let raw = gunzip(&gz).map_err(|e| e.to_string())?;
-        let sets = decode_sets(&raw)?;
+        let mut sets = decode_sets(&raw)?;
+        crate::query_version_history::restore_masked(&mut sets, meta.masked.clone());
         Ok(Some((meta, sets)))
     }
 
@@ -345,6 +356,7 @@ mod tests {
             }],
             rows: vec![vec![CellValue::I64(1)]],
             rows_affected: None,
+            masked: Vec::new(),
         }]
     }
 
@@ -360,6 +372,7 @@ mod tests {
                     engine: "PostgreSQL".into(),
                     query: "SELECT 1".into(),
                     completed_unix_ms: 1_000,
+                    connections: vec![],
                 },
                 &sets,
                 10_000,
@@ -387,6 +400,7 @@ mod tests {
                     engine: "SQLite".into(),
                     query: "SELECT password = 'secret'".into(),
                     completed_unix_ms: 1,
+                    connections: vec![],
                 },
                 &sample_sets(),
                 10_000,
@@ -406,6 +420,7 @@ mod tests {
                     engine: "SQLite".into(),
                     query: long_query,
                     completed_unix_ms: 2,
+                    connections: vec![],
                 },
                 &sample_sets(),
                 10_000,
@@ -428,6 +443,7 @@ mod tests {
                     engine: "SQLite".into(),
                     query: "SELECT 1".into(),
                     completed_unix_ms: 1,
+                    connections: vec![],
                 },
                 &sample_sets(),
                 10_000,
@@ -443,6 +459,7 @@ mod tests {
                         engine: "SQLite".into(),
                         query: "SELECT 1".into(),
                         completed_unix_ms: 2,
+                        connections: vec![],
                     },
                     &sample_sets(),
                     0,
@@ -467,6 +484,7 @@ mod tests {
                         engine: "SQLite".into(),
                         query: "SELECT 1".into(),
                         completed_unix_ms: 1,
+                        connections: vec![],
                     },
                     &sample_sets(),
                     10_000,
@@ -491,6 +509,7 @@ mod tests {
                     engine: "SQLite".into(),
                     query: "SELECT 1".into(),
                     completed_unix_ms: 1,
+                    connections: vec![],
                 },
                 &sample_sets(),
                 10_000,
@@ -504,6 +523,7 @@ mod tests {
                     engine: "SQLite".into(),
                     query: "SELECT 2".into(),
                     completed_unix_ms: 2,
+                    connections: vec![],
                 },
                 &sample_sets(),
                 10_000,
@@ -537,6 +557,7 @@ mod tests {
                     engine: "SQLite".into(),
                     query: "SELECT 1".into(),
                     completed_unix_ms: 1,
+                    connections: vec![],
                 },
                 &sample_sets(),
                 10_000,
@@ -570,6 +591,7 @@ mod tests {
                     engine: "SQLite".into(),
                     query: "SELECT 1".into(),
                     completed_unix_ms: 1,
+                    connections: vec![],
                 },
                 &sample_sets(),
                 10_000,
@@ -580,5 +602,28 @@ mod tests {
         store.clear_all().unwrap();
         assert_eq!(store.total_bytes(), 0);
         let _ = std::fs::remove_dir_all(&store.dir);
+    }
+
+    #[test]
+    fn a_cached_result_remembers_its_connection_and_masks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ResultCache::new(dir.path().to_path_buf());
+        let connection = uuid::Uuid::new_v4();
+        let mut sets = sample_sets();
+        sets[0].masked = vec![0];
+        let input = CacheInput {
+            engine: "SQLite".into(),
+            query: "SELECT 1".into(),
+            completed_unix_ms: 1,
+            connections: vec![connection],
+        };
+        let key = uuid::Uuid::new_v4().to_string();
+        store
+            .store(&key, input, &sets, 10_000, 32 * 1024 * 1024)
+            .unwrap()
+            .expect("stored");
+        let (meta, sets) = store.load(&key).unwrap().expect("loaded");
+        assert_eq!(meta.connections, [connection]);
+        assert_eq!(sets[0].masked, [0]);
     }
 }

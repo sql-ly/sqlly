@@ -171,8 +171,16 @@ impl KqlDebuggerPanel {
             <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load,
         );
         let none = sqlly_core::MaskingOverrides::default();
-        let overrides = self.profile.as_ref().map_or(&none, |p| &p.masking);
-        crate::tool_dialog::masked_column_indices(columns, rules, overrides)
+        let saved = self
+            .profile
+            .as_ref()
+            .and_then(|p| crate::connection::ConnectionStore::global().masking(p.id.0));
+        let overrides = saved
+            .as_ref()
+            .or(self.profile.as_ref().map(|p| &p.masking))
+            .unwrap_or(&none);
+        let words = sqlly_services::masking::identifiers(self.model.source());
+        crate::tool_dialog::masked_column_indices(columns, rules, overrides, &words)
     }
 
     /// Model upkeep that must not happen in render: after the plan or the

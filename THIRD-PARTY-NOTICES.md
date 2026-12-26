@@ -1110,6 +1110,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | sqlparser | 0.62.0 | Apache-2.0 | https://github.com/apache/datafusion-sqlparser-rs |
 | sqlparser | 0.64.0 | Apache-2.0 | https://github.com/apache/datafusion-sqlparser-rs |
 | sqlparser_derive | 0.5.0 | Apache-2.0 | https://github.com/sqlparser-rs/sqlparser-rs |
+| sqlparser_derive | 0.7.0 | Apache-2.0 | https://github.com/sqlparser-rs/sqlparser-rs |
 | ssh-cipher | 0.3.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/SSH |
 | ssh-encoding | 0.3.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/SSH |
 | ssh-key | 0.7.0-rc.12 | Apache-2.0 OR MIT | https://github.com/RustCrypto/SSH |

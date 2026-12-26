@@ -68433,6 +68433,10 @@
         "value": "結果をクエリにロックしました。ディレクティブで保持できない項目はメッセージを参照してください。⌘Zで元に戻せます。",
         "location": "Workbench → Status bar: success message after locking results into the query when some settings could not be written; points to the Messages tab for details and mentions the undo shortcut (⌘Z)."
       },
+      "mask_connection_unknown": {
+        "value": "この結果がどの接続のものか分からないため、何も保存していません。すべての接続でこの列をマスクするには「マスキングルール」を使ってください。",
+        "location": "Workbench → Status bar: warning after choosing to always or never mask a column on this connection, from the results grid menu, when the connection the result came from is not known (an opened file or an old saved result). “Masking rules” is the menu item that opens the settings."
+      },
       "settings_already_applied": {
         "value": "このクエリには、結果 {result_set} のこれらの設定がすでに含まれています。",
         "location": "Workbench → Status bar: info message shown when Result Settings or the result name menu asks for settings the query already contains; {result_set} is the result set’s number."

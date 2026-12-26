@@ -3042,13 +3042,9 @@ mod imp {
                         max_sample,
                     )
                     .await;
-                    let hidden = crate::mcp::rules::masked_columns(
-                        &self.rules.masking(),
-                        &profile,
-                        sql,
-                        &sim.sample_columns,
-                        false,
-                    );
+                    let hidden = self
+                        .hidden_columns(&profile, sql, &sim.sample_columns)
+                        .await;
                     hide_columns(&mut sim.sample_rows, &hidden);
                     let pii_policy = self.effective_pii_policy(&policy, false);
                     let mask_summary = crate::mcp::pii::mask_rows(
@@ -3703,6 +3699,7 @@ mod imp {
         fn tool_host(&self, profile: ConnectionProfile) -> ServicesToolHost {
             ServicesToolHost::new(
                 profile,
+                self.rules.masking(),
                 self.services.metadata.clone(),
                 self.services.queries.clone(),
             )
@@ -3890,10 +3887,23 @@ mod imp {
             columns: &[String],
         ) -> Vec<bool> {
             let session = self.session_for(profile, false);
-            let whole_rows = session.masking.enabled
-                && crate::mcp::rules::serializes_whole_rows(sql)
-                && Box::pin(self.mentions_table_with_masked_columns(&session, sql)).await;
-            crate::mcp::rules::masked_columns(&session.masking, profile, sql, columns, whole_rows)
+            let traced =
+                crate::masking::columns_for_ai(&session.masking, &profile.masking, sql, columns);
+            Box::pin(self.hide_traced(&session, traced)).await
+        }
+
+        pub(in crate::mcp) async fn hide_traced(
+            &self,
+            session: &Session,
+            traced: crate::masking::Traced,
+        ) -> Vec<bool> {
+            let may_be_masked = match &traced.tables {
+                Some(tables) if traced.hidden != traced.named => {
+                    self.any_table_has_masked_columns(session, tables).await
+                }
+                _ => true,
+            };
+            traced.hide(may_be_masked)
         }
 
         fn check_session_sql(session: &Session, sql: &str) -> Result<(), String> {
@@ -4031,7 +4041,14 @@ mod imp {
                     profile.database_type,
                     &message,
                 )
-                .unwrap_or(message)
+                .unwrap_or_else(|| {
+                    crate::masking::mask_error_values(
+                        &self.rules.masking(),
+                        &profile.masking,
+                        sql,
+                        &message,
+                    )
+                })
             };
             // Gate here for a clear early refusal; the driver applies the
             // policy (and the read-only wrap) to the RAW SQL exactly once.
@@ -4232,7 +4249,14 @@ mod imp {
                     profile.database_type,
                     &message,
                 )
-                .unwrap_or(message)
+                .unwrap_or_else(|| {
+                    crate::masking::mask_error_values(
+                        &self.rules.masking(),
+                        &profile.masking,
+                        sql,
+                        &message,
+                    )
+                })
             };
             sqlly_intel::query::safety::check_connection_policy_for(&profile, sql)
                 .map_err(|error| error.to_string())?;
@@ -5364,14 +5388,25 @@ mod imp {
                 Ok(self.tables.clone())
             }
 
+            // A column called `users.email` is in that table only.
             async fn list_columns(
                 &self,
                 _profile: &ConnectionProfile,
                 _database: &str,
                 _schema: &str,
-                _object: &str,
+                object: &str,
             ) -> sqlly_core::StudioResult<Vec<MetadataNode>> {
-                Ok(self.columns.clone())
+                Ok(self
+                    .columns
+                    .iter()
+                    .filter_map(|node| match node.name.split_once('.') {
+                        Some((table, name)) => (table == object).then(|| MetadataNode {
+                            name: name.to_string(),
+                            ..node.clone()
+                        }),
+                        None => Some(node.clone()),
+                    })
+                    .collect())
             }
 
             async fn list_views(
@@ -5562,6 +5597,64 @@ mod imp {
             queries: Arc<CapturingQueries>,
         ) -> (McpHost, Arc<Mutex<Vec<AuditRecord>>>) {
             host_with_executor(store, policy, metadata, queries)
+        }
+
+        #[tokio::test]
+        async fn only_columns_traced_to_unmasked_ones_are_returned() {
+            use crate::masking::trace_tests::cases::{HARMLESS, LEAKS, reads_of_a_masked_column};
+            use crate::masking::trace_tests::{
+                email_masked, leaks_of_a_table_rule, names, table_rule,
+            };
+            let mut profile = dev_profile();
+            profile.masking = email_masked();
+            let host = |columns: &[&str]| {
+                let node = |name: &&str| MetadataNode::new(*name, ObjectKind::Column);
+                let metadata = FakeMetadata {
+                    tables: ["users", "t", "o", "orders", "shops", "pg_stats"]
+                        .map(|name| MetadataNode::new(name, ObjectKind::Table))
+                        .to_vec(),
+                    columns: columns.iter().map(node).collect(),
+                };
+                let queries = Arc::new(CapturingQueries {
+                    routes: vec![],
+                    executed: Mutex::new(vec![]),
+                    profiles: Mutex::new(vec![]),
+                    row_count: 1,
+                    long_cell: Some("ann@x.org".into()),
+                });
+                let store = StoreView {
+                    profiles: vec![profile.clone()],
+                    ..Default::default()
+                };
+                host_with(store, McpPolicy::default(), Arc::new(metadata), queries).0
+            };
+            // Only `users` has a masked column.
+            let one = host(&["id", "city", "users.email"]);
+            for (sql, columns) in LEAKS {
+                let hidden = one.hidden_columns(&profile, sql, &names(columns)).await;
+                assert_eq!(hidden.last(), Some(&true), "{sql}");
+            }
+            for sql in reads_of_a_masked_column() {
+                let hidden = one.hidden_columns(&profile, &sql, &names(&["x"])).await;
+                assert_eq!(hidden, [true], "{sql}");
+            }
+            for pattern in ["users.email", "users.*"] {
+                let mut profile = profile.clone();
+                profile.masking = table_rule(pattern);
+                for sql in leaks_of_a_table_rule() {
+                    let hidden = one.hidden_columns(&profile, &sql, &names(&["x"])).await;
+                    assert_eq!(hidden, [true], "{sql}");
+                }
+            }
+            for (sql, columns) in HARMLESS {
+                let hidden = one.hidden_columns(&profile, sql, &names(columns)).await;
+                assert!(!hidden.contains(&true), "{sql}");
+            }
+            // No table read has a masked column.
+            let sql = "SELECT max(id::text) AS m, to_json(t) AS j FROM t";
+            let two = host(&["id", "city"]);
+            let hidden = two.hidden_columns(&profile, sql, &names(&["m", "j"])).await;
+            assert_eq!(hidden, [false, false]);
         }
 
         #[tokio::test]

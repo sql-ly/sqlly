@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::DatabaseType;
 use crate::connection::{
     AuthenticationType, ConnectionId, ConnectionProfile, ConnectionProvenance, ConnectionRoute,
-    EntraAccountBinding, MaskingOverrides, SecretProvider, SecretRef,
+    EntraAccountBinding, SecretProvider, SecretRef,
 };
 
 /// The maximum number of entries retained in the recent-connections list.
@@ -307,6 +307,13 @@ pub struct ExportedProfile {
     pub tls_trust_os_roots: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tls_direct: bool,
+    /// Whether the connection counts as production, when set by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub production_override: Option<bool>,
+    /// The connection's own masks: without them the copy shows what the
+    /// original hides.
+    #[serde(default, skip_serializing_if = "crate::MaskingOverrides::is_empty")]
+    pub masking: crate::MaskingOverrides,
     /// Cloud Lance settings with every secret reference removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lance_remote: Option<crate::lance_remote::LanceRemoteConfig>,
@@ -573,6 +580,8 @@ pub fn export_profile(profile: &ConnectionProfile) -> ExportedProfile {
         block_all_but_select: profile.block_all_but_select,
         confirm_data_changes: profile.confirm_data_changes,
         allow_unbounded_mutations: profile.allow_unbounded_mutations,
+        production_override: profile.production_override,
+        masking: profile.masking.clone(),
         database_type: profile.database_type,
         statement_timeout_seconds: profile.statement_timeout_seconds,
         startup_sql: profile.startup_sql.clone(),
@@ -692,7 +701,7 @@ impl ExportedProfile {
             allow_unbounded_mutations: self.allow_unbounded_mutations,
             confirm_redis_flush_commands: true,
             redis_continue_on_error: false,
-            production_override: None,
+            production_override: self.production_override,
             rollback_policy_defaulted: false,
             entra_account: self.entra_account.clone(),
             runtime_entra_access_token: None,
@@ -734,7 +743,7 @@ impl ExportedProfile {
                 .map(crate::lance_remote::LanceRemoteConfig::without_secrets),
             warehouse: self.warehouse.clone(),
             oracle_options: self.oracle_options.clone(),
-            masking: MaskingOverrides::default(),
+            masking: self.masking.clone(),
             tls_mode: self.tls_mode,
             tls_ca_file: self.tls_ca_file.clone(),
             tls_client_cert_file: self.tls_client_cert_file.clone(),
@@ -1377,5 +1386,28 @@ mod tests {
             old.keepalive.interval(),
             Some(std::time::Duration::from_secs(30))
         );
+    }
+
+    #[test]
+    fn an_exported_connection_keeps_its_masks_and_production_mark() {
+        let mut profile = ConnectionProfile::sql_login(
+            "a",
+            "db",
+            "u",
+            SecretRef {
+                provider: SecretProvider::InMemory,
+                key: "k".into(),
+            },
+        );
+        profile.masking.include.push(crate::MaskRule {
+            pattern: "email".into(),
+            scope: crate::RuleScope::ColumnName,
+        });
+        profile.production_override = Some(true);
+        let json = serde_json::to_string(&export_profile(&profile)).unwrap();
+        let read: ExportedProfile = serde_json::from_str(&json).unwrap();
+        let back = read.into_profile();
+        assert_eq!(back.masking, profile.masking);
+        assert_eq!(back.production_override, Some(true));
     }
 }

@@ -249,7 +249,8 @@ impl AppView {
             hosts.insert(
                 slot,
                 Arc::new(sqlly_services::ServicesToolHost::new(
-                    profile,
+                    ConnectionStore::global().with_current_masking(profile),
+                    <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load(),
                     services.metadata.clone(),
                     services.queries.clone(),
                 )),

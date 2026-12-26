@@ -97,6 +97,7 @@ fn enforced_only(profile: &ConnectionProfile) -> ConnectionProfile {
 fn tool_host(services: &Services, profile: &ConnectionProfile) -> ServicesToolHost {
     ServicesToolHost::new(
         profile.clone(),
+        Default::default(),
         services.metadata.clone(),
         services.queries.clone(),
     )

@@ -237,9 +237,50 @@ fn failed_outcome(message: String) -> InlineRunOutcome {
     }
 }
 
-/// Execute `sql` through the query API with a hard row cap. The cloned
-/// profile is SELECT-only at the driver (`block_all_but_select`).
+/// Execute `sql` with a hard row cap. Masked columns come back masked, and an
+/// error without their values: the outcome is shown beside the conversation
+/// and summed up in it.
 pub async fn execute_inline(
+    services: &Services,
+    profile: &ConnectionProfile,
+    sql: &str,
+    cancel: Arc<AtomicBool>,
+) -> InlineRunOutcome {
+    let mut outcome = run_inline(services, profile, sql, cancel).await;
+    let store = crate::connection::ConnectionStore::global();
+    let masking = store
+        .masking(profile.id.0)
+        .unwrap_or_else(|| profile.masking.clone());
+    let rules =
+        <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load();
+    mask_outcome(&mut outcome, &rules, &masking, sql);
+    outcome
+}
+
+fn mask_outcome(
+    outcome: &mut InlineRunOutcome,
+    rules: &crate::masking_rules::MaskingRules,
+    masking: &sqlly_core::MaskingOverrides,
+    sql: &str,
+) {
+    use sqlly_services::masking::{columns_for_ai, mask_error_values};
+    if let InlineRunStatus::Failed(message) = &mut outcome.status {
+        *message = mask_error_values(rules, masking, sql, message);
+    }
+    let names: Vec<String> = outcome.columns.iter().map(|c| c.name.clone()).collect();
+    let masked = columns_for_ai(rules, masking, sql, &names).hide(true);
+    for row in &mut outcome.rows {
+        for (cell, masked) in row.iter_mut().zip(&masked) {
+            if *masked && !matches!(cell, CellValue::Null) {
+                *cell = CellValue::String(crate::tool_dialog::MASKED_CELL.to_string());
+            }
+        }
+    }
+}
+
+/// Run `sql` through the query API. The cloned profile is SELECT-only at the
+/// driver (`block_all_but_select`).
+async fn run_inline(
     services: &Services,
     profile: &ConnectionProfile,
     sql: &str,
@@ -505,6 +546,11 @@ impl Render for InlineResultView {
     }
 }
 
+/// The statements every route to an AI provider is tested with.
+#[cfg(test)]
+#[path = "../../../crates/sqlly-services/src/masking/trace_cases.rs"]
+pub(crate) mod trace_cases;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -765,5 +811,84 @@ mod tests {
         });
         view.update(cx, |view, cx| view.request_open_in_tab(cx));
         assert_eq!(*events.borrow(), vec!["SELECT 42".to_string()]);
+    }
+
+    #[test]
+    fn an_inline_result_keeps_masked_values_out() {
+        let text = |s: &str| CellValue::String(s.into());
+        let masking = sqlly_core::MaskingOverrides {
+            include: vec![sqlly_core::MaskRule {
+                pattern: "email".into(),
+                scope: sqlly_core::RuleScope::ColumnName,
+            }],
+            exclude: vec![],
+        };
+        let rules = crate::masking_rules::MaskingRules::default();
+        let column = |name: &str| ResultColumn {
+            name: name.into(),
+            data_type: "text".into(),
+            nullable: true,
+        };
+        let mut outcome = InlineRunOutcome {
+            columns: vec![column("id"), column("x")],
+            rows: vec![vec![text("7"), text("ann@x.org")]],
+            truncated: false,
+            elapsed_ms: 1,
+            status: InlineRunStatus::Done,
+        };
+        let sql = "SELECT id, email AS x FROM users";
+        mask_outcome(&mut outcome, &rules, &masking, sql);
+        assert_eq!(outcome.rows[0][0], text("7"));
+        assert_eq!(outcome.rows[0][1], text(crate::tool_dialog::MASKED_CELL));
+
+        // One column as text is not a whole row.
+        let mut totals = InlineRunOutcome {
+            columns: vec![column("total"), column("m")],
+            rows: vec![vec![text("3"), text("7")]],
+            ..failed_outcome(String::new())
+        };
+        let before = totals.rows.clone();
+        let none = sqlly_core::MaskingOverrides::default();
+        let sql_totals = "SELECT count(*) AS total, max(id::text) AS m FROM t";
+        mask_outcome(&mut totals, &rules, &none, sql_totals);
+        assert_eq!(totals.rows, before);
+        mask_outcome(
+            &mut totals,
+            &rules,
+            &none,
+            "SELECT 1 AS total, t::text AS m FROM t",
+        );
+        assert_eq!(totals.rows[0][1], text(crate::tool_dialog::MASKED_CELL));
+
+        for (cases, all_shown) in [(trace_cases::LEAKS, false), (trace_cases::HARMLESS, true)] {
+            for (sql, columns) in cases {
+                let mut outcome = InlineRunOutcome {
+                    columns: columns.iter().map(|name| column(name)).collect(),
+                    rows: vec![columns.iter().map(|_| text("ann@x.org")).collect()],
+                    ..failed_outcome(String::new())
+                };
+                mask_outcome(&mut outcome, &rules, &masking, sql);
+                let shown = |cell: &CellValue| *cell == text("ann@x.org");
+                if all_shown {
+                    assert!(outcome.rows[0].iter().all(shown), "{sql}");
+                } else {
+                    assert!(!outcome.rows[0].last().is_some_and(shown), "{sql}");
+                }
+            }
+        }
+
+        for sql in trace_cases::reads_of_a_masked_column() {
+            let mut outcome = InlineRunOutcome {
+                columns: vec![column("x")],
+                rows: vec![vec![text("ann@x.org")]],
+                ..failed_outcome(String::new())
+            };
+            mask_outcome(&mut outcome, &rules, &masking, &sql);
+            assert_ne!(outcome.rows[0][0], text("ann@x.org"), "{sql}");
+        }
+
+        let mut failed = failed_outcome("bad value 'ann@x.org'".into());
+        mask_outcome(&mut failed, &rules, &masking, sql);
+        assert!(!history_summary(&failed).contains("ann@x.org"));
     }
 }

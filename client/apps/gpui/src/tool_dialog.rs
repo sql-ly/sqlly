@@ -141,7 +141,9 @@ pub enum ToolDialogEvent {
     Close,
     /// Open the AI drawer's Ask lane seeded with a prepared prompt; never
     /// executes anything.
-    AnalyzeWithAi { prompt: String },
+    AnalyzeWithAi {
+        prompt: crate::ai_history_prompt::AiPrompt,
+    },
 }
 
 /// The sibling admin panes the Server Dashboard links to.
@@ -172,17 +174,21 @@ pub(crate) const MASKED_CELL: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u
 /// Indices of the columns the masking rules hide for this connection: the
 /// global patterns (`*password*`, `*token*`, …) and the profile's own
 /// include / exclude overrides, with the same precedence as the results
-/// grid. Tool grids have no single source table, so table-scoped rules do
-/// not apply.
+/// grid. Tool grids have no single source table, so a table-scoped rule
+/// applies to every column of that name, and one for all columns of a table
+/// when `words`, the names in the query, include the table.
 pub(crate) fn masked_column_indices(
     columns: &[ResultColumn],
     rules: &crate::masking_rules::MaskingRules,
     overrides: &sqlly_core::MaskingOverrides,
+    words: &[String],
 ) -> Vec<usize> {
     columns
         .iter()
         .enumerate()
-        .filter(|(_, c)| crate::masking_rules::should_mask(rules, overrides, &c.name, None))
+        .filter(|(_, c)| {
+            crate::masking_rules::should_mask_result(rules, overrides, &c.name, None, Some(words))
+        })
         .map(|(i, _)| i)
         .collect()
 }
@@ -1178,7 +1184,7 @@ mod tests {
         };
         let rules = crate::masking_rules::MaskingRules::default();
         let mut overrides = sqlly_core::MaskingOverrides::default();
-        let masked = masked_column_indices(&set.columns, &rules, &overrides);
+        let masked = masked_column_indices(&set.columns, &rules, &overrides, &[]);
         assert_eq!(masked, [1], "the default `*token*` pattern");
         let shown = set.masked_for_display(&masked);
         assert_eq!(shown.rows[0][1], CellValue::String(MASKED_CELL.into()));
@@ -1194,13 +1200,16 @@ mod tests {
             pattern: "api_token".into(),
             scope: sqlly_core::RuleScope::ColumnName,
         });
-        assert_eq!(masked_column_indices(&set.columns, &rules, &overrides), [2]);
+        assert_eq!(
+            masked_column_indices(&set.columns, &rules, &overrides, &[]),
+            [2]
+        );
         // Masking switched off masks nothing.
         let off = crate::masking_rules::MaskingRules {
             enabled: false,
             ..Default::default()
         };
-        assert!(masked_column_indices(&set.columns, &off, &overrides).is_empty());
+        assert!(masked_column_indices(&set.columns, &off, &overrides, &[]).is_empty());
     }
 
     #[test]

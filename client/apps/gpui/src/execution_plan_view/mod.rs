@@ -307,8 +307,11 @@ impl ExecutionPlanView {
     /// operators. `None` when no plan has been captured. The digest is capped
     /// so a large plan cannot bloat the prompt, and it never includes the raw
     /// plan document.
-    pub fn ai_explain_prompt(&self) -> Option<String> {
-        ai_explain_prompt_for(&self.statements)
+    pub fn ai_explain_prompt(
+        &self,
+        masking: &sqlly_core::MaskingOverrides,
+    ) -> Option<crate::ai_history_prompt::AiPrompt> {
+        ai_explain_prompt_for(&self.statements, masking)
     }
 
     /// Mark a capture as in flight. The previous plan stays visible until the

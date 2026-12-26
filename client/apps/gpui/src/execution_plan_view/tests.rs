@@ -88,9 +88,9 @@ fn join_ids(active: &StatementPlans) -> (i32, i32, i32) {
 
 #[test]
 fn ai_explain_prompt_digests_findings_and_operators() {
-    assert!(ai_explain_prompt_for(&[]).is_none());
+    assert!(ai_explain_prompt_for(&[], &Default::default()).is_none());
     let plans = vec![join_statement()];
-    let prompt = ai_explain_prompt_for(&plans).expect("has statements");
+    let prompt = ai_explain_prompt_for(&plans, &Default::default()).expect("has statements");
     assert!(prompt.contains("Explain this SQL execution plan"));
     assert!(prompt.contains("Findings:"), "{prompt}");
     assert!(prompt.contains("orders"));
@@ -766,7 +766,10 @@ fn the_finding_count_waits_for_a_background_analysis(cx: &mut gpui::TestAppConte
         view.set_imported_plans(PlanKind::Actual, "wide.txt".into(), wide_plans(), cx);
         assert!(view.is_analysing());
         assert_eq!(view.finding_count(), 0, "no stale count while analysing");
-        assert!(view.ai_explain_prompt().is_none(), "no stale digest");
+        assert!(
+            view.ai_explain_prompt(&Default::default()).is_none(),
+            "no stale digest"
+        );
     });
     assert!(
         events.borrow().is_empty(),
@@ -923,4 +926,35 @@ fn learn_links_are_not_shown_in_english_in_other_languages() {
     assert_ne!(title.as_ref(), link.title);
     assert!(title.contains("sqlly.app"), "{title}");
     assert_eq!(learn.as_ref(), format!("sqlly.app{}", link.path));
+}
+
+/// The plan records the values a parameter was compiled for and ran with; a
+/// variable's can be read from any column.
+#[test]
+fn the_ai_digest_leaves_parameter_and_masked_values_out() {
+    use sqlly_lang::DisplayMessage;
+    use sqlly_services::plans::PlanParameter;
+    let mut plans = join_statement();
+    plans.plan.parameters.push(PlanParameter {
+        name: "@who".into(),
+        data_type: None,
+        compiled_value: Some("(7)".into()),
+        runtime_value: Some("N'bob@x.org'".into()),
+    });
+    let finding = plans.findings.first_mut().expect("a finding");
+    finding.summary =
+        DisplayMessage::raw("Compiled for @who = (7), ran with N'bob@x.org'; reads 1,007 rows");
+    finding.why = DisplayMessage::raw("Filter: email = 'ann@x.org'");
+    plans.statement_text = "SELECT id FROM users WHERE email = @who".into();
+    let masking = sqlly_core::MaskingOverrides {
+        include: vec![sqlly_core::MaskRule {
+            pattern: "email".into(),
+            scope: sqlly_core::RuleScope::ColumnName,
+        }],
+        exclude: vec![],
+    };
+    let prompt = ai_explain_prompt_for(&[plans], &masking).expect("a digest");
+    assert!(!prompt.contains("@x.org"), "{prompt}");
+    assert!(!prompt.contains("(7)"), "{prompt}");
+    assert!(prompt.contains("1,007 rows"), "{prompt}");
 }

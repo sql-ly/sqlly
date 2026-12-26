@@ -546,6 +546,9 @@ pub struct ConnectionEditor {
     /// the store; Cancel writes nothing. Never set together with
     /// `editing_id`.
     duplicate_of: Option<Uuid>,
+    /// The profile the form was filled from: a saved one, or a duplicate's
+    /// copy. Holds what the form does not show.
+    loaded: Option<ConnectionProfile>,
     /// Live host-validation result for the "Server" field. Updated on every
     /// keystroke via `host_validator::validate_host`, mirroring the Swift
     /// `ServerListTabController.validateHostUI()` → `hostValidationLabel`.
@@ -1880,6 +1883,7 @@ impl ConnectionEditor {
             error: None,
             notice: None,
             duplicate_of: None,
+            loaded: None,
             host_validation: HostValidationResult::Empty,
             baseline_fingerprint: None,
             sections: sections::SectionState::default(),
@@ -2010,6 +2014,7 @@ impl ConnectionEditor {
         let saved_tunnel_profile = profile.tunnel_profile;
         let mut editor = Self::new(router, log, entra_accounts_registry, window, cx);
         editor.editing_id = Some(id);
+        editor.loaded = Some(profile.clone());
         editor
             .lance_cloud
             .update(cx, |form, cx| form.load(&profile, window, cx));
@@ -3069,6 +3074,7 @@ impl ConnectionEditor {
             .read(cx)
             .apply(&mut profile, LanceSecretMode::Save)?;
         self.oracle_form.read(cx).apply(&mut profile);
+        self.carry_hidden_fields(&mut profile);
         self.with_sentinel(profile, true, cx)
     }
 
@@ -3247,7 +3253,23 @@ impl ConnectionEditor {
             .read(cx)
             .apply(&mut profile, LanceSecretMode::Test)?;
         self.oracle_form.read(cx).apply(&mut profile);
+        self.carry_hidden_fields(&mut profile);
         self.with_sentinel(profile, false, cx)
+    }
+
+    /// Keep what this form has no control for, masks above all, from the
+    /// profile being edited (as saved now) or duplicated.
+    fn carry_hidden_fields(&self, profile: &mut ConnectionProfile) {
+        let saved = self
+            .editing_id
+            .and_then(|id| ConnectionStore::global().get(id));
+        if let Some(source) = saved.as_ref().or(self.loaded.as_ref()) {
+            crate::connection::carry_hidden_fields(
+                crate::connection::ProfileForm::Dialog,
+                profile,
+                source,
+            );
+        }
     }
 
     /// The user name for the profile. An external Oracle sign-in has none;
@@ -3373,7 +3395,7 @@ impl ConnectionEditor {
             );
             return;
         }
-        let mut profile = match self.build_profile(cx) {
+        let profile = match self.build_profile(cx) {
             Ok(profile) => profile,
             Err(e) => {
                 self.show_error(e, cx);
@@ -3464,19 +3486,6 @@ impl ConnectionEditor {
             });
         }
         if let Some(id) = self.editing_id {
-            // The form does not expose observed status or the favorite star;
-            // carry both forward so saving an edit never clears health history
-            // or unstars the profile.
-            if let Some(existing) = &previous_profile {
-                profile.status = existing.status.clone();
-                profile.favorite = existing.favorite;
-                // Redis database names and the visible-databases list are
-                // set from the explorer, not this form.
-                profile.redis_db_aliases = existing.redis_db_aliases.clone();
-                profile.redis_visible_databases = existing.redis_visible_databases.clone();
-                // Schemas hidden from the explorer are set there too.
-                profile.hidden_schemas = existing.hidden_schemas.clone();
-            }
             store.update(id, profile.clone());
             // Saving a session-only connection (one opened from a URL) keeps
             // it; its password just went to the keyring above.
@@ -12415,6 +12424,73 @@ mod tests {
         profile.notes = Some("Reporting replica.\nAsk #data before heavy queries.".into());
         profile.block_all_but_select = true;
         profile
+    }
+
+    /// Saving an edit, and duplicating, once dropped every mask.
+    #[gpui::test]
+    fn saving_or_duplicating_a_connection_keeps_its_masks(cx: &mut gpui::TestAppContext) {
+        keyring::mock::install();
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let _store = crate::connection::TestStoreGuard::with(ConnectionStore::from_path(
+            dir.path().join("connections.json"),
+        ));
+        let store = ConnectionStore::global();
+        let mut old = keychain_login_profile("Reporting", Uuid::new_v4());
+        crate::connection::override_masking(&mut old.masking, "email", true);
+        crate::connection::override_masking(&mut old.masking, "city", false);
+        old.statement_timeout_seconds = Some(90);
+        old.application_name = "reports".into();
+        old.confirm_redis_flush_commands = false;
+        old.enforce_read_only = true;
+        old.favorite = true;
+        old.hide_schema("app", "staging");
+        store.add_unsaved(old.clone());
+
+        let registry =
+            EntraAccountRegistryStore::from_path(dir.path().join("accounts.json")).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ConnectionEditor::from_profile(
+                ServiceRouter::new(sqlly_services::Services::new()),
+                crate::log_console::DiagnosticLog::new(
+                    crate::log_console::DiagnosticLogLevel::Error,
+                ),
+                registry,
+                store.get(old.id.0).unwrap(),
+                window,
+                cx,
+            )
+        });
+        // Masked in the results while the dialog is open.
+        store.override_masking(old.id.0, "phone", true).unwrap();
+        view.update(cx, |editor, cx| {
+            editor.name = "Renamed".into();
+            editor.handle_save(cx);
+            assert_eq!(editor.error, None);
+        });
+        let saved = store.get(old.id.0).unwrap();
+        assert_eq!(saved.name, "Renamed");
+        assert_eq!(saved.masking.include.len(), 2);
+        assert_eq!(saved.masking.exclude, old.masking.exclude);
+        assert_eq!(saved.statement_timeout_seconds, Some(90));
+        assert_eq!(saved.application_name, "reports");
+        assert!(!saved.confirm_redis_flush_commands);
+        assert!(saved.enforce_read_only);
+        assert!(saved.favorite);
+        assert_eq!(saved.hidden_schemas, old.hidden_schemas);
+
+        let (copy, cx, _temp) = make_duplicate_editor(saved.clone(), vec![], cx);
+        let copy = copy
+            .update(cx, |editor, cx| editor.build_profile(cx))
+            .unwrap();
+        assert_ne!(copy.id, saved.id);
+        assert_eq!(copy.masking, saved.masking);
+        assert_eq!(copy.statement_timeout_seconds, Some(90));
+        assert!(copy.enforce_read_only);
     }
 
     #[gpui::test]

@@ -11,12 +11,12 @@ use std::time::{Duration, Instant};
 
 /// Points the session file at a temp dir for this test thread and puts it
 /// back when the test ends (pass or fail).
-struct SessionFileGuard {
+pub(super) struct SessionFileGuard {
     _dir: tempfile::TempDir,
 }
 
 impl SessionFileGuard {
-    fn with(session: &WorkspaceSession) -> Self {
+    pub(super) fn with(session: &WorkspaceSession) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("workspace-session.json");
         crate::workspace_session::save_session(session, &path).expect("write session");
@@ -31,7 +31,9 @@ impl Drop for SessionFileGuard {
     }
 }
 
-fn open_app(cx: &mut TestAppContext) -> (gpui::Entity<AppView>, &mut gpui::VisualTestContext) {
+pub(super) fn open_app(
+    cx: &mut TestAppContext,
+) -> (gpui::Entity<AppView>, &mut gpui::VisualTestContext) {
     crate::ensure_test_tokio_runtime();
     cx.dispatcher.allow_parking();
     cx.update(|cx| {

@@ -1961,7 +1961,10 @@ impl AppView {
                     columns: result_set.columns,
                     rows: result_set.rows,
                     rows_affected: None,
+                    masked: Vec::new(),
                 }],
+                // Nothing in the file says which connection it was.
+                crate::results::ResultOrigin::default(),
                 cx,
             );
         });

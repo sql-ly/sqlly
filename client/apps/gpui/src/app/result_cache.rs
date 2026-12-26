@@ -54,6 +54,7 @@ impl AppView {
             engine,
             query,
             completed_unix_ms,
+            connections: results.read(cx).result_connections(),
         };
         let async_cx = cx.to_async();
         cx.spawn(async move |_this, _cx| {
@@ -131,9 +132,13 @@ impl AppView {
                             // cache recorded it (the tab may be connected
                             // elsewhere now); unknown when unrecorded.
                             let db = crate::result_cache::engine_from_name(&meta.engine);
+                            let origin = crate::results::ResultOrigin {
+                                connections: meta.connections,
+                                sql: Some(meta.query),
+                            };
                             tab.results.update(cx, |r, cx| {
                                 r.set_results_engine(db);
-                                r.set_historical_results(banner, sets, cx);
+                                r.set_historical_results(banner, sets, origin, cx);
                             });
                         }
                     })

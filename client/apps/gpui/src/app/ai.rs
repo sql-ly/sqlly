@@ -909,10 +909,10 @@ impl AppView {
             panel.set_editor_selection(Some(sel.clone()));
             panel.set_project_root(root);
             panel.open_ask_with_prompt(
-                crate::localization::format(
+                crate::ai_history_prompt::AiPrompt::about_selection(crate::localization::format(
                     "shell.ai.explain_selection_prompt",
                     &[("sql", &bounded)],
-                ),
+                )),
                 cx,
             );
         });
@@ -923,7 +923,7 @@ impl AppView {
     /// Open the AI drawer seeded with a plain-language "explain this error"
     /// prompt for the most recent failed query. No-op with no recorded error.
     pub(super) fn handle_explain_last_error(&mut self, cx: &mut Context<Self>) {
-        let Some(failure) = self.last_query_error.clone() else {
+        let Some(mut failure) = self.last_query_error.clone() else {
             self.set_status(
                 StatusLevel::Info,
                 crate::localization::text("shell.ai.no_recent_error"),
@@ -949,9 +949,22 @@ impl AppView {
         // captured NOW, bound to the failing tab, and travels with the
         // conversation; with the tab gone there is nothing to replace into,
         // so the conversation is explain-only.
+        // The database may quote a stored value in its error; a masked one is
+        // not for the AI provider.
+        let results = self
+            .tab_index_by_id(&failure.tab_id)
+            .and_then(|index| self.tabs.get(index))
+            .map(|tab| tab.results.clone());
+        let masking = match &results {
+            Some(results) => results.read(cx).masking_overrides(),
+            None => ConnectionStore::global().masking_of_any(),
+        };
+        let error =
+            crate::ai_history_prompt::MaskedText::new(&masking, &failure.sql, &failure.error);
+        failure.error = error.to_string();
         let context = self.error_fix_context_for(&failure, cx);
         self.ai_panel.update(cx, |p, cx| {
-            p.open_explain_error(&failure.error, &failure.sql, context, cx)
+            p.open_explain_error(&error, &failure.sql, context, cx)
         });
         self.ai_visible = true;
         cx.notify();
@@ -1145,7 +1158,10 @@ impl AppView {
             return;
         };
         let results = tab.results.read(cx);
-        let error = results.execution_error().map(str::to_string);
+        let masking = results.masking_overrides();
+        let error = results
+            .execution_error()
+            .map(|error| crate::ai_history_prompt::MaskedText::new(&masking, &sql, error));
         let outcome = if error.is_some() {
             "failed"
         } else if results.is_running() {
@@ -1161,16 +1177,25 @@ impl AppView {
         let database = profile.and_then(|p| p.database.as_deref());
         let timestamp = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
         let plan_digest = results.ai_plan_explain_prompt(cx);
+        // The results may come from another connection than the active one.
+        let ran_on = results.result_connections();
+        let engine = crate::connection::ConnectionStore::global()
+            .list()
+            .into_iter()
+            .find(|own| ran_on.first() == Some(&own.id.0))
+            .map(|own| own.database_type)
+            .or_else(|| profile.map(|own| own.database_type));
         let input = crate::ai_history_prompt::HistoryAnalysisInput {
             sql: &sql,
+            engine,
             server,
             database,
             timestamp: &timestamp,
             duration_ms: results.elapsed_ms(),
             outcome,
             rows_affected: Some(results.total_rows() as u64),
-            error_text: error.as_deref(),
-            plan_digest: plan_digest.as_deref(),
+            error_text: error.as_ref(),
+            plan_digest: plan_digest.as_ref(),
         };
         let prompt = crate::ai_history_prompt::build_history_analysis_prompt(&input);
         self.ai_panel

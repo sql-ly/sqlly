@@ -133,6 +133,8 @@ pub(crate) use unlock::open_upgrade_surface_from;
 mod chrome_region;
 mod dbt;
 #[cfg(test)]
+mod masking_tests;
+#[cfg(test)]
 mod session_restore_tests;
 pub(crate) mod tools;
 mod validation;
@@ -3862,46 +3864,33 @@ impl AppView {
                 column_name,
                 include,
             } => {
-                let Some(mut profile) = self.active_profile.clone() else {
-                    return;
-                };
-                let rule = sqlly_core::MaskRule {
-                    pattern: column_name.clone(),
-                    scope: sqlly_core::RuleScope::ColumnName,
-                };
-                if *include {
-                    profile
-                        .masking
-                        .exclude
-                        .retain(|existing| existing.pattern != *column_name);
-                    if !profile
-                        .masking
-                        .include
-                        .iter()
-                        .any(|existing| existing.pattern == *column_name)
-                    {
-                        profile.masking.include.push(rule);
-                    }
-                } else {
-                    profile
-                        .masking
-                        .include
-                        .retain(|existing| existing.pattern != *column_name);
-                    if !profile
-                        .masking
-                        .exclude
-                        .iter()
-                        .any(|existing| existing.pattern == *column_name)
-                    {
-                        profile.masking.exclude.push(rule);
+                // The connection the result came from, which need not be the
+                // one the tab or window is on now.
+                let store = crate::connection::ConnectionStore::global();
+                let mut saved = false;
+                for id in results.read(cx).result_connections() {
+                    let Some(masking) = store.override_masking(id, column_name, *include) else {
+                        continue;
+                    };
+                    saved = true;
+                    if let Some(active) = self.active_profile.as_mut().filter(|p| p.id.0 == id) {
+                        active.masking = masking;
                     }
                 }
-                crate::connection::ConnectionStore::global().update(profile.id.0, profile.clone());
-                self.active_profile = Some(profile.clone());
-                results.update(cx, |view, cx| {
-                    view.set_masking_overrides(profile.masking.clone());
-                    view.rebuild_all_grids_from_source(cx);
-                });
+                if saved {
+                    self.sidebar.update(cx, |s, cx| s.refresh_connections(cx));
+                } else {
+                    if *include {
+                        results.update(cx, |view, cx| view.mask_column_here(column_name, cx));
+                    }
+                    self.set_status(
+                        StatusLevel::Warning,
+                        crate::localization::text("shell.results.mask_connection_unknown"),
+                    );
+                    cx.notify();
+                }
+                // Every tab and window showing this connection's results.
+                cx.refresh_windows();
             }
             crate::results::ResultsViewEvent::AdvanceQuery { .. } => {}
             // The tab strip's unsaved dot counts staged grid edits.

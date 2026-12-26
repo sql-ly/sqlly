@@ -735,6 +735,7 @@ mod tests {
             },
         );
         NotebookContext {
+            masked: Default::default(),
             doc: doc.clone(),
             outputs: BTreeMap::new(),
             runtime: BTreeMap::new(),

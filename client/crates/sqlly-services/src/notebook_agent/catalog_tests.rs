@@ -172,6 +172,7 @@ fn review_findings() -> Vec<Finding> {
         },
     );
     let ctx = NotebookContext {
+        masked: Default::default(),
         trust: TrustDecision::untrusted(&doc),
         doc,
         outputs,
@@ -248,6 +249,7 @@ fn explain_findings() -> Vec<Finding> {
     ));
     let doc = NotebookDoc::new("t", &mut SeededIds(4));
     let ctx = NotebookContext {
+        masked: Default::default(),
         trust: TrustDecision::untrusted(&doc),
         doc,
         outputs: BTreeMap::new(),

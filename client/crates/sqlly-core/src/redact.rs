@@ -317,6 +317,43 @@ pub fn strip_statement_values(text: &str, engine: DatabaseType) -> Option<String
     Some(out)
 }
 
+/// `text` with nothing left that can be a stored value, for a statement of
+/// somebody else's that goes to an AI provider: [`strip_statement_values`]
+/// also without its numbers and whatever is in double quotes, which some
+/// servers read as text. On a command engine only the command names stay.
+///
+/// `None` when the engine is not known or the text cannot be read with
+/// certainty: then nothing of it may be sent.
+#[must_use]
+pub fn statement_outline(text: &str, engine: Option<DatabaseType>) -> Option<String> {
+    let engine = engine?;
+    let stripped = strip_statement_values(text, engine)?;
+    if engine.is_command_engine() {
+        return Some(stripped);
+    }
+    let mut out = String::with_capacity(stripped.len());
+    let mut chars = stripped.chars().peekable();
+    let mut in_word = false;
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            // Cut off in the middle: what is quoted is not certain.
+            while chars.next()? != '"' {}
+            out.push_str("\"<redacted>\"");
+            in_word = false;
+        } else if c.is_numeric() && !in_word {
+            while chars
+                .next_if(|c| c.is_alphanumeric() || matches!(c, '.' | '_'))
+                .is_some()
+            {}
+            out.push('0');
+        } else {
+            in_word = c.is_alphanumeric() || c == '_';
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
 /// Whether data follows the statement in the same text: `COPY … FROM STDIN`,
 /// ClickHouse's `INSERT … FORMAT CSV`, Kusto's `.ingest inline`.
 fn sends_rows(reader: &Reader, text: &str, engine: DatabaseType) -> bool {
@@ -1804,6 +1841,44 @@ fn redis_secrets(args: &[Vec<u8>]) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_outline_of_a_statement_holds_no_value() {
+        use DatabaseType::{Kusto, MySql, Postgres, Redis, SqlServer};
+        let outline = |sql: &str, engine| statement_outline(sql, Some(engine));
+        for (sql, engine) in [
+            ("SELECT a FROM t WHERE x = 'ann' AND n = 4711", Postgres),
+            (
+                "SELECT a FROM t WHERE x = $$ann$$ AND n > 4711.5e3",
+                Postgres,
+            ),
+            (
+                "SELECT a FROM t WHERE x = E'it\\'s ann' AND n=-4711",
+                Postgres,
+            ),
+            (
+                "SELECT a FROM t WHERE x = \"ann\" AND n IN (4711,0x4711)",
+                MySql,
+            ),
+            ("SELECT a FROM t WHERE x = 'it\\' ann' AND n = 4711", MySql),
+            ("SELECT a FROM t WHERE \"ann\" = N'ann' -- 4711", SqlServer),
+            ("t | where x == \"ann\" and n == 4711", Kusto),
+        ] {
+            let out = outline(sql, engine).unwrap();
+            assert!(!out.contains("ann") && !out.contains("4711"), "{out}");
+            assert!(
+                out.contains("where") || out.contains("FROM t WHERE"),
+                "{out}"
+            );
+        }
+        assert_eq!(
+            outline("SELECT col1, t2.c FROM t2", Postgres).unwrap(),
+            "SELECT col1, t2.c FROM t2"
+        );
+        assert_eq!(outline("SET user:4711 ann", Redis).unwrap(), "SET");
+        assert_eq!(outline("SELECT a FROM t WHERE x = 'an", Postgres), None);
+        assert_eq!(statement_outline("SELECT 4711", None), None);
+    }
 
     fn masked(sql: &str) -> String {
         mask_statement_secrets(sql, DatabaseType::Postgres)

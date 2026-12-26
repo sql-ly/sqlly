@@ -66,6 +66,9 @@ pub enum Freshness {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Provenance {
     pub connection_label: String,
+    /// The connection itself: its name can change or be used again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<uuid::Uuid>,
     pub database: Option<String>,
     /// `production`, `staging`, `development` or `unknown`.
     pub environment: Option<String>,

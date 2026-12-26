@@ -46,6 +46,8 @@ pub(crate) struct TabTransfer {
     /// The engine those results ran on (the tab's connection may have
     /// changed since), so the target window reads their columns the same.
     pub results_engine: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    /// The connections and statement they came from, which decide their masks.
+    pub results_origin: crate::results::ResultOrigin,
     /// Some set arrived cut short (a spilled set's bounded prefix).
     pub results_truncated: bool,
     pub auto_refresh_secs: Option<u64>,
@@ -250,7 +252,7 @@ impl AppView {
             .collect()
     }
 
-    fn capture_tab_transfer(
+    pub(super) fn capture_tab_transfer(
         &self,
         tab_idx: usize,
         cx: &Context<Self>,
@@ -287,6 +289,10 @@ impl AppView {
         let (result_sets, results_truncated) =
             results.snapshot_sets_for_move(MOVED_SPILL_ROW_CAP, cx);
         let results_engine = results.results_engine();
+        let results_origin = crate::results::ResultOrigin {
+            connections: results.result_connections(),
+            sql: results.query_sql().map(str::to_string),
+        };
         Ok(TabTransfer {
             name: tab.name.clone(),
             file_path: tab.file_path.clone(),
@@ -301,6 +307,7 @@ impl AppView {
             last_run_sql: tab.last_run_sql.clone(),
             result_sets,
             results_engine,
+            results_origin,
             results_truncated,
             auto_refresh_secs: tab.auto_refresh_secs,
             disk_state: tab.disk_state,
@@ -520,6 +527,7 @@ impl AppView {
             last_run_sql,
             result_sets,
             results_engine,
+            results_origin,
             results_truncated,
             auto_refresh_secs,
             disk_state,
@@ -558,7 +566,8 @@ impl AppView {
         if !result_sets.is_empty() {
             results.update(cx, |r, cx| {
                 r.set_results_engine(results_engine);
-                r.set_historical_results(moved_results_banner(results_truncated), result_sets, cx);
+                let banner = moved_results_banner(results_truncated);
+                r.set_historical_results(banner, result_sets, results_origin, cx);
             });
         }
         if let Some(dir) = history_dir {
@@ -703,6 +712,7 @@ mod tests {
             last_run_sql: None,
             result_sets: Vec::new(),
             results_engine: None,
+            results_origin: Default::default(),
             results_truncated: false,
             auto_refresh_secs: Some(30),
             disk_state: crate::file_watch::DiskState::default(),

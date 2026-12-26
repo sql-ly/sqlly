@@ -3720,14 +3720,12 @@ impl AppView {
         cx: &Context<Self>,
     ) -> Option<ConnectionProfile> {
         let id = *server_id?;
-        let mut profile = self
-            .sidebar
-            .read(cx)
-            .connections()
-            .iter()
-            .find(|p| p.id.0 == id)
-            .cloned()
-            .or_else(|| ConnectionStore::global().get(id))?;
+        // The sidebar's list is only as new as its last refresh; an older copy
+        // would bring back masks and settings changed since.
+        let mut profile = ConnectionStore::global().get(id).or_else(|| {
+            let listed = self.sidebar.read(cx).connections();
+            listed.iter().find(|p| p.id.0 == id).cloned()
+        })?;
         if let Some(db) = database.filter(|d| !d.is_empty()) {
             profile.database = Some(db.to_string());
         }

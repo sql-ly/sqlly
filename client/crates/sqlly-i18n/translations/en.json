@@ -68433,6 +68433,10 @@
         "location": "Workbench → Status bar: success message after locking results into the query when some settings could not be written; points to the Messages tab for details and mentions the undo shortcut (⌘Z).",
         "value": "Locked the results into the query; see Messages for what a directive can't carry. ⌘Z undoes it."
       },
+      "mask_connection_unknown": {
+        "location": "Workbench → Status bar: warning after choosing to always or never mask a column on this connection, from the results grid menu, when the connection the result came from is not known (an opened file or an old saved result). “Masking rules” is the menu item that opens the settings.",
+        "value": "SQLly doesn't know which connection these results came from, so nothing was saved. Use Masking rules to mask the column everywhere."
+      },
       "settings_already_applied": {
         "location": "Workbench → Status bar: info message shown when Result Settings or the result name menu asks for settings the query already contains; {result_set} is the result set’s number.",
         "value": "The query already has these settings for Results {result_set}."

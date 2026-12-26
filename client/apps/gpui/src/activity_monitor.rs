@@ -1730,15 +1730,33 @@ impl ActivityMonitorPane {
             "Live database server telemetry: the {} view of an activity monitor",
             self.tab.label()
         );
+        let engine = self.context.profile.database_type;
         let columns = self.source_columns.clone();
         let rows = self.source_rows.clone();
+        let masking = crate::connection::ConnectionStore::global().masking_of_any();
+        let rules =
+            <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load();
+        let masked: Vec<bool> = columns
+            .iter()
+            .map(|c| {
+                sqlly_services::masking::should_mask_result(
+                    &rules,
+                    &masking,
+                    &c.name,
+                    None,
+                    Some(&[]),
+                )
+            })
+            .collect();
         let generation = self.refresh_generation;
         cx.spawn(async move |this, cx| {
             let verdicts = crate::admin_triage::triage_rows(
                 provider.as_ref(),
                 &context,
+                engine,
                 &columns,
                 &rows,
+                &masked,
                 crate::admin_triage::TRIAGE_MAX_ROWS,
             )
             .await;

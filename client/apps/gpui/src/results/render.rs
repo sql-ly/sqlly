@@ -399,6 +399,7 @@ impl ResultsView {
 impl Render for ResultsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = Theme::scaled;
+        self.sync_masking(cx);
         // Profile the visible slot's columns through the optional decision
         // model, at most once per slot; a cheap flag check on every other
         // frame.
