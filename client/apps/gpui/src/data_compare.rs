@@ -1022,22 +1022,20 @@ impl DataComparePane {
 /// The query services spawn their producers with `tokio::spawn`, which panics
 /// ("must be called from the context of a Tokio 1.x runtime") on a gpui
 /// background thread — that is what killed SQLLY when Compare looked up the
-/// primary key. On native the future is `block_on`'d on the runtime from the
-/// gpui background thread (the `tool_dialog::run_query` pattern), so the
-/// foreground await is always woken from a gpui thread. The browser build has
-/// no tokio: its services are reactor-free and run as-is.
-fn spawn_on_app_runtime<V: 'static, T: Send + 'static>(
+/// primary key. The work runs on a tokio blocking thread because reading two
+/// databases is too deep for gpui's small background stacks (see
+/// [`crate::run_on_tokio`]). Tests block a gpui background thread instead, whose
+/// dispatcher aborts on a wake from any other thread. The browser build has no
+/// tokio: its services are reactor-free and run as-is.
+pub(crate) fn spawn_on_app_runtime<V: 'static, T: Send + 'static>(
     cx: &mut gpui::Context<V>,
     future: impl std::future::Future<Output = T> + Send + 'static,
 ) -> gpui::Task<T> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        cx.background_spawn(async move { crate::tokio_handle().block_on(future) })
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        cx.background_spawn(future)
-    }
+    #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+    let future = crate::run_on_tokio(future);
+    #[cfg(all(not(target_arch = "wasm32"), test))]
+    let future = async move { crate::tokio_handle().block_on(future) };
+    cx.background_spawn(future)
 }
 
 // Cohesive streaming-compare driver; splitting the args would not clarify it.
@@ -1057,12 +1055,12 @@ async fn run_streaming_compare(
 ) -> Result<(Vec<ResultColumn>, Vec<usize>, DataDiff), String> {
     let mut left_handle = left_services
         .queries
-        .execute(&left_profile, &left_sql, 256)
+        .execute_exact_values(&left_profile, None, &left_sql, 256)
         .await
         .map_err(|error| error.to_string())?;
     let mut right_handle = right_services
         .queries
-        .execute(&right_profile, &right_sql, 256)
+        .execute_exact_values(&right_profile, None, &right_sql, 256)
         .await
         .map_err(|error| error.to_string())?;
     let _ = task_tx.send((left_handle.task_id.clone(), right_handle.task_id.clone()));
@@ -1102,8 +1100,13 @@ async fn run_streaming_compare(
         // a Completed) consumed before it exists would be lost — the compare
         // then waited forever for a side it had already finished. Unread
         // rows wait in that side's bounded channel (backpressure).
-        let left_ready = joiner.is_some() || left_columns.is_empty();
-        let right_ready = joiner.is_some() || right_columns.is_empty();
+        // Nor is a side read while its rows still wait for the other's.
+        let left_ready = joiner
+            .as_ref()
+            .map_or(left_columns.is_empty(), |joiner| !joiner.left_waits());
+        let right_ready = joiner
+            .as_ref()
+            .map_or(right_columns.is_empty(), |joiner| !joiner.right_waits());
         tokio::select! {
             left_event = left_handle.events.recv(), if !left_done && left_ready => {
                 match left_event {
@@ -1123,7 +1126,21 @@ async fn run_streaming_compare(
                         let _ = right_services.queries.cancel(&right_task).await;
                         return Err(message);
                     }
-                    Some(QueryEvent::Completed { .. }) | Some(QueryEvent::Cancelled) | None => {
+                    Some(
+                        QueryEvent::TruncatedCells { .. }
+                        | QueryEvent::SpillManifest { .. }
+                        | QueryEvent::SpillWindow { .. }
+                        | QueryEvent::RowsProgress { .. }
+                        | QueryEvent::Cancelled,
+                    )
+                    | None => {
+                        let _ = left_services.queries.cancel(&left_task).await;
+                        let _ = right_services.queries.cancel(&right_task).await;
+                        return Err(crate::localization::text(
+                            "results.data_compare.incomplete_result",
+                        ));
+                    }
+                    Some(QueryEvent::Completed { .. }) => {
                         if let Some(joiner) = joiner.as_mut() {
                             joiner.left_finished();
                         }
@@ -1150,7 +1167,21 @@ async fn run_streaming_compare(
                         let _ = right_services.queries.cancel(&right_task).await;
                         return Err(message);
                     }
-                    Some(QueryEvent::Completed { .. }) | Some(QueryEvent::Cancelled) | None => {
+                    Some(
+                        QueryEvent::TruncatedCells { .. }
+                        | QueryEvent::SpillManifest { .. }
+                        | QueryEvent::SpillWindow { .. }
+                        | QueryEvent::RowsProgress { .. }
+                        | QueryEvent::Cancelled,
+                    )
+                    | None => {
+                        let _ = left_services.queries.cancel(&left_task).await;
+                        let _ = right_services.queries.cancel(&right_task).await;
+                        return Err(crate::localization::text(
+                            "results.data_compare.incomplete_result",
+                        ));
+                    }
+                    Some(QueryEvent::Completed { .. }) => {
                         if let Some(joiner) = joiner.as_mut() {
                             joiner.right_finished();
                         }
@@ -1673,6 +1704,33 @@ mod tests {
         view.read_with(cx, |pane, _| {
             (pane.phase, pane.error.clone(), pane.diff.clone())
         })
+    }
+
+    /// Two values that agree for their first 20 KB: a compare that read the
+    /// grid's shortened previews would call these rows equal.
+    #[test]
+    fn differences_late_in_a_long_value_are_found() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let long = "x".repeat(20_000);
+        let left = sqlite_side(dir.path(), "left.db", &[(1, &long)]);
+        let right = sqlite_side(dir.path(), "right.db", &[(1, &format!("{long}y"))]);
+        let services = sqlly_services::Services::new();
+        let sql = "SELECT * FROM t ORDER BY id".to_string();
+        let (task_tx, _task_rx) = tokio::sync::oneshot::channel();
+        let (_, _, diff) = tokio::runtime::Runtime::new()
+            .expect("runtime")
+            .block_on(run_streaming_compare(
+                services.clone(),
+                left,
+                sql.clone(),
+                services,
+                right,
+                sql,
+                vec!["id".into()],
+                task_tx,
+            ))
+            .expect("compare");
+        assert_eq!((diff.changed.len(), diff.unchanged), (1, 0));
     }
 
     fn assert_expected_diff(outcome: (ComparePhase, Option<String>, Option<DetailedDiff>)) {

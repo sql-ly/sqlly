@@ -19,6 +19,7 @@ pub mod formula_guard;
 pub mod kusto_endpoint;
 pub mod lance_remote;
 pub mod object_model;
+pub mod open_files;
 pub mod operational;
 pub mod oracle_tns;
 pub mod redact;
@@ -81,6 +82,7 @@ pub use event::{
 };
 pub use kusto_endpoint::{KustoEndpoint, KustoEndpointError, is_kusto_host, kusto_token_scope};
 pub use object_model::*;
+pub use open_files::{hard_open_file_limit, raise_open_file_limit};
 pub use operational::*;
 pub use oracle_tns::{
     OracleConnectionOptions, OracleSessionRole, TnsAddress, TnsEntry, discover_tnsnames_paths,

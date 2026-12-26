@@ -1,6 +1,6 @@
 [package]
 name = "sqlly-services"
-version = "1.72.0"
+version = "1.73.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -130,10 +130,15 @@ sqlly-engines = { workspace = true }
 rusqlite = { workspace = true }
 tempfile = "3"
 filetime = "0.2"
+proptest = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
 calamine = { workspace = true }
 lopdf = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+# The live migration tests run out of open files on purpose.
+rustix = { version = "1", features = ["process"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # Lets the AWS credential tests point the SDK at a fixture HOME.

@@ -11805,6 +11805,10 @@
         "central_management_servers": {
           "location": "Command Palette → Tools commands: command title that lists the servers registered on a SQL Server Central Management Server.",
           "value": "中央管理服务器…"
+        },
+        "migration_check": {
+          "location": "Command Palette → Tools commands: command title that opens Prove Migration, comparing all data of two databases after a migration.",
+          "value": "验证迁移…"
         }
       },
       "transaction": {
@@ -20722,6 +20726,14 @@
       "reason_central_management_browser": {
         "location": "Explorer → Tools and command palette: why Central Management Servers is unavailable in the browser version.",
         "value": "中央管理服务器需要桌面应用。"
+      },
+      "tool_migration_check": {
+        "location": "Explorer → Tools and command palette: capability-gating message, name of the Prove Migration tool.",
+        "value": "验证迁移"
+      },
+      "reason_migration_check_unsupported": {
+        "location": "Explorer → Prove Migration capability tooltip: why the tool is off for this connection's engine.",
+        "value": "验证迁移支持 SQL Server、PostgreSQL、MySQL、MariaDB、Oracle 和 SQLite"
       }
     },
     "connection_health": {
@@ -24210,6 +24222,10 @@
       "tool_central_management": {
         "location": "Explorer → SQL Server server context menu → Tools: command opening Central Management Servers.",
         "value": "中央管理服务器…"
+      },
+      "tool_migration_check": {
+        "location": "Explorer → Server or database context menu → Tools: opens the window that compares two databases after a migration.",
+        "value": "验证迁移…"
       }
     },
     "native_restore": {
@@ -37060,6 +37076,10 @@
       "unexpected_row_order": {
         "value": "服务器返回的行顺序与 SQLLY 对键列的预期不符（排序规则不匹配）。请选择采用简单数字或二进制排序规则的键列，或使用带显式 ORDER BY 且顺序与字节序一致的查询。",
         "location": "Data Compare dialog → Results area: red error stopping the compare when the server sorts key values in a different order than expected (collation mismatch), with advice on choosing keys or ORDER BY."
+      },
+      "incomplete_result": {
+        "location": "Data Compare dialog → Results area: red error when a server stopped early or a connection held data back, so no comparison is shown.",
+        "value": "其中一侧未提供全部数据，因此未进行比较。请重试。"
       }
     },
     "data_transfer": {
@@ -42733,6 +42753,380 @@
         "location": "Results pane → ClickHouse telemetry bar: status shown when query_log has not flushed the query yet or the current role cannot read query_log.",
         "value": "尚未在 query_log 中找到 {query_id} 的记录"
       }
+    },
+    "migration_check": {
+      "title": {
+        "location": "Prove Migration → Title bar: name of the window that compares two databases after a migration.",
+        "value": "验证迁移"
+      },
+      "intro": {
+        "location": "Prove Migration → First step: sentence explaining the window above the source and target choices.",
+        "value": "比较两个数据库的每一行（即使引擎不同），并生成报告，说明哪些一致、哪些不一致。此操作只读取数据。"
+      },
+      "source_title": {
+        "location": "Prove Migration → First step: heading over the choices for the database that was copied from.",
+        "value": "源：原始数据"
+      },
+      "target_title": {
+        "location": "Prove Migration → First step: heading over the choices for the database that holds the copy.",
+        "value": "目标：副本"
+      },
+      "connection_label": {
+        "location": "Prove Migration → First step: label of the saved connection dropdown.",
+        "value": "连接"
+      },
+      "database_label": {
+        "location": "Prove Migration → First step: label of the database dropdown.",
+        "value": "数据库"
+      },
+      "matching": {
+        "location": "Prove Migration → First step: progress text while the tables and columns of both databases are read.",
+        "value": "正在读取表和列…"
+      },
+      "choose_both": {
+        "location": "Prove Migration → First step: hint shown until a connection and database are chosen on both sides.",
+        "value": "请在两侧分别选择连接和数据库。"
+      },
+      "same_database": {
+        "location": "Prove Migration → First step: hint shown when source and target are the same database.",
+        "value": "源和目标是同一个数据库。"
+      },
+      "connection_missing": {
+        "location": "Prove Migration → First step: error after opening a plan file that names a connection that is not saved here; {connection_name} is that name.",
+        "value": "该计划使用连接 {connection_name}，但此处没有保存该连接。"
+      },
+      "match_button": {
+        "location": "Prove Migration → First step: main button that reads both databases and matches their tables by name.",
+        "value": "匹配表"
+      },
+      "open_plan_button": {
+        "location": "Prove Migration → First step: button that opens a saved plan file.",
+        "value": "打开计划…"
+      },
+      "save_plan_button": {
+        "location": "Prove Migration → Plan step: button that saves the matched tables and rules to a file.",
+        "value": "保存计划…"
+      },
+      "change_databases": {
+        "location": "Prove Migration → Plan step: button that goes back to choosing the two databases.",
+        "value": "更换数据库"
+      },
+      "run_button": {
+        "location": "Prove Migration → Plan step: main button that starts comparing the data.",
+        "value": "开始检查"
+      },
+      "continue_button": {
+        "location": "Prove Migration → Plan step: main button that continues an interrupted check where it stopped.",
+        "value": "继续检查"
+      },
+      "restart_button": {
+        "location": "Prove Migration → Plan step, notice about an interrupted check: button that discards its progress and starts over.",
+        "value": "重新开始"
+      },
+      "stop_button": {
+        "location": "Prove Migration → While running: button that stops the check.",
+        "value": "停止"
+      },
+      "back_button": {
+        "location": "Prove Migration → Results step: button that returns to the plan.",
+        "value": "返回计划"
+      },
+      "save_report_button": {
+        "location": "Prove Migration → Results step: main button that saves the report as a printable web page.",
+        "value": "保存报告…"
+      },
+      "save_json_button": {
+        "location": "Prove Migration → Results step: button that saves the full report as a JSON file.",
+        "value": "保存 JSON…"
+      },
+      "save_csv_button": {
+        "location": "Prove Migration → Results step: button that saves one line per table as a CSV file.",
+        "value": "保存 CSV…"
+      },
+      "saved": {
+        "location": "Prove Migration → Status bar: shown after saving a migration plan or report; {path} is the file.",
+        "value": "已保存 {path}"
+      },
+      "unfinished": {
+        "location": "Prove Migration → Plan step: notice when an earlier check of the same plan was interrupted.",
+        "value": "此计划之前的检查未完成。您可以继续，也可以重新开始。"
+      },
+      "running": {
+        "location": "Prove Migration → While running: progress line; {done_count} finished tables of {total_count}.",
+        "value": "已完成 {done_count}/{total_count} 个表"
+      },
+      "stopping": {
+        "location": "Prove Migration → While running: shown after Stop until the servers have stopped.",
+        "value": "正在停止…"
+      },
+      "waiting": {
+        "location": "Prove Migration → While running, table list: a table whose turn has not come.",
+        "value": "等待中"
+      },
+      "counting": {
+        "location": "Prove Migration → While running, table list: rows of this table are being counted.",
+        "value": "正在统计行数"
+      },
+      "rows_read": {
+        "location": "Prove Migration → While running, table list: {row_count} rows read of {total_count}, both databases together.",
+        "value": "已读取 {row_count}/{total_count} 行"
+      },
+      "rules_title": {
+        "location": "Prove Migration → Plan step, table list: first entry, opens the tolerance and speed settings.",
+        "value": "规则和速度"
+      },
+      "rules_strict": {
+        "location": "Prove Migration → Plan step, table list: line under Rules and speed when no tolerance is on.",
+        "value": "严格：值必须完全相等"
+      },
+      "tolerances_title": {
+        "location": "Prove Migration → Rules and speed: heading over the tolerance settings.",
+        "value": "容差"
+      },
+      "tolerances_help": {
+        "location": "Prove Migration → Rules and speed: explanation under the Tolerances heading.",
+        "value": "只允许您预期的差异。报告会列出每项容差及其改变的值的数量。"
+      },
+      "run_title": {
+        "location": "Prove Migration → Rules and speed: heading over the settings for how the check runs.",
+        "value": "运行方式"
+      },
+      "rule_numbers": {
+        "location": "Prove Migration → Rules and speed: label of the dropdown for comparing decimal numbers.",
+        "value": "数字"
+      },
+      "rule_times": {
+        "location": "Prove Migration → Rules and speed: label of the dropdown for comparing fractions of a second.",
+        "value": "时间"
+      },
+      "rule_zone": {
+        "location": "Prove Migration → Rules and speed: label of the field naming the time zone for times stored without one.",
+        "value": "无时区时间所用的时区"
+      },
+      "rule_words": {
+        "location": "Prove Migration → Rules and speed: label of the dropdown choosing which text means true and false.",
+        "value": "表示真/假的文本"
+      },
+      "words_none": {
+        "location": "Prove Migration → Rules and speed, Text for true / false: choice for not reading text as true or false.",
+        "value": "无"
+      },
+      "rule_uuid": {
+        "location": "Prove Migration → Rules and speed: label of the dropdown for the byte order of UUIDs stored as bytes.",
+        "value": "以字节存储的 UUID"
+      },
+      "uuid_standard": {
+        "location": "Prove Migration → Rules and speed, UUIDs stored as bytes: the usual byte order.",
+        "value": "标准顺序"
+      },
+      "uuid_sql_server": {
+        "location": "Prove Migration → Rules and speed, UUIDs stored as bytes: the byte order SQL Server uses.",
+        "value": "SQL Server 顺序"
+      },
+      "uuid_mysql": {
+        "location": "Prove Migration → Rules and speed, UUIDs stored as bytes: the order MySQL's UUID_TO_BIN gives with its swap option.",
+        "value": "MySQL 时间交换顺序"
+      },
+      "exact": {
+        "location": "Prove Migration → Rules and results: values are compared exactly; used as a dropdown choice and in the column list of the results.",
+        "value": "精确值"
+      },
+      "round_to": {
+        "location": "Prove Migration → Rules and speed, Numbers and Times: choice; {digit_count} digits after the decimal point are kept, rounding.",
+        "value": "四舍五入到 {digit_count} 位小数"
+      },
+      "cut_to": {
+        "location": "Prove Migration → Rules and speed, Numbers and Times: choice; {digit_count} digits after the decimal point are kept, the rest dropped.",
+        "value": "截断到 {digit_count} 位小数"
+      },
+      "rule_empty": {
+        "location": "Prove Migration → Rules and speed: checkbox; Oracle stores empty text as NULL.",
+        "value": "将空文本视为 NULL"
+      },
+      "rule_padding": {
+        "location": "Prove Migration → Rules and speed: checkbox; CHAR columns are padded with spaces.",
+        "value": "忽略定长文本的尾随空格"
+      },
+      "rule_key_case": {
+        "location": "Prove Migration → Rules and speed: checkbox about the columns that identify a row.",
+        "value": "忽略键列的大小写"
+      },
+      "rule_skip_large": {
+        "location": "Prove Migration → Rules and speed: checkbox; tables with skipped columns cannot be reported as matched.",
+        "value": "跳过大文本和二进制列（其所在的表将无法得到证明）"
+      },
+      "rule_parallel": {
+        "location": "Prove Migration → Rules and speed: label of the dropdown for how many tables are compared at once.",
+        "value": "同时比较的表数"
+      },
+      "rule_speed": {
+        "location": "Prove Migration → Rules and speed: label of the dropdown limiting how fast each table is read.",
+        "value": "每表每秒行数"
+      },
+      "speed_unlimited": {
+        "location": "Prove Migration → Rules and speed, Rows per second: choice for no limit.",
+        "value": "不限制"
+      },
+      "rule_structure": {
+        "location": "Prove Migration → Rules and speed: checkbox; automatic numbers are identity columns and sequences.",
+        "value": "检查键、约束、索引和自动编号"
+      },
+      "rule_checksums": {
+        "location": "Prove Migration → Rules and speed: checkbox; servers compute checksums instead of sending all rows, after a test shows they agree with SQLly's own.",
+        "value": "在证明精确时使用服务器校验和"
+      },
+      "rule_values": {
+        "location": "Prove Migration → Rules and speed: checkbox; when off, the report shows only counts and column names.",
+        "value": "在报告中显示示例值"
+      },
+      "pair_columns": {
+        "location": "Prove Migration → Plan step, table list: line under a table whose columns are all matched; {column_count} columns.",
+        "value": "列：{column_count}"
+      },
+      "pair_columns_open": {
+        "location": "Prove Migration → Plan step, table list: {column_count} matched columns, {open_count} that are not compared or need a decision.",
+        "value": "列：{column_count}，需查看：{open_count}"
+      },
+      "partner_label": {
+        "location": "Prove Migration → Plan step, table details: label of the dropdown choosing the target table to compare with.",
+        "value": "比较对象"
+      },
+      "leave_out_button": {
+        "location": "Prove Migration → Plan step, table details: button that excludes this table from the check.",
+        "value": "排除此表"
+      },
+      "columns_title": {
+        "location": "Prove Migration → Table details in the plan and in the results: heading over the column list.",
+        "value": "列"
+      },
+      "columns_result_title": {
+        "location": "Prove Migration → Results → Selected table: heading over the table with the outcome of each compared column.",
+        "value": "列"
+      },
+      "key_label": {
+        "location": "Prove Migration → Plan step, column list: checkbox marking a column that identifies the row.",
+        "value": "键"
+      },
+      "not_compared": {
+        "location": "Prove Migration → Column list: dropdown choice and result for a column that is left out.",
+        "value": "不比较"
+      },
+      "no_key_help": {
+        "location": "Prove Migration → Plan step, column list: advice when no key column is chosen.",
+        "value": "没有键：将比较整行，因此更改过的行会计为一行缺失和一行多余。勾选可标识行的列，以查看哪些值已更改。"
+      },
+      "extra_target_columns": {
+        "location": "Prove Migration → Plan step, column list: target columns that no source column is matched with; {column_names} is a comma-separated list.",
+        "value": "未比较的目标列：{column_names}"
+      },
+      "target_only_help": {
+        "location": "Prove Migration → Plan step, details of a table that only the target has: how to compare it.",
+        "value": "要比较此表，请将其选为某个源表的比较对象。"
+      },
+      "filter_all": {
+        "location": "Prove Migration → Results step: filter button showing all {table_count} tables.",
+        "value": "全部：{table_count}"
+      },
+      "filter_verdict": {
+        "location": "Prove Migration → Results step: filter button; {verdict} is Matched, Different, Not comparable or Not checked, {table_count} how many tables.",
+        "value": "{verdict}：{table_count}"
+      },
+      "verdict_rows": {
+        "location": "Prove Migration → Results, table list: {verdict} is Matched, {row_count} the number of rows.",
+        "value": "{verdict}，行数：{row_count}"
+      },
+      "verdict_differences": {
+        "location": "Prove Migration → Results, table list: {verdict} is Different, {difference_count} the number of differing rows.",
+        "value": "{verdict}，差异：{difference_count}"
+      },
+      "row_counts": {
+        "location": "Prove Migration → Results, table details: exact row counts of both sides.",
+        "value": "行数：源 {source_count}，目标 {target_count}"
+      },
+      "difference_counts": {
+        "location": "Prove Migration → Results, table details: how many rows are missing from the target, only on the target, or have different values.",
+        "value": "缺失：{missing_count}，多余：{extra_count}，已更改：{changed_count}"
+      },
+      "examples_title": {
+        "location": "Prove Migration → Results, table details: heading over example rows; {shown_count} of {total_count} differences.",
+        "value": "示例：{shown_count}/{total_count}"
+      },
+      "cell_difference": {
+        "location": "Prove Migration → Results, example row: one column's value in the source and in the target.",
+        "value": "{column_name}：源为 {source_value}，目标为 {target_value}"
+      },
+      "structure_title": {
+        "location": "Prove Migration → Results, table list and details: entry about database objects other than rows.",
+        "value": "键、索引和自动编号"
+      },
+      "structure_kept": {
+        "location": "Prove Migration → Results, table list: line under Keys, indexes and automatic numbers when nothing is missing.",
+        "value": "没有丢失任何内容"
+      },
+      "structure_findings": {
+        "location": "Prove Migration → Results, table list: line under Keys, indexes and automatic numbers; {finding_count} problems.",
+        "value": "发现问题：{finding_count}"
+      },
+      "connect_button": {
+        "location": "Prove Migration → First step: main button shown before Match Tables; connects to the two chosen servers and lists their databases.",
+        "value": "连接"
+      },
+      "plan_opened": {
+        "location": "Prove Migration → First step: hint after a saved plan was opened; Match Tables is the main button below it.",
+        "value": "计划已打开。请按“匹配表”以连接并读取两个数据库。"
+      },
+      "speed_help": {
+        "location": "Prove Migration → Rules and speed: note under the Rows per second dropdown.",
+        "value": "此限制适用于读取和校验和。统计行数和计算合计会不受限制地完整扫描每个表一次。"
+      },
+      "schemas_title": {
+        "location": "Prove Migration → Rules and speed: heading above the schemas that will be checked.",
+        "value": "要检查的架构"
+      },
+      "schemas_on": {
+        "location": "Prove Migration → Rules and speed: label in front of the schemas of one connection.",
+        "value": "{connection_name} 上"
+      },
+      "schemas_every": {
+        "location": "Prove Migration → Rules and speed: checkbox before the single schemas; checks all of them, also ones the login sees no table in.",
+        "value": "所有架构"
+      },
+      "unknowns_title": {
+        "location": "Prove Migration → Rules and speed: heading above what a server would not tell; each has a checkbox to accept it.",
+        "value": "服务器未说明的情况"
+      },
+      "accept_redaction": {
+        "location": "Prove Migration → What the servers did not say: checkbox. Redaction hides real values from some logins.",
+        "value": "接受 {connection_name} 上的数据编校情况未经验证"
+      },
+      "accept_row_filters": {
+        "location": "Prove Migration → What the servers did not say: checkbox. Row policies hide rows from some logins.",
+        "value": "接受 {connection_name} 上的行策略未经验证"
+      },
+      "accept_missing_tables": {
+        "location": "Prove Migration → What the servers did not say: checkbox to accept that tables hidden from the login may exist.",
+        "value": "接受 {connection_name} 可能包含此处未列出的表"
+      },
+      "accept_identity": {
+        "location": "Prove Migration → What the servers did not say: checkbox; the person confirms that source and target are not the same database.",
+        "value": "这是两个不同的数据库"
+      },
+      "rows_read_again": {
+        "location": "Prove Migration → While running, table list: a table is read a second time because changes could not be watched for.",
+        "value": "第二次读取：{row_count}/{total_count} 行"
+      },
+      "verdict_differences_minimum": {
+        "location": "Prove Migration → Results, table list: {verdict} is Different, {difference_count} the differing rows found before reading stopped early; there may be more.",
+        "value": "{verdict}，差异：至少 {difference_count}"
+      },
+      "difference_counts_minimum": {
+        "location": "Prove Migration → Results, table details: differing rows found before reading stopped early; there may be more of each kind.",
+        "value": "至少，缺失：{missing_count}，多余：{extra_count}，已更改：{changed_count}"
+      },
+      "examples_title_minimum": {
+        "location": "Prove Migration → Results, table details: heading over example rows of a table whose reading stopped early; {total_count} is a minimum.",
+        "value": "示例：{shown_count}/至少 {total_count}"
+      }
     }
   },
   "services": {
@@ -43501,6 +43895,10 @@
         "rows_right": {
           "value": "右侧处理 {row_count} 行后已停止 — 请用查询或 WHERE 子句缩小比较范围。",
           "location": "Data Compare → Truncation Notice: message shown when the right-side row limit stops comparison."
+        },
+        "size": {
+          "location": "Data Compare → Truncation Notice: message shown when the differing rows kept in memory reach the size limit.",
+          "value": "差异行达到 {megabyte_count} MB 后已停止 — 请用查询或 WHERE 子句缩小比较范围。"
         }
       }
     },
@@ -55324,6 +55722,10 @@
           "value": "连接错误：池化连接在 {seconds} 秒内没有应答",
           "location": "Query tab → Run query → Connection reuse: error when a kept-open SQL Server connection does not answer its health check in time; {seconds} is the time limit."
         }
+      },
+      "exact_values_need_update": {
+        "location": "Data Compare or Prove Migration → Result: error when an Oracle connection runs through a bridge or relay whose SQLly version is too old.",
+        "value": "此连接另一端的 SQLly 版本过旧，无法精确比较 Oracle 数据。请在那里更新后重试。"
       }
     },
     "redis": {
@@ -59218,6 +59620,542 @@
       "session_lost": {
         "location": "Oracle query tab → PL/SQL debugger panel → error line: message when the connection to the debugged program broke. {error} is the database error.",
         "value": "SQLLY 与程序的会话已断开：{error} Oracle 会回滚程序尚未提交的内容。"
+      }
+    },
+    "migration_check": {
+      "verdict": {
+        "matched": {
+          "location": "Prove Migration → Results and saved report: table verdict; all compared data is equal.",
+          "value": "一致"
+        },
+        "different": {
+          "location": "Prove Migration → Results and saved report: table verdict; differing rows were found.",
+          "value": "不同"
+        },
+        "not_comparable": {
+          "location": "Prove Migration → Results and saved report: table verdict; the types on both sides cannot be compared.",
+          "value": "无法比较"
+        },
+        "not_checked": {
+          "location": "Prove Migration → Results and saved report: table verdict; not all data was compared.",
+          "value": "未检查"
+        }
+      },
+      "outcome": {
+        "matched": {
+          "location": "Prove Migration → Results and saved report: overall result; this one is for matched.",
+          "value": "计划中的所有内容均一致"
+        },
+        "different": {
+          "location": "Prove Migration → Results and saved report: overall result; this one is for different.",
+          "value": "发现差异"
+        },
+        "not_proven": {
+          "location": "Prove Migration → Results and saved report: overall result; some tables could not be fully compared.",
+          "value": "未发现差异，但并非所有内容都能得到证明"
+        },
+        "cancelled": {
+          "location": "Prove Migration → Results and saved report: overall result after the user stopped the check.",
+          "value": "检查在完成前已停止"
+        }
+      },
+      "example": {
+        "missing": {
+          "location": "Prove Migration → Results and saved report: label of an example row that only the source has.",
+          "value": "目标中缺失"
+        },
+        "extra": {
+          "location": "Prove Migration → Results and saved report: label of an example row that only the target has.",
+          "value": "仅在目标中"
+        },
+        "changed": {
+          "location": "Prove Migration → Results and saved report: label of an example row whose values differ.",
+          "value": "值不同"
+        },
+        "repeated_key": {
+          "location": "Prove Migration → Results and saved report: label of an example whose key occurs several times and whose rows differ.",
+          "value": "键重复，且各行不一致"
+        }
+      },
+      "hint": {
+        "empty_and_null": {
+          "location": "Prove Migration → Results and saved report: likely cause under a differing value; starts in lower case; this one is for empty and null.",
+          "value": "一侧为空文本，另一侧为 NULL"
+        },
+        "trailing_spaces": {
+          "location": "Prove Migration → Results and saved report: likely cause under a differing value; starts in lower case; this one is for trailing spaces.",
+          "value": "仅尾随空格不同"
+        },
+        "letter_case": {
+          "location": "Prove Migration → Results and saved report: likely cause under a differing value; starts in lower case; this one is for letter case.",
+          "value": "仅大小写不同"
+        },
+        "line_endings": {
+          "location": "Prove Migration → Results and saved report: likely cause under a differing value; starts in lower case; this one is for line endings.",
+          "value": "仅换行符不同"
+        },
+        "cut_short": {
+          "location": "Prove Migration → Results and saved report: likely cause under a differing value; starts in lower case; this one is for cut short.",
+          "value": "其中一个值被截断"
+        },
+        "rounded": {
+          "location": "Prove Migration → Results and saved report: likely cause under a differing value; starts in lower case; this one is for rounded.",
+          "value": "其中一个值经过四舍五入"
+        },
+        "time_precision": {
+          "location": "Prove Migration → Results and saved report: likely cause under a differing value; starts in lower case; this one is for time precision.",
+          "value": "相差不到一秒"
+        },
+        "time_shift": {
+          "location": "Prove Migration → Results and saved report: likely cause under a differing value; starts in lower case; this one is for time shift.",
+          "value": "偏移量类似时区差异"
+        }
+      },
+      "conversion": {
+        "number_as_boolean": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for number as boolean.",
+          "value": "将真和假按 1 和 0 比较"
+        },
+        "float_as_decimal": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for float as decimal.",
+          "value": "浮点数与精确小数比较"
+        },
+        "real_widened": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for real widened.",
+          "value": "单精度与双精度比较"
+        },
+        "uuid_as_text": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for uuid as text.",
+          "value": "UUID 与其文本形式比较"
+        },
+        "uuid_as_bytes": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for uuid as bytes.",
+          "value": "UUID 与其字节形式比较"
+        },
+        "date_as_timestamp": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for date as timestamp.",
+          "value": "日期与当天零点比较"
+        },
+        "offset_not_stored": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for offset not stored.",
+          "value": "比较的是同一时刻；其中一侧不存储原始偏移量"
+        },
+        "json_by_content": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for json by content.",
+          "value": "按内容比较 JSON，不考虑空格或键顺序"
+        },
+        "fixed_padding": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for fixed padding.",
+          "value": "不比较定长文本的填充"
+        },
+        "server_text": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for server text.",
+          "value": "按服务器自身的文本形式比较"
+        },
+        "forced": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for forced.",
+          "value": "按计划指定的方式比较"
+        }
+      },
+      "incomparable": {
+        "types": {
+          "location": "Prove Migration → Results and saved report: why a column pair cannot be compared; starts in lower case; this one is for types.",
+          "value": "这些类型没有共同含义"
+        },
+        "time_zone_needed": {
+          "location": "Prove Migration → Results and saved report: why a column pair cannot be compared; starts in lower case; this one is for time zone needed.",
+          "value": "一侧存储时区而另一侧不存储；请选择要假定的时区"
+        },
+        "boolean_words_needed": {
+          "location": "Prove Migration → Results and saved report: why a column pair cannot be compared; starts in lower case; this one is for boolean words needed.",
+          "value": "一侧存储文本，另一侧存储真或假；请选择表示真和假的词"
+        },
+        "xml": {
+          "location": "Prove Migration → Results and saved report: why a column pair cannot be compared; starts in lower case; this one is for xml.",
+          "value": "服务器在存储 XML 时会改写它，因此无法比较其文本"
+        },
+        "no_exact_text": {
+          "location": "Prove Migration → Results and saved report: why a column pair cannot be compared; starts in lower case; this one is for no exact text.",
+          "value": "服务器无法提供此类型的精确文本"
+        }
+      },
+      "left_out": {
+        "excluded": {
+          "location": "Prove Migration → Results and saved report: why a table is not in the check; this one is for excluded.",
+          "value": "已特意排除"
+        },
+        "no_partner": {
+          "location": "Prove Migration → Results and saved report: why a table is not in the check; this one is for no partner.",
+          "value": "另一侧没有同名的表"
+        },
+        "ambiguous": {
+          "location": "Prove Migration → Results and saved report: why a table is not in the check; this one is for ambiguous.",
+          "value": "有多个表可能与之对应"
+        },
+        "derived": {
+          "location": "Prove Migration → Results and saved report: why a table is not in the check; this one is for derived.",
+          "value": "由其他表生成的物化视图"
+        },
+        "not_plain": {
+          "location": "Prove Migration → Results and saved report: why a table is not in the check; this one is for not plain.",
+          "value": "不是普通表（对象表、外部表或保留历史记录的表），因此不比较其中的行"
+        }
+      },
+      "not_run": {
+        "not_in_plan": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for not in plan.",
+          "value": "在数据库中，但不在计划中"
+        },
+        "table_missing_source": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for table missing source.",
+          "value": "源中没有此表"
+        },
+        "table_missing_target": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for table missing target.",
+          "value": "目标中没有此表"
+        },
+        "column_missing_source": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; {column_name} is in the plan only; this one is for column missing source.",
+          "value": "源表中没有列 {column_name}"
+        },
+        "column_missing_target": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; {column_name} is in the plan only; this one is for column missing target.",
+          "value": "目标表中没有列 {column_name}"
+        },
+        "cancelled": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for cancelled.",
+          "value": "完成前已停止"
+        },
+        "failed": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; {detail} is the server's error.",
+          "value": "无法读取：{detail}"
+        },
+        "same_table": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for same table.",
+          "value": "两个连接指向同一个表，比较它不能证明任何事情"
+        },
+        "rows_hidden_source": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for rows hidden source.",
+          "value": "源使用行安全策略对此登录隐藏了行"
+        },
+        "rows_hidden_target": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for rows hidden target.",
+          "value": "目标使用行安全策略对此登录隐藏了行"
+        }
+      },
+      "incomplete": {
+        "shortened": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for shortened.",
+          "value": "收到的某个值被缩短，因此无法比较该表"
+        },
+        "held_back": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for held back.",
+          "value": "连接保留了部分行未返回，因此无法比较该表"
+        },
+        "ended_early": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for ended early.",
+          "value": "结果在服务器完成之前就已结束"
+        },
+        "stopped": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for stopped.",
+          "value": "服务器或连接停止了查询"
+        }
+      },
+      "plan_error": {
+        "version": {
+          "location": "Prove Migration → Results and saved report: error opening a plan file from another SQLly version.",
+          "value": "此计划的版本为 {found_version}；此 SQLly 可读取版本 {known_version}"
+        },
+        "no_tables": {
+          "location": "Prove Migration → Results and saved report: error for a plan that compares nothing.",
+          "value": "计划中没有要比较的表"
+        },
+        "no_columns": {
+          "location": "Prove Migration → Results and saved report: plan error; {table_name} is a table; this one is for no columns.",
+          "value": "{table_name} 没有要比较的列"
+        },
+        "table_twice": {
+          "location": "Prove Migration → Results and saved report: plan error; {table_name} is a table; this one is for table twice.",
+          "value": "{table_name} 在计划中出现了两次"
+        },
+        "column_twice": {
+          "location": "Prove Migration → Results and saved report: plan error; one column is paired two times.",
+          "value": "{table_name} 的列 {column_name} 被匹配了两次"
+        },
+        "key_not_matched": {
+          "location": "Prove Migration → Results and saved report: plan error; a key column is left out of the comparison.",
+          "value": "{table_name} 的键列 {column_name} 未参与比较"
+        },
+        "time_zone": {
+          "location": "Prove Migration → Results and saved report: plan error; {time_zone} is what was typed.",
+          "value": "{time_zone} 不是类似 Europe/Berlin 的时区名称"
+        },
+        "unreadable": {
+          "location": "Prove Migration → Results and saved report: error opening a damaged plan file; {detail} says where.",
+          "value": "无法读取计划文件：{detail}"
+        }
+      },
+      "resume_error": {
+        "unusable": {
+          "location": "Prove Migration → Results and saved report: error with the file that lets an interrupted check continue.",
+          "value": "无法使用进度文件：{detail}"
+        },
+        "other_run": {
+          "location": "Prove Migration → Results and saved report: error continuing with the wrong progress file.",
+          "value": "该进度文件属于其他计划或其他连接"
+        },
+        "exists": {
+          "location": "Prove Migration → Results and saved report: error starting a check whose progress file exists.",
+          "value": "{path} 中已有一次运行；请继续该运行或重新开始"
+        }
+      },
+      "structure": {
+        "checked": {
+          "location": "Prove Migration → Results and saved report: state of the check of database objects other than rows; this one is for checked.",
+          "value": "已检查键、约束、索引和自动编号"
+        },
+        "off": {
+          "location": "Prove Migration → Results and saved report: state of the check of database objects other than rows; this one is for off.",
+          "value": "未检查键、约束、索引和自动编号：计划已将其排除"
+        },
+        "not_checked": {
+          "location": "Prove Migration → Results and saved report: state of the check of database objects other than rows; this one is for not checked.",
+          "value": "未检查键、约束、索引和自动编号：无法读取，或检查已停止"
+        }
+      },
+      "finding": {
+        "primary_key_missing": {
+          "location": "Prove Migration → Results and saved report: something the target lacks; {column_names} is a list; this one is for primary key missing.",
+          "value": "缺少 {column_names} 上的主键"
+        },
+        "unique_missing": {
+          "location": "Prove Migration → Results and saved report: something the target lacks; {column_names} is a list; this one is for unique missing.",
+          "value": "缺少 {column_names} 上的唯一键"
+        },
+        "foreign_key_missing": {
+          "location": "Prove Migration → Results and saved report: something the target lacks; {column_names} is a list; this one is for foreign key missing.",
+          "value": "缺少 {column_names} 上的外键"
+        },
+        "index_missing": {
+          "location": "Prove Migration → Results and saved report: something the target lacks; {column_names} is a list; this one is for index missing.",
+          "value": "缺少 {column_names} 上的索引"
+        },
+        "fewer_checks": {
+          "location": "Prove Migration → Results and saved report: difference in the number of CHECK constraints.",
+          "value": "源有 {source_count} 个检查约束，目标有 {target_count} 个"
+        },
+        "fewer_special_indexes": {
+          "location": "Prove Migration → Results and saved report: difference in the number of expression and partial indexes.",
+          "value": "源有 {source_count} 个基于表达式或部分表的索引，目标有 {target_count} 个"
+        },
+        "nulls_now_allowed": {
+          "location": "Prove Migration → Results and saved report: a NOT NULL rule the target lost.",
+          "value": "目标允许 {column_names} 为 NULL，而源不允许"
+        },
+        "automatic_number_missing": {
+          "location": "Prove Migration → Results and saved report: an identity column or sequence the target lost.",
+          "value": "源会自动为 {column_names} 编号，而目标不会"
+        },
+        "automatic_number_behind": {
+          "location": "Prove Migration → Results and saved report: an identity or sequence that will hand out numbers already used.",
+          "value": "{column_names} 的下一个自动编号为 {next_value}，但 {highest_value} 已被使用，因此插入将失败"
+        },
+        "automatic_number_behind_masked": {
+          "location": "Prove Migration → Results and saved report: the same for a column whose values a masking rule hides, so without the numbers.",
+          "value": "{column_names} 的下一个自动编号小于已被使用的值，因此插入将失败"
+        },
+        "automatic_number_unknown": {
+          "location": "Prove Migration → Results and saved report: an identity or sequence whose position is not readable.",
+          "value": "无法读取 {column_names} 的下一个自动编号"
+        }
+      },
+      "tolerance": {
+        "numbers_rounded": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for numbers rounded.",
+          "value": "数字四舍五入到 {digit_count} 位小数"
+        },
+        "numbers_cut": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for numbers cut.",
+          "value": "数字截断到 {digit_count} 位小数"
+        },
+        "times_rounded": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for times rounded.",
+          "value": "时间四舍五入到秒后 {digit_count} 位"
+        },
+        "times_cut": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for times cut.",
+          "value": "时间截断到秒后 {digit_count} 位"
+        },
+        "time_zone": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for time zone.",
+          "value": "将不带时区的时间视为 {time_zone}"
+        },
+        "char_padding": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for char padding.",
+          "value": "忽略定长文本的尾随空格"
+        },
+        "empty_is_null": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for empty is null.",
+          "value": "空文本视为 NULL"
+        },
+        "key_case": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for key case.",
+          "value": "忽略键列的大小写"
+        },
+        "boolean_words": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for boolean words.",
+          "value": "将文本 {yes_word} 视为真，{no_word} 视为假"
+        },
+        "uuid_sql_server": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for uuid sql server.",
+          "value": "按 SQL Server 顺序读取 UUID 字节"
+        },
+        "uuid_mysql": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for uuid mysql.",
+          "value": "按 MySQL 时间交换顺序读取 UUID 字节"
+        },
+        "large_objects": {
+          "location": "Prove Migration → Results and saved report: a setting that was on; it prevents the verdict Matched.",
+          "value": "已跳过大文本和二进制列"
+        }
+      },
+      "note": {
+        "partial": {
+          "location": "Prove Migration → Results and saved report: note about a table; parts are ranges of rows.",
+          "value": "已比较 {done_count}/{total_count} 个部分"
+        },
+        "source_columns": {
+          "location": "Prove Migration → Results and saved report: note about a table; {column_names} is a list; this one is for source columns.",
+          "value": "未比较的源列：{column_names}"
+        },
+        "target_columns": {
+          "location": "Prove Migration → Results and saved report: note about a table; {column_names} is a list; this one is for target columns.",
+          "value": "未比较的目标列：{column_names}"
+        },
+        "large_columns": {
+          "location": "Prove Migration → Results and saved report: note about a table; {column_names} is a list; this one is for large columns.",
+          "value": "已跳过的大型列：{column_names}"
+        },
+        "source_changed": {
+          "location": "Prove Migration → Results and saved report: note about a table; someone wrote to it during the check; this one is for source changed.",
+          "value": "读取期间源发生了更改"
+        },
+        "target_changed": {
+          "location": "Prove Migration → Results and saved report: note about a table; someone wrote to it during the check; this one is for target changed.",
+          "value": "读取期间目标发生了更改"
+        },
+        "activity_unknown": {
+          "location": "Prove Migration → Results and saved report: note about a table; the server gives no sign of changes; this one is for activity unknown.",
+          "value": "无法得知检查期间数据是否发生更改"
+        },
+        "settled": {
+          "location": "Prove Migration → Results and saved report: note about a table; the rows were still being written the first time.",
+          "value": "重新读取行后，{count} 处差异已消失"
+        },
+        "no_key": {
+          "location": "Prove Migration → Results and saved report: note about a table; this one is for no key.",
+          "value": "没有可用的键：比较的是整行，因此更改过的行计为一行缺失和一行多余"
+        },
+        "repeated_keys": {
+          "location": "Prove Migration → Results and saved report: note about a table; this one is for repeated keys.",
+          "value": "{count} 行与其他行的键相同"
+        },
+        "tolerated": {
+          "location": "Prove Migration → Results and saved report: note about a table; this one is for tolerated.",
+          "value": "容差在比较前改变了 {count} 个值"
+        },
+        "totals_differ": {
+          "location": "Prove Migration → Results and saved report: note about a table; NULL counts, lowest, highest or sum disagree.",
+          "value": "以下列的汇总不同：{column_names}"
+        },
+        "earlier_run": {
+          "location": "Prove Migration → Results and saved report: note about a table after continuing a check; {finished_at} is a date and time.",
+          "value": "保留自中断的运行，完成于 {finished_at}"
+        },
+        "masked_columns": {
+          "location": "Prove Migration → Results and saved report: note about a table; {column_names} is a list; this one is for masked columns.",
+          "value": "对此登录已屏蔽或编校，因此未比较：{column_names}"
+        },
+        "redaction_unknown": {
+          "location": "Prove Migration → Results and saved report: note about a table. Redaction means that the server shows some logins altered values.",
+          "value": "无法确定服务器是否编校了这些值，因此不判定为一致"
+        },
+        "row_filters_unknown": {
+          "location": "Prove Migration → Results and saved report: note about a table; this one is for row filters unknown.",
+          "value": "无法确定服务器是否对此登录隐藏了行，因此不判定为一致"
+        },
+        "identity_unknown": {
+          "location": "Prove Migration → Results and saved report: note about a table; this one is for identity unknown.",
+          "value": "两侧可能是同一个表；无法确定，因此不判定为一致"
+        },
+        "same_twice": {
+          "location": "Prove Migration → Results and saved report: note about a table; the server gives no sign of changes; this one is for same twice.",
+          "value": "无法监视更改，因此所有行都读取了两次，结果相同。两次读取之间发生又被撤销的更改不会显示"
+        },
+        "counts_minimum": {
+          "location": "Prove Migration → Results and saved report: note about a table with differences whose reading stopped early; parts are ranges of rows.",
+          "value": "仅比较了 {done_count}/{total_count} 个部分，因此这些差异只是最小值。可能还有更多行缺失、多余或已更改：修复后请再次检查此表"
+        }
+      },
+      "summary": {
+        "location": "Prove Migration → Results and saved report: one line with the number of tables per verdict.",
+        "value": "一致 {matched}，不同 {different}，无法比较 {not_comparable}，未检查 {not_checked}"
+      },
+      "remark": {
+        "redaction_unknown": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result; {grant_statements} are SQL statements and stay as they are.",
+          "value": "{connection_name}：此登录无法查看 Oracle 是否编校了值，因此其中的表均不判定为一致。DBA 可以授权：{grant_statements}"
+        },
+        "redaction_accepted": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result, a warning; {grant_statements} are SQL statements and stay as they are.",
+          "value": "已接受，未验证：{connection_name} 不允许此登录查看 Oracle 是否编校了值。计划接受这一点，并按显示的值进行了比较。如需验证，DBA 可以运行：{grant_statements}"
+        },
+        "schemas_unseen": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result; {schema_names} is a list.",
+          "value": "{connection_name}：此登录在 {schema_names} 中看不到任何表"
+        },
+        "tables_may_be_missing": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result; this one is for tables may be missing.",
+          "value": "{connection_name}：服务器不会列出此登录无权读取的表，因此这里可能缺少一些表。请只检查它有权读取的架构、使用可读取全部架构的登录，或在计划中接受这一点"
+        },
+        "identity_unknown": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result; this one is for identity unknown.",
+          "value": "两个连接可能指向同一个数据库：服务器给出的名称相同，且未提供更多信息。同名的表不会判定为一致。如果这是两个数据库（例如整个服务器的副本），请在计划中接受这一点"
+        },
+        "missing_tables_accepted": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result, a warning; this one is for missing tables accepted.",
+          "value": "已接受，未验证：{connection_name} 可能包含此登录看不到的表。计划接受这一点，并且只比较了此处列出的表"
+        },
+        "row_filters_unknown": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result; this one is for row filters unknown.",
+          "value": "{connection_name}：服务器未说明行安全策略是否对此登录隐藏了行，因此表不会判定为一致。请使用拥有这些表或可查看其定义的登录，或在计划中接受这一点"
+        },
+        "row_filters_accepted": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result, a warning; this one is for row filters accepted.",
+          "value": "已接受，未验证：{connection_name} 未说明行安全策略是否对此登录隐藏了行。计划接受这一点，并按显示的行进行了比较"
+        },
+        "identity_accepted": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result, a warning; this one is for identity accepted.",
+          "value": "已接受，未验证：服务器未能表明两个连接指向不同的数据库。计划声明它们确实不同"
+        },
+        "changes_unknown": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result; this one is for changes unknown.",
+          "value": "{connection_name}：无法得知数据在检查期间是否更改，因此表不会判定为一致"
+        },
+        "changes_accepted": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result, a warning; this one is for changes accepted.",
+          "value": "已接受，未验证：{connection_name} 不允许此登录监视更改。计划接受这一点，因此数据只读取了一次，检查期间的更改可能未被发现"
+        },
+        "counts_minimum": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result; {count} is the number of tables with differences whose reading stopped early.",
+          "value": "存在差异且未读取完的表：{count}。实际不同的行可能多于此处统计和显示的行"
+        }
+      },
+      "warning": {
+        "few_files": {
+          "location": "Prove Migration → Results and saved report: warning before the check starts; {count} is how many files a program may open on this system.",
+          "value": "此系统只允许一个程序打开 {count} 个文件。如果在检查期间用完，Oracle 客户端可能会使 SQLly 退出，并且不会有报告。请先将打开文件数的硬限制提高到至少 1024"
+        }
       }
     }
   },

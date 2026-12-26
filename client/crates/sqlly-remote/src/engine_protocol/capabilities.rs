@@ -52,6 +52,13 @@ pub const CAPABILITY_ROW_EDIT_APPLY_BATCH: &str = "row_edit.apply_batch";
 /// arrive whole, as they always have.
 pub const CAPABILITY_QUERY_CELL_PREVIEWS: &str = "query.cell_previews";
 
+/// `execute_query` honors
+/// [`crate::engine_protocol::EXECUTE_QUERY_OPTION_EXACT_VALUES`]: an Oracle
+/// value the client library cannot read fails the query. An engine without it
+/// sends the error as if it were the value, so nothing that compares values
+/// may read Oracle through one.
+pub const CAPABILITY_QUERY_EXACT_VALUES: &str = "query.exact_values";
+
 /// Most capabilities a `Ready` body may carry. Far above any real list; it only
 /// bounds what a hostile or corrupt peer can make the client allocate.
 pub const MAX_READY_CAPABILITIES: usize = 256;

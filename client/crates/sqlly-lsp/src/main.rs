@@ -21,6 +21,7 @@ fn main() -> io::Result<()> {
         .with_env_filter(filter)
         .try_init()
         .ok();
+    sqlly_core::raise_open_file_limit();
 
     // A multi-thread tokio runtime backs the async service calls (validate,
     // search, metadata load). The read loop does blocking reads on stdin, but

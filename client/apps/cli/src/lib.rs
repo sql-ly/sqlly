@@ -65,6 +65,7 @@ pub fn run_app_mcp(args: impl Iterator<Item = std::ffi::OsString>) -> std::proce
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .try_init();
+    sqlly_core::raise_open_file_limit();
     let result = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

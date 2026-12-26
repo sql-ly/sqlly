@@ -11805,6 +11805,10 @@
         "central_management_servers": {
           "location": "Command Palette → Tools commands: command title that lists the servers registered on a SQL Server Central Management Server.",
           "value": "Serveurs de gestion centralisée…"
+        },
+        "migration_check": {
+          "location": "Command Palette → Tools commands: command title that opens Prove Migration, comparing all data of two databases after a migration.",
+          "value": "Vérifier la migration…"
         }
       },
       "transaction": {
@@ -20722,6 +20726,14 @@
       "reason_central_management_browser": {
         "location": "Explorer → Tools and command palette: why Central Management Servers is unavailable in the browser version.",
         "value": "Les serveurs de gestion centralisée nécessitent l'application de bureau."
+      },
+      "tool_migration_check": {
+        "location": "Explorer → Tools and command palette: capability-gating message, name of the Prove Migration tool.",
+        "value": "Vérifier la migration"
+      },
+      "reason_migration_check_unsupported": {
+        "location": "Explorer → Prove Migration capability tooltip: why the tool is off for this connection's engine.",
+        "value": "Vérifier la migration fonctionne avec SQL Server, PostgreSQL, MySQL, MariaDB, Oracle et SQLite"
       }
     },
     "connection_health": {
@@ -24210,6 +24222,10 @@
       "tool_central_management": {
         "location": "Explorer → SQL Server server context menu → Tools: command opening Central Management Servers.",
         "value": "Serveurs de gestion centralisée…"
+      },
+      "tool_migration_check": {
+        "location": "Explorer → Server or database context menu → Tools: opens the window that compares two databases after a migration.",
+        "value": "Vérifier la migration…"
       }
     },
     "native_restore": {
@@ -37060,6 +37076,10 @@
       "unexpected_row_order": {
         "value": "Le serveur a renvoyé les lignes dans un ordre différent de celui attendu par SQLLY pour les colonnes clés (incompatibilité de collation). Choisissez des colonnes clés avec une collation numérique ou binaire simple, ou utilisez une requête avec un ORDER BY explicite correspondant à l'ordre des octets.",
         "location": "Data Compare dialog → Results area: red error stopping the compare when the server sorts key values in a different order than expected (collation mismatch), with advice on choosing keys or ORDER BY."
+      },
+      "incomplete_result": {
+        "location": "Data Compare dialog → Results area: red error when a server stopped early or a connection held data back, so no comparison is shown.",
+        "value": "Un côté n’a pas fourni toutes ses données, rien n’a donc été comparé. Réessayez."
       }
     },
     "data_transfer": {
@@ -42733,6 +42753,380 @@
         "location": "Results pane → ClickHouse telemetry bar: status shown when query_log has not flushed the query yet or the current role cannot read query_log.",
         "value": "Aucune entrée query_log trouvée pour l’instant pour {query_id}"
       }
+    },
+    "migration_check": {
+      "title": {
+        "location": "Prove Migration → Title bar: name of the window that compares two databases after a migration.",
+        "value": "Vérifier la migration"
+      },
+      "intro": {
+        "location": "Prove Migration → First step: sentence explaining the window above the source and target choices.",
+        "value": "Compare chaque ligne de deux bases de données, même sur des moteurs différents, et produit un rapport de ce qui correspond ou non. Les données sont seulement lues."
+      },
+      "source_title": {
+        "location": "Prove Migration → First step: heading over the choices for the database that was copied from.",
+        "value": "Source : les données d’origine"
+      },
+      "target_title": {
+        "location": "Prove Migration → First step: heading over the choices for the database that holds the copy.",
+        "value": "Cible : la copie"
+      },
+      "connection_label": {
+        "location": "Prove Migration → First step: label of the saved connection dropdown.",
+        "value": "Connexion"
+      },
+      "database_label": {
+        "location": "Prove Migration → First step: label of the database dropdown.",
+        "value": "Base de données"
+      },
+      "matching": {
+        "location": "Prove Migration → First step: progress text while the tables and columns of both databases are read.",
+        "value": "Lecture des tables et des colonnes…"
+      },
+      "choose_both": {
+        "location": "Prove Migration → First step: hint shown until a connection and database are chosen on both sides.",
+        "value": "Choisissez une connexion et une base de données des deux côtés."
+      },
+      "same_database": {
+        "location": "Prove Migration → First step: hint shown when source and target are the same database.",
+        "value": "La source et la cible sont la même base de données."
+      },
+      "connection_missing": {
+        "location": "Prove Migration → First step: error after opening a plan file that names a connection that is not saved here; {connection_name} is that name.",
+        "value": "Le plan utilise la connexion {connection_name}, qui n’est pas enregistrée ici."
+      },
+      "match_button": {
+        "location": "Prove Migration → First step: main button that reads both databases and matches their tables by name.",
+        "value": "Associer les tables"
+      },
+      "open_plan_button": {
+        "location": "Prove Migration → First step: button that opens a saved plan file.",
+        "value": "Ouvrir un plan…"
+      },
+      "save_plan_button": {
+        "location": "Prove Migration → Plan step: button that saves the matched tables and rules to a file.",
+        "value": "Enregistrer le plan…"
+      },
+      "change_databases": {
+        "location": "Prove Migration → Plan step: button that goes back to choosing the two databases.",
+        "value": "Changer de bases"
+      },
+      "run_button": {
+        "location": "Prove Migration → Plan step: main button that starts comparing the data.",
+        "value": "Lancer la vérification"
+      },
+      "continue_button": {
+        "location": "Prove Migration → Plan step: main button that continues an interrupted check where it stopped.",
+        "value": "Reprendre la vérification"
+      },
+      "restart_button": {
+        "location": "Prove Migration → Plan step, notice about an interrupted check: button that discards its progress and starts over.",
+        "value": "Recommencer"
+      },
+      "stop_button": {
+        "location": "Prove Migration → While running: button that stops the check.",
+        "value": "Arrêter"
+      },
+      "back_button": {
+        "location": "Prove Migration → Results step: button that returns to the plan.",
+        "value": "Revenir au plan"
+      },
+      "save_report_button": {
+        "location": "Prove Migration → Results step: main button that saves the report as a printable web page.",
+        "value": "Enregistrer le rapport…"
+      },
+      "save_json_button": {
+        "location": "Prove Migration → Results step: button that saves the full report as a JSON file.",
+        "value": "Enregistrer en JSON…"
+      },
+      "save_csv_button": {
+        "location": "Prove Migration → Results step: button that saves one line per table as a CSV file.",
+        "value": "Enregistrer en CSV…"
+      },
+      "saved": {
+        "location": "Prove Migration → Status bar: shown after saving a migration plan or report; {path} is the file.",
+        "value": "Enregistré : {path}"
+      },
+      "unfinished": {
+        "location": "Prove Migration → Plan step: notice when an earlier check of the same plan was interrupted.",
+        "value": "Une vérification précédente de ce plan ne s’est pas terminée. Reprenez-la ou recommencez."
+      },
+      "running": {
+        "location": "Prove Migration → While running: progress line; {done_count} finished tables of {total_count}.",
+        "value": "{done_count} tables terminées sur {total_count}"
+      },
+      "stopping": {
+        "location": "Prove Migration → While running: shown after Stop until the servers have stopped.",
+        "value": "Arrêt en cours…"
+      },
+      "waiting": {
+        "location": "Prove Migration → While running, table list: a table whose turn has not come.",
+        "value": "En attente"
+      },
+      "counting": {
+        "location": "Prove Migration → While running, table list: rows of this table are being counted.",
+        "value": "Comptage des lignes"
+      },
+      "rows_read": {
+        "location": "Prove Migration → While running, table list: {row_count} rows read of {total_count}, both databases together.",
+        "value": "{row_count} lignes lues sur {total_count}"
+      },
+      "rules_title": {
+        "location": "Prove Migration → Plan step, table list: first entry, opens the tolerance and speed settings.",
+        "value": "Règles et vitesse"
+      },
+      "rules_strict": {
+        "location": "Prove Migration → Plan step, table list: line under Rules and speed when no tolerance is on.",
+        "value": "Strict : les valeurs doivent être exactement égales"
+      },
+      "tolerances_title": {
+        "location": "Prove Migration → Rules and speed: heading over the tolerance settings.",
+        "value": "Tolérances"
+      },
+      "tolerances_help": {
+        "location": "Prove Migration → Rules and speed: explanation under the Tolerances heading.",
+        "value": "N’autorisez que les écarts attendus. Le rapport indique chaque tolérance et le nombre de valeurs modifiées."
+      },
+      "run_title": {
+        "location": "Prove Migration → Rules and speed: heading over the settings for how the check runs.",
+        "value": "Déroulement"
+      },
+      "rule_numbers": {
+        "location": "Prove Migration → Rules and speed: label of the dropdown for comparing decimal numbers.",
+        "value": "Nombres"
+      },
+      "rule_times": {
+        "location": "Prove Migration → Rules and speed: label of the dropdown for comparing fractions of a second.",
+        "value": "Heures"
+      },
+      "rule_zone": {
+        "location": "Prove Migration → Rules and speed: label of the field naming the time zone for times stored without one.",
+        "value": "Fuseau des heures sans fuseau"
+      },
+      "rule_words": {
+        "location": "Prove Migration → Rules and speed: label of the dropdown choosing which text means true and false.",
+        "value": "Texte pour vrai / faux"
+      },
+      "words_none": {
+        "location": "Prove Migration → Rules and speed, Text for true / false: choice for not reading text as true or false.",
+        "value": "Aucun"
+      },
+      "rule_uuid": {
+        "location": "Prove Migration → Rules and speed: label of the dropdown for the byte order of UUIDs stored as bytes.",
+        "value": "UUID stockés en octets"
+      },
+      "uuid_standard": {
+        "location": "Prove Migration → Rules and speed, UUIDs stored as bytes: the usual byte order.",
+        "value": "Ordre standard"
+      },
+      "uuid_sql_server": {
+        "location": "Prove Migration → Rules and speed, UUIDs stored as bytes: the byte order SQL Server uses.",
+        "value": "Ordre de SQL Server"
+      },
+      "uuid_mysql": {
+        "location": "Prove Migration → Rules and speed, UUIDs stored as bytes: the order MySQL's UUID_TO_BIN gives with its swap option.",
+        "value": "Ordre MySQL à temps permuté"
+      },
+      "exact": {
+        "location": "Prove Migration → Rules and results: values are compared exactly; used as a dropdown choice and in the column list of the results.",
+        "value": "Valeur exacte"
+      },
+      "round_to": {
+        "location": "Prove Migration → Rules and speed, Numbers and Times: choice; {digit_count} digits after the decimal point are kept, rounding.",
+        "value": "Arrondir à {digit_count} décimales"
+      },
+      "cut_to": {
+        "location": "Prove Migration → Rules and speed, Numbers and Times: choice; {digit_count} digits after the decimal point are kept, the rest dropped.",
+        "value": "Tronquer à {digit_count} décimales"
+      },
+      "rule_empty": {
+        "location": "Prove Migration → Rules and speed: checkbox; Oracle stores empty text as NULL.",
+        "value": "Traiter le texte vide comme NULL"
+      },
+      "rule_padding": {
+        "location": "Prove Migration → Rules and speed: checkbox; CHAR columns are padded with spaces.",
+        "value": "Ignorer les espaces de fin du texte de longueur fixe"
+      },
+      "rule_key_case": {
+        "location": "Prove Migration → Rules and speed: checkbox about the columns that identify a row.",
+        "value": "Ignorer la casse dans les colonnes de clé"
+      },
+      "rule_skip_large": {
+        "location": "Prove Migration → Rules and speed: checkbox; tables with skipped columns cannot be reported as matched.",
+        "value": "Ignorer les grandes colonnes texte et binaires (leurs tables ne pourront pas être prouvées)"
+      },
+      "rule_parallel": {
+        "location": "Prove Migration → Rules and speed: label of the dropdown for how many tables are compared at once.",
+        "value": "Tables en même temps"
+      },
+      "rule_speed": {
+        "location": "Prove Migration → Rules and speed: label of the dropdown limiting how fast each table is read.",
+        "value": "Lignes par seconde et par table"
+      },
+      "speed_unlimited": {
+        "location": "Prove Migration → Rules and speed, Rows per second: choice for no limit.",
+        "value": "Sans limite"
+      },
+      "rule_structure": {
+        "location": "Prove Migration → Rules and speed: checkbox; automatic numbers are identity columns and sequences.",
+        "value": "Vérifier les clés, contraintes, index et numéros automatiques"
+      },
+      "rule_checksums": {
+        "location": "Prove Migration → Rules and speed: checkbox; servers compute checksums instead of sending all rows, after a test shows they agree with SQLly's own.",
+        "value": "Utiliser les sommes de contrôle du serveur quand leur exactitude est prouvée"
+      },
+      "rule_values": {
+        "location": "Prove Migration → Rules and speed: checkbox; when off, the report shows only counts and column names.",
+        "value": "Afficher des exemples de valeurs dans le rapport"
+      },
+      "pair_columns": {
+        "location": "Prove Migration → Plan step, table list: line under a table whose columns are all matched; {column_count} columns.",
+        "value": "Colonnes : {column_count}"
+      },
+      "pair_columns_open": {
+        "location": "Prove Migration → Plan step, table list: {column_count} matched columns, {open_count} that are not compared or need a decision.",
+        "value": "Colonnes : {column_count}, à examiner : {open_count}"
+      },
+      "partner_label": {
+        "location": "Prove Migration → Plan step, table details: label of the dropdown choosing the target table to compare with.",
+        "value": "Comparer avec"
+      },
+      "leave_out_button": {
+        "location": "Prove Migration → Plan step, table details: button that excludes this table from the check.",
+        "value": "Exclure cette table"
+      },
+      "columns_title": {
+        "location": "Prove Migration → Table details in the plan and in the results: heading over the column list.",
+        "value": "Colonnes"
+      },
+      "columns_result_title": {
+        "location": "Prove Migration → Results → Selected table: heading over the table with the outcome of each compared column.",
+        "value": "Colonnes"
+      },
+      "key_label": {
+        "location": "Prove Migration → Plan step, column list: checkbox marking a column that identifies the row.",
+        "value": "Clé"
+      },
+      "not_compared": {
+        "location": "Prove Migration → Column list: dropdown choice and result for a column that is left out.",
+        "value": "Non comparée"
+      },
+      "no_key_help": {
+        "location": "Prove Migration → Plan step, column list: advice when no key column is chosen.",
+        "value": "Pas de clé : les lignes entières seront comparées, une ligne modifiée compte donc comme une manquante et une en trop. Cochez les colonnes qui identifient une ligne pour voir les valeurs modifiées."
+      },
+      "extra_target_columns": {
+        "location": "Prove Migration → Plan step, column list: target columns that no source column is matched with; {column_names} is a comma-separated list.",
+        "value": "Colonnes cibles non comparées : {column_names}"
+      },
+      "target_only_help": {
+        "location": "Prove Migration → Plan step, details of a table that only the target has: how to compare it.",
+        "value": "Pour comparer cette table, choisissez-la comme partenaire d’une table source."
+      },
+      "filter_all": {
+        "location": "Prove Migration → Results step: filter button showing all {table_count} tables.",
+        "value": "Toutes : {table_count}"
+      },
+      "filter_verdict": {
+        "location": "Prove Migration → Results step: filter button; {verdict} is Matched, Different, Not comparable or Not checked, {table_count} how many tables.",
+        "value": "{verdict} : {table_count}"
+      },
+      "verdict_rows": {
+        "location": "Prove Migration → Results, table list: {verdict} is Matched, {row_count} the number of rows.",
+        "value": "{verdict}, lignes : {row_count}"
+      },
+      "verdict_differences": {
+        "location": "Prove Migration → Results, table list: {verdict} is Different, {difference_count} the number of differing rows.",
+        "value": "{verdict}, différences : {difference_count}"
+      },
+      "row_counts": {
+        "location": "Prove Migration → Results, table details: exact row counts of both sides.",
+        "value": "Lignes : {source_count} dans la source, {target_count} dans la cible"
+      },
+      "difference_counts": {
+        "location": "Prove Migration → Results, table details: how many rows are missing from the target, only on the target, or have different values.",
+        "value": "Manquantes : {missing_count}, en trop : {extra_count}, modifiées : {changed_count}"
+      },
+      "examples_title": {
+        "location": "Prove Migration → Results, table details: heading over example rows; {shown_count} of {total_count} differences.",
+        "value": "Exemples : {shown_count} sur {total_count}"
+      },
+      "cell_difference": {
+        "location": "Prove Migration → Results, example row: one column's value in the source and in the target.",
+        "value": "{column_name} : {source_value} dans la source, {target_value} dans la cible"
+      },
+      "structure_title": {
+        "location": "Prove Migration → Results, table list and details: entry about database objects other than rows.",
+        "value": "Clés, index et numéros automatiques"
+      },
+      "structure_kept": {
+        "location": "Prove Migration → Results, table list: line under Keys, indexes and automatic numbers when nothing is missing.",
+        "value": "Rien n’a été perdu"
+      },
+      "structure_findings": {
+        "location": "Prove Migration → Results, table list: line under Keys, indexes and automatic numbers; {finding_count} problems.",
+        "value": "Constats : {finding_count}"
+      },
+      "connect_button": {
+        "location": "Prove Migration → First step: main button shown before Match Tables; connects to the two chosen servers and lists their databases.",
+        "value": "Se connecter"
+      },
+      "plan_opened": {
+        "location": "Prove Migration → First step: hint after a saved plan was opened; Match Tables is the main button below it.",
+        "value": "Le plan est ouvert. Appuyez sur Associer les tables pour vous connecter et lire les deux bases de données."
+      },
+      "speed_help": {
+        "location": "Prove Migration → Rules and speed: note under the Rows per second dropdown.",
+        "value": "La limite s’applique à la lecture et aux sommes de contrôle. Compter les lignes et calculer les totaux parcourt une fois chaque table entière, sans limite."
+      },
+      "schemas_title": {
+        "location": "Prove Migration → Rules and speed: heading above the schemas that will be checked.",
+        "value": "Schémas à vérifier"
+      },
+      "schemas_on": {
+        "location": "Prove Migration → Rules and speed: label in front of the schemas of one connection.",
+        "value": "Sur {connection_name}"
+      },
+      "schemas_every": {
+        "location": "Prove Migration → Rules and speed: checkbox before the single schemas; checks all of them, also ones the login sees no table in.",
+        "value": "Tous les schémas"
+      },
+      "unknowns_title": {
+        "location": "Prove Migration → Rules and speed: heading above what a server would not tell; each has a checkbox to accept it.",
+        "value": "Ce que les serveurs n’ont pas dit"
+      },
+      "accept_redaction": {
+        "location": "Prove Migration → What the servers did not say: checkbox. Redaction hides real values from some logins.",
+        "value": "Accepter que le masquage sur {connection_name} reste non vérifié"
+      },
+      "accept_row_filters": {
+        "location": "Prove Migration → What the servers did not say: checkbox. Row policies hide rows from some logins.",
+        "value": "Accepter que les règles de lignes sur {connection_name} restent non vérifiées"
+      },
+      "accept_missing_tables": {
+        "location": "Prove Migration → What the servers did not say: checkbox to accept that tables hidden from the login may exist.",
+        "value": "Accepter que {connection_name} puisse contenir des tables absentes d’ici"
+      },
+      "accept_identity": {
+        "location": "Prove Migration → What the servers did not say: checkbox; the person confirms that source and target are not the same database.",
+        "value": "Ce sont deux bases de données différentes"
+      },
+      "rows_read_again": {
+        "location": "Prove Migration → While running, table list: a table is read a second time because changes could not be watched for.",
+        "value": "Seconde lecture : {row_count} lignes sur {total_count}"
+      },
+      "verdict_differences_minimum": {
+        "location": "Prove Migration → Results, table list: {verdict} is Different, {difference_count} the differing rows found before reading stopped early; there may be more.",
+        "value": "{verdict}, différences : au moins {difference_count}"
+      },
+      "difference_counts_minimum": {
+        "location": "Prove Migration → Results, table details: differing rows found before reading stopped early; there may be more of each kind.",
+        "value": "Au moins, manquantes : {missing_count}, en trop : {extra_count}, modifiées : {changed_count}"
+      },
+      "examples_title_minimum": {
+        "location": "Prove Migration → Results, table details: heading over example rows of a table whose reading stopped early; {total_count} is a minimum.",
+        "value": "Exemples : {shown_count} sur au moins {total_count}"
+      }
     }
   },
   "services": {
@@ -43501,6 +43895,10 @@
         "rows_right": {
           "value": "Arrêt après {row_count} lignes du côté droit — réduisez la comparaison avec une requête ou une clause WHERE.",
           "location": "Data Compare → Truncation Notice: message shown when the right-side row limit stops comparison."
+        },
+        "size": {
+          "location": "Data Compare → Truncation Notice: message shown when the differing rows kept in memory reach the size limit.",
+          "value": "Arrêt après {megabyte_count} Mo de lignes différentes — réduisez la comparaison avec une requête ou une clause WHERE."
         }
       }
     },
@@ -55324,6 +55722,10 @@
           "value": "Erreur de connexion : la connexion du pool n'a pas répondu sous {seconds} secondes",
           "location": "Query tab → Run query → Connection reuse: error when a kept-open SQL Server connection does not answer its health check in time; {seconds} is the time limit."
         }
+      },
+      "exact_values_need_update": {
+        "location": "Data Compare or Prove Migration → Result: error when an Oracle connection runs through a bridge or relay whose SQLly version is too old.",
+        "value": "Le SQLly à l’autre bout de cette connexion est trop ancien pour comparer exactement des données Oracle. Mettez-le à jour là-bas et réessayez."
       }
     },
     "redis": {
@@ -59218,6 +59620,542 @@
       "session_lost": {
         "location": "Oracle query tab → PL/SQL debugger panel → error line: message when the connection to the debugged program broke. {error} is the database error.",
         "value": "SQLLY a perdu la session du programme : {error} Oracle annule ce que le programme n'avait pas validé."
+      }
+    },
+    "migration_check": {
+      "verdict": {
+        "matched": {
+          "location": "Prove Migration → Results and saved report: table verdict; all compared data is equal.",
+          "value": "Identique"
+        },
+        "different": {
+          "location": "Prove Migration → Results and saved report: table verdict; differing rows were found.",
+          "value": "Différent"
+        },
+        "not_comparable": {
+          "location": "Prove Migration → Results and saved report: table verdict; the types on both sides cannot be compared.",
+          "value": "Non comparable"
+        },
+        "not_checked": {
+          "location": "Prove Migration → Results and saved report: table verdict; not all data was compared.",
+          "value": "Non vérifié"
+        }
+      },
+      "outcome": {
+        "matched": {
+          "location": "Prove Migration → Results and saved report: overall result; this one is for matched.",
+          "value": "Tout le contenu du plan est identique"
+        },
+        "different": {
+          "location": "Prove Migration → Results and saved report: overall result; this one is for different.",
+          "value": "Des différences ont été trouvées"
+        },
+        "not_proven": {
+          "location": "Prove Migration → Results and saved report: overall result; some tables could not be fully compared.",
+          "value": "Aucune différence trouvée, mais tout n’a pas pu être prouvé"
+        },
+        "cancelled": {
+          "location": "Prove Migration → Results and saved report: overall result after the user stopped the check.",
+          "value": "La vérification a été arrêtée avant la fin"
+        }
+      },
+      "example": {
+        "missing": {
+          "location": "Prove Migration → Results and saved report: label of an example row that only the source has.",
+          "value": "Absente de la cible"
+        },
+        "extra": {
+          "location": "Prove Migration → Results and saved report: label of an example row that only the target has.",
+          "value": "Uniquement dans la cible"
+        },
+        "changed": {
+          "location": "Prove Migration → Results and saved report: label of an example row whose values differ.",
+          "value": "Valeurs différentes"
+        },
+        "repeated_key": {
+          "location": "Prove Migration → Results and saved report: label of an example whose key occurs several times and whose rows differ.",
+          "value": "Clé répétée, les lignes ne concordent pas"
+        }
+      },
+      "hint": {
+        "empty_and_null": {
+          "location": "Prove Migration → Results and saved report: likely cause under a differing value; starts in lower case; this one is for empty and null.",
+          "value": "texte vide d’un côté, NULL de l’autre"
+        },
+        "trailing_spaces": {
+          "location": "Prove Migration → Results and saved report: likely cause under a differing value; starts in lower case; this one is for trailing spaces.",
+          "value": "seuls les espaces de fin diffèrent"
+        },
+        "letter_case": {
+          "location": "Prove Migration → Results and saved report: likely cause under a differing value; starts in lower case; this one is for letter case.",
+          "value": "seule la casse diffère"
+        },
+        "line_endings": {
+          "location": "Prove Migration → Results and saved report: likely cause under a differing value; starts in lower case; this one is for line endings.",
+          "value": "seules les fins de ligne diffèrent"
+        },
+        "cut_short": {
+          "location": "Prove Migration → Results and saved report: likely cause under a differing value; starts in lower case; this one is for cut short.",
+          "value": "une des valeurs est tronquée"
+        },
+        "rounded": {
+          "location": "Prove Migration → Results and saved report: likely cause under a differing value; starts in lower case; this one is for rounded.",
+          "value": "une des valeurs est arrondie"
+        },
+        "time_precision": {
+          "location": "Prove Migration → Results and saved report: likely cause under a differing value; starts in lower case; this one is for time precision.",
+          "value": "moins d’une seconde d’écart"
+        },
+        "time_shift": {
+          "location": "Prove Migration → Results and saved report: likely cause under a differing value; starts in lower case; this one is for time shift.",
+          "value": "décalage semblable à un fuseau horaire"
+        }
+      },
+      "conversion": {
+        "number_as_boolean": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for number as boolean.",
+          "value": "vrai et faux comparés comme 1 et 0"
+        },
+        "float_as_decimal": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for float as decimal.",
+          "value": "virgule flottante comparée à un décimal exact"
+        },
+        "real_widened": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for real widened.",
+          "value": "simple précision comparée à la double précision"
+        },
+        "uuid_as_text": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for uuid as text.",
+          "value": "UUID comparé à sa forme texte"
+        },
+        "uuid_as_bytes": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for uuid as bytes.",
+          "value": "UUID comparé à ses octets"
+        },
+        "date_as_timestamp": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for date as timestamp.",
+          "value": "date comparée à minuit de ce jour"
+        },
+        "offset_not_stored": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for offset not stored.",
+          "value": "même instant comparé ; un côté ne conserve pas le décalage d’origine"
+        },
+        "json_by_content": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for json by content.",
+          "value": "JSON comparé par contenu, sans tenir compte des espaces ni de l’ordre des clés"
+        },
+        "fixed_padding": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for fixed padding.",
+          "value": "remplissage du texte de longueur fixe non comparé"
+        },
+        "server_text": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for server text.",
+          "value": "comparé dans la forme texte du serveur"
+        },
+        "forced": {
+          "location": "Prove Migration → Results and saved report: how a column pair was compared; starts in lower case; this one is for forced.",
+          "value": "comparé comme le plan le demande"
+        }
+      },
+      "incomparable": {
+        "types": {
+          "location": "Prove Migration → Results and saved report: why a column pair cannot be compared; starts in lower case; this one is for types.",
+          "value": "ces types n’ont pas de sens commun"
+        },
+        "time_zone_needed": {
+          "location": "Prove Migration → Results and saved report: why a column pair cannot be compared; starts in lower case; this one is for time zone needed.",
+          "value": "un côté stocke un fuseau horaire et l’autre non ; choisissez le fuseau à supposer"
+        },
+        "boolean_words_needed": {
+          "location": "Prove Migration → Results and saved report: why a column pair cannot be compared; starts in lower case; this one is for boolean words needed.",
+          "value": "un côté stocke du texte et l’autre vrai ou faux ; choisissez les mots qui signifient vrai et faux"
+        },
+        "xml": {
+          "location": "Prove Migration → Results and saved report: why a column pair cannot be compared; starts in lower case; this one is for xml.",
+          "value": "les serveurs réécrivent le XML en le stockant, son texte n’est donc pas comparable"
+        },
+        "no_exact_text": {
+          "location": "Prove Migration → Results and saved report: why a column pair cannot be compared; starts in lower case; this one is for no exact text.",
+          "value": "le serveur ne donne pas de texte exact pour ce type"
+        }
+      },
+      "left_out": {
+        "excluded": {
+          "location": "Prove Migration → Results and saved report: why a table is not in the check; this one is for excluded.",
+          "value": "Exclue volontairement"
+        },
+        "no_partner": {
+          "location": "Prove Migration → Results and saved report: why a table is not in the check; this one is for no partner.",
+          "value": "Aucune table de ce nom de l’autre côté"
+        },
+        "ambiguous": {
+          "location": "Prove Migration → Results and saved report: why a table is not in the check; this one is for ambiguous.",
+          "value": "Plusieurs tables pourraient correspondre"
+        },
+        "derived": {
+          "location": "Prove Migration → Results and saved report: why a table is not in the check; this one is for derived.",
+          "value": "Une vue matérialisée, créée à partir d’autres tables"
+        },
+        "not_plain": {
+          "location": "Prove Migration → Results and saved report: why a table is not in the check; this one is for not plain.",
+          "value": "Ce n’est pas une table ordinaire (table objet, table étrangère ou table qui garde son historique), ses lignes ne sont donc pas comparées"
+        }
+      },
+      "not_run": {
+        "not_in_plan": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for not in plan.",
+          "value": "Dans la base de données mais pas dans le plan"
+        },
+        "table_missing_source": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for table missing source.",
+          "value": "La source n’a pas cette table"
+        },
+        "table_missing_target": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for table missing target.",
+          "value": "La cible n’a pas cette table"
+        },
+        "column_missing_source": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; {column_name} is in the plan only; this one is for column missing source.",
+          "value": "La table source n’a pas de colonne {column_name}"
+        },
+        "column_missing_target": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; {column_name} is in the plan only; this one is for column missing target.",
+          "value": "La table cible n’a pas de colonne {column_name}"
+        },
+        "cancelled": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for cancelled.",
+          "value": "Arrêtée avant la fin"
+        },
+        "failed": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; {detail} is the server's error.",
+          "value": "Lecture impossible : {detail}"
+        },
+        "same_table": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for same table.",
+          "value": "Les deux connexions mènent à cette même table, la comparer ne prouverait donc rien"
+        },
+        "rows_hidden_source": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for rows hidden source.",
+          "value": "La source cache des lignes à cette connexion par une règle de sécurité des lignes"
+        },
+        "rows_hidden_target": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for rows hidden target.",
+          "value": "La cible cache des lignes à cette connexion par une règle de sécurité des lignes"
+        }
+      },
+      "incomplete": {
+        "shortened": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for shortened.",
+          "value": "Une valeur est arrivée raccourcie, la table ne peut donc pas être comparée"
+        },
+        "held_back": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for held back.",
+          "value": "La connexion a retenu des lignes, la table ne peut donc pas être comparée"
+        },
+        "ended_early": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for ended early.",
+          "value": "Le résultat s’est terminé avant que le serveur l’ait achevé"
+        },
+        "stopped": {
+          "location": "Prove Migration → Results and saved report: why a table has the verdict Not checked; this one is for stopped.",
+          "value": "Le serveur ou la connexion a arrêté la requête"
+        }
+      },
+      "plan_error": {
+        "version": {
+          "location": "Prove Migration → Results and saved report: error opening a plan file from another SQLly version.",
+          "value": "Ce plan est en version {found_version} ; ce SQLly lit la version {known_version}"
+        },
+        "no_tables": {
+          "location": "Prove Migration → Results and saved report: error for a plan that compares nothing.",
+          "value": "Le plan ne contient aucune table à comparer"
+        },
+        "no_columns": {
+          "location": "Prove Migration → Results and saved report: plan error; {table_name} is a table; this one is for no columns.",
+          "value": "{table_name} n’a aucune colonne à comparer"
+        },
+        "table_twice": {
+          "location": "Prove Migration → Results and saved report: plan error; {table_name} is a table; this one is for table twice.",
+          "value": "{table_name} figure deux fois dans le plan"
+        },
+        "column_twice": {
+          "location": "Prove Migration → Results and saved report: plan error; one column is paired two times.",
+          "value": "La colonne {column_name} de {table_name} est associée deux fois"
+        },
+        "key_not_matched": {
+          "location": "Prove Migration → Results and saved report: plan error; a key column is left out of the comparison.",
+          "value": "La colonne de clé {column_name} de {table_name} n’est pas comparée"
+        },
+        "time_zone": {
+          "location": "Prove Migration → Results and saved report: plan error; {time_zone} is what was typed.",
+          "value": "{time_zone} n’est pas un nom de fuseau horaire comme Europe/Berlin"
+        },
+        "unreadable": {
+          "location": "Prove Migration → Results and saved report: error opening a damaged plan file; {detail} says where.",
+          "value": "Impossible de lire le fichier du plan : {detail}"
+        }
+      },
+      "resume_error": {
+        "unusable": {
+          "location": "Prove Migration → Results and saved report: error with the file that lets an interrupted check continue.",
+          "value": "Impossible d’utiliser le fichier de progression : {detail}"
+        },
+        "other_run": {
+          "location": "Prove Migration → Results and saved report: error continuing with the wrong progress file.",
+          "value": "Le fichier de progression appartient à un autre plan ou à d’autres connexions"
+        },
+        "exists": {
+          "location": "Prove Migration → Results and saved report: error starting a check whose progress file exists.",
+          "value": "{path} contient déjà une exécution ; reprenez-la ou recommencez"
+        }
+      },
+      "structure": {
+        "checked": {
+          "location": "Prove Migration → Results and saved report: state of the check of database objects other than rows; this one is for checked.",
+          "value": "Les clés, contraintes, index et numéros automatiques ont été vérifiés"
+        },
+        "off": {
+          "location": "Prove Migration → Results and saved report: state of the check of database objects other than rows; this one is for off.",
+          "value": "Les clés, contraintes, index et numéros automatiques n’ont pas été vérifiés : le plan les exclut"
+        },
+        "not_checked": {
+          "location": "Prove Migration → Results and saved report: state of the check of database objects other than rows; this one is for not checked.",
+          "value": "Les clés, contraintes, index et numéros automatiques n’ont pas été vérifiés : lecture impossible ou vérification arrêtée"
+        }
+      },
+      "finding": {
+        "primary_key_missing": {
+          "location": "Prove Migration → Results and saved report: something the target lacks; {column_names} is a list; this one is for primary key missing.",
+          "value": "La clé primaire sur {column_names} est absente"
+        },
+        "unique_missing": {
+          "location": "Prove Migration → Results and saved report: something the target lacks; {column_names} is a list; this one is for unique missing.",
+          "value": "La clé unique sur {column_names} est absente"
+        },
+        "foreign_key_missing": {
+          "location": "Prove Migration → Results and saved report: something the target lacks; {column_names} is a list; this one is for foreign key missing.",
+          "value": "La clé étrangère sur {column_names} est absente"
+        },
+        "index_missing": {
+          "location": "Prove Migration → Results and saved report: something the target lacks; {column_names} is a list; this one is for index missing.",
+          "value": "L’index sur {column_names} est absent"
+        },
+        "fewer_checks": {
+          "location": "Prove Migration → Results and saved report: difference in the number of CHECK constraints.",
+          "value": "La source a {source_count} contraintes CHECK, la cible {target_count}"
+        },
+        "fewer_special_indexes": {
+          "location": "Prove Migration → Results and saved report: difference in the number of expression and partial indexes.",
+          "value": "La source a {source_count} index sur des expressions ou une partie de la table, la cible {target_count}"
+        },
+        "nulls_now_allowed": {
+          "location": "Prove Migration → Results and saved report: a NOT NULL rule the target lost.",
+          "value": "La cible accepte NULL dans {column_names}, pas la source"
+        },
+        "automatic_number_missing": {
+          "location": "Prove Migration → Results and saved report: an identity column or sequence the target lost.",
+          "value": "La source numérote {column_names} automatiquement, pas la cible"
+        },
+        "automatic_number_behind": {
+          "location": "Prove Migration → Results and saved report: an identity or sequence that will hand out numbers already used.",
+          "value": "Le prochain numéro automatique de {column_names} est {next_value}, mais {highest_value} est déjà utilisé : les insertions échoueront"
+        },
+        "automatic_number_behind_masked": {
+          "location": "Prove Migration → Results and saved report: the same for a column whose values a masking rule hides, so without the numbers.",
+          "value": "Le prochain numéro automatique de {column_names} est inférieur à une valeur déjà utilisée : les insertions échoueront"
+        },
+        "automatic_number_unknown": {
+          "location": "Prove Migration → Results and saved report: an identity or sequence whose position is not readable.",
+          "value": "Impossible de lire le prochain numéro automatique de {column_names}"
+        }
+      },
+      "tolerance": {
+        "numbers_rounded": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for numbers rounded.",
+          "value": "Nombres arrondis à {digit_count} décimales"
+        },
+        "numbers_cut": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for numbers cut.",
+          "value": "Nombres tronqués à {digit_count} décimales"
+        },
+        "times_rounded": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for times rounded.",
+          "value": "Heures arrondies à {digit_count} chiffres après la seconde"
+        },
+        "times_cut": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for times cut.",
+          "value": "Heures tronquées à {digit_count} chiffres après la seconde"
+        },
+        "time_zone": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for time zone.",
+          "value": "Heures sans fuseau lues comme {time_zone}"
+        },
+        "char_padding": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for char padding.",
+          "value": "Espaces de fin du texte de longueur fixe ignorés"
+        },
+        "empty_is_null": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for empty is null.",
+          "value": "Texte vide traité comme NULL"
+        },
+        "key_case": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for key case.",
+          "value": "Casse ignorée dans les colonnes de clé"
+        },
+        "boolean_words": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for boolean words.",
+          "value": "Texte {yes_word} lu comme vrai et {no_word} comme faux"
+        },
+        "uuid_sql_server": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for uuid sql server.",
+          "value": "Octets d’UUID lus dans l’ordre de SQL Server"
+        },
+        "uuid_mysql": {
+          "location": "Prove Migration → Results and saved report: a tolerance that was on; this one is for uuid mysql.",
+          "value": "Octets d’UUID lus dans l’ordre MySQL à temps permuté"
+        },
+        "large_objects": {
+          "location": "Prove Migration → Results and saved report: a setting that was on; it prevents the verdict Matched.",
+          "value": "Grandes colonnes texte et binaires ignorées"
+        }
+      },
+      "note": {
+        "partial": {
+          "location": "Prove Migration → Results and saved report: note about a table; parts are ranges of rows.",
+          "value": "{done_count} parties comparées sur {total_count}"
+        },
+        "source_columns": {
+          "location": "Prove Migration → Results and saved report: note about a table; {column_names} is a list; this one is for source columns.",
+          "value": "Colonnes source non comparées : {column_names}"
+        },
+        "target_columns": {
+          "location": "Prove Migration → Results and saved report: note about a table; {column_names} is a list; this one is for target columns.",
+          "value": "Colonnes cibles non comparées : {column_names}"
+        },
+        "large_columns": {
+          "location": "Prove Migration → Results and saved report: note about a table; {column_names} is a list; this one is for large columns.",
+          "value": "Grandes colonnes ignorées : {column_names}"
+        },
+        "source_changed": {
+          "location": "Prove Migration → Results and saved report: note about a table; someone wrote to it during the check; this one is for source changed.",
+          "value": "La source a changé pendant la lecture"
+        },
+        "target_changed": {
+          "location": "Prove Migration → Results and saved report: note about a table; someone wrote to it during the check; this one is for target changed.",
+          "value": "La cible a changé pendant la lecture"
+        },
+        "activity_unknown": {
+          "location": "Prove Migration → Results and saved report: note about a table; the server gives no sign of changes; this one is for activity unknown.",
+          "value": "Impossible de savoir si les données ont changé pendant la vérification"
+        },
+        "settled": {
+          "location": "Prove Migration → Results and saved report: note about a table; the rows were still being written the first time.",
+          "value": "{count} différences avaient disparu à la relecture des lignes"
+        },
+        "no_key": {
+          "location": "Prove Migration → Results and saved report: note about a table; this one is for no key.",
+          "value": "Pas de clé utilisable : les lignes entières ont été comparées, une ligne modifiée compte comme une manquante et une en trop"
+        },
+        "repeated_keys": {
+          "location": "Prove Migration → Results and saved report: note about a table; this one is for repeated keys.",
+          "value": "{count} lignes partagent leur clé avec une autre ligne"
+        },
+        "tolerated": {
+          "location": "Prove Migration → Results and saved report: note about a table; this one is for tolerated.",
+          "value": "Les tolérances ont modifié {count} valeurs avant la comparaison"
+        },
+        "totals_differ": {
+          "location": "Prove Migration → Results and saved report: note about a table; NULL counts, lowest, highest or sum disagree.",
+          "value": "Les totaux diffèrent dans : {column_names}"
+        },
+        "earlier_run": {
+          "location": "Prove Migration → Results and saved report: note about a table after continuing a check; {finished_at} is a date and time.",
+          "value": "Conservé de l’exécution interrompue, terminé le {finished_at}"
+        },
+        "masked_columns": {
+          "location": "Prove Migration → Results and saved report: note about a table; {column_names} is a list; this one is for masked columns.",
+          "value": "Masquées pour cette connexion, donc non comparées : {column_names}"
+        },
+        "redaction_unknown": {
+          "location": "Prove Migration → Results and saved report: note about a table. Redaction means that the server shows some logins altered values.",
+          "value": "Impossible de déterminer si le serveur masque ces valeurs, ce n’est donc pas déclaré conforme"
+        },
+        "row_filters_unknown": {
+          "location": "Prove Migration → Results and saved report: note about a table; this one is for row filters unknown.",
+          "value": "Impossible de déterminer si le serveur cache des lignes à cette connexion, ce n’est donc pas déclaré conforme"
+        },
+        "identity_unknown": {
+          "location": "Prove Migration → Results and saved report: note about a table; this one is for identity unknown.",
+          "value": "Les deux côtés sont peut-être cette même table ; cela n’a pas pu être déterminé, ce n’est donc pas déclaré conforme"
+        },
+        "same_twice": {
+          "location": "Prove Migration → Results and saved report: note about a table; the server gives no sign of changes; this one is for same twice.",
+          "value": "Les changements ne pouvaient pas être surveillés, toutes les lignes ont donc été lues deux fois, avec le même résultat. Un changement annulé entre les deux lectures n’apparaîtrait pas"
+        },
+        "counts_minimum": {
+          "location": "Prove Migration → Results and saved report: note about a table with differences whose reading stopped early; parts are ranges of rows.",
+          "value": "Seules {done_count} parties sur {total_count} ont été comparées : ces différences sont donc un minimum. D’autres lignes peuvent être manquantes, en trop ou modifiées : après les avoir corrigées, vérifiez à nouveau cette table"
+        }
+      },
+      "summary": {
+        "location": "Prove Migration → Results and saved report: one line with the number of tables per verdict.",
+        "value": "{matched} identiques, {different} différentes, {not_comparable} non comparables, {not_checked} non vérifiées"
+      },
+      "remark": {
+        "redaction_unknown": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result; {grant_statements} are SQL statements and stay as they are.",
+          "value": "{connection_name} : cette connexion ne peut pas voir si Oracle masque des valeurs, aucune de ses tables n’est donc déclarée conforme. Un DBA peut l’autoriser : {grant_statements}"
+        },
+        "redaction_accepted": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result, a warning; {grant_statements} are SQL statements and stay as they are.",
+          "value": "ACCEPTÉ, NON VÉRIFIÉ : {connection_name} n’a pas laissé cette connexion voir si Oracle masque des valeurs. Le plan l’accepte et les valeurs ont été comparées telles qu’affichées. Pour le vérifier, un DBA peut exécuter : {grant_statements}"
+        },
+        "schemas_unseen": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result; {schema_names} is a list.",
+          "value": "{connection_name} : cette connexion ne voit aucune table dans {schema_names}"
+        },
+        "tables_may_be_missing": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result; this one is for tables may be missing.",
+          "value": "{connection_name} : le serveur ne liste pas les tables que cette connexion ne peut pas lire, il peut donc en manquer ici. Ne vérifiez que les schémas qu’elle peut lire, utilisez une connexion qui peut tous les lire ou acceptez-le dans le plan"
+        },
+        "identity_unknown": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result; this one is for identity unknown.",
+          "value": "Les deux connexions mènent peut-être à la même base de données : les serveurs donnent les mêmes noms et n’ont rien dit de plus. Les tables de même nom ne sont pas déclarées conformes. S’il s’agit de deux bases, comme la copie d’un serveur entier, acceptez-le dans le plan"
+        },
+        "missing_tables_accepted": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result, a warning; this one is for missing tables accepted.",
+          "value": "ACCEPTÉ, NON VÉRIFIÉ : {connection_name} peut contenir des tables que cette connexion ne voit pas. Le plan l’accepte et seules les tables listées ici ont été comparées"
+        },
+        "row_filters_unknown": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result; this one is for row filters unknown.",
+          "value": "{connection_name} : le serveur n’a pas dit si une règle de sécurité cache des lignes à cette connexion, les tables ne sont donc pas déclarées conformes. Utilisez une connexion propriétaire des tables ou autorisée à voir leurs définitions, ou acceptez-le dans le plan"
+        },
+        "row_filters_accepted": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result, a warning; this one is for row filters accepted.",
+          "value": "ACCEPTÉ, NON VÉRIFIÉ : {connection_name} n’a pas dit si une règle de sécurité cache des lignes à cette connexion. Le plan l’accepte et les lignes ont été comparées telles qu’affichées"
+        },
+        "identity_accepted": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result, a warning; this one is for identity accepted.",
+          "value": "ACCEPTÉ, NON VÉRIFIÉ : les serveurs n’ont pas montré que les deux connexions mènent à des bases différentes. Le plan affirme que c’est le cas"
+        },
+        "changes_unknown": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result; this one is for changes unknown.",
+          "value": "{connection_name} : impossible de voir si les données ont changé pendant la vérification, les tables ne sont donc pas déclarées conformes"
+        },
+        "changes_accepted": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result, a warning; this one is for changes accepted.",
+          "value": "ACCEPTÉ, NON VÉRIFIÉ : {connection_name} n’a pas laissé cette connexion surveiller les changements. Le plan l’accepte, les données ont donc été lues une seule fois et un changement pendant la vérification a pu passer inaperçu"
+        },
+        "counts_minimum": {
+          "location": "Prove Migration → Results and saved report: line next to the overall result; {count} is the number of tables with differences whose reading stopped early.",
+          "value": "Tables avec des différences qui n’ont pas été lues jusqu’au bout : {count}. Davantage de lignes peuvent différer que celles comptées et affichées ici"
+        }
+      },
+      "warning": {
+        "few_files": {
+          "location": "Prove Migration → Results and saved report: warning before the check starts; {count} is how many files a program may open on this system.",
+          "value": "Ce système n’autorise un programme à ouvrir que {count} fichiers. S’ils viennent à manquer pendant la vérification, le client Oracle peut fermer SQLly, et il n’y a pas de rapport. Augmentez d’abord la limite stricte (hard limit) de fichiers ouverts à au moins 1024"
+        }
       }
     }
   },

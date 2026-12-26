@@ -4012,6 +4012,10 @@ impl AppView {
             ExplorerTool::DataCompare => self.handle_data_compare(&DataCompare, window, cx),
             #[cfg(not(target_arch = "wasm32"))]
             ExplorerTool::DataTransfer => self.handle_data_transfer(&DataTransfer, window, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            ExplorerTool::MigrationCheck => {
+                self.handle_migration_check(&MigrationCheck, window, cx);
+            }
             ExplorerTool::QueryInsights => self.handle_query_store(&QueryStore, window, cx),
             ExplorerTool::DiskUsage => self.open_disk_usage(scope, cx),
             ExplorerTool::IndexAnalyzer => {

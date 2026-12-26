@@ -66,6 +66,7 @@ pub(crate) const ENGINE_CAPABILITIES: &[&str] = &[
     sqlly_remote::engine_protocol::CAPABILITY_ROW_EDIT_FK_LABELS,
     sqlly_remote::engine_protocol::CAPABILITY_ROW_EDIT_APPLY_BATCH,
     sqlly_remote::engine_protocol::CAPABILITY_QUERY_CELL_PREVIEWS,
+    sqlly_remote::engine_protocol::CAPABILITY_QUERY_EXACT_VALUES,
 ];
 
 mod decode;

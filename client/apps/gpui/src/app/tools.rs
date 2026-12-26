@@ -677,6 +677,48 @@ impl AppView {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn handle_migration_check(
+        &mut self,
+        _action: &MigrationCheck,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) =
+            self.require_admin_tool(crate::capabilities::AdminTool::MigrationCheck, cx)
+        else {
+            return;
+        };
+        if self.overlays.migration_check_pane.is_none() {
+            let context = crate::tool_dialog::ToolDialogContext::new(
+                profile.clone(),
+                self.services_for_profile(&profile),
+            );
+            let router = self.service_router.clone();
+            let pane = cx.new(|cx| {
+                crate::migration_check::MigrationCheckPane::new(context, router, window, cx)
+            });
+            cx.subscribe(&pane, Self::handle_migration_check_event)
+                .detach();
+            self.overlays.migration_check_pane = Some(pane);
+        }
+        cx.notify();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn handle_migration_check_event(
+        &mut self,
+        _view: Entity<crate::migration_check::MigrationCheckPane>,
+        event: &crate::tool_dialog::ToolDialogEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if self.apply_tool_dialog_event(event, cx) {
+            self.overlays.migration_check_pane = None;
+            self.restore_editor_focus(cx);
+            cx.notify();
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn handle_data_transfer(
         &mut self,
         _action: &DataTransfer,

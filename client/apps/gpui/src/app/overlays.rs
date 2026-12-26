@@ -235,6 +235,8 @@ pub(super) struct OverlayHost {
     pub(super) data_compare_pane: Option<Entity<crate::data_compare::DataComparePane>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) data_transfer_pane: Option<Entity<crate::data_transfer::DataTransferPane>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) migration_check_pane: Option<Entity<crate::migration_check::MigrationCheckPane>>,
     /// Opened on the next frame after an explorer retarget that needed async connect.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) pending_data_transfer_preselect: Option<(Option<String>, Option<String>, String)>,

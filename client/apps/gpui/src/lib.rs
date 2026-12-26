@@ -115,6 +115,8 @@ mod dump_schedule;
 mod kube_discovery;
 mod line_diff;
 #[cfg(not(target_arch = "wasm32"))]
+mod migration_check;
+#[cfg(not(target_arch = "wasm32"))]
 mod native_restore_dialog;
 mod quick_open;
 #[cfg(not(target_arch = "wasm32"))]
@@ -665,6 +667,7 @@ pub fn run_native() {
         .with_writer(std::io::stderr)
         .with_env_filter(filter)
         .init();
+    sqlly_core::raise_open_file_limit();
 
     // gpui uses its own smol-based async executor — it has no tokio runtime.
     // Our services (sqlly-tds, sqlly-services) use tokio I/O directly

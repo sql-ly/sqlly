@@ -648,6 +648,18 @@ impl QueryExecutor for SpillingQueryExecutor {
             .await
     }
 
+    async fn execute_exact_values(
+        &self,
+        profile: &ConnectionProfile,
+        session: Option<&str>,
+        sql: &str,
+        row_buffer: usize,
+    ) -> StudioResult<QueryHandle> {
+        self.inner
+            .execute_exact_values(profile, session, sql, row_buffer)
+            .await
+    }
+
     async fn execute_for_grid(
         &self,
         profile: &ConnectionProfile,
@@ -664,6 +676,14 @@ impl QueryExecutor for SpillingQueryExecutor {
 
     fn evict_profile(&self, profile: &ConnectionProfile) {
         self.inner.evict_profile(profile);
+    }
+
+    fn close_sessions(&self, prefix: &str) {
+        self.inner.close_sessions(prefix);
+    }
+
+    fn closable_session(&self, name: &str) -> String {
+        self.inner.closable_session(name)
     }
 
     async fn cancel(&self, task_id: &str) -> StudioResult<()> {

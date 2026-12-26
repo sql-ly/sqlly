@@ -155,6 +155,38 @@ impl<T: FramedTransport + 'static> QueryExecutor for RemoteQueryExecutor<T> {
         self.start(profile, session, sql, row_buffer, 0)
     }
 
+    /// Refused where the answer could hold an error in place of a value: only
+    /// Oracle's client gives one, and only a newer engine turns it into a
+    /// failure.
+    async fn execute_exact_values(
+        &self,
+        profile: &ConnectionProfile,
+        session: Option<&str>,
+        sql: &str,
+        row_buffer: usize,
+    ) -> StudioResult<QueryHandle> {
+        let options = if self
+            .engine
+            .supports(sqlly_remote::engine_protocol::CAPABILITY_QUERY_EXACT_VALUES)
+        {
+            sqlly_remote::engine_protocol::EXECUTE_QUERY_OPTION_EXACT_VALUES
+        } else if profile.database_type == sqlly_core::DatabaseType::Oracle {
+            return Err(sqlly_core::StudioError::CapabilityNotSupportedMessage(
+                sqlly_core::DisplayMessage::new(
+                    "services.query.exact_values_need_update",
+                    "The SQLly on the other end of this connection is too old to compare Oracle data exactly. Update it there and try again.",
+                ),
+            ));
+        } else {
+            0
+        };
+        self.start(profile, session, sql, row_buffer, options)
+    }
+
+    fn closable_session(&self, name: &str) -> String {
+        format!("{}{name}", crate::query::EPHEMERAL_LANE_PREFIX)
+    }
+
     async fn cancel(&self, task_id: &str) -> StudioResult<()> {
         // Just wake the drain task; it issues the REQUEST_TAG_CANCEL itself so
         // the cancel is sequenced relative to the frames it is already draining.

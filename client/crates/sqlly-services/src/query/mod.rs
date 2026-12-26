@@ -25,6 +25,11 @@ pub(crate) mod spill_stage;
 #[cfg(not(target_arch = "wasm32"))]
 mod warehouse;
 
+/// Lane prefix for isolated one-shot sessions (such as Security Simulator
+/// impersonation or role-switched probes) that must always open a fresh
+/// physical connection and drop it on completion, error, timeout, or cancel.
+pub const EPHEMERAL_LANE_PREFIX: &str = "ephemeral:";
+
 #[cfg(not(target_arch = "wasm32"))]
 pub use manual_tx::{ManualTxState, TransactionEnd};
 
@@ -139,6 +144,18 @@ pub enum QueryEvent {
     SpillManifest { manifest: SpillManifestData },
 }
 
+/// How a run hands over its values.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Values {
+    /// Large cells cut to a preview, many rows kept in a file: for a grid.
+    Previews,
+    /// Every row forwarded, every cell whole.
+    Full,
+    /// The same, and a value that cannot be read is an error.
+    Exact,
+}
+
 /// The trait default for executors without manual-commit support.
 #[cfg(not(target_arch = "wasm32"))]
 fn manual_commit_unavailable() -> StudioError {
@@ -209,6 +226,23 @@ pub trait QueryExecutor: Send + Sync {
             .await
     }
 
+    /// Like [`Self::execute_full_values`], for a reader that compares what it
+    /// gets: a value the client could not read ends the query with an error
+    /// instead of arriving as a text that says so, which would equal the same
+    /// text from another server.
+    ///
+    /// The default body falls back to [`Self::execute_full_values`].
+    async fn execute_exact_values(
+        &self,
+        profile: &ConnectionProfile,
+        session: Option<&str>,
+        sql: &str,
+        row_buffer: usize,
+    ) -> StudioResult<QueryHandle> {
+        self.execute_full_values(profile, session, sql, row_buffer)
+            .await
+    }
+
     /// A results-grid run: [`Self::execute_in_session`] for a consumer that
     /// pages a large result from its spill file (the results view) rather
     /// than collecting every row. The browser build overrides it to keep
@@ -231,6 +265,22 @@ pub trait QueryExecutor: Send + Sync {
     /// idle TTL. Default no-op for ports without pooling.
     fn evict_profile(&self, profile: &ConnectionProfile) {
         let _ = profile;
+    }
+
+    /// Close the warm connections of every session whose name starts with
+    /// `prefix`, and those still busy as soon as their statement ends. For a
+    /// job that named its sessions after itself and is over; the prefix must
+    /// not be used again. Default no-op for ports without pooling.
+    fn close_sessions(&self, prefix: &str) {
+        let _ = prefix;
+    }
+
+    /// The name for a session that [`Self::close_sessions`] is going to end.
+    /// A port whose connections are opened elsewhere cannot close them from
+    /// here; it answers with a name that gives every statement a connection of
+    /// its own.
+    fn closable_session(&self, name: &str) -> String {
+        name.to_string()
     }
 
     /// Open a manual transaction on a dedicated client for `session` (a tab id).
@@ -426,17 +476,14 @@ impl Default for DefaultQueryExecutor {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl DefaultQueryExecutor {
-    /// Spawn the producer + drain for one execution. `full_values` picks the
-    /// streaming policy (every row forwarded, every cell whole) for
-    /// consumers that write rows out; otherwise the grid policy (previews
-    /// and spill withholding) applies.
+    /// Spawn the producer + drain for one execution.
     fn start_query(
         &self,
         profile: &ConnectionProfile,
         session: Option<&str>,
         sql: &str,
         row_buffer: usize,
-        full_values: bool,
+        values: Values,
     ) -> StudioResult<QueryHandle> {
         let task_id = uuid::Uuid::new_v4().to_string();
         let buffer = row_buffer.max(1);
@@ -480,6 +527,7 @@ impl DefaultQueryExecutor {
                 producer_session.as_deref(),
                 &producer_pinned,
                 &producer_cancel_slot,
+                values == Values::Exact,
             )
             .await
             {
@@ -512,10 +560,11 @@ impl DefaultQueryExecutor {
         let drain_tasks = self.tasks.clone();
         let drain_task_id = task_id.clone();
         tokio::spawn(async move {
-            let spill = if full_values {
-                SpillTracker::streaming_full_values()
-            } else {
-                SpillTracker::new(spill_row_threshold(), result_memory_budget_bytes())
+            let spill = match values {
+                Values::Full | Values::Exact => SpillTracker::streaming_full_values(),
+                Values::Previews => {
+                    SpillTracker::new(spill_row_threshold(), result_memory_budget_bytes())
+                }
             };
             drain_query_stream_with(subscription, rows_rx, event_tx, spill).await;
             drain_tasks
@@ -551,7 +600,7 @@ impl QueryExecutor for DefaultQueryExecutor {
         sql: &str,
         row_buffer: usize,
     ) -> StudioResult<QueryHandle> {
-        self.start_query(profile, session, sql, row_buffer, false)
+        self.start_query(profile, session, sql, row_buffer, Values::Previews)
     }
 
     async fn execute_full_values(
@@ -561,7 +610,24 @@ impl QueryExecutor for DefaultQueryExecutor {
         sql: &str,
         row_buffer: usize,
     ) -> StudioResult<QueryHandle> {
-        self.start_query(profile, session, sql, row_buffer, true)
+        self.start_query(profile, session, sql, row_buffer, Values::Full)
+    }
+
+    async fn execute_exact_values(
+        &self,
+        profile: &ConnectionProfile,
+        session: Option<&str>,
+        sql: &str,
+        row_buffer: usize,
+    ) -> StudioResult<QueryHandle> {
+        self.start_query(profile, session, sql, row_buffer, Values::Exact)
+    }
+
+    fn close_sessions(&self, prefix: &str) {
+        let closed = self.pool.close_lanes(prefix)
+            + self.pg_pool.close_lanes(prefix)
+            + self.mysql_pool.close_lanes(prefix);
+        tracing::debug!(closed, "warm pool: closed the clients of a finished job");
     }
 
     fn evict_profile(&self, profile: &ConnectionProfile) {

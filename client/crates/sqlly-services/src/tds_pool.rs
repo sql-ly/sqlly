@@ -49,11 +49,8 @@ pub const REAPER_INTERVAL: Duration = Duration::from_secs(30);
 #[cfg(not(target_arch = "wasm32"))]
 pub const ROW_EDIT_LANE: &str = "rowed";
 
-/// Lane prefix for isolated one-shot sessions (such as Security Simulator
-/// impersonation or role-switched probes) that must always open a fresh
-/// physical connection and drop it on completion, error, timeout, or cancel.
 #[cfg(not(target_arch = "wasm32"))]
-pub const EPHEMERAL_LANE_PREFIX: &str = "ephemeral:";
+pub use crate::query::EPHEMERAL_LANE_PREFIX;
 
 /// Whether a pooled client is still within its idle TTL. Pure helper shared
 /// by checkout and the reaper (and unit-tested directly).
@@ -76,6 +73,8 @@ pub struct WarmPool<C> {
     inner: Arc<Mutex<HashMap<String, WarmEntry<C>>>>,
     reaper_armed: Arc<AtomicBool>,
     checkouts_served_warm: Arc<AtomicUsize>,
+    /// Lane prefixes given up for good; see [`close_lanes`](Self::close_lanes).
+    closed: Arc<Mutex<Vec<String>>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -85,6 +84,7 @@ impl<C> Clone for WarmPool<C> {
             inner: self.inner.clone(),
             reaper_armed: self.reaper_armed.clone(),
             checkouts_served_warm: self.checkouts_served_warm.clone(),
+            closed: self.closed.clone(),
         }
     }
 }
@@ -96,6 +96,7 @@ impl<C: Send + 'static> WarmPool<C> {
             inner: Arc::new(Mutex::new(HashMap::new())),
             reaper_armed: Arc::new(AtomicBool::new(false)),
             checkouts_served_warm: Arc::new(AtomicUsize::new(0)),
+            closed: Arc::default(),
         }
     }
 
@@ -139,13 +140,37 @@ impl<C: Send + 'static> WarmPool<C> {
             drop(client);
             return;
         }
-        self.inner.lock().expect("warm pool poisoned").insert(
+        let mut map = self.inner.lock().expect("warm pool poisoned");
+        let closed = self.closed.lock().expect("warm pool poisoned");
+        if closed.iter().any(|prefix| key.starts_with(prefix)) {
+            return;
+        }
+        map.insert(
             key,
             WarmEntry {
                 client,
                 last_used: Instant::now(),
             },
         );
+    }
+
+    /// Drop every warm client whose lane starts with `prefix`, and from now on
+    /// every one that is still busy when it comes back. For work that names
+    /// its lanes after itself and has ended; the prefix is remembered, so it
+    /// has to be one that is never used again.
+    pub fn close_lanes(&self, prefix: &str) -> usize {
+        let mut map = self.inner.lock().expect("warm pool poisoned");
+        {
+            let mut closed = self.closed.lock().expect("warm pool poisoned");
+            if !closed.iter().any(|known| prefix.starts_with(known)) {
+                // A job closes its parts first; its own name covers them.
+                closed.retain(|known| !known.starts_with(prefix));
+                closed.push(prefix.to_string());
+            }
+        }
+        let before = map.len();
+        map.retain(|key, _| !key.starts_with(prefix));
+        before - map.len()
     }
 
     /// Drop every warm client whose key belongs to `pool_identity` (any
@@ -298,6 +323,33 @@ mod tests {
         let tab = WarmPool::<u32>::pool_key(Some("tab-1"), &profile);
         pool.checkin(tab.clone(), 2);
         assert_eq!(pool.checkout(&tab), Some(2));
+    }
+
+    #[test]
+    fn closed_lanes_drop_idle_and_returning_clients_but_no_others() {
+        let pool: WarmPool<Arc<()>> = WarmPool::new();
+        let profile = sql_profile("srv", Some("db1"), "u");
+        let key = |lane| WarmPool::<Arc<()>>::pool_key(Some(lane), &profile);
+        let (idle, busy, tab) = (Arc::new(()), Arc::new(()), Arc::new(()));
+        pool.checkin(key("job-1-s"), idle.clone());
+        pool.checkin(key("tab-1"), tab.clone());
+
+        assert_eq!(pool.clone().close_lanes("job-1-"), 1);
+        assert_eq!(Arc::strong_count(&idle), 1, "closed at once");
+        pool.checkin(key("job-1-t"), busy.clone());
+        assert_eq!(Arc::strong_count(&busy), 1, "closed when it came back");
+        assert_eq!(pool.idle_len(), 1);
+        assert!(pool.checkout(&key("tab-1")).is_some());
+        pool.checkin(key("job-2-s"), busy.clone());
+        assert_eq!(pool.idle_len(), 1);
+
+        // Many parts, then the whole: one name is left to remember.
+        for part in 0..50 {
+            pool.close_lanes(&format!("job-2-{part}-"));
+        }
+        pool.close_lanes("job-2-");
+        pool.close_lanes("job-2-7-");
+        assert_eq!(*pool.closed.lock().unwrap(), ["job-1-", "job-2-"]);
     }
 
     #[test]

@@ -2129,6 +2129,22 @@ impl CommandRegistry {
                 &["transfer", "copy", "table", "connection", "migrate", "data"],
             ),
             (
+                "tools.migrationCheck",
+                "Prove Migration…",
+                CommandCategory::Tools,
+                &[
+                    "migration",
+                    "migrate",
+                    "prove",
+                    "verify",
+                    "validate",
+                    "reconcile",
+                    "compare",
+                    "checksum",
+                    "data",
+                ],
+            ),
+            (
                 "tools.queryStore",
                 "Query Insights…",
                 CommandCategory::Tools,

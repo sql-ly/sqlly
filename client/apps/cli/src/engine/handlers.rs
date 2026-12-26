@@ -137,6 +137,7 @@ pub(crate) async fn dispatch_request(
             row_buffer,
             connection_key,
             cell_previews,
+            exact_values,
         } => {
             let mut profile = resolve_profile!(connection, id, frames, pool);
             // Proxy mode enforces the catalog's SELECT-only policy here, before
@@ -204,6 +205,7 @@ pub(crate) async fn dispatch_request(
                     connection_key,
                     cancel_slot,
                     cell_previews,
+                    exact_values,
                 )
                 .await;
             });
@@ -1156,6 +1158,7 @@ pub(crate) async fn run_query(
     connection_key: Option<String>,
     cancel_slot: sqlly_services::CancelSlot,
     cell_previews: bool,
+    exact_values: bool,
 ) {
     frames
         .send(EngineFrame::RequestStarted { id: id.clone() })
@@ -1189,6 +1192,7 @@ pub(crate) async fn run_query(
             &producer_pools.mysql,
             connection_key.as_deref(),
             &producer_cancel_slot,
+            exact_values,
         )
         .await
     });

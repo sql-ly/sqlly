@@ -68,6 +68,7 @@ pub async fn run_query_producer(
     mysql_pool: &MySqlPool,
     session: Option<&str>,
     cancel_slot: &CancelSlot,
+    exact_values: bool,
 ) -> StudioResult<Option<String>> {
     let pinned = manual_tx::PinnedSessions::default();
     run_query_producer_with_pinned(
@@ -81,6 +82,7 @@ pub async fn run_query_producer(
         session,
         &pinned,
         cancel_slot,
+        exact_values,
     )
     .await
 }
@@ -97,6 +99,7 @@ pub(crate) async fn run_query_producer_with_pinned(
     session: Option<&str>,
     pinned: &manual_tx::PinnedSessions,
     cancel_slot: &CancelSlot,
+    exact_values: bool,
 ) -> StudioResult<Option<String>> {
     let run = run_query_producer_unlimited(
         profile,
@@ -109,6 +112,7 @@ pub(crate) async fn run_query_producer_with_pinned(
         session,
         pinned,
         cancel_slot,
+        exact_values,
     );
     let Some(limit) = profile.statement_timeout() else {
         return run.await;
@@ -143,6 +147,7 @@ async fn run_query_producer_unlimited(
     session: Option<&str>,
     pinned: &manual_tx::PinnedSessions,
     cancel_slot: &CancelSlot,
+    exact_values: bool,
 ) -> StudioResult<Option<String>> {
     use sqlly_core::ConnectionKind;
     crate::cloud_auth::warehouse::require_driver(profile.database_type)?;
@@ -202,7 +207,7 @@ async fn run_query_producer_unlimited(
             run_clickhouse_query(profile, sql, events, rows_tx, cancel_slot).await
         }
         ConnectionKind::OracleNet => {
-            run_oracle_query(profile, sql, events, rows_tx, cancel_slot).await
+            run_oracle_query(profile, sql, events, rows_tx, cancel_slot, exact_values).await
         }
         ConnectionKind::HranaHttp => {
             run_libsql_query(profile, sql, events, rows_tx, cancel_slot).await
@@ -1097,12 +1102,17 @@ async fn run_oracle_query(
     events: &EventBus,
     rows_tx: &sqlly_core::RowSender,
     cancel_slot: &CancelSlot,
+    exact_values: bool,
 ) -> StudioResult<Option<String>> {
     let client = sqlly_engines::oracle::open_client(profile).await?;
     register_oracle_cancel(cancel_slot, &client);
-    sqlly_engines::oracle::execute_on_client(&client, profile, sql, events, Some(rows_tx))
-        .await
-        .map(|()| None)
+    let rows_tx = Some(rows_tx);
+    if exact_values {
+        sqlly_engines::oracle::execute_exact_on_client(&client, profile, sql, events, rows_tx).await
+    } else {
+        sqlly_engines::oracle::execute_on_client(&client, profile, sql, events, rows_tx).await
+    }
+    .map(|()| None)
 }
 
 /// libSQL / Turso arm: one Hrana request per script, no pool. Cancel

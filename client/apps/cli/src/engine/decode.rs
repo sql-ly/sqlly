@@ -21,6 +21,9 @@ pub(crate) enum EngineRequest {
         /// `EXECUTE_QUERY_OPTION_CELL_PREVIEWS`). Off for old clients and for
         /// full-value exports: every cell is sent whole.
         cell_previews: bool,
+        /// Fail on a value that cannot be read (the client asked with
+        /// `EXECUTE_QUERY_OPTION_EXACT_VALUES`).
+        exact_values: bool,
     },
     Cancel {
         id: String,
@@ -613,6 +616,9 @@ pub(crate) fn decode_execute_query_binary(body: &[u8]) -> Result<EngineRequest> 
         connection_key: wire.connection_key,
         cell_previews: wire.options
             & sqlly_remote::engine_protocol::EXECUTE_QUERY_OPTION_CELL_PREVIEWS
+            != 0,
+        exact_values: wire.options
+            & sqlly_remote::engine_protocol::EXECUTE_QUERY_OPTION_EXACT_VALUES
             != 0,
     })
 }

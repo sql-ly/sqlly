@@ -29,8 +29,9 @@ use sqlly_remote::engine_protocol::layouts::{
     encode_rows_batch, encode_truncated_cells,
 };
 use sqlly_remote::engine_protocol::{
-    BinaryWriter, CAPABILITY_QUERY_CELL_PREVIEWS, EXECUTE_QUERY_OPTION_CELL_PREVIEWS,
-    FRAME_TAG_READY, FRAME_TAG_REQUEST_COMPLETED, FRAME_TAG_REQUEST_FAILED, FRAME_TAG_ROWS_BATCH,
+    BinaryWriter, CAPABILITY_QUERY_CELL_PREVIEWS, CAPABILITY_QUERY_EXACT_VALUES,
+    EXECUTE_QUERY_OPTION_CELL_PREVIEWS, EXECUTE_QUERY_OPTION_EXACT_VALUES, FRAME_TAG_READY,
+    FRAME_TAG_REQUEST_COMPLETED, FRAME_TAG_REQUEST_FAILED, FRAME_TAG_ROWS_BATCH,
     FRAME_TAG_TRUNCATED_CELLS, FramedTransport, PROTOCOL_VERSION, ProtocolError,
     REQUEST_TAG_EXECUTE_QUERY, RawFrame, encode_ready_body,
 };
@@ -45,7 +46,7 @@ const PREVIEW_LEN: usize = 8 * 1024;
 enum Generation {
     /// Predates capabilities and the options word.
     Old,
-    /// Advertises `query.cell_previews`.
+    /// Advertises `query.cell_previews` and `query.exact_values`.
     New,
 }
 
@@ -62,7 +63,14 @@ fn ready_for(generation: Generation) -> RawFrame {
         Generation::Old => RawFrame::new(FRAME_TAG_READY, PROTOCOL_VERSION.to_le_bytes().to_vec()),
         Generation::New => RawFrame::new(
             FRAME_TAG_READY,
-            encode_ready_body(PROTOCOL_VERSION, &[CAPABILITY_QUERY_CELL_PREVIEWS]).unwrap(),
+            encode_ready_body(
+                PROTOCOL_VERSION,
+                &[
+                    CAPABILITY_QUERY_CELL_PREVIEWS,
+                    CAPABILITY_QUERY_EXACT_VALUES,
+                ],
+            )
+            .unwrap(),
         ),
     }
 }
@@ -253,4 +261,44 @@ async fn new_engine_previews_grid_runs_and_sends_exports_whole() {
         sent_options(&sent),
         vec![EXECUTE_QUERY_OPTION_CELL_PREVIEWS, 0]
     );
+}
+
+/// Who compares values must be able to rely on them: a new engine is told so,
+/// and an old one is not asked where it could answer with an error's text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reader_that_compares_gets_exact_values_or_a_refusal() {
+    let mut oracle = profile();
+    oracle.database_type = sqlly_core::DatabaseType::Oracle;
+
+    let (remote, sent) = connect(Generation::New).await;
+    for profile in [&profile(), &oracle] {
+        let rows = remote
+            .services()
+            .queries
+            .execute_exact_values(profile, None, "SELECT 1", 8)
+            .await
+            .unwrap();
+        assert_eq!(drain(rows).await, (FULL_LEN, Vec::new()));
+    }
+    assert_eq!(sent_options(&sent), [EXECUTE_QUERY_OPTION_EXACT_VALUES; 2]);
+
+    // Connections over there cannot be closed from here, so a job that needs
+    // to end its own asks for ones the pool never keeps.
+    let name = remote.services().queries.closable_session("job-1-s");
+    assert!(name.starts_with(sqlly_services::tds_pool::EPHEMERAL_LANE_PREFIX));
+
+    let (remote, sent) = connect(Generation::Old).await;
+    let queries = &remote.services().queries;
+    let rows = queries
+        .execute_exact_values(&profile(), None, "SELECT 1", 8)
+        .await
+        .unwrap();
+    assert_eq!(drain(rows).await, (FULL_LEN, Vec::new()));
+    let refused = queries
+        .execute_exact_values(&oracle, None, "SELECT 1", 8)
+        .await
+        .err()
+        .expect("an old engine is not trusted with Oracle");
+    assert!(refused.to_string().contains("too old"), "{refused}");
+    assert_eq!(sent_options(&sent), [0], "only the first one was sent");
 }

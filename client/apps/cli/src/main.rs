@@ -339,6 +339,11 @@ enum Commands {
         #[command(subcommand)]
         action: agent::notebook::NotebookAction,
     },
+    /// Prove that a migrated database holds the same data as the original: compare whole databases across engines and write a sign-off report.
+    MigrationCheck {
+        #[command(subcommand)]
+        action: agent::migration_check::MigrationCheckAction,
+    },
     /// Explain database permissions, run multi-tenant policy scenarios, and export redacted security reviews.
     SecuritySim {
         #[command(subcommand)]
@@ -1073,6 +1078,7 @@ async fn main() -> std::process::ExitCode {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .init();
+    sqlly_core::raise_open_file_limit();
     let cli = Cli::parse();
 
     if let Some(code) = dispatch_agent(&cli).await {
@@ -2252,6 +2258,18 @@ mod tests {
             .replace("$(date +%Y%m%d)", "20260928")
     }
 
+    /// Parse on the stack size the program's main thread has (see `build.rs`).
+    /// In debug builds the command tree needs about all of a test thread's 2 MB.
+    fn parse_like_main(argv: &[impl ToString]) -> Result<Cli, clap::Error> {
+        let argv: Vec<String> = argv.iter().map(ToString::to_string).collect();
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || Cli::try_parse_from(argv))
+            .expect("spawn")
+            .join()
+            .expect("parser thread")
+    }
+
     #[test]
     fn copied_cli_lines_parse() {
         let commands = copied_cli_commands();
@@ -2270,7 +2288,7 @@ mod tests {
                 argv[0]
             );
             let cli =
-                Cli::try_parse_from(&argv).unwrap_or_else(|err| panic!("{name}: {command}\n{err}"));
+                parse_like_main(&argv).unwrap_or_else(|err| panic!("{name}: {command}\n{err}"));
             match (name.as_str(), &cli.command) {
                 ("query-leading-comment", Commands::Query { sql, .. }) => {
                     let sql = sql.as_deref().expect("--sql");
@@ -2356,7 +2374,7 @@ mod tests {
             vec!["sqlly-cli", "query", "dev", "--sql", "-- note\nselect 1"],
             vec!["sqlly-cli", "query", "dev", "--sql=-1 + 2"],
         ] {
-            let cli = Cli::try_parse_from(&argv).expect("parses");
+            let cli = parse_like_main(&argv).expect("parses");
             assert!(matches!(
                 cli.command,
                 Commands::Query { sql: Some(ref s), .. } if s.starts_with('-')

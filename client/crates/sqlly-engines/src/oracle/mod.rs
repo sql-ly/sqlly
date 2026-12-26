@@ -74,9 +74,19 @@ enum Item {
     Error(String),
 }
 
+/// What becomes of a value the client could not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unreadable {
+    /// Shown as text that says so, for a grid.
+    Show,
+    /// Ends the query with an error, for a reader that relies on the values.
+    Fail,
+}
+
 enum Request {
     Execute {
         sql: String,
+        unreadable: Unreadable,
         items: mpsc::Sender<Item>,
     },
     QueryRows {
@@ -247,6 +257,7 @@ pub async fn execute_batch_on_client(client: &OracleClient, sql: &str) -> Studio
         .requests
         .send(Request::Execute {
             sql: sql.to_string(),
+            unreadable: Unreadable::Show,
             items: items_tx,
         })
         .await
@@ -270,12 +281,36 @@ pub async fn execute_on_client(
     events: &EventBus,
     rows_tx: Option<&RowSender>,
 ) -> StudioResult<()> {
+    execute_with(client, profile, sql, Unreadable::Show, events, rows_tx).await
+}
+
+/// [`execute_on_client`] for a reader that relies on the values: one that
+/// cannot be read ends the script with an error.
+pub async fn execute_exact_on_client(
+    client: &OracleClient,
+    profile: &ConnectionProfile,
+    sql: &str,
+    events: &EventBus,
+    rows_tx: Option<&RowSender>,
+) -> StudioResult<()> {
+    execute_with(client, profile, sql, Unreadable::Fail, events, rows_tx).await
+}
+
+async fn execute_with(
+    client: &OracleClient,
+    profile: &ConnectionProfile,
+    sql: &str,
+    unreadable: Unreadable,
+    events: &EventBus,
+    rows_tx: Option<&RowSender>,
+) -> StudioResult<()> {
     let sql = sqlly_intel::query::safety::apply_connection_policy_for(profile, sql)?;
     let (items_tx, mut items_rx) = mpsc::channel::<Item>(256);
     client
         .requests
         .send(Request::Execute {
             sql,
+            unreadable,
             items: items_tx,
         })
         .await
@@ -527,7 +562,11 @@ fn connection_thread(
 
     while let Some(request) = requests.blocking_recv() {
         match request {
-            Request::Execute { sql, items } => run_batch(&mut conn, &sql, &items),
+            Request::Execute {
+                sql,
+                unreadable,
+                items,
+            } => run_batch(&mut conn, &sql, unreadable, &items),
             Request::QueryRows {
                 sql,
                 params,
@@ -559,7 +598,12 @@ fn connection_thread(
 /// Run a script, streaming items. A send failure means the async side hung
 /// up (cancellation) — stop quietly; an engine error stops the batch unless
 /// `WHENEVER SQLERROR CONTINUE` is active.
-fn run_batch(conn: &mut Arc<Connection>, sql: &str, items: &mpsc::Sender<Item>) {
+fn run_batch(
+    conn: &mut Arc<Connection>,
+    sql: &str,
+    unreadable: Unreadable,
+    items: &mpsc::Sender<Item>,
+) {
     let mut serveroutput = true;
     let mut timing = false;
     let mut whenever_error = sqlplus::WheneverError::Exit;
@@ -597,7 +641,7 @@ fn run_batch(conn: &mut Arc<Connection>, sql: &str, items: &mpsc::Sender<Item>) 
                     text: desc_sql,
                     plsql: false,
                 };
-                if run_statement(conn, &stmt, items, whenever_error).is_err() {
+                if run_statement(conn, &stmt, unreadable, items, whenever_error).is_err() {
                     return;
                 }
             }
@@ -622,7 +666,7 @@ fn run_batch(conn: &mut Arc<Connection>, sql: &str, items: &mpsc::Sender<Item>) 
             sqlplus::ScriptAction::Sql(statement) => {
                 let started = timing.then(std::time::Instant::now);
                 let compiled = sqlplus::detect_compiled_unit(&statement.text);
-                if run_statement(conn, &statement, items, whenever_error).is_err() {
+                if run_statement(conn, &statement, unreadable, items, whenever_error).is_err() {
                     return;
                 }
                 if serveroutput && drain_output(conn, items).is_err() {
@@ -658,6 +702,7 @@ fn run_batch(conn: &mut Arc<Connection>, sql: &str, items: &mpsc::Sender<Item>) 
 fn run_statement(
     conn: &Connection,
     statement: &ScriptStatement,
+    unreadable: Unreadable,
     items: &mpsc::Sender<Item>,
     whenever_error: sqlplus::WheneverError,
 ) -> Result<(), ()> {
@@ -685,12 +730,10 @@ fn run_statement(
                         Ok(r) => r,
                         Err(e) => return handle_stmt_error(items, e, whenever_error),
                     };
-                    let cells = row
-                        .sql_values()
-                        .iter()
-                        .zip(&kinds)
-                        .map(|(value, kind)| values::cell_value(value, *kind))
-                        .collect();
+                    let cells = match row_cells(&row, &kinds, unreadable) {
+                        Ok(cells) => cells,
+                        Err(e) => return handle_stmt_error(items, e, whenever_error),
+                    };
                     items.blocking_send(Item::Row(cells)).map_err(|_| ())?;
                 }
             }
@@ -719,15 +762,28 @@ fn run_statement(
             Ok(r) => r,
             Err(e) => return handle_stmt_error(items, e, whenever_error),
         };
-        let cells = row
-            .sql_values()
-            .iter()
-            .zip(&kinds)
-            .map(|(value, kind)| values::cell_value(value, *kind))
-            .collect();
+        let cells = match row_cells(&row, &kinds, unreadable) {
+            Ok(cells) => cells,
+            Err(e) => return handle_stmt_error(items, e, whenever_error),
+        };
         items.blocking_send(Item::Row(cells)).map_err(|_| ())?;
     }
     Ok(())
+}
+
+fn row_cells(
+    row: &oracle::Row,
+    kinds: &[values::FetchKind],
+    unreadable: Unreadable,
+) -> oracle::Result<Vec<CellValue>> {
+    row.sql_values()
+        .iter()
+        .zip(kinds)
+        .map(|(value, kind)| match unreadable {
+            Unreadable::Show => Ok(values::shown_cell_value(value, *kind)),
+            Unreadable::Fail => values::exact_cell_value(value, *kind),
+        })
+        .collect()
 }
 
 fn handle_stmt_error(
@@ -913,7 +969,7 @@ fn run_query_rows(
             row.sql_values()
                 .iter()
                 .zip(&kinds)
-                .map(|(value, kind)| values::cell_value(value, *kind))
+                .map(|(value, kind)| values::shown_cell_value(value, *kind))
                 .collect(),
         );
     }

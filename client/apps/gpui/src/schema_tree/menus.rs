@@ -417,6 +417,8 @@ pub enum ExplorerTool {
     DataCompare,
     #[cfg(not(target_arch = "wasm32"))]
     DataTransfer,
+    #[cfg(not(target_arch = "wasm32"))]
+    MigrationCheck,
     QueryInsights,
     DiskUsage,
     IndexAnalyzer,
@@ -456,6 +458,8 @@ impl ExplorerTool {
             Self::DataCompare => "explorer.menus.tool_data_compare",
             #[cfg(not(target_arch = "wasm32"))]
             Self::DataTransfer => "explorer.menus.tool_data_transfer",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::MigrationCheck => "explorer.menus.tool_migration_check",
             Self::QueryInsights => "explorer.menus.tool_query_insights",
             Self::DiskUsage => "explorer.menus.tool_disk_usage",
             Self::IndexAnalyzer => "explorer.menus.tool_index_analyzer",
@@ -539,6 +543,8 @@ pub const DATABASE_TOOLS: &[ExplorerTool] = &[
     ExplorerTool::DataCompare,
     #[cfg(not(target_arch = "wasm32"))]
     ExplorerTool::DataTransfer,
+    #[cfg(not(target_arch = "wasm32"))]
+    ExplorerTool::MigrationCheck,
     ExplorerTool::QueryInsights,
     ExplorerTool::DiskUsage,
     ExplorerTool::IndexAnalyzer,
@@ -1947,11 +1953,10 @@ pub(crate) fn database_menu_entries(
     ];
     #[cfg(not(target_arch = "wasm32"))]
     data.push(tool(T::DataTransfer));
-    data.extend([
-        tool(T::DataCompare),
-        tool(T::TestDataGenerator),
-        tool(T::BackupRestore),
-    ]);
+    data.push(tool(T::DataCompare));
+    #[cfg(not(target_arch = "wasm32"))]
+    data.push(tool(T::MigrationCheck));
+    data.extend([tool(T::TestDataGenerator), tool(T::BackupRestore)]);
 
     // Designing and documenting the schema, and its history.
     let mut schema = vec![

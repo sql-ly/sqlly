@@ -313,6 +313,32 @@ impl QueryExecutor for AppFallbackExecutor {
             .await
     }
 
+    async fn execute_exact_values(
+        &self,
+        profile: &ConnectionProfile,
+        session: Option<&str>,
+        sql: &str,
+        row_buffer: usize,
+    ) -> StudioResult<QueryHandle> {
+        if needs_app(profile) {
+            // The app hands over what a grid shows, errors included.
+            return Err(StudioError::CapabilityNotSupported(
+                "values read through the app cannot be compared exactly".into(),
+            ));
+        }
+        self.direct
+            .execute_exact_values(profile, session, sql, row_buffer)
+            .await
+    }
+
+    fn close_sessions(&self, prefix: &str) {
+        self.direct.close_sessions(prefix);
+    }
+
+    fn closable_session(&self, name: &str) -> String {
+        self.direct.closable_session(name)
+    }
+
     async fn cancel(&self, task_id: &str) -> StudioResult<()> {
         if task_id.starts_with("app-") {
             return Ok(());

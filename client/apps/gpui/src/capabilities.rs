@@ -82,6 +82,9 @@ pub enum AdminTool {
     IndexAnalyzer,
     TestDataGenerator,
     DataTransfer,
+    /// Prove Migration: compare all data of two databases, any two of the
+    /// supported engines.
+    MigrationCheck,
     /// The Redis live tools inside the Activity Monitor (their own tabs,
     /// their own dedicated connections).
     RedisProfiler,
@@ -133,6 +136,7 @@ impl AdminTool {
             "tools.indexAnalyzer" => Some(Self::IndexAnalyzer),
             "tools.testDataGenerator" => Some(Self::TestDataGenerator),
             "tools.dataTransfer" => Some(Self::DataTransfer),
+            "tools.migrationCheck" => Some(Self::MigrationCheck),
             "tools.redisProfiler" => Some(Self::RedisProfiler),
             "tools.redisPubSub" => Some(Self::RedisPubSub),
             "tools.redisMemoryAnalyzer" => Some(Self::RedisMemoryAnalyzer),
@@ -168,6 +172,7 @@ impl AdminTool {
             Self::IndexAnalyzer => "explorer.capabilities.tool_index_analyzer",
             Self::TestDataGenerator => "explorer.capabilities.tool_test_data_generator",
             Self::DataTransfer => "explorer.capabilities.tool_data_transfer",
+            Self::MigrationCheck => "explorer.capabilities.tool_migration_check",
             Self::RedisProfiler => "explorer.capabilities.tool_redis_profiler",
             Self::RedisPubSub => "explorer.capabilities.tool_redis_pubsub",
             Self::RedisMemoryAnalyzer => "explorer.capabilities.tool_redis_memory_analyzer",
@@ -837,6 +842,16 @@ pub fn admin_tool(db: DatabaseType, tool: AdminTool) -> Capability {
             }
             _ => Capability::Unavailable("explorer.capabilities.reason_test_data_unsupported"),
         },
+        MigrationCheck => match db.connection_kind() {
+            ConnectionKind::Tds
+            | ConnectionKind::PostgresWire
+            | ConnectionKind::MySqlWire
+            | ConnectionKind::SqliteFile
+            | ConnectionKind::OracleNet => Capability::Available,
+            _ => {
+                Capability::Unavailable("explorer.capabilities.reason_migration_check_unsupported")
+            }
+        },
         DataTransfer => match db.connection_kind() {
             ConnectionKind::Tds
             | ConnectionKind::PostgresWire
@@ -1081,6 +1096,7 @@ mod tests {
             IndexAnalyzer,
             TestDataGenerator,
             DataTransfer,
+            MigrationCheck,
             RedisProfiler,
             RedisPubSub,
             RedisMemoryAnalyzer,
@@ -1156,6 +1172,7 @@ mod tests {
                 IndexAnalyzer,
                 TestDataGenerator,
                 DataTransfer,
+                MigrationCheck,
             ] {
                 assert!(!admin_tool(db, tool).is_available(), "{db:?} {tool:?}");
             }
@@ -2033,6 +2050,7 @@ mod tests {
             AdminTool::SchemaHistory,
             AdminTool::DataCompare,
             AdminTool::DataTransfer,
+            AdminTool::MigrationCheck,
             AdminTool::StructureEditor,
             AdminTool::TestDataGenerator,
             AdminTool::Security,

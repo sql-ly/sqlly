@@ -340,6 +340,7 @@ actions!(
         SaveSchemaSnapshot,
         DataCompare,
         DataTransfer,
+        MigrationCheck,
         BackupRestore,
         ExportDatabaseSql,
         AddScheduledDump,
@@ -2886,6 +2887,8 @@ impl AppView {
         g!(DataCompare, handle_data_compare);
         #[cfg(not(target_arch = "wasm32"))]
         g!(DataTransfer, handle_data_transfer);
+        #[cfg(not(target_arch = "wasm32"))]
+        g!(MigrationCheck, handle_migration_check);
         g!(BackupRestore, handle_backup_restore);
         g!(ExportDatabaseSql, handle_export_database_sql);
         g!(AddScheduledDump, handle_add_scheduled_dump);
@@ -6134,6 +6137,11 @@ impl AppView {
         let transfers = usize::from(
             self.overlays
                 .data_transfer_pane
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).is_running()),
+        ) + usize::from(
+            self.overlays
+                .migration_check_pane
                 .as_ref()
                 .is_some_and(|pane| pane.read(cx).is_running()),
         ) + usize::from(
@@ -9417,6 +9425,8 @@ impl Render for AppView {
         let data_compare_pane = self.overlays.data_compare_pane.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let data_transfer_pane = self.overlays.data_transfer_pane.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let migration_check_pane = self.overlays.migration_check_pane.clone();
         let xevents_pane = self.overlays.xevents_pane.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let central_management_pane = self.overlays.central_management_pane.clone();
@@ -10265,6 +10275,7 @@ impl Render for AppView {
         #[cfg(not(target_arch = "wasm32"))]
         {
             stack = stack.on_action(cx.listener(Self::handle_data_transfer));
+            stack = stack.on_action(cx.listener(Self::handle_migration_check));
             stack = stack.on_action(cx.listener(Self::handle_dacpac));
         }
         tracing::trace!(
@@ -10439,6 +10450,10 @@ impl Render for AppView {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(dtp) = data_transfer_pane {
             stack = stack.child(dtp);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pane) = migration_check_pane {
+            stack = stack.child(pane);
         }
         if let Some(xep) = xevents_pane {
             stack = stack.child(xep);

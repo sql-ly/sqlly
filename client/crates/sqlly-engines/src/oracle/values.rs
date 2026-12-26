@@ -63,12 +63,17 @@ pub fn result_column(info: &ColumnInfo) -> ResultColumn {
     }
 }
 
+/// How a value shown in place of one that could not be read begins. Shown
+/// text only: whoever compares values asks for an error instead.
+pub const UNREADABLE: &str = "<unreadable: ";
+
 /// Convert one fetched value with the column's precomputed [`FetchKind`].
 /// A value the client cannot convert (an unsupported object type, a
-/// corrupt LOB) renders as `<error text>` rather than aborting the row.
-pub fn cell_value(value: &SqlValue, kind: FetchKind) -> CellValue {
-    if value.is_null().unwrap_or(true) {
-        return CellValue::Null;
+/// corrupt LOB) is an error, never a text or a NULL that could be taken for
+/// the value.
+pub fn exact_cell_value(value: &SqlValue, kind: FetchKind) -> oracle::Result<CellValue> {
+    if value.is_null()? {
+        return Ok(CellValue::Null);
     }
     let converted = match kind {
         FetchKind::Number => value.get::<String>().map(|s| number_cell(&s)),
@@ -78,14 +83,18 @@ pub fn cell_value(value: &SqlValue, kind: FetchKind) -> CellValue {
         FetchKind::Bytes => value.get::<Vec<u8>>().map(CellValue::Bytes),
         FetchKind::Text => value.get::<String>().map(CellValue::String),
     };
-    match converted {
-        Ok(cell) => cell,
-        // Fall back to the client's own text rendering before giving up.
-        Err(_) => match value.get::<String>() {
-            Ok(text) => CellValue::String(text),
-            Err(error) => CellValue::String(format!("<{error}>")),
-        },
-    }
+    // Fall back to the client's own text rendering before giving up.
+    converted.or_else(|_| value.get::<String>().map(CellValue::String))
+}
+
+/// [`exact_cell_value`] for a grid: what could not be read is shown as such
+/// instead of ending the query.
+pub fn shown_cell_value(value: &SqlValue, kind: FetchKind) -> CellValue {
+    exact_cell_value(value, kind).unwrap_or_else(|error| unreadable(&error))
+}
+
+fn unreadable(error: &impl std::fmt::Display) -> CellValue {
+    CellValue::String(format!("{UNREADABLE}{error}>"))
 }
 
 #[cfg(test)]
@@ -109,6 +118,14 @@ mod tests {
             number_cell("-0.000001"),
             CellValue::String("-0.000001".into())
         );
+    }
+
+    #[test]
+    fn a_value_shown_as_unreadable_can_be_told_from_data() {
+        let CellValue::String(text) = unreadable(&"ORA-22922: nonexistent LOB value") else {
+            panic!("text expected");
+        };
+        assert_eq!(text, "<unreadable: ORA-22922: nonexistent LOB value>");
     }
 
     #[test]

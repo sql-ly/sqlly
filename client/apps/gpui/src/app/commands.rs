@@ -148,7 +148,7 @@ impl AppView {
     /// capability governs it, so the in-window menu bar and the command
     /// palette share one capability matrix (`capabilities::command_capability`)
     /// instead of maintaining parallel lists that can drift.
-    pub(super) fn engine_gated_action_commands() -> [(&'static str, &'static str); 25] {
+    pub(super) fn engine_gated_action_commands() -> [(&'static str, &'static str); 26] {
         use gpui::Action;
         [
             (DiskUsageTool::name_for_type(), "tools.diskUsage"),
@@ -182,6 +182,7 @@ impl AppView {
             ),
             (DataCompare::name_for_type(), "tools.dataCompare"),
             (DataTransfer::name_for_type(), "tools.dataTransfer"),
+            (MigrationCheck::name_for_type(), "tools.migrationCheck"),
             (QueryStore::name_for_type(), "tools.queryStore"),
             (ExtendedEvents::name_for_type(), "tools.extendedEvents"),
             (QueryProfiler::name_for_type(), "tools.queryProfiler"),
@@ -1065,6 +1066,8 @@ impl AppView {
             "tools.dataCompare" => self.handle_data_compare(&DataCompare, window, cx),
             #[cfg(not(target_arch = "wasm32"))]
             "tools.dataTransfer" => self.handle_data_transfer(&DataTransfer, window, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "tools.migrationCheck" => self.handle_migration_check(&MigrationCheck, window, cx),
             "tools.queryStore" => self.handle_query_store(&QueryStore, window, cx),
             "tools.diskUsage" => self.handle_disk_usage(&DiskUsageTool, window, cx),
             "graph.stats" => self.open_graph_stats(None, cx),
@@ -1560,6 +1563,7 @@ impl AppView {
         "tools.saveSchemaSnapshot",
         "tools.dataCompare",
         "tools.dataTransfer",
+        "tools.migrationCheck",
         "tools.queryStore",
         "tools.diskUsage",
         "graph.stats",

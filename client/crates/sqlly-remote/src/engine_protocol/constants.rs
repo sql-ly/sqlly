@@ -57,6 +57,11 @@ pub const FRAME_TAG_TRUNCATED_CELLS: u8 = 0x19;
 /// them (see `CAPABILITY_QUERY_CELL_PREVIEWS`).
 pub const EXECUTE_QUERY_OPTION_CELL_PREVIEWS: u32 = 1;
 
+/// `execute_query` option bit: a value the engine cannot read ends the query
+/// with an error instead of arriving as text that says so (see
+/// `CAPABILITY_QUERY_EXACT_VALUES`).
+pub const EXECUTE_QUERY_OPTION_EXACT_VALUES: u32 = 2;
+
 // ---------------------------------------------------------------------------
 // Inbound request frame tags. Every request body is prefixed with one of these.
 // ---------------------------------------------------------------------------

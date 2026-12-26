@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod proof;
 pub mod script;
 
 use std::cmp::Ordering;
@@ -13,6 +14,22 @@ use sqlly_core::{CellValue, ResultColumn};
 pub const MAX_SCANNED_ROWS_PER_SIDE: usize = 1_000_000;
 /// Differences retained (only-left + only-right + changed) before the compare stops.
 pub const MAX_DIFFERENCES: usize = 50_000;
+/// Bytes of differing rows retained before the compare stops. Values arrive
+/// whole, so a few thousand rows with large objects could fill the memory.
+pub const MAX_DIFFERENCE_BYTES: usize = 256 * 1024 * 1024;
+
+fn row_bytes(row: &[CellValue]) -> usize {
+    row.iter()
+        .map(|cell| {
+            size_of::<CellValue>()
+                + match cell {
+                    CellValue::String(text) => text.len(),
+                    CellValue::Bytes(bytes) => bytes.len(),
+                    _ => 0,
+                }
+        })
+        .sum()
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChangedPair {
@@ -230,6 +247,8 @@ pub struct MergeJoiner {
     diff: DataDiff,
     max_scanned_per_side: usize,
     max_differences: usize,
+    retained_bytes: usize,
+    max_retained_bytes: usize,
 }
 
 impl MergeJoiner {
@@ -268,6 +287,8 @@ impl MergeJoiner {
             diff: DataDiff::default(),
             max_scanned_per_side,
             max_differences,
+            retained_bytes: 0,
+            max_retained_bytes: MAX_DIFFERENCE_BYTES,
         })
     }
 
@@ -349,6 +370,16 @@ impl MergeJoiner {
             self.right_pending.push_back(row);
         }
         Ok(())
+    }
+
+    /// Whether rows of this side wait for the other. Reading more of it now
+    /// would only pile them up, however far the other side is behind.
+    pub fn left_waits(&self) -> bool {
+        !self.left_pending.is_empty()
+    }
+
+    pub fn right_waits(&self) -> bool {
+        !self.right_pending.is_empty()
     }
 
     pub fn left_finished(&mut self) {
@@ -471,6 +502,17 @@ impl MergeJoiner {
     }
 
     fn at_difference_cap(&mut self) -> bool {
+        if self.retained_bytes >= self.max_retained_bytes {
+            let megabytes = (self.max_retained_bytes / (1024 * 1024)).to_string();
+            self.diff.truncated = Some(
+                sqlly_core::DisplayMessage::new(
+                    "services.data_compare.truncated.size",
+                    format!("Stopped after {megabytes} MB of differing rows — narrow the comparison with a query or a WHERE clause."),
+                )
+                .with_arg("megabyte_count", megabytes),
+            );
+            return true;
+        }
         if self.difference_count() >= self.max_differences {
             self.diff.truncated = Some(
                 sqlly_core::DisplayMessage::new(
@@ -489,6 +531,7 @@ impl MergeJoiner {
         if self.at_difference_cap() {
             return false;
         }
+        self.retained_bytes += row_bytes(&row);
         self.diff.only_left.push(row);
         !self.at_difference_cap()
     }
@@ -497,6 +540,7 @@ impl MergeJoiner {
         if self.at_difference_cap() {
             return false;
         }
+        self.retained_bytes += row_bytes(&row);
         self.diff.only_right.push(self.reorder_right(&row));
         !self.at_difference_cap()
     }
@@ -511,6 +555,7 @@ impl MergeJoiner {
             return false;
         }
         let key = extract_key(&left, &self.key_indexes);
+        self.retained_bytes += row_bytes(&left) + row_bytes(&right);
         self.diff.changed.push(ChangedPair {
             key,
             left,
@@ -548,6 +593,37 @@ mod tests {
     fn finish(mut joiner: MergeJoiner) -> DataDiff {
         while joiner.drain() {}
         joiner.into_diff()
+    }
+
+    #[test]
+    fn large_differing_rows_stop_the_compare_before_they_fill_the_memory() {
+        let columns = vec![col("id"), col("name")];
+        let keys = vec!["id".to_string()];
+        let mut joiner = MergeJoiner::new(&columns, &columns, &keys).unwrap();
+        joiner.max_retained_bytes = 10_000;
+        let large = "x".repeat(3_000);
+        for id in 1..=20 {
+            joiner.push_left(vec![row2(id, &large)]).unwrap();
+        }
+        joiner.left_finished();
+        joiner.right_finished();
+        assert!(!joiner.drain());
+        assert_eq!(joiner.diff().only_left.len(), 4);
+        let said = joiner.diff().truncated.as_ref().unwrap().to_string();
+        assert!(said.contains("MB of differing rows"), "{said}");
+    }
+
+    #[test]
+    fn a_side_that_is_ahead_waits_for_the_other() {
+        let columns = vec![col("id"), col("name")];
+        let keys = vec!["id".to_string()];
+        let mut joiner = MergeJoiner::new(&columns, &columns, &keys).unwrap();
+        joiner.push_left(vec![row2(1, "a"), row2(2, "b")]).unwrap();
+        joiner.drain();
+        assert!(joiner.left_waits() && !joiner.right_waits());
+        joiner.push_right(vec![row2(1, "a"), row2(2, "b")]).unwrap();
+        joiner.drain();
+        assert!(!joiner.left_waits() && !joiner.right_waits());
     }
 
     #[test]

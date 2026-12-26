@@ -10,6 +10,7 @@ pub mod dacpac;
 pub mod doctor;
 pub mod dump_database;
 pub mod format;
+pub mod migration_check;
 pub mod notebook;
 pub mod plsql_debug;
 pub mod profiler;
@@ -33,7 +34,10 @@ pub enum ExitCode {
     Usage = 2,
     PolicyRefused = 3,
     /// `notebook run`: a check failed (`--fail-on assertion`).
+    /// `migration-check run`: the data differs.
     AssertionFailed = 4,
+    /// `migration-check run`: no difference found, but not all of it proven.
+    NotProven = 5,
     Cancelled = 130,
 }
 
@@ -251,10 +255,12 @@ pub(crate) fn print_json<T: Serialize>(value: &T) {
 pub async fn dispatch_agent(cli: &crate::Cli) -> Option<ExitCode> {
     use crate::Commands::{
         Bacpac, Connections, Context, Dacpac, Databases, Doctor, DumpDatabase, MigrateAds,
-        Notebook, PlsqlDebug, Profiler, Query, RestoreFile, RunFile, Schema, SecuritySim, Transfer,
+        MigrationCheck, Notebook, PlsqlDebug, Profiler, Query, RestoreFile, RunFile, Schema,
+        SecuritySim, Transfer,
     };
     let code = match &cli.command {
         Notebook { action } => notebook::dispatch(action, cli.json).await,
+        MigrationCheck { action } => migration_check::dispatch(action, cli.json).await,
         MigrateAds(args) => ads_migration::dispatch(args, cli.json),
         Profiler { action } => profiler::dispatch(action, cli.json).await,
         SecuritySim { action } => security_sim::dispatch(action, cli.json).await,
