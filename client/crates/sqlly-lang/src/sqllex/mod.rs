@@ -15,7 +15,7 @@ pub mod dialect_tables;
 pub mod oracle_script;
 pub mod splitter;
 pub mod splitter_stream;
-pub(crate) use splitter::split_statement_token_ranges;
+pub use splitter::split_statement_token_ranges;
 pub use splitter::{split_batches, split_statement_tokens, split_statements};
 pub use splitter_stream::{
     ScriptUnit, StreamSplitter, strip_leading_comments, strip_leading_comments_in,

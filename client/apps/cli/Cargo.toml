@@ -1,6 +1,6 @@
 [package]
 name = "sqlly-cli"
-version = "1.47.0"
+version = "1.49.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -29,6 +29,7 @@ sqlly-retrieval = { workspace = true }
 sqlly-lance = { workspace = true }
 sqlly-remote = { workspace = true }
 sqlly-fabric = { workspace = true }
+sqlly-ssrs = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
@@ -73,6 +74,7 @@ name = "dacpac_cli_live"
 path = "tests/dacpac_cli_live.rs"
 
 [dev-dependencies]
+sqlly-ssrs = { workspace = true, features = ["mock"] }
 sqlly-testkit = { workspace = true }
 async-trait = { workspace = true }
 rusqlite = { workspace = true }

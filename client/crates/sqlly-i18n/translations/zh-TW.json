@@ -11809,6 +11809,10 @@
         "migration_check": {
           "location": "Command Palette → Tools commands: command title that opens Prove Migration, comparing all data of two databases after a migration.",
           "value": "驗證移轉…"
+        },
+        "report_servers": {
+          "value": "報表伺服器",
+          "location": "Command palette → Tools: command opening the Report Servers tab for SQL Server Reporting Services and Power BI Report Server."
         }
       },
       "transaction": {
@@ -24226,6 +24230,10 @@
       "tool_migration_check": {
         "location": "Explorer → Server or database context menu → Tools: opens the window that compares two databases after a migration.",
         "value": "驗證移轉…"
+      },
+      "find_reports": {
+        "value": "尋找使用此物件的報表",
+        "location": "Explorer object context menu → Tools: item on tables, views, procedures and functions that finds the reports using the object."
       }
     },
     "native_restore": {
@@ -33820,6 +33828,10 @@
       "sql_to_kql": {
         "value": "SQL 轉 KQL 翻譯工具",
         "location": "Application menu bar → Tools menu: item that opens the SQL to KQL translator tab, which converts a SQL Server query into a Kusto (KQL) query locally."
+      },
+      "report_servers": {
+        "value": "報表伺服器",
+        "location": "Menu bar → Tools menu: item opening the Report Servers tab for SQL Server Reporting Services and Power BI Report Server."
       }
     },
     "view": {
@@ -103844,6 +103856,2124 @@
       "not_saved": {
         "value": "未編譯任何內容，因為 SQLLY 無法儲存程式碼目前的最佳化層級：{error}",
         "location": "Oracle query tab → PL/SQL debugger panel → error line: compiling for debug was stopped because the old optimization level could not be read or written down; {error} is the reason."
+      }
+    }
+  },
+  "report_servers": {
+    "actions": {
+      "conflict": {
+        "value": "衝突",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item cannot be written as things are."
+      },
+      "create": {
+        "value": "建立",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item is new on the target server."
+      },
+      "keep": {
+        "value": "保留",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item differs, and what is on the server stays."
+      },
+      "replace": {
+        "value": "取代",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item differs and will be backed up and replaced."
+      },
+      "unchanged": {
+        "value": "沒有變更",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item is the same on both sides."
+      }
+    },
+    "compare": {
+      "column_differences": {
+        "value": "差異內容",
+        "location": "Report Servers tab → Compare section: grid column header listing the settings that differ."
+      },
+      "column_kind": {
+        "value": "類型",
+        "location": "Report Servers tab → Compare section: grid column header for the kind of item (report, folder)."
+      },
+      "column_note": {
+        "value": "備註",
+        "location": "Report Servers tab → Compare section: grid column header for remarks about the comparison."
+      },
+      "column_path": {
+        "value": "項目",
+        "location": "Report Servers tab → Compare section: grid column header for the item's path."
+      },
+      "column_result": {
+        "value": "結果",
+        "location": "Report Servers tab → Compare section: grid column header saying whether the item is the same, different or on one side only."
+      },
+      "compare_button": {
+        "value": "比較",
+        "location": "Report Servers tab → Compare section: button that starts the comparison."
+      },
+      "different": {
+        "value": "不同",
+        "location": "Report Servers tab → Compare section: grid value when the item differs between the two places."
+      },
+      "folder_button": {
+        "value": "選擇資料夾…",
+        "location": "Report Servers tab → Compare section: button that picks an export folder to compare with."
+      },
+      "folder_prompt": {
+        "value": "與此資料夾比較",
+        "location": "Report Servers tab → Compare section: confirm button of the system folder dialog."
+      },
+      "noted": {
+        "value": "相同但有附註：{count}",
+        "location": "Report Servers tab → Compare section: after the result line; {count} is a number of items whose Note column says what was not compared."
+      },
+      "only_differences_checkbox": {
+        "value": "只顯示差異",
+        "location": "Report Servers tab → Compare section: checkbox that hides items that are the same."
+      },
+      "only_left": {
+        "value": "只在已開啟的一側",
+        "location": "Report Servers tab → Compare section: grid value when the other side does not have the item."
+      },
+      "only_right": {
+        "value": "只在另一側",
+        "location": "Report Servers tab → Compare section: grid value when the open server or folder does not have the item."
+      },
+      "same": {
+        "value": "相同",
+        "location": "Report Servers tab → Compare section: grid value when nothing differs."
+      },
+      "same_place": {
+        "value": "請選擇與已開啟的不同的伺服器或資料夾。",
+        "location": "Report Servers tab → Compare section: hint beside the Compare button when both sides are the same place."
+      },
+      "security_checkbox": {
+        "value": "比較安全性",
+        "location": "Report Servers tab → Compare section: checkbox that also compares who may see each item."
+      },
+      "server_placeholder": {
+        "value": "選擇伺服器",
+        "location": "Report Servers tab → Compare section: placeholder of the server dropdown."
+      },
+      "subscriptions_checkbox": {
+        "value": "比較訂閱",
+        "location": "Report Servers tab → Compare section: checkbox that also compares report subscriptions."
+      },
+      "summary": {
+        "value": "{same} 個相同，{other} 個不同",
+        "location": "Report Servers tab → Compare section: result line; {same} and {other} are counts of items."
+      },
+      "unknown": {
+        "value": "無法判斷",
+        "location": "Report Servers tab → Compare section: grid value when one side could not be read."
+      },
+      "with_label": {
+        "value": "比較對象",
+        "location": "Report Servers tab → Compare section: label before the dropdown for the other server."
+      }
+    },
+    "deploy": {
+      "data_sources_button": {
+        "value": "資料來源…",
+        "location": "Report Servers tab → Copy and deploy section: small button after a server name that opens its connection strings and logins."
+      },
+      "enable_subscriptions_checkbox": {
+        "value": "立即啟用複製的訂閱",
+        "location": "Report Servers tab → Copy and deploy section: checkbox; when off, copied subscriptions arrive disabled."
+      },
+      "existing_heading": {
+        "value": "已存在的項目",
+        "location": "Report Servers tab → Copy and deploy section: heading above the choice to keep or replace existing items."
+      },
+      "folder_label": {
+        "value": "伺服器上的資料夾",
+        "location": "Report Servers tab → Copy and deploy section: label of the field for the folder everything is put under."
+      },
+      "folder_placeholder": {
+        "value": "/（與來源的資料夾相同）",
+        "location": "Report Servers tab → Copy and deploy section: placeholder of the target folder field."
+      },
+      "intro": {
+        "value": "將已開啟的伺服器或資料夾中的報表放到一部或多部伺服器上。在您看到計畫之前不會寫入任何內容。",
+        "location": "Report Servers tab → Copy and deploy section: explanation at the top."
+      },
+      "is_source": {
+        "value": "目前已開啟，即來源",
+        "location": "Report Servers tab → Copy and deploy section: note after a server that is also the source."
+      },
+      "no_targets": {
+        "value": "請先在「伺服器」區段儲存一部伺服器。",
+        "location": "Report Servers tab → Copy and deploy section: shown when there are no saved servers."
+      },
+      "onto_itself": {
+        "value": "伺服器無法複製到自身。請選擇其中的資料夾，或另一部伺服器。",
+        "location": "Report Servers tab → Copy and deploy section: error in the message strip."
+      },
+      "overwrite_sources_checkbox": {
+        "value": "同時取代共用資料來源",
+        "location": "Report Servers tab → Copy and deploy section: checkbox; data sources usually differ between servers on purpose."
+      },
+      "parameters_checkbox": {
+        "value": "在伺服器上設定的參數預設值與提示",
+        "location": "Report Servers tab → Copy and deploy section: checkbox that takes parameter settings along."
+      },
+      "plan_button": {
+        "value": "產生計畫",
+        "location": "Report Servers tab → Copy and deploy section: button that compares with every chosen server and shows what would change."
+      },
+      "plan_hint": {
+        "value": "此步驟只會讀取。",
+        "location": "Report Servers tab → Copy and deploy section: note beside the Make the plan button."
+      },
+      "policy_keep": {
+        "value": "保留",
+        "location": "Report Servers tab → Copy and deploy section: choice: items that exist on the server are left alone."
+      },
+      "policy_replace": {
+        "value": "備份並取代有差異的項目",
+        "location": "Report Servers tab → Copy and deploy section: choice: differing items are saved to a backup folder and replaced."
+      },
+      "stop_on_error_checkbox": {
+        "value": "伺服器遇到第一個錯誤時停止",
+        "location": "Report Servers tab → Copy and deploy section: checkbox; other servers still go on."
+      },
+      "targets_heading": {
+        "value": "目標伺服器",
+        "location": "Report Servers tab → Copy and deploy section: heading above the list of servers."
+      },
+      "what_heading": {
+        "value": "要包含的內容",
+        "location": "Report Servers tab → Copy and deploy section: heading above the choice of items."
+      }
+    },
+    "editor": {
+      "allow_plain_checkbox": {
+        "value": "仍透過 http:// 登入。網路上的其他人可能讀取或濫用登入資訊",
+        "location": "Report Servers tab → Servers section → server form: checkbox shown when the address starts with http://."
+      },
+      "any_certificate_checkbox": {
+        "value": "接受任何憑證。僅限測試伺服器",
+        "location": "Report Servers tab → Servers section → server form: checkbox that turns certificate checks off."
+      },
+      "ca_choose_button": {
+        "value": "選擇檔案…",
+        "location": "Report Servers tab → Servers section → server form: button that picks the certificate authority file."
+      },
+      "ca_clear_button": {
+        "value": "清除",
+        "location": "Report Servers tab → Servers section → server form: button that removes the chosen certificate file."
+      },
+      "ca_label": {
+        "value": "公司憑證（CA 檔案）",
+        "location": "Report Servers tab → Servers section → server form: label of the certificate authority file row."
+      },
+      "ca_prompt": {
+        "value": "使用此憑證",
+        "location": "Report Servers tab → Servers section → server form: confirm button of the system file dialog."
+      },
+      "cancel_button": {
+        "value": "取消",
+        "location": "Report Servers tab → Servers section → server form: button that closes the form without saving."
+      },
+      "edit_title": {
+        "value": "編輯報表伺服器",
+        "location": "Report Servers tab → Servers section → server form: form title for a saved server."
+      },
+      "environment_label": {
+        "value": "環境",
+        "location": "Report Servers tab → Servers section → server form: label of the choice between development, test, production."
+      },
+      "name_label": {
+        "value": "名稱",
+        "location": "Report Servers tab → Servers section → server form: label of the name field."
+      },
+      "name_placeholder": {
+        "value": "正式報表",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the name field, an example name."
+      },
+      "new_title": {
+        "value": "新增報表伺服器",
+        "location": "Report Servers tab → Servers section → server form: form title for a new server."
+      },
+      "password_hint": {
+        "value": "密碼保存在此電腦的認證存放區。",
+        "location": "Report Servers tab → Servers section → server form: hint under the password field."
+      },
+      "password_keep_placeholder": {
+        "value": "留空則保留已儲存的密碼",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the password field for a saved server."
+      },
+      "password_label": {
+        "value": "密碼",
+        "location": "Report Servers tab → Servers section → server form: label of the password field."
+      },
+      "password_placeholder": {
+        "value": "密碼",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the password field for a new server."
+      },
+      "portal_label": {
+        "value": "入口網站位址",
+        "location": "Report Servers tab → Servers section → server form: label of the optional web portal field."
+      },
+      "portal_placeholder": {
+        "value": "僅在無法自動推斷時填寫",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the web portal field."
+      },
+      "remove_button": {
+        "value": "移除",
+        "location": "Report Servers tab → Servers section → server form: button that removes the saved server."
+      },
+      "remove_confirm_button": {
+        "value": "連同密碼一起移除",
+        "location": "Report Servers tab → Servers section → server form: the same button after the first press, asking once more."
+      },
+      "replacement_error": {
+        "value": "請將這一行寫成 舊=新：{line}",
+        "location": "Report Servers tab → Servers section → server form: error in the message strip; {line} is the line the user typed."
+      },
+      "replacements_hint": {
+        "value": "每行一個。將報表複製到此伺服器時用於連接字串。",
+        "location": "Report Servers tab → Servers section → server form: hint under the database server names field."
+      },
+      "replacements_label": {
+        "value": "要變更的資料庫伺服器名稱",
+        "location": "Report Servers tab → Servers section → server form: label of the field with old and new database server names."
+      },
+      "replacements_placeholder": {
+        "value": "SQLTEST=SQLPROD",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the same field, an example."
+      },
+      "save_button": {
+        "value": "儲存並測試",
+        "location": "Report Servers tab → Servers section → server form: button that saves the server and connects to it."
+      },
+      "sign_in_basic": {
+        "value": "基本",
+        "location": "Report Servers tab → Servers section → server form: sign-in choice: HTTP Basic authentication."
+      },
+      "sign_in_label": {
+        "value": "登入方式",
+        "location": "Report Servers tab → Servers section → server form: label of the sign-in method choice."
+      },
+      "sign_in_none": {
+        "value": "無",
+        "location": "Report Servers tab → Servers section → server form: sign-in choice: no account."
+      },
+      "sign_in_windows": {
+        "value": "Windows",
+        "location": "Report Servers tab → Servers section → server form: sign-in choice: a Windows account (NTLM)."
+      },
+      "url_label": {
+        "value": "位址",
+        "location": "Report Servers tab → Servers section → server form: label of the server address field."
+      },
+      "url_placeholder": {
+        "value": "https://reports.example.com/ReportServer",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the address field, an example address."
+      },
+      "user_label": {
+        "value": "帳戶",
+        "location": "Report Servers tab → Servers section → server form: label of the account name field."
+      },
+      "user_placeholder": {
+        "value": "網域\\名稱",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the account field, showing how a domain account is written."
+      }
+    },
+    "empty": {
+      "no_servers_body": {
+        "value": "在「伺服器」區段新增一部，或開啟含有報表檔案的資料夾。",
+        "location": "Report Servers tab → section body: when nothing is open, explanation. Subject: no servers body."
+      },
+      "no_servers_title": {
+        "value": "還沒有報表伺服器",
+        "location": "Report Servers tab → section body: when nothing is open, title. Subject: no servers title."
+      },
+      "nothing_open_body": {
+        "value": "在上方選擇伺服器，或開啟含有報表檔案的資料夾。沒有伺服器也能使用。",
+        "location": "Report Servers tab → section body: when nothing is open, explanation. Subject: nothing open body."
+      },
+      "nothing_open_title": {
+        "value": "選擇報表所在的位置",
+        "location": "Report Servers tab → section body: when nothing is open, title. Subject: nothing open title."
+      },
+      "reading_body": {
+        "value": "定義、資料來源與訂閱只會讀取一次，並在此索引標籤開啟期間保留。",
+        "location": "Report Servers tab → section body: when nothing is open, explanation while reading."
+      },
+      "reading_title": {
+        "value": "正在讀取報表",
+        "location": "Report Servers tab → section body: when nothing is open, title while reading."
+      }
+    },
+    "export": {
+      "done_title": {
+        "value": "匯出完成",
+        "location": "Report Servers tab → Export section: title of the result."
+      },
+      "export_button": {
+        "value": "匯出到資料夾…",
+        "location": "Report Servers tab → Export section: button that asks for a folder and exports."
+      },
+      "folder_prompt": {
+        "value": "匯出到這裡",
+        "location": "Report Servers tab → Export section: confirm button of the system folder dialog."
+      },
+      "intro": {
+        "value": "依伺服器的資料夾結構寫入一般的 .rdl、.rds 與 .rsd 檔案以及資訊清單。結果適合放入 Git，之後也能匯入。",
+        "location": "Report Servers tab → Export section: explanation at the top."
+      },
+      "logins_heading": {
+        "value": "這些資料來源存有密碼。報表伺服器從不傳回密碼，因此匯出中不包含：",
+        "location": "Report Servers tab → Export section: warning above a list of data sources."
+      },
+      "remove_missing_checkbox": {
+        "value": "移除伺服器上已不存在之項目的檔案",
+        "location": "Report Servers tab → Export section: checkbox for exporting again into the same folder."
+      },
+      "removed": {
+        "value": "已移除 {count} 個伺服器上已不存在的檔案。",
+        "location": "Report Servers tab → Export section: result line; {count} is a number of files."
+      },
+      "show_folder_button": {
+        "value": "顯示資料夾",
+        "location": "Report Servers tab → Export section: button that opens the export folder in the file manager."
+      },
+      "stopped_title": {
+        "value": "匯出在完成前已停止",
+        "location": "Report Servers tab → Export section: title of the result after the user pressed Stop."
+      },
+      "typed_heading": {
+        "value": "這些資料來源的連接字串中有密碼，檔案中不包含該密碼：",
+        "location": "Report Servers tab → export result, plan and results: warning above a list of data sources whose connection string had a password."
+      },
+      "typed_passwords": {
+        "value": "這些報表的定義中寫有密碼，匯出的檔案中也有：",
+        "location": "Report Servers tab → Export section: warning above a list of reports."
+      },
+      "written": {
+        "value": "已將 {count} 個項目寫入 {folder}。",
+        "location": "Report Servers tab → Export section: result line; {folder} is a path."
+      }
+    },
+    "impact": {
+      "cannot_tell": {
+        "value": "無法判斷",
+        "location": "Report Servers tab → Find uses section: grid value: the report's SQL cannot be read, so it may or may not use the object."
+      },
+      "column_confidence": {
+        "value": "結果",
+        "location": "Report Servers tab → Find uses section: grid column header saying how sure the match is."
+      },
+      "column_dataset": {
+        "value": "資料集",
+        "location": "Report Servers tab → Find uses section: grid column header for the query's name in the report."
+      },
+      "column_label": {
+        "value": "資料行（選填）",
+        "location": "Report Servers tab → Find uses section: label of the column name field."
+      },
+      "column_path": {
+        "value": "報表",
+        "location": "Report Servers tab → Find uses section: grid column header for the report's path."
+      },
+      "column_placeholder": {
+        "value": "任何資料行",
+        "location": "Report Servers tab → Find uses section: placeholder of the column name field."
+      },
+      "column_reason": {
+        "value": "原因",
+        "location": "Report Servers tab → Find uses section: grid column header for the reason of the match."
+      },
+      "column_shared": {
+        "value": "共用資料集",
+        "location": "Report Servers tab → Find uses section: grid column header for the shared dataset the use is in."
+      },
+      "dependents_unread": {
+        "value": "無法讀取使用此物件的檢視與程序：{detail}",
+        "location": "Report Servers tab → Find uses section: status bar warning after Find Reports That Use This; {detail} is the database's error."
+      },
+      "intro": {
+        "value": "尋找會受資料表、檢視、資料行或程序變更影響的報表。",
+        "location": "Report Servers tab → Find uses section: explanation before the first search."
+      },
+      "may_use_it": {
+        "value": "可能使用",
+        "location": "Report Servers tab → Find uses section: grid value: the name matches but something is in doubt."
+      },
+      "maybe_views": {
+        "value": "讀取了未查詢的資料表或檢視的其他報表：{count}。其中可能有以此物件為基礎的檢視。",
+        "location": "Report Servers tab → Find uses section: hint under the fields; {count} is a number of reports that are not in the grid."
+      },
+      "none_body": {
+        "value": "僅憑這一點並不能說明沒有報表使用它。",
+        "location": "Report Servers tab → Find uses section: explanation when nothing was found but not everything was searched."
+      },
+      "none_body_clear": {
+        "value": "已讀取所有查詢，並已向資料庫查詢哪些檢視和預存程序使用它。",
+        "location": "Report Servers tab → Find uses section: explanation when nothing was found and nothing was left out."
+      },
+      "none_title": {
+        "value": "SQLly 能讀取的查詢中都沒有提到它",
+        "location": "Report Servers tab → Find uses section: title when nothing was found."
+      },
+      "not_all_seen": {
+        "value": "此登入可能看不到資料庫中的所有定義，因此可能缺少檢視和預存程序。",
+        "location": "Report Servers tab → Find uses section: hint under the fields when the database login lacks permissions."
+      },
+      "not_looked_up": {
+        "value": "未查詢檢視和預存程序。如要包含它們，請在結構描述總管中對該物件選擇「尋找使用此物件的報表」。",
+        "location": "Report Servers tab → Find uses section: hint under the fields when the database was not asked. The quoted menu item is \"Find Reports That Use This\" in the schema explorer."
+      },
+      "not_searched": {
+        "value": "未搜尋",
+        "location": "Report Servers tab → Find uses section: grid value in the Result column: SQLly cannot read the queries of this item."
+      },
+      "object_label": {
+        "value": "資料表、檢視或程序",
+        "location": "Report Servers tab → Find uses section: label of the object name field."
+      },
+      "object_placeholder": {
+        "value": "dbo.Orders",
+        "location": "Report Servers tab → Find uses section: placeholder of the object name field, an example."
+      },
+      "same_name_hint": {
+        "value": "已在所選連線的 {database} 中查詢檢視和預存程序。讀取其他伺服器上同名資料庫的報表也以它為準進行判斷。",
+        "location": "Report Servers tab → Find uses section: hint under the fields after a database was asked for dependent views and procedures."
+      },
+      "search_button": {
+        "value": "尋找報表",
+        "location": "Report Servers tab → Find uses section: button that starts the search."
+      },
+      "through_hint": {
+        "value": "同時搜尋資料庫中使用它的物件：{names}",
+        "location": "Report Servers tab → Find uses section: hint under the fields; {names} is a list of views and procedures."
+      },
+      "uses_it": {
+        "value": "使用",
+        "location": "Report Servers tab → Find uses section: grid value: the report certainly uses the object."
+      }
+    },
+    "jobs": {
+      "comparing": {
+        "value": "正在比較",
+        "location": "Report Servers tab → progress strip at the bottom: what is running. Subject: comparing."
+      },
+      "exporting": {
+        "value": "正在匯出到 {folder}",
+        "location": "Report Servers tab → progress strip at the bottom: what is running; {folder} is a path."
+      },
+      "planning": {
+        "value": "正在產生計畫",
+        "location": "Report Servers tab → progress strip at the bottom: what is running. Subject: planning."
+      },
+      "progress": {
+        "value": "{done} / {total}",
+        "location": "Report Servers tab → progress strip at the bottom: progress; both are counts of items."
+      },
+      "reading": {
+        "value": "正在讀取 {name}",
+        "location": "Report Servers tab → progress strip at the bottom: what is running; {name} is a server name or a folder."
+      },
+      "reading_usage": {
+        "value": "正在讀取執行記錄",
+        "location": "Report Servers tab → progress strip at the bottom: what is running. Subject: reading usage."
+      },
+      "stop_button": {
+        "value": "停止",
+        "location": "Report Servers tab → progress strip at the bottom: button that stops the running work."
+      },
+      "stopping_button": {
+        "value": "正在停止…",
+        "location": "Report Servers tab → progress strip at the bottom: the same button after it was pressed."
+      },
+      "testing": {
+        "value": "正在連線到 {name}",
+        "location": "Report Servers tab → progress strip at the bottom: what is running; {name} is a server name."
+      },
+      "writing": {
+        "value": "正在寫入伺服器。關閉此索引標籤不會停止寫入",
+        "location": "Report Servers tab → progress strip at the bottom: what is running. Subject: writing."
+      }
+    },
+    "mapping": {
+      "back_button": {
+        "value": "返回",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: button that returns to the deployment."
+      },
+      "clear_button": {
+        "value": "清除",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: button that forgets the changes for the chosen data source."
+      },
+      "cleared": {
+        "value": "已清除。",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: message after Clear."
+      },
+      "connection_label": {
+        "value": "此伺服器上的連接字串",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: label of the connection string field."
+      },
+      "connection_now": {
+        "value": "來源中：{connection}",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: hint; {connection} is the data source's present connection string."
+      },
+      "connection_placeholder": {
+        "value": "留空則沿用來源的連接字串",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: placeholder of the connection string field."
+      },
+      "intro": {
+        "value": "每次將報表複製到此伺服器時都會使用這裡的設定。密碼保存在此電腦的認證存放區。",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: explanation at the top."
+      },
+      "none": {
+        "value": "已開啟的位置沒有資料來源。",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: shown instead of the list."
+      },
+      "password_label": {
+        "value": "密碼",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: label of the password field."
+      },
+      "password_placeholder": {
+        "value": "留空則保留已儲存的密碼",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: placeholder of the password field."
+      },
+      "save_button": {
+        "value": "儲存",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: button that saves the connection string and login."
+      },
+      "saved": {
+        "value": "已儲存。",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: message after Save."
+      },
+      "state_needs_login": {
+        "value": "需要登入資訊",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: list value: the data source stores a password that must be entered again."
+      },
+      "state_set": {
+        "value": "已設定",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: list value: something was set for this data source."
+      },
+      "title": {
+        "value": "{name} 上的資料來源",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: title; {name} is a server name."
+      },
+      "user_label": {
+        "value": "帳戶",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: label of the account name field."
+      },
+      "user_placeholder": {
+        "value": "帳戶名稱",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: placeholder of the account name field."
+      },
+      "windows_checkbox": {
+        "value": "這是 Windows 帳戶",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: checkbox; otherwise it is a database login."
+      }
+    },
+    "notices": {
+      "connected": {
+        "value": "{name} 已回應：{server}",
+        "location": "Report Servers tab → message strip at the bottom: after a successful test; {server} is product, version and edition."
+      },
+      "cut_off": {
+        "value": "結果超過 {count} 列並被截斷，因此未使用。",
+        "location": "Report Servers tab → message strip and status bar: error when a database answer is too long; {count} is a number of rows."
+      },
+      "dismiss_button": {
+        "value": "關閉",
+        "location": "Report Servers tab → message strip at the bottom: button that hides the message."
+      },
+      "folder_not_shown": {
+        "value": "無法顯示 {folder}：{detail}",
+        "location": "Report Servers tab → message strip at the bottom: error when the file manager cannot open; {detail} is the system's error."
+      },
+      "no_portal": {
+        "value": "Power BI 報表、活頁簿與 KPI 無法使用：{detail}",
+        "location": "Report Servers tab → message strip at the bottom: added after a successful test when the web portal does not answer."
+      },
+      "stopped": {
+        "value": "已停止。",
+        "location": "Report Servers tab → message strip at the bottom: after the user pressed Stop."
+      }
+    },
+    "outcomes": {
+      "conflict": {
+        "value": "衝突",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item could not be written as things were."
+      },
+      "created": {
+        "value": "已建立",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item is new on the server."
+      },
+      "failed": {
+        "value": "失敗",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: writing the item failed."
+      },
+      "kept": {
+        "value": "已保留",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item differs and was left as it was."
+      },
+      "not_run": {
+        "value": "未嘗試",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item was not reached."
+      },
+      "partial": {
+        "value": "部分完成",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item was written, but some settings were refused."
+      },
+      "replaced": {
+        "value": "已取代",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item was replaced."
+      },
+      "unchanged": {
+        "value": "沒有變更",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item was already the same."
+      },
+      "unknown": {
+        "value": "不明",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the server did not answer, so the item may or may not have been written."
+      }
+    },
+    "reports": {
+      "broken_source": {
+        "value": "資料來源已失效",
+        "location": "Report Servers tab → Reports section: grid and detail value: the data source a report points at is gone."
+      },
+      "column_datasets": {
+        "value": "資料集",
+        "location": "Report Servers tab → Reports section: grid column header for the number of queries."
+      },
+      "column_kind": {
+        "value": "類型",
+        "location": "Report Servers tab → Reports section: grid column header for the kind of item."
+      },
+      "column_modified": {
+        "value": "修改時間",
+        "location": "Report Servers tab → Reports section: grid column header for the last change's date."
+      },
+      "column_modified_by": {
+        "value": "修改者",
+        "location": "Report Servers tab → Reports section: grid column header for the account that made the last change."
+      },
+      "column_objects": {
+        "value": "資料表與程序",
+        "location": "Report Servers tab → Reports section: grid column header listing the database objects the report's SQL uses."
+      },
+      "column_parameters": {
+        "value": "參數",
+        "location": "Report Servers tab → Reports section: grid column header for the number of report parameters."
+      },
+      "column_path": {
+        "value": "報表",
+        "location": "Report Servers tab → Reports section: grid column header for the report's path."
+      },
+      "column_problem": {
+        "value": "問題",
+        "location": "Report Servers tab → Reports section: grid column header for why part of a report could not be read."
+      },
+      "column_sources": {
+        "value": "資料來源",
+        "location": "Report Servers tab → Reports section: grid column header listing data sources."
+      },
+      "column_subscriptions": {
+        "value": "訂閱",
+        "location": "Report Servers tab → Reports section: grid column header for the number of subscriptions."
+      },
+      "empty_body": {
+        "value": "此帳戶可能無權檢視報表。",
+        "location": "Report Servers tab → Reports section: explanation when the server shows no reports."
+      },
+      "empty_title": {
+        "value": "這裡沒有報表",
+        "location": "Report Servers tab → Reports section: title when there are no reports."
+      },
+      "link_label": {
+        "value": "顯示的報表",
+        "location": "Report Servers tab → Reports section: label before the path of the report a linked report shows."
+      },
+      "open_query_button": {
+        "value": "在新查詢中開啟",
+        "location": "Report Servers tab → Reports section: button that opens the report's query in a new tab."
+      },
+      "parameters_label": {
+        "value": "參數",
+        "location": "Report Servers tab → Reports section: label before the names of the report's parameters."
+      },
+      "pick_hint": {
+        "value": "選取報表以查看其查詢。",
+        "location": "Report Servers tab → Reports section: hint in the empty detail area."
+      },
+      "queries_heading": {
+        "value": "查詢",
+        "location": "Report Servers tab → Reports section: heading above the report's queries."
+      },
+      "sources_heading": {
+        "value": "資料來源",
+        "location": "Report Servers tab → Reports section: heading above the report's data sources."
+      },
+      "subscriptions_heading": {
+        "value": "訂閱",
+        "location": "Report Servers tab → Reports section: heading above the report's subscriptions."
+      },
+      "summary": {
+        "value": "{reports} 個報表與共用資料集，共 {items} 個項目",
+        "location": "Report Servers tab → Reports section: line above the grid; both are counts."
+      }
+    },
+    "results": {
+      "backup": {
+        "value": "被取代的內容儲存在 {folder}",
+        "location": "Report Servers tab → Copy and deploy → results: line under a server; {folder} is a path."
+      },
+      "backup_lacks_heading": {
+        "value": "備份中沒有這些資料來源的密碼：",
+        "location": "Report Servers tab → Copy and deploy → results: warning above a list of data sources, under the backup folder."
+      },
+      "column_kind": {
+        "value": "類型",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for the kind of item."
+      },
+      "column_message": {
+        "value": "訊息",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for errors and warnings."
+      },
+      "column_outcome": {
+        "value": "結果",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for what happened to the item."
+      },
+      "column_path": {
+        "value": "項目",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for the item's path."
+      },
+      "column_server": {
+        "value": "伺服器",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for the server's name."
+      },
+      "logins_heading": {
+        "value": "這些資料來源在輸入密碼之前無法使用：",
+        "location": "Report Servers tab → Copy and deploy → results: warning above a list of data sources."
+      },
+      "not_recorded": {
+        "value": "無法儲存執行情況，因此請在關閉分頁之前完成：{detail}",
+        "location": "Report Servers tab → Copy and deploy → results: error when the file for a later retry could not be written; {detail} is the reason."
+      },
+      "retry_button": {
+        "value": "重試未完成的項目",
+        "location": "Report Servers tab → Copy and deploy → results: button that makes a new plan for items that failed."
+      },
+      "server_done": {
+        "value": "完成",
+        "location": "Report Servers tab → Copy and deploy → results: state of a server when everything succeeded."
+      },
+      "server_unfinished": {
+        "value": "未全部完成",
+        "location": "Report Servers tab → Copy and deploy → results: state of a server with failed or skipped items."
+      },
+      "show_backup_button": {
+        "value": "顯示備份",
+        "location": "Report Servers tab → Copy and deploy → results: button that opens the backup folder."
+      },
+      "title": {
+        "value": "結果",
+        "location": "Report Servers tab → Copy and deploy → results: title above what happened on each server."
+      }
+    },
+    "review": {
+      "back_button": {
+        "value": "返回",
+        "location": "Report Servers tab → Copy and deploy → plan: button that returns to the choices."
+      },
+      "column_action": {
+        "value": "動作",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for what will happen."
+      },
+      "column_differences": {
+        "value": "差異內容",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header listing the settings that differ."
+      },
+      "column_kind": {
+        "value": "類型",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for the kind of item."
+      },
+      "column_notes": {
+        "value": "備註",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for conflicts and warnings."
+      },
+      "column_path": {
+        "value": "項目",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for the item's path."
+      },
+      "column_server": {
+        "value": "伺服器",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for the server's name."
+      },
+      "confirm_production_checkbox": {
+        "value": "{name} 是正式環境伺服器。寫入該伺服器",
+        "location": "Report Servers tab → Copy and deploy → plan: checkbox that must be ticked for each production server; {name} is its name."
+      },
+      "enter_login_button": {
+        "value": "輸入登入資訊…",
+        "location": "Report Servers tab → Copy and deploy → plan: small button after a data source that needs its password."
+      },
+      "logins_heading": {
+        "value": "這些資料來源需要重新輸入密碼：",
+        "location": "Report Servers tab → Copy and deploy → plan: warning above a list of data sources."
+      },
+      "not_carried_heading": {
+        "value": "不會複製的內容",
+        "location": "Report Servers tab → Copy and deploy → plan: heading above a list of things a copy does not include."
+      },
+      "nothing_to_write": {
+        "value": "沒有可寫入的內容。",
+        "location": "Report Servers tab → Copy and deploy → plan: note beside the disabled Write button."
+      },
+      "shared_schedule": {
+        "value": "共用排程",
+        "location": "Report Servers tab → Copy and deploy → plan: grid value in the Kind column."
+      },
+      "source": {
+        "value": "來源：{source}",
+        "location": "Report Servers tab → Copy and deploy → plan: line under the title; {source} is the server or folder that is copied."
+      },
+      "title": {
+        "value": "計畫。尚未寫入任何內容",
+        "location": "Report Servers tab → Copy and deploy → plan: title above what would change on each server."
+      },
+      "write_many_button": {
+        "value": "寫入 {count} 部伺服器",
+        "location": "Report Servers tab → Copy and deploy → plan: button that carries out the plan; {count} is a number, not 1."
+      },
+      "write_one_button": {
+        "value": "寫入 1 部伺服器",
+        "location": "Report Servers tab → Copy and deploy → plan: button that carries out the plan on one server."
+      }
+    },
+    "scope": {
+      "chosen": {
+        "value": "選擇的項目",
+        "location": "Report Servers tab → Export and Copy and deploy sections, choice of items: choice: only ticked folders and items."
+      },
+      "count": {
+        "value": "已選擇 {count} 個",
+        "location": "Report Servers tab → Export and Copy and deploy sections, choice of items: count of ticked folders and items."
+      },
+      "everything": {
+        "value": "全部",
+        "location": "Report Servers tab → Export and Copy and deploy sections, choice of items: choice: all items."
+      }
+    },
+    "sections": {
+      "compare": {
+        "value": "比較",
+        "location": "Report Servers tab → section list on the left: section that compares two servers or folders."
+      },
+      "deploy": {
+        "value": "複製與部署",
+        "location": "Report Servers tab → section list on the left: section for copying, importing and deploying reports."
+      },
+      "export": {
+        "value": "匯出",
+        "location": "Report Servers tab → section list on the left: section that writes reports to a folder."
+      },
+      "impact": {
+        "value": "尋找使用處",
+        "location": "Report Servers tab → section list on the left: section that finds reports using a table or column."
+      },
+      "reports": {
+        "value": "報表",
+        "location": "Report Servers tab → section list on the left: section listing every report."
+      },
+      "servers": {
+        "value": "伺服器",
+        "location": "Report Servers tab → section list on the left: section with the saved report servers."
+      },
+      "upgrade": {
+        "value": "升級檢查",
+        "location": "Report Servers tab → section list on the left: section that lists what to do before moving to Power BI Report Server."
+      },
+      "usage": {
+        "value": "使用統計",
+        "location": "Report Servers tab → section list on the left: section with runs and failures from the execution log."
+      }
+    },
+    "servers": {
+      "add_button": {
+        "value": "新增伺服器…",
+        "location": "Report Servers tab → Servers section: button that opens the form for a new server."
+      },
+      "edit_button": {
+        "value": "編輯",
+        "location": "Report Servers tab → Servers section: button after a server that opens its form."
+      },
+      "empty_body": {
+        "value": "支援原生模式的 SQL Server Reporting Services 2012 與更新版本，以及 Power BI 報表伺服器。",
+        "location": "Report Servers tab → Servers section: explanation when no server is saved."
+      },
+      "empty_title": {
+        "value": "還沒有報表伺服器",
+        "location": "Report Servers tab → Servers section: title when no server is saved."
+      },
+      "open_button": {
+        "value": "開啟",
+        "location": "Report Servers tab → Servers section: button after a server that reads its reports."
+      },
+      "test_button": {
+        "value": "測試",
+        "location": "Report Servers tab → Servers section: button after a server that connects to it."
+      }
+    },
+    "toolbar": {
+      "folder_place": {
+        "value": "此電腦上的資料夾",
+        "location": "Report Servers tab → bar at the top: text shown when a folder is open."
+      },
+      "open_folder_button": {
+        "value": "開啟資料夾…",
+        "location": "Report Servers tab → bar at the top: button that opens an export or any folder with report files."
+      },
+      "open_folder_prompt": {
+        "value": "開啟",
+        "location": "Report Servers tab → bar at the top: confirm button of the system folder dialog."
+      },
+      "place_label": {
+        "value": "報表來源",
+        "location": "Report Servers tab → bar at the top: label before the server dropdown."
+      },
+      "read_again_button": {
+        "value": "重新讀取",
+        "location": "Report Servers tab → bar at the top: button that reads the open place again."
+      },
+      "server_placeholder": {
+        "value": "選擇伺服器",
+        "location": "Report Servers tab → bar at the top: placeholder of the server dropdown."
+      }
+    },
+    "upgrade": {
+      "intro": {
+        "value": "SQL Server 2025 不包含 Reporting Services，其後繼產品是 Power BI 報表伺服器。此清單根據已開啟的報表與 Microsoft 的移轉頁面產生。",
+        "location": "Report Servers tab → Upgrade check section: explanation at the top."
+      },
+      "level_action": {
+        "value": "待辦",
+        "location": "Report Servers tab → Upgrade check section: label of a finding that needs someone to act."
+      },
+      "level_blocker": {
+        "value": "阻礙",
+        "location": "Report Servers tab → Upgrade check section: label of a finding that prevents or breaks the move."
+      },
+      "level_info": {
+        "value": "提示",
+        "location": "Report Servers tab → Upgrade check section: label of a finding that is good to know."
+      },
+      "more_items": {
+        "value": "以及另外 {count} 個",
+        "location": "Report Servers tab → Upgrade check section: end of a shortened list of reports."
+      },
+      "source_button": {
+        "value": "Microsoft 頁面",
+        "location": "Report Servers tab → Upgrade check section: link under a finding."
+      }
+    },
+    "usage": {
+      "column_average": {
+        "value": "平均時間（毫秒）",
+        "location": "Report Servers tab → Usage section: grid column header, milliseconds."
+      },
+      "column_failure_status": {
+        "value": "上次錯誤",
+        "location": "Report Servers tab → Usage section: grid column header for the server's error code."
+      },
+      "column_failures": {
+        "value": "失敗次數",
+        "location": "Report Servers tab → Usage section: grid column header for the number of failed runs."
+      },
+      "column_last_failure": {
+        "value": "上次失敗",
+        "location": "Report Servers tab → Usage section: grid column header for a date. Subject: column last failure."
+      },
+      "column_last_run": {
+        "value": "上次執行",
+        "location": "Report Servers tab → Usage section: grid column header for a date. Subject: column last run."
+      },
+      "column_path": {
+        "value": "報表",
+        "location": "Report Servers tab → Usage section: grid column header for the report's path."
+      },
+      "column_runs": {
+        "value": "執行次數",
+        "location": "Report Servers tab → Usage section: grid column header for the number of runs."
+      },
+      "column_shown_by": {
+        "value": "包含它的報表",
+        "location": "Report Servers tab → Usage section: grid column header naming the reports that contain this one."
+      },
+      "column_state": {
+        "value": "狀態",
+        "location": "Report Servers tab → Usage section: grid column header: used, failing or never run."
+      },
+      "column_subscription_runs": {
+        "value": "來自訂閱",
+        "location": "Report Servers tab → Usage section: grid column header for runs started by subscriptions."
+      },
+      "column_users": {
+        "value": "使用者數",
+        "location": "Report Servers tab → Usage section: grid column header for the number of different users."
+      },
+      "connection_gone": {
+        "value": "已沒有名為 {name} 的已儲存連線。",
+        "location": "Report Servers tab → Usage section: error in the message strip."
+      },
+      "connection_label": {
+        "value": "連線",
+        "location": "Report Servers tab → Usage section: label before the dropdown of saved SQL Server connections."
+      },
+      "connection_placeholder": {
+        "value": "選擇 SQL Server 連線",
+        "location": "Report Servers tab → Usage section: placeholder of that dropdown."
+      },
+      "database_label": {
+        "value": "資料庫",
+        "location": "Report Servers tab → Usage section: label of the database name field."
+      },
+      "database_placeholder": {
+        "value": "ReportServer",
+        "location": "Report Servers tab → Usage section: placeholder of the database name field, the usual name; do not translate."
+      },
+      "days_kept": {
+        "value": "伺服器保留 {days} 天。",
+        "location": "Report Servers tab → Usage section: added after the summary; {days} is a number."
+      },
+      "intro": {
+        "value": "執行與失敗記錄只存在於報表伺服器自己的資料庫中。請選擇一個能讀取該資料庫的已儲存 SQL Server 連線。",
+        "location": "Report Servers tab → Usage section: explanation at the top."
+      },
+      "log_since": {
+        "value": "記錄起始日期：{date}。",
+        "location": "Report Servers tab → Usage section: line above the grid when unused reports cannot be named."
+      },
+      "no_connections": {
+        "value": "還沒有已儲存的 SQL Server 連線。",
+        "location": "Report Servers tab → Usage section: shown when the dropdown is empty."
+      },
+      "read_button": {
+        "value": "讀取記錄",
+        "location": "Report Servers tab → Usage section: button that reads the execution log."
+      },
+      "state_failing": {
+        "value": "失敗",
+        "location": "Report Servers tab → Usage section: grid value: the last run failed."
+      },
+      "state_no_run": {
+        "value": "未執行",
+        "location": "Report Servers tab → Usage section: grid value: the log has no run of this report."
+      },
+      "state_shown_by_others": {
+        "value": "只在其他報表內",
+        "location": "Report Servers tab → Usage section: grid value: no run of its own, but another report shows it, which the log does not record."
+      },
+      "state_unknown": {
+        "value": "不明",
+        "location": "Report Servers tab → Usage section: grid value: the log cannot say whether the report is used."
+      },
+      "state_used": {
+        "value": "已使用",
+        "location": "Report Servers tab → Usage section: grid value: the report was run."
+      },
+      "summary": {
+        "value": "記錄始於 {date}。沒有執行記錄的報表：{count} 個。",
+        "location": "Report Servers tab → Usage section: line above the grid; {count} is a number of reports."
+      },
+      "unknown_date": {
+        "value": "未知日期",
+        "location": "Report Servers tab → Usage section: used in place of the date in the summary line."
+      }
+    },
+    "what": {
+      "dependencies_checkbox": {
+        "value": "同時包含所需的內容：資料來源、資料集、子報表",
+        "location": "Report Servers tab → Export and Copy and deploy sections: checkbox; \"they\" are the chosen items."
+      },
+      "left_out_heading": {
+        "value": "未包含：",
+        "location": "Report Servers tab → Export and Copy and deploy sections: heading above items that could not be read."
+      },
+      "security_checkbox": {
+        "value": "項目安全性",
+        "location": "Report Servers tab → Export and Copy and deploy sections: checkbox that takes along who may see each item."
+      },
+      "subscriptions_checkbox": {
+        "value": "訂閱及其排程",
+        "location": "Report Servers tab → Export and Copy and deploy sections: checkbox that takes report subscriptions along."
+      },
+      "unsupported_item": {
+        "value": "{path}：無法複製此類項目",
+        "location": "Report Servers tab → Export and Copy and deploy sections: line in the Left out list."
+      }
+    },
+    "tab_title": {
+      "value": "報表伺服器",
+      "location": "Workbench → tab strip: title of the Report Servers tab."
+    },
+    "engine": {
+      "compare": {
+        "data_driven": {
+          "value": "不比較資料驅動訂閱的查詢",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about an item, lower case. Subject: data driven query."
+        },
+        "kinds": {
+          "value": "同名但類型不同：{left} 與 {right}",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about one item. {left} and {right} are kinds of item."
+        },
+        "not_compared": {
+          "value": "不比較此類項目：{kind}",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about one item. {kind} is a kind of item."
+        },
+        "only_file": {
+          "value": "只比較了檔案；檔案中沒有該項目的設定",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about an item, lower case. Subject: only the file."
+        },
+        "password_unknown": {
+          "value": "無法比較連接字串中的密碼",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about an item, lower case. Subject: password unknown."
+        }
+      },
+      "differences": {
+        "connection": {
+          "value": "連線",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: connection."
+        },
+        "data_sources": {
+          "value": "資料來源",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: data sources."
+        },
+        "datasets": {
+          "value": "共用資料集",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: datasets."
+        },
+        "definition": {
+          "value": "定義",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: definition."
+        },
+        "description": {
+          "value": "描述",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: description."
+        },
+        "link": {
+          "value": "連結報表",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: link."
+        },
+        "parameters": {
+          "value": "參數設定",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: parameters."
+        },
+        "security": {
+          "value": "安全性",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: security."
+        },
+        "subscriptions": {
+          "value": "訂閱",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: subscriptions."
+        },
+        "visibility": {
+          "value": "隱藏或顯示",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: visibility."
+        }
+      },
+      "errors": {
+        "account_in_address": {
+          "value": "請勿在位址中包含帳戶，應另外輸入",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: account in address."
+        },
+        "account_missing": {
+          "value": "請輸入帳戶名稱",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: account missing."
+        },
+        "address": {
+          "value": "位址無效：{detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: address."
+        },
+        "address_no_host": {
+          "value": "位址中沒有伺服器名稱",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: address no host."
+        },
+        "address_scheme": {
+          "value": "不支援 {scheme}:// 位址；請使用 https:// 或 http://",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {scheme} is a protocol or sign-in method. Subject: address scheme."
+        },
+        "already_exists": {
+          "value": "{path} 已存在",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: already exists."
+        },
+        "ca_file": {
+          "value": "{file}：{detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error; {file} is a file. Subject: ca file."
+        },
+        "cancelled": {
+          "value": "已取消",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: cancelled."
+        },
+        "changed": {
+          "value": "產生計畫後已變更",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: changed."
+        },
+        "check_domain_password": {
+          "value": "請檢查帳戶名稱與密碼。網域帳戶的寫法是 網域\\名稱",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: check domain password."
+        },
+        "check_password": {
+          "value": "請檢查帳戶名稱與密碼",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: check password."
+        },
+        "connection": {
+          "value": "無法連線到報表伺服器：{detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: connection."
+        },
+        "dataset_empty": {
+          "value": "共用資料集沒有 DataSet 元素",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: dataset empty."
+        },
+        "definition_too_large": {
+          "value": "報表定義過大，無法讀取",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: definition too large."
+        },
+        "export_newer": {
+          "value": "此匯出由較新版本的 SQLly 產生",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: export newer."
+        },
+        "file_path": {
+          "value": "不允許使用檔案路徑 {path}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: file path."
+        },
+        "folder_not_empty": {
+          "value": "{folder} 中已有其他檔案。請選擇空資料夾或先前的匯出",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {folder} is a folder."
+        },
+        "forbidden": {
+          "value": "不允許：{detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: forbidden."
+        },
+        "gone": {
+          "value": "產生計畫後已被移除",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: gone."
+        },
+        "insecure_auth": {
+          "value": "透過未加密的 http:// 進行 {scheme} 登入時，網路路徑上的任何人都能讀取或轉送登入資訊。請使用 https://，或為此伺服器允許該方式",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {scheme} is a protocol or sign-in method. Subject: insecure auth."
+        },
+        "item_path": {
+          "value": "{path} 不是有效的報表路徑",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: item path."
+        },
+        "link_nowhere": {
+          "value": "連結報表沒有指向任何報表",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: link nowhere."
+        },
+        "list_newer": {
+          "value": "已儲存的報表伺服器清單由較新版本的 SQLly 寫入",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: list newer."
+        },
+        "manifest_too_large": {
+          "value": "資訊清單過大，無法讀取",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: manifest too large."
+        },
+        "manifest_twice": {
+          "value": "{file} 中 {path} 出現了兩次",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {file} is a file; {path} is a path on the report server."
+        },
+        "manifest_unreadable": {
+          "value": "無法讀取 {file}：{detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error; {file} is a file. Subject: manifest unreadable."
+        },
+        "mapping_password": {
+          "value": "{source} 的連接字串中含有密碼。請將其移除，並作為登入資訊輸入",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: mapping password."
+        },
+        "name_missing": {
+          "value": "請為伺服器命名",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: name missing."
+        },
+        "name_taken": {
+          "value": "已有名為 {name} 的報表伺服器",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: name taken."
+        },
+        "needs_portal": {
+          "value": "Power BI 報表、活頁簿與 KPI 需要入口網站的 REST API：{detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: needs portal."
+        },
+        "no_file": {
+          "value": "{path} 沒有檔案",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: no file."
+        },
+        "no_sign_in_offered": {
+          "value": "伺服器沒有提供 SQLly 支援的登入方式",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: no sign in offered."
+        },
+        "no_such_server": {
+          "value": "沒有名為 {name} 的已儲存報表伺服器",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: no such server."
+        },
+        "no_web_service": {
+          "value": "此帳戶無權使用報表伺服器的 Web 服務",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: no web service."
+        },
+        "no_windows_sign_in": {
+          "value": "伺服器不提供 Windows 登入，只提供 {offered}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {offered} lists sign-in methods."
+        },
+        "not_a_dataset": {
+          "value": "這不是共用資料集定義",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: not a dataset."
+        },
+        "not_a_kpi": {
+          "value": "{path} 不是 KPI 檔案",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: not a kpi."
+        },
+        "not_a_report": {
+          "value": "這不是報表定義：其根元素為 {element}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {element} is an XML element name. Subject: not a report."
+        },
+        "not_a_source": {
+          "value": "這不是資料來源檔案：其根元素為 {element}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {element} is an XML element name. Subject: not a source."
+        },
+        "not_found": {
+          "value": "找不到 {path}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: not found."
+        },
+        "not_through_portal": {
+          "value": "不透過入口網站讀取此類項目：{kind}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {kind} is a kind of item."
+        },
+        "only_kerberos": {
+          "value": "伺服器只接受 Kerberos 票證，SQLly 尚不支援。請為報表伺服器啟用 NTLM，或透過 https 啟用基本驗證",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: only kerberos."
+        },
+        "other_server": {
+          "value": "要求的伺服器與連線的伺服器不同",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: other server."
+        },
+        "other_sign_in": {
+          "value": "已傳送 {used} 登入，但伺服器提供的是：{offered}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {offered} lists sign-in methods; {used} is a sign-in method."
+        },
+        "password_missing": {
+          "value": "請輸入 {name} 的密碼",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: password missing."
+        },
+        "portal_differs": {
+          "value": "入口網站接受了新版本，但它現在的內容與傳送的不一致。請在入口網站中檢查",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: portal differs from what was sent."
+        },
+        "portal_kept_old": {
+          "value": "入口網站接受了新版本，但保留的仍是舊版本",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: portal kept old."
+        },
+        "portal_pages": {
+          "value": "入口網站分頁列出項目，SQLly 尚無法讀取",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: portal pages."
+        },
+        "portal_unread": {
+          "value": "無法讀取 Power BI 報表、活頁簿和 KPI，因為入口網站沒有提供它們：{detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: portal items could not be read."
+        },
+        "production_not_confirmed": {
+          "value": "{name} 是正式環境伺服器，尚未確認",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: production not confirmed."
+        },
+        "protocol": {
+          "value": "報表伺服器傳回未預期的回應：{detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: protocol."
+        },
+        "request_unbuildable": {
+          "value": "無法建立要求：{detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: request unbuildable."
+        },
+        "run_finished": {
+          "value": "此執行沒有剩餘的工作",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: nothing left in a run."
+        },
+        "run_format": {
+          "value": "{file} 由另一版本的 SQLly 寫入，因此此版本無法繼續",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: record from another version."
+        },
+        "run_in_use": {
+          "value": "另一個執行正在使用 {file}。請等待其結束",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: record in use."
+        },
+        "run_moved": {
+          "value": "上次執行使用的是 {was}，現在它是 {now}。在那裡完成可能會遺漏項目，因此請重新制定計畫",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: retry after an address change."
+        },
+        "run_onto_itself": {
+          "value": "{target} 就是來源本身",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: retry onto the source."
+        },
+        "run_other": {
+          "value": "上次執行是從 {source} 到 {target}。重試需要使用相同的來源和目標",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: retry between other places."
+        },
+        "run_unreadable": {
+          "value": "{file} 不是執行記錄：{detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: record of a run is damaged."
+        },
+        "schedule_missing": {
+          "value": "缺少共用排程 {name}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: schedule missing."
+        },
+        "server_name": {
+          "value": "{host} 不是有效的伺服器名稱",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {host} is a server name."
+        },
+        "sign_in_unsendable": {
+          "value": "無法傳送登入資訊",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: sign in unsendable."
+        },
+        "source_changed": {
+          "value": "產生計畫後來源已變更",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: source changed."
+        },
+        "source_empty": {
+          "value": "資料來源沒有 ConnectionProperties",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: source empty."
+        },
+        "source_gone": {
+          "value": "產生計畫後已從來源移除",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: source gone."
+        },
+        "source_undefined": {
+          "value": "資料來源沒有定義",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: source undefined."
+        },
+        "subscription_not_off": {
+          "value": "此伺服器無法關閉訂閱，因此未保留該訂閱（{detail}）。請以啟用狀態複製訂閱，或手動建立",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: subscription not off."
+        },
+        "subscription_stuck": {
+          "value": "訂閱已建立，但既無法關閉（{off}），也無法移除（{remove}）。請在伺服器上移除它",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {off} and {remove} are underlying errors."
+        },
+        "text_encoding": {
+          "value": "檔案不是有效的 UTF-8 或 UTF-16 文字",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: text encoding."
+        },
+        "too_many_files": {
+          "value": "資料夾中的檔案過多",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: too many files."
+        },
+        "unauthorized": {
+          "value": "報表伺服器拒絕了登入：{detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: unauthorized."
+        },
+        "utf16": {
+          "value": "檔案不是有效的 UTF-16",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: utf16."
+        },
+        "utf16_short": {
+          "value": "UTF-16 檔案不完整",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: utf16 short."
+        },
+        "xml_dtd": {
+          "value": "XML 包含 DTD，定義中不允許使用",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: xml dtd."
+        },
+        "xml_too_deep": {
+          "value": "XML 巢狀超過 {limit} 層",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {limit} is a number."
+        },
+        "xml_too_large": {
+          "value": "XML 大小為 {size} MB，超過 {limit} MB 的限制",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {limit} is a number; {size} is a number."
+        },
+        "xml_unreadable": {
+          "value": "無法讀取 XML：{detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: xml unreadable."
+        }
+      },
+      "impact": {
+        "kind_not_searched": {
+          "value": "SQLly 不讀取此類項目的查詢：{kind}",
+          "location": "Report Servers tab → Find uses → Why column of the grid: why an item was not searched. Subject: kind not searched."
+        },
+        "subscription_not_searched": {
+          "value": "資料驅動訂閱有自己的查詢，SQLly 不讀取它",
+          "location": "Report Servers tab → Find uses → Why column of the grid: why an item was not searched. Subject: subscription not searched."
+        }
+      },
+      "kinds": {
+        "data_source": {
+          "value": "資料來源",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: data source."
+        },
+        "dataset": {
+          "value": "共用資料集",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: dataset."
+        },
+        "folder": {
+          "value": "資料夾",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: folder."
+        },
+        "kpi": {
+          "value": "KPI",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: kpi."
+        },
+        "linked_report": {
+          "value": "連結報表",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: linked report."
+        },
+        "mobile_report": {
+          "value": "行動報表",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: mobile report."
+        },
+        "power_bi": {
+          "value": "Power BI 報表",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: power bi."
+        },
+        "report": {
+          "value": "報表",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: report."
+        },
+        "report_model": {
+          "value": "報表模型",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: report model."
+        },
+        "report_part": {
+          "value": "報表組件",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: report part."
+        },
+        "resource": {
+          "value": "資源",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: resource."
+        },
+        "unknown": {
+          "value": "未知類型",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: unknown."
+        },
+        "workbook": {
+          "value": "Excel 活頁簿",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: workbook."
+        }
+      },
+      "not_carried": {
+        "data_driven": {
+          "value": "資料驅動訂閱（{count}）。請在目標上重新建立",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. {count} is a number. Subject: data driven."
+        },
+        "history": {
+          "value": "報表記錄、快照、快取設定、註解與「我的報表」設定",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: history."
+        },
+        "owners": {
+          "value": "訂閱擁有者。執行複製的帳戶將成為擁有者",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: owners."
+        },
+        "passwords": {
+          "value": "資料來源密碼（{count}）。報表伺服器從不傳回密碼，請重新輸入",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. {count} is a number. Subject: passwords."
+        },
+        "power_bi": {
+          "value": "Power BI 報表的資料來源登入資訊、重新整理計畫與資料列層級角色。請在目標上設定",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: power bi."
+        },
+        "security": {
+          "value": "項目安全性，因為未選擇。新項目會繼承其資料夾的設定",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: security."
+        },
+        "server": {
+          "value": "伺服器設定、系統角色與加密金鑰",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: server."
+        },
+        "share_passwords": {
+          "value": "檔案共用訂閱中的密碼",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: share passwords."
+        },
+        "subscription_language": {
+          "value": "訂閱的語言。報表伺服器不會說明訂閱使用哪種語言，因此 SQLly 會要求美式英文，複本可能使用其格式。請檢查其參數中的日期",
+          "location": "Report Servers tab → Copy and deploy → plan, list of what is not copied: entry about the language of subscriptions."
+        },
+        "subscriptions": {
+          "value": "訂閱與共用排程，因為未選擇",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: subscriptions."
+        }
+      },
+      "plan": {
+        "changed_since_run": {
+          "value": "目標上的內容與上次執行要寫入的內容不同。可能有人變更過它，也可能此伺服器以其他形式儲存它。它將保持原樣；如要取代，請重新制定計畫",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: changed since run."
+        },
+        "current_source": {
+          "value": "自上次執行以來，它在來源位置已變更，這是目前版本。那次執行已完成的項目保留當時的版本",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: current source version."
+        },
+        "dataset_broken": {
+          "value": "資料集 {name} 在來源中已失效",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {name} is a name. Subject: dataset broken."
+        },
+        "dataset_not_there": {
+          "value": "資料集 {name} 指向 {path}，目標上沒有該項目",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {name} is a name; {path} is a path on the report server. Subject: dataset not there."
+        },
+        "folder_permissions": {
+          "value": "它沒有來源資料夾所具有的權限。上次執行未能設定這些權限，而有人設定了其他權限。請檢查誰可以開啟它；如要取代，請重新制定計畫",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: folder permissions."
+        },
+        "link_not_there": {
+          "value": "它連結到 {path}，目標上沒有該項目",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {path} is a path on the report server."
+        },
+        "login_overwritten": {
+          "value": "取代它會移除此伺服器上儲存的密碼",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: login overwritten."
+        },
+        "no_rest": {
+          "value": "目標沒有適用於此類項目的 REST API",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case."
+        },
+        "not_copied": {
+          "value": "無法複製此類項目：{kind}",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {kind} is a kind of item. Subject: not copied."
+        },
+        "other_kind": {
+          "value": "已有同名的其他項目：{kind}",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {kind} is a kind of item. Subject: other kind."
+        },
+        "set_again": {
+          "value": "完成它會重新設定其資料來源、參數以及（如果一併複製）權限，包括此後有人手動變更過的部分",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: set again."
+        },
+        "shared_lost_password": {
+          "value": "它保留現有連接，因為新連接的密碼已遺失。請為此伺服器輸入連接",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: shared lost password."
+        },
+        "source_broken": {
+          "value": "資料來源 {name} 在來源中已失效",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {name} is a name. Subject: source broken."
+        },
+        "source_changed_since_run": {
+          "value": "自上次執行以來，它在來源位置已變更，現在完成會混合兩個版本。它將保持原樣；如要複製目前版本，請重新制定計畫",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: source changed since run."
+        },
+        "source_gone": {
+          "value": "它已不在來源位置，因此保持原樣",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: no longer at the source."
+        },
+        "source_lost_password": {
+          "value": "資料來源 {name} 保留現有連接，因為新連接的密碼已遺失。請為此伺服器輸入連接",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: source lost password."
+        },
+        "source_needs_login": {
+          "value": "資料來源 {name} 保留現有連接，因為新連接需要登入資訊。請為此伺服器輸入",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: source needs login."
+        },
+        "source_not_there": {
+          "value": "資料來源 {name} 指向 {path}，目標上沒有該項目",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {name} is a name; {path} is a path on the report server. Subject: source not there."
+        },
+        "source_unreadable": {
+          "value": "無法讀取：{detail}",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {detail} is the underlying error. Subject: source unreadable."
+        },
+        "source_version_unknown": {
+          "value": "上次執行沒有記錄所用的版本，因此目前版本可能比其他伺服器收到的更新。新計畫會複製目前版本",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: source version unknown."
+        },
+        "subscription_left_on": {
+          "value": "{what} 由上一次執行建立，但當時未能將其關閉。它仍在執行；請在伺服器上將其關閉",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: subscription left on."
+        },
+        "subscription_off": {
+          "value": "{what}在來源伺服器上未執行，因此複本也處於關閉狀態",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: subscription off."
+        },
+        "subscription_unsure": {
+          "value": "{what} 正在此伺服器上執行，但不確定是否由上一次執行建立。它將保持開啟；如果不應執行，請在伺服器上將其關閉",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: subscription of unknown origin."
+        },
+        "target_unreadable": {
+          "value": "無法讀取目標上的項目：{detail}",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {detail} is the underlying error. Subject: target unreadable."
+        }
+      },
+      "readiness": {
+        "already": {
+          "detail": {
+            "value": "移轉到另一部伺服器的步驟相同。兩者不能位於同一部電腦上。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"This is already Power BI Report Server\"."
+          },
+          "title": {
+            "value": "這已經是 Power BI 報表伺服器",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: already."
+          }
+        },
+        "assemblies": {
+          "detail": {
+            "value": "請在新伺服器上安裝相同的組件，並在其原則檔中允許這些組件，否則這些報表將無法執行。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Reports that need custom assemblies\"."
+          },
+          "title": {
+            "value": "需要自訂組件的報表",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: assemblies."
+          }
+        },
+        "backup": {
+          "detail": {
+            "value": "沒有就地升級。儲存的登入資訊只能用該金鑰讀取。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Back up the encryption key and both databases\"."
+          },
+          "title": {
+            "value": "備份加密金鑰與兩個資料庫",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: backup."
+          }
+        },
+        "broken": {
+          "detail": {
+            "value": "這些報表所需的資料來源或共用資料集已經遺失。它們現在會失敗，移轉後仍會失敗。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Reports with broken references\"."
+          },
+          "title": {
+            "value": "參考已失效的報表",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: broken."
+          }
+        },
+        "custom_items": {
+          "detail": {
+            "value": "每個自訂控制項都必須在新伺服器上安裝並註冊。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Reports with custom report items\"."
+          },
+          "title": {
+            "value": "含有自訂報表項目的報表",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: custom items."
+          }
+        },
+        "data_driven": {
+          "detail": {
+            "value": "它們不會逐項複製，並且需要 Enterprise 版本。移動資料庫可以保留它們。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Data-driven subscriptions\"."
+          },
+          "title": {
+            "value": "資料驅動訂閱",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: data driven."
+          }
+        },
+        "images": {
+          "detail": {
+            "value": "新伺服器的自動執行帳戶必須能夠存取這些位址。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Reports with external images\"."
+          },
+          "title": {
+            "value": "含有外部影像的報表",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: images."
+          }
+        },
+        "license": {
+          "detail": {
+            "value": "Power BI 報表伺服器隨 SQL Server 2025 Standard 與 Enterprise 提供。對於 2022 與更早版本，需要具有有效軟體保證的 Enterprise 核心授權。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Check the license\"."
+          },
+          "title": {
+            "value": "檢查授權",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: license."
+          }
+        },
+        "logins": {
+          "detail": {
+            "value": "複製項目不會帶走這些密碼，請重新輸入。將報表伺服器資料庫與其加密金鑰一起移動可以保留它們。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Stored logins\"."
+          },
+          "title": {
+            "value": "儲存的登入資訊",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: logins."
+          }
+        },
+        "mobile": {
+          "detail": {
+            "value": "自 2019 年起已淘汰。Microsoft 建議改用 Power BI 報表；請重建仍在使用的報表。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Mobile reports\"."
+          },
+          "title": {
+            "value": "行動報表",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: mobile."
+          }
+        },
+        "models": {
+          "detail": {
+            "value": "任何 API 都無法傳輸模型 (.smdl)。以模型為基礎的報表需要改為查詢資料庫。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Report models\"."
+          },
+          "title": {
+            "value": "報表模型",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: models."
+          }
+        },
+        "old_schema": {
+          "detail": {
+            "value": "為 SQL Server 2008 或更早版本撰寫。它們仍可執行；在目前的設計工具中開啟時會升級其格式。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Older report definitions\"."
+          },
+          "title": {
+            "value": "較舊的報表定義",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: old schema."
+          }
+        },
+        "parts": {
+          "detail": {
+            "value": "報表組件庫已淘汰，且沒有替代品。報表會保留已有的複本。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Report parts\"."
+          },
+          "title": {
+            "value": "報表組件",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: parts."
+          }
+        },
+        "portal": {
+          "title": {
+            "value": "無法讀取入口網站",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: portal not read."
+          }
+        },
+        "recent": {
+          "detail": {
+            "value": "從 2022 版本移轉需要 2025 年 5 月或更新版本的 Power BI 報表伺服器。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Choose a recent release\"."
+          },
+          "title": {
+            "value": "選擇較新的版本",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: recent."
+          }
+        },
+        "time": {
+          "detail": {
+            "value": "2022 版本的安全性更新持續到 2033 年 1 月 11 日。不會再有更新的 Reporting Services。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Time you have\"."
+          },
+          "title": {
+            "value": "剩餘時間",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: time."
+          }
+        },
+        "too_old": {
+          "detail": {
+            "value": "Microsoft 支援從 2008 與更新版本移轉。請改為複製項目。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"This server is too old to migrate\"."
+          },
+          "title": {
+            "value": "此伺服器版本過舊，無法移轉",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: too old."
+          }
+        },
+        "typed_passwords": {
+          "detail": {
+            "value": "連接中寫有密碼。在共用檔案之前，請將其改為儲存的登入資訊。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Passwords inside connection strings\"."
+          },
+          "title": {
+            "value": "連接字串中的密碼",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: typed passwords."
+          }
+        },
+        "unknown_kind": {
+          "detail": {
+            "value": "它們未經檢查，也不會被複製。請在伺服器上查看。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Items of a kind SQLly does not know\"."
+          },
+          "title": {
+            "value": "SQLly 不認識的項目類型",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: unknown kind."
+          }
+        },
+        "unreadable": {
+          "detail": {
+            "value": "此清單中的檢查均未對它們進行。請在報表設計工具中開啟它們。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Items that could not be read\"."
+          },
+          "title": {
+            "value": "無法讀取的項目",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: unreadable."
+          }
+        },
+        "version_unknown": {
+          "detail": {
+            "value": "能否移轉取決於其版本。請開啟伺服器本身以進行檢查。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"The server's version is not known\"."
+          },
+          "title": {
+            "value": "伺服器版本不明",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: version unknown."
+          }
+        }
+      },
+      "reasons": {
+        "database": {
+          "value": "報表的資料庫未知",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: database."
+        },
+        "dialect": {
+          "value": "其資料來源沒有說明這是哪種 SQL",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: dialect."
+        },
+        "dynamic": {
+          "value": "查詢會執行一個字串",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: dynamic."
+        },
+        "expression": {
+          "value": "查詢是由報表計算的運算式",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: expression."
+        },
+        "in_string": {
+          "value": "名稱出現在執行時產生的 SQL 中",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: in string."
+        },
+        "named": {
+          "value": "在查詢中指明",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: named."
+        },
+        "not_looked_up": {
+          "value": "呼叫了 {object}，但未查詢它使用了什麼",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: not looked up."
+        },
+        "not_parsed": {
+          "value": "查詢的部分內容無法解析",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: not parsed."
+        },
+        "not_sql": {
+          "value": "查詢不是 SQL",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: not sql."
+        },
+        "schema": {
+          "value": "撰寫時沒有結構描述",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: schema."
+        },
+        "shared_column": {
+          "value": "有同名的資料行，但可能屬於多個資料表",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: shared column."
+        },
+        "star": {
+          "value": "使用 SELECT * 讀取所有資料行",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: star."
+        },
+        "through": {
+          "value": "透過 {object}",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. {object} is a view or procedure."
+        },
+        "unclear": {
+          "value": "使用了 {object}，但 SQLly 無法追蹤它所使用的全部內容",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: unclear."
+        },
+        "unreadable": {
+          "value": "無法讀取定義",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: unreadable."
+        }
+      },
+      "results": {
+        "backup_failed": {
+          "value": "備份失敗，因此未寫入任何內容：{detail}",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {detail} is the underlying error. Subject: backup failed."
+        },
+        "cancelled": {
+          "value": "已取消",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: cancelled."
+        },
+        "login_lost": {
+          "value": "取代報表時，資料來源 {name} 遺失了儲存的登入資訊。請在伺服器上重新輸入",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: login lost."
+        },
+        "may_be_written": {
+          "value": "伺服器未確認，因此可能已經寫入。重試時會先檢查",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: may be written."
+        },
+        "no_folder": {
+          "value": "無法建立資料夾 {path}",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {path} is a path on the report server."
+        },
+        "not_backed_up": {
+          "value": "無法備份，因此未取代：{detail}",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {detail} is the underlying error. Subject: not backed up."
+        },
+        "not_in_retry": {
+          "value": "它不在本次重試的項目中，因此未寫入",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: not in the retry list."
+        },
+        "not_removed_incomplete": {
+          "value": "並非所有內容都能讀取，因此未移除舊檔案",
+          "location": "Report Servers tab → Export section: warning under the result when old files stay, lower case. Subject: incomplete."
+        },
+        "not_removed_portal": {
+          "value": "入口網站未列出 Power BI 報表、活頁簿和 KPI，因此保留了它們的舊檔案",
+          "location": "Report Servers tab → Export section: warning under the result when old files stay, lower case. Subject: portal."
+        },
+        "not_removed_scope": {
+          "value": "只選擇了部分項目，因此未移除舊檔案",
+          "location": "Report Servers tab → Export section: warning under the result when old files stay, lower case. Subject: scope."
+        },
+        "not_set": {
+          "value": "未設定{what}：{detail}",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {detail} is the underlying error; {what} is a setting such as security."
+        },
+        "server_lost": {
+          "value": "與伺服器的連線已中斷",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: server lost."
+        },
+        "stopped": {
+          "value": "發生錯誤後停止",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: stopped."
+        },
+        "subscription": {
+          "value": "訂閱「{name}」",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {name} is a name."
+        },
+        "subscription_language": {
+          "value": "SQLly 建立 {what} 時要求使用美式英文，因為報表伺服器不會說明原訂閱的語言。複本可能使用美國格式，因此請檢查其參數中的日期",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: subscription language."
+        },
+        "subscription_unnamed": {
+          "value": "沒有名稱的訂閱",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: subscription unnamed."
+        }
+      },
+      "usage": {
+        "empty": {
+          "value": "執行記錄中沒有任何執行，因此無法斷定哪些報表未使用",
+          "location": "Report Servers tab → Usage section: warning under the summary line. Subject: empty log."
+        },
+        "other_server": {
+          "value": "此記錄中的報表都不在此伺服器上。請檢查是否選對了報表伺服器資料庫",
+          "location": "Report Servers tab → Usage section: warning under the summary line. Subject: other server."
+        },
+        "turned_off": {
+          "value": "此伺服器未寫入執行記錄，因此缺少較新的執行，無法斷定哪些報表未使用",
+          "location": "Report Servers tab → Usage section: warning under the summary line. Subject: turned off log."
+        }
+      },
+      "warnings": {
+        "basic_http": {
+          "value": "此位址為 http://，因此您的密碼在傳輸時沒有保護",
+          "location": "Report Servers tab → Servers: warning under a saved server. Subject: basic http."
+        },
+        "certificate": {
+          "value": "此伺服器的憑證檢查已關閉。中間人可能讀取或變更所有內容",
+          "location": "Report Servers tab → Servers: warning under a saved server. Subject: certificate."
+        },
+        "windows_http": {
+          "value": "此位址為 http://，因此網路上的其他人可以轉送您的 Windows 登入",
+          "location": "Report Servers tab → Servers: warning under a saved server. Subject: windows http."
+        }
+      }
+    },
+    "unfinished": {
+      "body": {
+        "value": "這些執行已停止或留下了未完成的內容。完成某次執行時，會重新檢查伺服器，並在寫入任何內容之前顯示計畫。",
+        "location": "Report Servers tab → Copy and deploy section: explanation under the heading of the list of unfinished runs."
+      },
+      "forget_button": {
+        "value": "不再保留",
+        "location": "Report Servers tab → Copy and deploy section: small button after an unfinished run; removes it from the list and changes nothing on a server."
+      },
+      "plan_button": {
+        "value": "完成…",
+        "location": "Report Servers tab → Copy and deploy section: small button after an unfinished run; makes a plan for the rest of it."
+      },
+      "run": {
+        "value": "從 {source} 到 {targets}",
+        "location": "Report Servers tab → Copy and deploy section: one unfinished run in the list; {source} is a server or folder, {targets} is a list of servers."
+      },
+      "title": {
+        "value": "尚未完成",
+        "location": "Report Servers tab → Copy and deploy section: heading above a list of earlier runs that can still be finished."
       }
     }
   }

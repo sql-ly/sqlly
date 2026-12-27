@@ -124,10 +124,9 @@ impl AppView {
     /// connection, so the previous query tab's server, database and
     /// environment there would read as its own.
     pub(super) fn status_bar_profile(&self) -> Option<&ConnectionProfile> {
-        if self
-            .active_tab()
-            .is_some_and(|tab| tab.sql_to_kql.is_some() || tab.fabric_studio.is_some())
-        {
+        if self.active_tab().is_some_and(|tab| {
+            tab.sql_to_kql.is_some() || tab.fabric_studio.is_some() || tab.is_report_servers()
+        }) {
             return None;
         }
         self.active_profile.as_ref()

@@ -16,6 +16,7 @@ pub mod intellisense_cmd;
 mod lance_cmd;
 mod retrieval_project_cmd;
 mod retrieval_qrels_cmd;
+mod ssrs_cmd;
 
 use sqlly_cli::{fabric_cmd, mcp};
 
@@ -129,6 +130,8 @@ enum Commands {
     },
     /// Inspect Microsoft Fabric workspaces, capacities, folders, Git status, shortcuts, OneLake files, table health, runs, schedules, lineage, and Query Insights.
     Fabric(Box<fabric_cmd::FabricArgs>),
+    /// Report servers (SSRS and Power BI Report Server): inventory, impact, export, copy, import and deploy.
+    Ssrs(Box<ssrs_cmd::SsrsArgs>),
     /// Run a Lance ingestion pipeline config (dry run unless --write).
     Ingest(ingest_cmd::IngestArgs),
     /// Inspect, search, explain, and compact Lance datasets and LanceDB directories.
@@ -1109,6 +1112,10 @@ async fn run_legacy(command: Commands, json: bool) -> anyhow::Result<std::proces
             return Ok(std::process::ExitCode::from(
                 u8::try_from(code).unwrap_or(1),
             ));
+        }
+        Commands::Ssrs(args) => {
+            let code = ssrs_cmd::run(args.action, json).await;
+            return Ok(std::process::ExitCode::from(code as u8));
         }
         Commands::Lance { action } => {
             let code = lance_cmd::run(action, json).await?;

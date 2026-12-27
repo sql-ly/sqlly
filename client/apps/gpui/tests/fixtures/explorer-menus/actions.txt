@@ -223,6 +223,7 @@ Excel :: SaveDataAs { format: Excel } :: true
 Explore in Graph Studio :: ExploreInGraphStudio :: true
 Filter Data… :: FilterData :: true
 Find Join Path to… :: FindJoinPath :: true
+Find Reports That Use This :: FindReports :: true
 Find Usages :: FindUsages :: true
 Focus in relationships diagram :: FocusInRelationships :: true
 Generate SQL involving this table :: GenerateSql :: true
@@ -294,6 +295,7 @@ Excel :: SaveDataAs { format: Excel } :: false
 Explore in Graph Studio :: ExploreInGraphStudio :: false
 Filter Data… :: FilterData :: false
 Find Join Path to… :: FindJoinPath :: true
+Find Reports That Use This :: FindReports :: true
 Find Usages :: FindUsages :: false
 Focus in relationships diagram :: FocusInRelationships :: false
 Generate SQL involving this table :: GenerateSql :: true
@@ -359,6 +361,7 @@ Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
 Design View :: DesignView :: true
 Edit Definition :: EditDefinition :: true
+Find Reports That Use This :: FindReports :: true
 Find Usages :: FindUsages :: true
 Generate SQL involving this view :: GenerateSql :: true
 Go struct :: GenerateModel { language: Go, destination: Clipboard } :: true
@@ -406,6 +409,7 @@ Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
 Design View :: DesignView :: false
 Edit Definition :: EditDefinition :: false
+Find Reports That Use This :: FindReports :: true
 Find Usages :: FindUsages :: false
 Generate SQL involving this view :: GenerateSql :: true
 Go struct :: GenerateModel { language: Go, destination: Clipboard } :: false
@@ -451,6 +455,7 @@ Copy EXEC Script :: CopyInvocation :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
 Edit Definition :: EditDefinition :: true
+Find Reports That Use This :: FindReports :: true
 Find Usages :: FindUsages :: true
 Generate SQL involving this procedure :: GenerateSql :: true
 Hide Schema “dbo” :: HideSchema :: true
@@ -473,6 +478,7 @@ Copy EXEC Script :: CopyInvocation :: true
 Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
 Edit Definition :: EditDefinition :: true
+Find Reports That Use This :: FindReports :: true
 Find Usages :: FindUsages :: true
 Generate SQL involving this procedure :: GenerateSql :: true
 Hide Schema “dbo” :: HideSchema :: true
@@ -497,6 +503,7 @@ Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
 Edit Definition :: EditDefinition :: true
 Execute… :: RunProcedure :: true
+Find Reports That Use This :: FindReports :: true
 Find Usages :: FindUsages :: true
 Generate SQL involving this function :: GenerateSql :: true
 Hide Schema “dbo” :: HideSchema :: true
@@ -519,6 +526,7 @@ Copy Name :: CopyName :: true
 Copy Qualified Name :: CopyQualifiedName :: true
 Edit Definition :: EditDefinition :: true
 Execute… :: RunProcedure :: true
+Find Reports That Use This :: FindReports :: true
 Find Usages :: FindUsages :: true
 Generate SQL involving this function :: GenerateSql :: true
 Hide Schema “dbo” :: HideSchema :: true

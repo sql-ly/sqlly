@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 const INDIRECT_KEY_ALLOWLIST: &[(&str, &str)] = &[];
 const EXTERNAL_KEY_PREFIX_ALLOWLIST: &[(&str, &str)] = &[
     (
+        "report_servers.engine.",
+        "sqlly-ssrs builds these with say!; its tests/messages.rs checks both directions against en.json",
+    ),
+    (
         "oracle_studio.tabs.",
         "sqlly-services owns the tab list and returns each key from OracleStudioTab::i18n_key; oracle_enterprise_studio's tests check every one against the catalog",
     ),

@@ -597,6 +597,23 @@ impl CommandRegistry {
             category: CommandCategory::Tools,
             keywords: vec!["tenant", "scoping", "safety", "multi-tenant"],
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "tools.reportServers".to_string(),
+            title: "Report Servers".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "ssrs",
+                "reporting services",
+                "power bi report server",
+                "pbirs",
+                "rdl",
+                "reports",
+                "deploy",
+                "export",
+                "migrate",
+            ],
+        });
         reg.register(ShellCommand {
             id: "tools.fabricStudio".to_string(),
             title: "Fabric Studio".to_string(),

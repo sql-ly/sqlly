@@ -15,7 +15,7 @@ mod drift_ui;
 pub mod endpoint;
 mod entry_list;
 mod environments;
-mod grid_cache;
+pub(crate) mod grid_cache;
 mod inventory_ui;
 mod lineage_ui;
 mod live;

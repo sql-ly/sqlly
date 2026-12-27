@@ -3,6 +3,8 @@
 
 use gpui::{Menu, MenuItem, OsAction, SystemMenuType};
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::app::ReportServers;
 use crate::app::{
     About, AddFirewallRule, AppStoreEdition, AskSchema, AzureSqlConnection, BringAllToFront,
     CancelActiveQuery, ChartDashboardTool, CheckForUpdates, CloseSplit, CloseTab, Connect, Copy,
@@ -379,6 +381,8 @@ fn tools_menu(connected: bool) -> Menu {
             action!("menu.tools.saved_charts", SavedCharts),
             action!("menu.tools.chart_dashboard", ChartDashboardTool),
             action!("menu.tools.fabric_studio", FabricStudio),
+            #[cfg(not(target_arch = "wasm32"))]
+            action!("menu.tools.report_servers", ReportServers),
             action!("menu.tools.sql_to_kql", SqlToKqlTranslator),
             MenuItem::separator(),
             action!(

@@ -1098,6 +1098,8 @@ impl AppView {
                 self.handle_security_simulator(&SecuritySimulator, window, cx)
             }
             "tools.fabricStudio" => self.handle_fabric_studio(&FabricStudio, window, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "tools.reportServers" => self.open_report_servers_tab(window, cx),
             "tools.sqlToKql" => self.open_sql_to_kql_tab(cx),
             #[cfg(not(target_arch = "wasm32"))]
             "kusto.extentXray" => self.open_extent_xray_from_selection(cx),
@@ -1550,6 +1552,8 @@ impl AppView {
         "tools.security",
         "tools.securitySimulator",
         "tools.fabricStudio",
+        #[cfg(not(target_arch = "wasm32"))]
+        "tools.reportServers",
         "tools.sqlToKql",
         "kusto.extentXray",
         "query.explainAccess",
@@ -3219,6 +3223,8 @@ mod menu_gating_tests {
             "tools.securitySimulator",
             // Signs in with its own Entra account; never uses the active connection.
             "tools.fabricStudio",
+            // Its own saved servers; never uses the active connection.
+            "tools.reportServers",
             // Local translation; never connects or runs anything.
             "tools.sqlToKql",
         ];

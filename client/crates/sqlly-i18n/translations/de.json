@@ -11809,6 +11809,10 @@
         "migration_check": {
           "location": "Command Palette → Tools commands: command title that opens Prove Migration, comparing all data of two databases after a migration.",
           "value": "Migration nachweisen…"
+        },
+        "report_servers": {
+          "value": "Berichtsserver",
+          "location": "Command palette → Tools: command opening the Report Servers tab for SQL Server Reporting Services and Power BI Report Server."
         }
       },
       "transaction": {
@@ -24226,6 +24230,10 @@
       "tool_migration_check": {
         "location": "Explorer → Server or database context menu → Tools: opens the window that compares two databases after a migration.",
         "value": "Migration nachweisen…"
+      },
+      "find_reports": {
+        "value": "Berichte finden, die dies verwenden",
+        "location": "Explorer object context menu → Tools: item on tables, views, procedures and functions that finds the reports using the object."
       }
     },
     "native_restore": {
@@ -33820,6 +33828,10 @@
       "sql_to_kql": {
         "value": "SQL-zu-KQL-Übersetzer",
         "location": "Application menu bar → Tools menu: item that opens the SQL to KQL translator tab, which converts a SQL Server query into a Kusto (KQL) query locally."
+      },
+      "report_servers": {
+        "value": "Berichtsserver",
+        "location": "Menu bar → Tools menu: item opening the Report Servers tab for SQL Server Reporting Services and Power BI Report Server."
       }
     },
     "view": {
@@ -103844,6 +103856,2124 @@
       "not_saved": {
         "value": "Es wurde nichts kompiliert, weil SQLLY die aktuelle Optimierungsstufe des Codes nicht speichern konnte: {error}",
         "location": "Oracle query tab → PL/SQL debugger panel → error line: compiling for debug was stopped because the old optimization level could not be read or written down; {error} is the reason."
+      }
+    }
+  },
+  "report_servers": {
+    "actions": {
+      "conflict": {
+        "value": "Konflikt",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item cannot be written as things are."
+      },
+      "create": {
+        "value": "Anlegen",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item is new on the target server."
+      },
+      "keep": {
+        "value": "Behalten",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item differs, and what is on the server stays."
+      },
+      "replace": {
+        "value": "Ersetzen",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item differs and will be backed up and replaced."
+      },
+      "unchanged": {
+        "value": "Unverändert",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item is the same on both sides."
+      }
+    },
+    "compare": {
+      "column_differences": {
+        "value": "Unterschiede",
+        "location": "Report Servers tab → Compare section: grid column header listing the settings that differ."
+      },
+      "column_kind": {
+        "value": "Art",
+        "location": "Report Servers tab → Compare section: grid column header for the kind of item (report, folder)."
+      },
+      "column_note": {
+        "value": "Hinweis",
+        "location": "Report Servers tab → Compare section: grid column header for remarks about the comparison."
+      },
+      "column_path": {
+        "value": "Element",
+        "location": "Report Servers tab → Compare section: grid column header for the item's path."
+      },
+      "column_result": {
+        "value": "Ergebnis",
+        "location": "Report Servers tab → Compare section: grid column header saying whether the item is the same, different or on one side only."
+      },
+      "compare_button": {
+        "value": "Vergleichen",
+        "location": "Report Servers tab → Compare section: button that starts the comparison."
+      },
+      "different": {
+        "value": "Unterschiedlich",
+        "location": "Report Servers tab → Compare section: grid value when the item differs between the two places."
+      },
+      "folder_button": {
+        "value": "Ordner wählen…",
+        "location": "Report Servers tab → Compare section: button that picks an export folder to compare with."
+      },
+      "folder_prompt": {
+        "value": "Mit diesem Ordner vergleichen",
+        "location": "Report Servers tab → Compare section: confirm button of the system folder dialog."
+      },
+      "noted": {
+        "value": "Gleich, aber mit Hinweis: {count}",
+        "location": "Report Servers tab → Compare section: after the result line; {count} is a number of items whose Note column says what was not compared."
+      },
+      "only_differences_checkbox": {
+        "value": "Nur Unterschiede zeigen",
+        "location": "Report Servers tab → Compare section: checkbox that hides items that are the same."
+      },
+      "only_left": {
+        "value": "Nur in der geöffneten Quelle",
+        "location": "Report Servers tab → Compare section: grid value when the other side does not have the item."
+      },
+      "only_right": {
+        "value": "Nur in der anderen",
+        "location": "Report Servers tab → Compare section: grid value when the open server or folder does not have the item."
+      },
+      "same": {
+        "value": "Gleich",
+        "location": "Report Servers tab → Compare section: grid value when nothing differs."
+      },
+      "same_place": {
+        "value": "Wählen Sie einen anderen Server oder Ordner als den geöffneten.",
+        "location": "Report Servers tab → Compare section: hint beside the Compare button when both sides are the same place."
+      },
+      "security_checkbox": {
+        "value": "Sicherheit vergleichen",
+        "location": "Report Servers tab → Compare section: checkbox that also compares who may see each item."
+      },
+      "server_placeholder": {
+        "value": "Server wählen",
+        "location": "Report Servers tab → Compare section: placeholder of the server dropdown."
+      },
+      "subscriptions_checkbox": {
+        "value": "Abonnements vergleichen",
+        "location": "Report Servers tab → Compare section: checkbox that also compares report subscriptions."
+      },
+      "summary": {
+        "value": "{same} gleich, {other} nicht",
+        "location": "Report Servers tab → Compare section: result line; {same} and {other} are counts of items."
+      },
+      "unknown": {
+        "value": "Unklar",
+        "location": "Report Servers tab → Compare section: grid value when one side could not be read."
+      },
+      "with_label": {
+        "value": "Vergleichen mit",
+        "location": "Report Servers tab → Compare section: label before the dropdown for the other server."
+      }
+    },
+    "deploy": {
+      "data_sources_button": {
+        "value": "Datenquellen…",
+        "location": "Report Servers tab → Copy and deploy section: small button after a server name that opens its connection strings and logins."
+      },
+      "enable_subscriptions_checkbox": {
+        "value": "Kopierte Abonnements gleich einschalten",
+        "location": "Report Servers tab → Copy and deploy section: checkbox; when off, copied subscriptions arrive disabled."
+      },
+      "existing_heading": {
+        "value": "Was schon da ist",
+        "location": "Report Servers tab → Copy and deploy section: heading above the choice to keep or replace existing items."
+      },
+      "folder_label": {
+        "value": "Ordner auf den Servern",
+        "location": "Report Servers tab → Copy and deploy section: label of the field for the folder everything is put under."
+      },
+      "folder_placeholder": {
+        "value": "/ (gleiche Ordner wie in der Quelle)",
+        "location": "Report Servers tab → Copy and deploy section: placeholder of the target folder field."
+      },
+      "intro": {
+        "value": "Bringt die Berichte des geöffneten Servers oder Ordners auf einen oder mehrere Server. Geschrieben wird erst, wenn Sie den Plan gesehen haben.",
+        "location": "Report Servers tab → Copy and deploy section: explanation at the top."
+      },
+      "is_source": {
+        "value": "gerade geöffnet, die Quelle",
+        "location": "Report Servers tab → Copy and deploy section: note after a server that is also the source."
+      },
+      "no_targets": {
+        "value": "Speichern Sie zuerst einen Server im Bereich Server.",
+        "location": "Report Servers tab → Copy and deploy section: shown when there are no saved servers."
+      },
+      "onto_itself": {
+        "value": "Ein Server kann nicht auf sich selbst kopiert werden. Wählen Sie einen Ordner darauf oder einen anderen Server.",
+        "location": "Report Servers tab → Copy and deploy section: error in the message strip."
+      },
+      "overwrite_sources_checkbox": {
+        "value": "Auch freigegebene Datenquellen ersetzen",
+        "location": "Report Servers tab → Copy and deploy section: checkbox; data sources usually differ between servers on purpose."
+      },
+      "parameters_checkbox": {
+        "value": "Auf dem Server gesetzte Parametervorgaben und Eingabetexte",
+        "location": "Report Servers tab → Copy and deploy section: checkbox that takes parameter settings along."
+      },
+      "plan_button": {
+        "value": "Plan erstellen",
+        "location": "Report Servers tab → Copy and deploy section: button that compares with every chosen server and shows what would change."
+      },
+      "plan_hint": {
+        "value": "Dabei wird nur gelesen.",
+        "location": "Report Servers tab → Copy and deploy section: note beside the Make the plan button."
+      },
+      "policy_keep": {
+        "value": "Behalten",
+        "location": "Report Servers tab → Copy and deploy section: choice: items that exist on the server are left alone."
+      },
+      "policy_replace": {
+        "value": "Sichern und ersetzen, was abweicht",
+        "location": "Report Servers tab → Copy and deploy section: choice: differing items are saved to a backup folder and replaced."
+      },
+      "stop_on_error_checkbox": {
+        "value": "Einen Server beim ersten Fehler anhalten",
+        "location": "Report Servers tab → Copy and deploy section: checkbox; other servers still go on."
+      },
+      "targets_heading": {
+        "value": "Auf diese Server",
+        "location": "Report Servers tab → Copy and deploy section: heading above the list of servers."
+      },
+      "what_heading": {
+        "value": "Was mitkommt",
+        "location": "Report Servers tab → Copy and deploy section: heading above the choice of items."
+      }
+    },
+    "editor": {
+      "allow_plain_checkbox": {
+        "value": "Trotzdem über http:// anmelden. Andere im Netzwerk können die Anmeldung mitlesen oder missbrauchen",
+        "location": "Report Servers tab → Servers section → server form: checkbox shown when the address starts with http://."
+      },
+      "any_certificate_checkbox": {
+        "value": "Jedes Zertifikat annehmen. Nur für Testserver",
+        "location": "Report Servers tab → Servers section → server form: checkbox that turns certificate checks off."
+      },
+      "ca_choose_button": {
+        "value": "Datei wählen…",
+        "location": "Report Servers tab → Servers section → server form: button that picks the certificate authority file."
+      },
+      "ca_clear_button": {
+        "value": "Entfernen",
+        "location": "Report Servers tab → Servers section → server form: button that removes the chosen certificate file."
+      },
+      "ca_label": {
+        "value": "Firmenzertifikat (CA-Datei)",
+        "location": "Report Servers tab → Servers section → server form: label of the certificate authority file row."
+      },
+      "ca_prompt": {
+        "value": "Dieses Zertifikat verwenden",
+        "location": "Report Servers tab → Servers section → server form: confirm button of the system file dialog."
+      },
+      "cancel_button": {
+        "value": "Abbrechen",
+        "location": "Report Servers tab → Servers section → server form: button that closes the form without saving."
+      },
+      "edit_title": {
+        "value": "Berichtsserver bearbeiten",
+        "location": "Report Servers tab → Servers section → server form: form title for a saved server."
+      },
+      "environment_label": {
+        "value": "Umgebung",
+        "location": "Report Servers tab → Servers section → server form: label of the choice between development, test, production."
+      },
+      "name_label": {
+        "value": "Name",
+        "location": "Report Servers tab → Servers section → server form: label of the name field."
+      },
+      "name_placeholder": {
+        "value": "Berichte Produktion",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the name field, an example name."
+      },
+      "new_title": {
+        "value": "Neuer Berichtsserver",
+        "location": "Report Servers tab → Servers section → server form: form title for a new server."
+      },
+      "password_hint": {
+        "value": "Das Kennwort liegt im Anmeldeinformationsspeicher dieses Computers.",
+        "location": "Report Servers tab → Servers section → server form: hint under the password field."
+      },
+      "password_keep_placeholder": {
+        "value": "Leer lassen, um das gespeicherte zu behalten",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the password field for a saved server."
+      },
+      "password_label": {
+        "value": "Kennwort",
+        "location": "Report Servers tab → Servers section → server form: label of the password field."
+      },
+      "password_placeholder": {
+        "value": "Kennwort",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the password field for a new server."
+      },
+      "portal_label": {
+        "value": "Adresse des Webportals",
+        "location": "Report Servers tab → Servers section → server form: label of the optional web portal field."
+      },
+      "portal_placeholder": {
+        "value": "Nur falls sie sich nicht ableiten lässt",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the web portal field."
+      },
+      "remove_button": {
+        "value": "Entfernen",
+        "location": "Report Servers tab → Servers section → server form: button that removes the saved server."
+      },
+      "remove_confirm_button": {
+        "value": "Mit seinen Kennwörtern entfernen",
+        "location": "Report Servers tab → Servers section → server form: the same button after the first press, asking once more."
+      },
+      "replacement_error": {
+        "value": "Schreiben Sie diese Zeile als alt=neu: {line}",
+        "location": "Report Servers tab → Servers section → server form: error in the message strip; {line} is the line the user typed."
+      },
+      "replacements_hint": {
+        "value": "Einer pro Zeile. Gilt für Verbindungszeichenfolgen, wenn Berichte auf diesen Server kopiert werden.",
+        "location": "Report Servers tab → Servers section → server form: hint under the database server names field."
+      },
+      "replacements_label": {
+        "value": "Datenbankserver, deren Name sich ändert",
+        "location": "Report Servers tab → Servers section → server form: label of the field with old and new database server names."
+      },
+      "replacements_placeholder": {
+        "value": "SQLTEST=SQLPROD",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the same field, an example."
+      },
+      "save_button": {
+        "value": "Speichern und testen",
+        "location": "Report Servers tab → Servers section → server form: button that saves the server and connects to it."
+      },
+      "sign_in_basic": {
+        "value": "Standard (Basic)",
+        "location": "Report Servers tab → Servers section → server form: sign-in choice: HTTP Basic authentication."
+      },
+      "sign_in_label": {
+        "value": "Anmeldung",
+        "location": "Report Servers tab → Servers section → server form: label of the sign-in method choice."
+      },
+      "sign_in_none": {
+        "value": "Keine",
+        "location": "Report Servers tab → Servers section → server form: sign-in choice: no account."
+      },
+      "sign_in_windows": {
+        "value": "Windows",
+        "location": "Report Servers tab → Servers section → server form: sign-in choice: a Windows account (NTLM)."
+      },
+      "url_label": {
+        "value": "Adresse",
+        "location": "Report Servers tab → Servers section → server form: label of the server address field."
+      },
+      "url_placeholder": {
+        "value": "https://berichte.example.com/ReportServer",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the address field, an example address."
+      },
+      "user_label": {
+        "value": "Konto",
+        "location": "Report Servers tab → Servers section → server form: label of the account name field."
+      },
+      "user_placeholder": {
+        "value": "DOMÄNE\\Name",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the account field, showing how a domain account is written."
+      }
+    },
+    "empty": {
+      "no_servers_body": {
+        "value": "Fügen Sie im Bereich Server einen hinzu oder öffnen Sie einen Ordner mit Berichtsdateien.",
+        "location": "Report Servers tab → section body: when nothing is open, explanation. Subject: no servers body."
+      },
+      "no_servers_title": {
+        "value": "Noch keine Berichtsserver",
+        "location": "Report Servers tab → section body: when nothing is open, title. Subject: no servers title."
+      },
+      "nothing_open_body": {
+        "value": "Wählen Sie oben einen Server oder öffnen Sie einen Ordner mit Berichtsdateien. Es geht auch ohne Server.",
+        "location": "Report Servers tab → section body: when nothing is open, explanation. Subject: nothing open body."
+      },
+      "nothing_open_title": {
+        "value": "Wählen Sie, wo die Berichte liegen",
+        "location": "Report Servers tab → section body: when nothing is open, title. Subject: nothing open title."
+      },
+      "reading_body": {
+        "value": "Definitionen, Datenquellen und Abonnements werden einmal gelesen und behalten, solange dieser Tab offen ist.",
+        "location": "Report Servers tab → section body: when nothing is open, explanation while reading."
+      },
+      "reading_title": {
+        "value": "Berichte werden gelesen",
+        "location": "Report Servers tab → section body: when nothing is open, title while reading."
+      }
+    },
+    "export": {
+      "done_title": {
+        "value": "Export fertig",
+        "location": "Report Servers tab → Export section: title of the result."
+      },
+      "export_button": {
+        "value": "In Ordner exportieren…",
+        "location": "Report Servers tab → Export section: button that asks for a folder and exports."
+      },
+      "folder_prompt": {
+        "value": "Hierhin exportieren",
+        "location": "Report Servers tab → Export section: confirm button of the system folder dialog."
+      },
+      "intro": {
+        "value": "Schreibt normale .rdl-, .rds- und .rsd-Dateien mit einem Manifest in den Ordnern des Servers. Das Ergebnis passt in Git und lässt sich später importieren.",
+        "location": "Report Servers tab → Export section: explanation at the top."
+      },
+      "logins_heading": {
+        "value": "Diese Datenquellen haben ein gespeichertes Kennwort. Berichtsserver geben es nie heraus, deshalb fehlt es im Export:",
+        "location": "Report Servers tab → Export section: warning above a list of data sources."
+      },
+      "remove_missing_checkbox": {
+        "value": "Dateien entfernen, deren Elemente auf dem Server fehlen",
+        "location": "Report Servers tab → Export section: checkbox for exporting again into the same folder."
+      },
+      "removed": {
+        "value": "{count} entfernt, die auf dem Server fehlen.",
+        "location": "Report Servers tab → Export section: result line; {count} is a number of files."
+      },
+      "show_folder_button": {
+        "value": "Ordner zeigen",
+        "location": "Report Servers tab → Export section: button that opens the export folder in the file manager."
+      },
+      "stopped_title": {
+        "value": "Export vor dem Ende angehalten",
+        "location": "Report Servers tab → Export section: title of the result after the user pressed Stop."
+      },
+      "typed_heading": {
+        "value": "Diese Datenquellen haben ein Kennwort in der Verbindungszeichenfolge, das nicht in den Dateien steht:",
+        "location": "Report Servers tab → export result, plan and results: warning above a list of data sources whose connection string had a password."
+      },
+      "typed_passwords": {
+        "value": "In der Definition dieser Berichte steht ein Kennwort, also auch in den exportierten Dateien:",
+        "location": "Report Servers tab → Export section: warning above a list of reports."
+      },
+      "written": {
+        "value": "{count} Element(e) nach {folder} geschrieben.",
+        "location": "Report Servers tab → Export section: result line; {folder} is a path."
+      }
+    },
+    "impact": {
+      "cannot_tell": {
+        "value": "Unklar",
+        "location": "Report Servers tab → Find uses section: grid value: the report's SQL cannot be read, so it may or may not use the object."
+      },
+      "column_confidence": {
+        "value": "Ergebnis",
+        "location": "Report Servers tab → Find uses section: grid column header saying how sure the match is."
+      },
+      "column_dataset": {
+        "value": "Dataset",
+        "location": "Report Servers tab → Find uses section: grid column header for the query's name in the report."
+      },
+      "column_label": {
+        "value": "Spalte (optional)",
+        "location": "Report Servers tab → Find uses section: label of the column name field."
+      },
+      "column_path": {
+        "value": "Bericht",
+        "location": "Report Servers tab → Find uses section: grid column header for the report's path."
+      },
+      "column_placeholder": {
+        "value": "Beliebige Spalte",
+        "location": "Report Servers tab → Find uses section: placeholder of the column name field."
+      },
+      "column_reason": {
+        "value": "Grund",
+        "location": "Report Servers tab → Find uses section: grid column header for the reason of the match."
+      },
+      "column_shared": {
+        "value": "Freigegebenes Dataset",
+        "location": "Report Servers tab → Find uses section: grid column header for the shared dataset the use is in."
+      },
+      "dependents_unread": {
+        "value": "Die Sichten und Prozeduren, die dieses Objekt verwenden, konnten nicht gelesen werden: {detail}",
+        "location": "Report Servers tab → Find uses section: status bar warning after Find Reports That Use This; {detail} is the database's error."
+      },
+      "intro": {
+        "value": "Findet die Berichte, die eine Änderung an einer Tabelle, Sicht, Spalte oder Prozedur bemerken würden.",
+        "location": "Report Servers tab → Find uses section: explanation before the first search."
+      },
+      "may_use_it": {
+        "value": "Verwendet es vielleicht",
+        "location": "Report Servers tab → Find uses section: grid value: the name matches but something is in doubt."
+      },
+      "maybe_views": {
+        "value": "Andere Berichte, die nicht nachgesehene Tabellen oder Sichten lesen: {count}. Eine davon könnte eine Sicht auf dieses Objekt sein.",
+        "location": "Report Servers tab → Find uses section: hint under the fields; {count} is a number of reports that are not in the grid."
+      },
+      "none_body": {
+        "value": "Das allein heißt nicht, dass nichts es verwendet.",
+        "location": "Report Servers tab → Find uses section: explanation when nothing was found but not everything was searched."
+      },
+      "none_body_clear": {
+        "value": "Alle Abfragen wurden gelesen, und die Datenbank wurde gefragt, welche Sichten und Prozeduren es verwenden.",
+        "location": "Report Servers tab → Find uses section: explanation when nothing was found and nothing was left out."
+      },
+      "none_title": {
+        "value": "Keine Abfrage, die SQLly lesen kann, nennt es",
+        "location": "Report Servers tab → Find uses section: title when nothing was found."
+      },
+      "not_all_seen": {
+        "value": "Diese Anmeldung sieht vielleicht nicht jede Definition in der Datenbank, deshalb können Sichten und Prozeduren fehlen.",
+        "location": "Report Servers tab → Find uses section: hint under the fields when the database login lacks permissions."
+      },
+      "not_looked_up": {
+        "value": "Sichten und Prozeduren wurden nicht nachgesehen. Wählen Sie dafür im Schema-Explorer beim Objekt „Berichte finden, die dies verwenden“.",
+        "location": "Report Servers tab → Find uses section: hint under the fields when the database was not asked. The quoted menu item is \"Find Reports That Use This\" in the schema explorer."
+      },
+      "not_searched": {
+        "value": "Nicht durchsucht",
+        "location": "Report Servers tab → Find uses section: grid value in the Result column: SQLly cannot read the queries of this item."
+      },
+      "object_label": {
+        "value": "Tabelle, Sicht oder Prozedur",
+        "location": "Report Servers tab → Find uses section: label of the object name field."
+      },
+      "object_placeholder": {
+        "value": "dbo.Bestellungen",
+        "location": "Report Servers tab → Find uses section: placeholder of the object name field, an example."
+      },
+      "same_name_hint": {
+        "value": "Sichten und Prozeduren wurden in {database} über die gewählte Verbindung nachgeschlagen. Berichte, die eine gleichnamige Datenbank auf einem anderen Server lesen, wurden ebenfalls danach beurteilt.",
+        "location": "Report Servers tab → Find uses section: hint under the fields after a database was asked for dependent views and procedures."
+      },
+      "search_button": {
+        "value": "Berichte finden",
+        "location": "Report Servers tab → Find uses section: button that starts the search."
+      },
+      "through_hint": {
+        "value": "Sucht auch nach dem, was es in der Datenbank verwendet: {names}",
+        "location": "Report Servers tab → Find uses section: hint under the fields; {names} is a list of views and procedures."
+      },
+      "uses_it": {
+        "value": "Verwendet es",
+        "location": "Report Servers tab → Find uses section: grid value: the report certainly uses the object."
+      }
+    },
+    "jobs": {
+      "comparing": {
+        "value": "Vergleich läuft",
+        "location": "Report Servers tab → progress strip at the bottom: what is running. Subject: comparing."
+      },
+      "exporting": {
+        "value": "Export nach {folder}",
+        "location": "Report Servers tab → progress strip at the bottom: what is running; {folder} is a path."
+      },
+      "planning": {
+        "value": "Plan wird erstellt",
+        "location": "Report Servers tab → progress strip at the bottom: what is running. Subject: planning."
+      },
+      "progress": {
+        "value": "{done} von {total}",
+        "location": "Report Servers tab → progress strip at the bottom: progress; both are counts of items."
+      },
+      "reading": {
+        "value": "{name} wird gelesen",
+        "location": "Report Servers tab → progress strip at the bottom: what is running; {name} is a server name or a folder."
+      },
+      "reading_usage": {
+        "value": "Ausführungsprotokoll wird gelesen",
+        "location": "Report Servers tab → progress strip at the bottom: what is running. Subject: reading usage."
+      },
+      "stop_button": {
+        "value": "Anhalten",
+        "location": "Report Servers tab → progress strip at the bottom: button that stops the running work."
+      },
+      "stopping_button": {
+        "value": "Wird angehalten…",
+        "location": "Report Servers tab → progress strip at the bottom: the same button after it was pressed."
+      },
+      "testing": {
+        "value": "Verbindung mit {name}",
+        "location": "Report Servers tab → progress strip at the bottom: what is running; {name} is a server name."
+      },
+      "writing": {
+        "value": "Server werden beschrieben. Das Schließen dieses Tabs hält es nicht an",
+        "location": "Report Servers tab → progress strip at the bottom: what is running. Subject: writing."
+      }
+    },
+    "mapping": {
+      "back_button": {
+        "value": "Zurück",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: button that returns to the deployment."
+      },
+      "clear_button": {
+        "value": "Löschen",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: button that forgets the changes for the chosen data source."
+      },
+      "cleared": {
+        "value": "Gelöscht.",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: message after Clear."
+      },
+      "connection_label": {
+        "value": "Verbindungszeichenfolge auf diesem Server",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: label of the connection string field."
+      },
+      "connection_now": {
+        "value": "In der Quelle: {connection}",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: hint; {connection} is the data source's present connection string."
+      },
+      "connection_placeholder": {
+        "value": "Leer lassen, um die der Quelle zu behalten",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: placeholder of the connection string field."
+      },
+      "intro": {
+        "value": "Was Sie hier festlegen, gilt immer, wenn Berichte auf diesen Server kopiert werden. Kennwörter liegen im Anmeldeinformationsspeicher dieses Computers.",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: explanation at the top."
+      },
+      "none": {
+        "value": "Die geöffnete Quelle hat keine Datenquellen.",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: shown instead of the list."
+      },
+      "password_label": {
+        "value": "Kennwort",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: label of the password field."
+      },
+      "password_placeholder": {
+        "value": "Leer lassen, um das gespeicherte zu behalten",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: placeholder of the password field."
+      },
+      "save_button": {
+        "value": "Speichern",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: button that saves the connection string and login."
+      },
+      "saved": {
+        "value": "Gespeichert.",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: message after Save."
+      },
+      "state_needs_login": {
+        "value": "Anmeldung fehlt",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: list value: the data source stores a password that must be entered again."
+      },
+      "state_set": {
+        "value": "Festgelegt",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: list value: something was set for this data source."
+      },
+      "title": {
+        "value": "Datenquellen auf {name}",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: title; {name} is a server name."
+      },
+      "user_label": {
+        "value": "Konto",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: label of the account name field."
+      },
+      "user_placeholder": {
+        "value": "Kontoname",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: placeholder of the account name field."
+      },
+      "windows_checkbox": {
+        "value": "Das ist ein Windows-Konto",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: checkbox; otherwise it is a database login."
+      }
+    },
+    "notices": {
+      "connected": {
+        "value": "{name} antwortet: {server}",
+        "location": "Report Servers tab → message strip at the bottom: after a successful test; {server} is product, version and edition."
+      },
+      "cut_off": {
+        "value": "Die Antwort hat mehr als {count} Zeilen und wurde abgeschnitten, deshalb wird sie nicht verwendet.",
+        "location": "Report Servers tab → message strip and status bar: error when a database answer is too long; {count} is a number of rows."
+      },
+      "dismiss_button": {
+        "value": "Schließen",
+        "location": "Report Servers tab → message strip at the bottom: button that hides the message."
+      },
+      "folder_not_shown": {
+        "value": "{folder} konnte nicht gezeigt werden: {detail}",
+        "location": "Report Servers tab → message strip at the bottom: error when the file manager cannot open; {detail} is the system's error."
+      },
+      "no_portal": {
+        "value": "Power BI-Berichte, Arbeitsmappen und KPIs sind nicht verfügbar: {detail}",
+        "location": "Report Servers tab → message strip at the bottom: added after a successful test when the web portal does not answer."
+      },
+      "stopped": {
+        "value": "Angehalten.",
+        "location": "Report Servers tab → message strip at the bottom: after the user pressed Stop."
+      }
+    },
+    "outcomes": {
+      "conflict": {
+        "value": "Konflikt",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item could not be written as things were."
+      },
+      "created": {
+        "value": "Angelegt",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item is new on the server."
+      },
+      "failed": {
+        "value": "Fehlgeschlagen",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: writing the item failed."
+      },
+      "kept": {
+        "value": "Behalten",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item differs and was left as it was."
+      },
+      "not_run": {
+        "value": "Nicht versucht",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item was not reached."
+      },
+      "partial": {
+        "value": "Teilweise erledigt",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item was written, but some settings were refused."
+      },
+      "replaced": {
+        "value": "Ersetzt",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item was replaced."
+      },
+      "unchanged": {
+        "value": "Unverändert",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item was already the same."
+      },
+      "unknown": {
+        "value": "Nicht bekannt",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the server did not answer, so the item may or may not have been written."
+      }
+    },
+    "reports": {
+      "broken_source": {
+        "value": "defekte Datenquelle",
+        "location": "Report Servers tab → Reports section: grid and detail value: the data source a report points at is gone."
+      },
+      "column_datasets": {
+        "value": "Datasets",
+        "location": "Report Servers tab → Reports section: grid column header for the number of queries."
+      },
+      "column_kind": {
+        "value": "Art",
+        "location": "Report Servers tab → Reports section: grid column header for the kind of item."
+      },
+      "column_modified": {
+        "value": "Geändert",
+        "location": "Report Servers tab → Reports section: grid column header for the last change's date."
+      },
+      "column_modified_by": {
+        "value": "Geändert von",
+        "location": "Report Servers tab → Reports section: grid column header for the account that made the last change."
+      },
+      "column_objects": {
+        "value": "Tabellen und Prozeduren",
+        "location": "Report Servers tab → Reports section: grid column header listing the database objects the report's SQL uses."
+      },
+      "column_parameters": {
+        "value": "Parameter",
+        "location": "Report Servers tab → Reports section: grid column header for the number of report parameters."
+      },
+      "column_path": {
+        "value": "Bericht",
+        "location": "Report Servers tab → Reports section: grid column header for the report's path."
+      },
+      "column_problem": {
+        "value": "Problem",
+        "location": "Report Servers tab → Reports section: grid column header for why part of a report could not be read."
+      },
+      "column_sources": {
+        "value": "Datenquellen",
+        "location": "Report Servers tab → Reports section: grid column header listing data sources."
+      },
+      "column_subscriptions": {
+        "value": "Abonnements",
+        "location": "Report Servers tab → Reports section: grid column header for the number of subscriptions."
+      },
+      "empty_body": {
+        "value": "Vielleicht darf das Konto sie nicht sehen.",
+        "location": "Report Servers tab → Reports section: explanation when the server shows no reports."
+      },
+      "empty_title": {
+        "value": "Hier sind keine Berichte",
+        "location": "Report Servers tab → Reports section: title when there are no reports."
+      },
+      "link_label": {
+        "value": "Zeigt den Bericht",
+        "location": "Report Servers tab → Reports section: label before the path of the report a linked report shows."
+      },
+      "open_query_button": {
+        "value": "In neuer Abfrage öffnen",
+        "location": "Report Servers tab → Reports section: button that opens the report's query in a new tab."
+      },
+      "parameters_label": {
+        "value": "Parameter",
+        "location": "Report Servers tab → Reports section: label before the names of the report's parameters."
+      },
+      "pick_hint": {
+        "value": "Wählen Sie einen Bericht, um seine Abfragen zu sehen.",
+        "location": "Report Servers tab → Reports section: hint in the empty detail area."
+      },
+      "queries_heading": {
+        "value": "Abfragen",
+        "location": "Report Servers tab → Reports section: heading above the report's queries."
+      },
+      "sources_heading": {
+        "value": "Datenquellen",
+        "location": "Report Servers tab → Reports section: heading above the report's data sources."
+      },
+      "subscriptions_heading": {
+        "value": "Abonnements",
+        "location": "Report Servers tab → Reports section: heading above the report's subscriptions."
+      },
+      "summary": {
+        "value": "{reports} Berichte und freigegebene Datasets, {items} Elemente insgesamt",
+        "location": "Report Servers tab → Reports section: line above the grid; both are counts."
+      }
+    },
+    "results": {
+      "backup": {
+        "value": "Das Ersetzte ist gesichert in {folder}",
+        "location": "Report Servers tab → Copy and deploy → results: line under a server; {folder} is a path."
+      },
+      "backup_lacks_heading": {
+        "value": "Der Sicherung fehlen die Kennwörter dieser Datenquellen:",
+        "location": "Report Servers tab → Copy and deploy → results: warning above a list of data sources, under the backup folder."
+      },
+      "column_kind": {
+        "value": "Art",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for the kind of item."
+      },
+      "column_message": {
+        "value": "Meldung",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for errors and warnings."
+      },
+      "column_outcome": {
+        "value": "Ergebnis",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for what happened to the item."
+      },
+      "column_path": {
+        "value": "Element",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for the item's path."
+      },
+      "column_server": {
+        "value": "Server",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for the server's name."
+      },
+      "logins_heading": {
+        "value": "Diese Datenquellen funktionieren erst, wenn ihr Kennwort eingegeben ist:",
+        "location": "Report Servers tab → Copy and deploy → results: warning above a list of data sources."
+      },
+      "not_recorded": {
+        "value": "Das Ergebnis konnte nicht gespeichert werden. Schließen Sie dies ab, bevor Sie den Tab schließen: {detail}",
+        "location": "Report Servers tab → Copy and deploy → results: error when the file for a later retry could not be written; {detail} is the reason."
+      },
+      "retry_button": {
+        "value": "Offene Elemente erneut versuchen",
+        "location": "Report Servers tab → Copy and deploy → results: button that makes a new plan for items that failed."
+      },
+      "server_done": {
+        "value": "Fertig",
+        "location": "Report Servers tab → Copy and deploy → results: state of a server when everything succeeded."
+      },
+      "server_unfinished": {
+        "value": "Nicht alles wurde erledigt",
+        "location": "Report Servers tab → Copy and deploy → results: state of a server with failed or skipped items."
+      },
+      "show_backup_button": {
+        "value": "Sicherung zeigen",
+        "location": "Report Servers tab → Copy and deploy → results: button that opens the backup folder."
+      },
+      "title": {
+        "value": "Ergebnisse",
+        "location": "Report Servers tab → Copy and deploy → results: title above what happened on each server."
+      }
+    },
+    "review": {
+      "back_button": {
+        "value": "Zurück",
+        "location": "Report Servers tab → Copy and deploy → plan: button that returns to the choices."
+      },
+      "column_action": {
+        "value": "Aktion",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for what will happen."
+      },
+      "column_differences": {
+        "value": "Unterschiede",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header listing the settings that differ."
+      },
+      "column_kind": {
+        "value": "Art",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for the kind of item."
+      },
+      "column_notes": {
+        "value": "Hinweis",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for conflicts and warnings."
+      },
+      "column_path": {
+        "value": "Element",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for the item's path."
+      },
+      "column_server": {
+        "value": "Server",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for the server's name."
+      },
+      "confirm_production_checkbox": {
+        "value": "{name} ist ein Produktionsserver. Darauf schreiben",
+        "location": "Report Servers tab → Copy and deploy → plan: checkbox that must be ticked for each production server; {name} is its name."
+      },
+      "enter_login_button": {
+        "value": "Anmeldung eingeben…",
+        "location": "Report Servers tab → Copy and deploy → plan: small button after a data source that needs its password."
+      },
+      "logins_heading": {
+        "value": "Für diese Datenquellen muss das Kennwort neu eingegeben werden:",
+        "location": "Report Servers tab → Copy and deploy → plan: warning above a list of data sources."
+      },
+      "not_carried_heading": {
+        "value": "Was zurückbleibt",
+        "location": "Report Servers tab → Copy and deploy → plan: heading above a list of things a copy does not include."
+      },
+      "nothing_to_write": {
+        "value": "Es gibt nichts zu schreiben.",
+        "location": "Report Servers tab → Copy and deploy → plan: note beside the disabled Write button."
+      },
+      "shared_schedule": {
+        "value": "freigegebener Zeitplan",
+        "location": "Report Servers tab → Copy and deploy → plan: grid value in the Kind column."
+      },
+      "source": {
+        "value": "Von {source}",
+        "location": "Report Servers tab → Copy and deploy → plan: line under the title; {source} is the server or folder that is copied."
+      },
+      "title": {
+        "value": "Der Plan. Bisher wurde nichts geschrieben",
+        "location": "Report Servers tab → Copy and deploy → plan: title above what would change on each server."
+      },
+      "write_many_button": {
+        "value": "Auf {count} Server schreiben",
+        "location": "Report Servers tab → Copy and deploy → plan: button that carries out the plan; {count} is a number, not 1."
+      },
+      "write_one_button": {
+        "value": "Auf 1 Server schreiben",
+        "location": "Report Servers tab → Copy and deploy → plan: button that carries out the plan on one server."
+      }
+    },
+    "scope": {
+      "chosen": {
+        "value": "Ausgewählte Elemente",
+        "location": "Report Servers tab → Export and Copy and deploy sections, choice of items: choice: only ticked folders and items."
+      },
+      "count": {
+        "value": "{count} ausgewählt",
+        "location": "Report Servers tab → Export and Copy and deploy sections, choice of items: count of ticked folders and items."
+      },
+      "everything": {
+        "value": "Alles",
+        "location": "Report Servers tab → Export and Copy and deploy sections, choice of items: choice: all items."
+      }
+    },
+    "sections": {
+      "compare": {
+        "value": "Vergleichen",
+        "location": "Report Servers tab → section list on the left: section that compares two servers or folders."
+      },
+      "deploy": {
+        "value": "Kopieren und verteilen",
+        "location": "Report Servers tab → section list on the left: section for copying, importing and deploying reports."
+      },
+      "export": {
+        "value": "Exportieren",
+        "location": "Report Servers tab → section list on the left: section that writes reports to a folder."
+      },
+      "impact": {
+        "value": "Verwendung finden",
+        "location": "Report Servers tab → section list on the left: section that finds reports using a table or column."
+      },
+      "reports": {
+        "value": "Berichte",
+        "location": "Report Servers tab → section list on the left: section listing every report."
+      },
+      "servers": {
+        "value": "Server",
+        "location": "Report Servers tab → section list on the left: section with the saved report servers."
+      },
+      "upgrade": {
+        "value": "Umstieg prüfen",
+        "location": "Report Servers tab → section list on the left: section that lists what to do before moving to Power BI Report Server."
+      },
+      "usage": {
+        "value": "Nutzung",
+        "location": "Report Servers tab → section list on the left: section with runs and failures from the execution log."
+      }
+    },
+    "servers": {
+      "add_button": {
+        "value": "Server hinzufügen…",
+        "location": "Report Servers tab → Servers section: button that opens the form for a new server."
+      },
+      "edit_button": {
+        "value": "Bearbeiten",
+        "location": "Report Servers tab → Servers section: button after a server that opens its form."
+      },
+      "empty_body": {
+        "value": "Funktioniert mit SQL Server Reporting Services ab 2012 im einheitlichen Modus und mit Power BI Report Server.",
+        "location": "Report Servers tab → Servers section: explanation when no server is saved."
+      },
+      "empty_title": {
+        "value": "Noch keine Berichtsserver",
+        "location": "Report Servers tab → Servers section: title when no server is saved."
+      },
+      "open_button": {
+        "value": "Öffnen",
+        "location": "Report Servers tab → Servers section: button after a server that reads its reports."
+      },
+      "test_button": {
+        "value": "Testen",
+        "location": "Report Servers tab → Servers section: button after a server that connects to it."
+      }
+    },
+    "toolbar": {
+      "folder_place": {
+        "value": "Ordner auf diesem Computer",
+        "location": "Report Servers tab → bar at the top: text shown when a folder is open."
+      },
+      "open_folder_button": {
+        "value": "Ordner öffnen…",
+        "location": "Report Servers tab → bar at the top: button that opens an export or any folder with report files."
+      },
+      "open_folder_prompt": {
+        "value": "Öffnen",
+        "location": "Report Servers tab → bar at the top: confirm button of the system folder dialog."
+      },
+      "place_label": {
+        "value": "Berichte aus",
+        "location": "Report Servers tab → bar at the top: label before the server dropdown."
+      },
+      "read_again_button": {
+        "value": "Neu lesen",
+        "location": "Report Servers tab → bar at the top: button that reads the open place again."
+      },
+      "server_placeholder": {
+        "value": "Server wählen",
+        "location": "Report Servers tab → bar at the top: placeholder of the server dropdown."
+      }
+    },
+    "upgrade": {
+      "intro": {
+        "value": "SQL Server 2025 enthält keine Reporting Services. Der Nachfolger ist Power BI Report Server. Diese Liste entsteht aus den geöffneten Berichten und den Migrationsseiten von Microsoft.",
+        "location": "Report Servers tab → Upgrade check section: explanation at the top."
+      },
+      "level_action": {
+        "value": "Zu tun",
+        "location": "Report Servers tab → Upgrade check section: label of a finding that needs someone to act."
+      },
+      "level_blocker": {
+        "value": "Stopp",
+        "location": "Report Servers tab → Upgrade check section: label of a finding that prevents or breaks the move."
+      },
+      "level_info": {
+        "value": "Hinweis",
+        "location": "Report Servers tab → Upgrade check section: label of a finding that is good to know."
+      },
+      "more_items": {
+        "value": "und {count} weitere",
+        "location": "Report Servers tab → Upgrade check section: end of a shortened list of reports."
+      },
+      "source_button": {
+        "value": "Seite von Microsoft",
+        "location": "Report Servers tab → Upgrade check section: link under a finding."
+      }
+    },
+    "usage": {
+      "column_average": {
+        "value": "Mittlere Dauer (ms)",
+        "location": "Report Servers tab → Usage section: grid column header, milliseconds."
+      },
+      "column_failure_status": {
+        "value": "Letzter Fehlercode",
+        "location": "Report Servers tab → Usage section: grid column header for the server's error code."
+      },
+      "column_failures": {
+        "value": "Fehler",
+        "location": "Report Servers tab → Usage section: grid column header for the number of failed runs."
+      },
+      "column_last_failure": {
+        "value": "Letzter Fehler",
+        "location": "Report Servers tab → Usage section: grid column header for a date. Subject: column last failure."
+      },
+      "column_last_run": {
+        "value": "Letzter Lauf",
+        "location": "Report Servers tab → Usage section: grid column header for a date. Subject: column last run."
+      },
+      "column_path": {
+        "value": "Bericht",
+        "location": "Report Servers tab → Usage section: grid column header for the report's path."
+      },
+      "column_runs": {
+        "value": "Läufe",
+        "location": "Report Servers tab → Usage section: grid column header for the number of runs."
+      },
+      "column_shown_by": {
+        "value": "Gezeigt von",
+        "location": "Report Servers tab → Usage section: grid column header naming the reports that contain this one."
+      },
+      "column_state": {
+        "value": "Status",
+        "location": "Report Servers tab → Usage section: grid column header: used, failing or never run."
+      },
+      "column_subscription_runs": {
+        "value": "Durch Abonnements",
+        "location": "Report Servers tab → Usage section: grid column header for runs started by subscriptions."
+      },
+      "column_users": {
+        "value": "Benutzer",
+        "location": "Report Servers tab → Usage section: grid column header for the number of different users."
+      },
+      "connection_gone": {
+        "value": "Es gibt keine gespeicherte Verbindung namens {name} mehr.",
+        "location": "Report Servers tab → Usage section: error in the message strip."
+      },
+      "connection_label": {
+        "value": "Verbindung",
+        "location": "Report Servers tab → Usage section: label before the dropdown of saved SQL Server connections."
+      },
+      "connection_placeholder": {
+        "value": "SQL Server-Verbindung wählen",
+        "location": "Report Servers tab → Usage section: placeholder of that dropdown."
+      },
+      "database_label": {
+        "value": "Datenbank",
+        "location": "Report Servers tab → Usage section: label of the database name field."
+      },
+      "database_placeholder": {
+        "value": "ReportServer",
+        "location": "Report Servers tab → Usage section: placeholder of the database name field, the usual name; do not translate."
+      },
+      "days_kept": {
+        "value": "Der Server bewahrt {days} Tage auf.",
+        "location": "Report Servers tab → Usage section: added after the summary; {days} is a number."
+      },
+      "intro": {
+        "value": "Läufe und Fehler stehen nur in der eigenen Datenbank des Berichtsservers. Wählen Sie eine gespeicherte SQL Server-Verbindung, die sie lesen darf.",
+        "location": "Report Servers tab → Usage section: explanation at the top."
+      },
+      "log_since": {
+        "value": "Protokoll seit {date}.",
+        "location": "Report Servers tab → Usage section: line above the grid when unused reports cannot be named."
+      },
+      "no_connections": {
+        "value": "Es gibt noch keine gespeicherte SQL Server-Verbindung.",
+        "location": "Report Servers tab → Usage section: shown when the dropdown is empty."
+      },
+      "read_button": {
+        "value": "Protokoll lesen",
+        "location": "Report Servers tab → Usage section: button that reads the execution log."
+      },
+      "state_failing": {
+        "value": "Schlägt fehl",
+        "location": "Report Servers tab → Usage section: grid value: the last run failed."
+      },
+      "state_no_run": {
+        "value": "Kein Lauf",
+        "location": "Report Servers tab → Usage section: grid value: the log has no run of this report."
+      },
+      "state_shown_by_others": {
+        "value": "Nur in anderen",
+        "location": "Report Servers tab → Usage section: grid value: no run of its own, but another report shows it, which the log does not record."
+      },
+      "state_unknown": {
+        "value": "Nicht bekannt",
+        "location": "Report Servers tab → Usage section: grid value: the log cannot say whether the report is used."
+      },
+      "state_used": {
+        "value": "Genutzt",
+        "location": "Report Servers tab → Usage section: grid value: the report was run."
+      },
+      "summary": {
+        "value": "Protokoll seit {date}. Berichte ohne Lauf: {count}.",
+        "location": "Report Servers tab → Usage section: line above the grid; {count} is a number of reports."
+      },
+      "unknown_date": {
+        "value": "einem unbekannten Datum",
+        "location": "Report Servers tab → Usage section: used in place of the date in the summary line."
+      }
+    },
+    "what": {
+      "dependencies_checkbox": {
+        "value": "Auch mitnehmen, was sie brauchen: Datenquellen, Datasets, Unterberichte",
+        "location": "Report Servers tab → Export and Copy and deploy sections: checkbox; \"they\" are the chosen items."
+      },
+      "left_out_heading": {
+        "value": "Ausgelassen:",
+        "location": "Report Servers tab → Export and Copy and deploy sections: heading above items that could not be read."
+      },
+      "security_checkbox": {
+        "value": "Sicherheit der Elemente",
+        "location": "Report Servers tab → Export and Copy and deploy sections: checkbox that takes along who may see each item."
+      },
+      "subscriptions_checkbox": {
+        "value": "Abonnements und ihre Zeitpläne",
+        "location": "Report Servers tab → Export and Copy and deploy sections: checkbox that takes report subscriptions along."
+      },
+      "unsupported_item": {
+        "value": "{path}: Diese Art von Element kann nicht kopiert werden",
+        "location": "Report Servers tab → Export and Copy and deploy sections: line in the Left out list."
+      }
+    },
+    "tab_title": {
+      "value": "Berichtsserver",
+      "location": "Workbench → tab strip: title of the Report Servers tab."
+    },
+    "engine": {
+      "compare": {
+        "data_driven": {
+          "value": "die Abfrage eines datengesteuerten Abonnements wird nicht verglichen",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about an item, lower case. Subject: data driven query."
+        },
+        "kinds": {
+          "value": "verschiedene Arten unter einem Namen: {left} und {right}",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about one item. {left} and {right} are kinds of item."
+        },
+        "not_compared": {
+          "value": "Elemente dieser Art werden nicht verglichen: {kind}",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about one item. {kind} is a kind of item."
+        },
+        "only_file": {
+          "value": "nur die Datei wurde verglichen; sie sagt nicht, wie das Element eingerichtet ist",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about an item, lower case. Subject: only the file."
+        },
+        "password_unknown": {
+          "value": "ein Kennwort in einer Verbindungszeichenfolge konnte nicht verglichen werden",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about an item, lower case. Subject: password unknown."
+        }
+      },
+      "differences": {
+        "connection": {
+          "value": "Verbindung",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: connection."
+        },
+        "data_sources": {
+          "value": "Datenquellen",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: data sources."
+        },
+        "datasets": {
+          "value": "freigegebene Datasets",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: datasets."
+        },
+        "definition": {
+          "value": "Definition",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: definition."
+        },
+        "description": {
+          "value": "Beschreibung",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: description."
+        },
+        "link": {
+          "value": "verknüpfter Bericht",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: link."
+        },
+        "parameters": {
+          "value": "Parametereinstellungen",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: parameters."
+        },
+        "security": {
+          "value": "Sicherheit",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: security."
+        },
+        "subscriptions": {
+          "value": "Abonnements",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: subscriptions."
+        },
+        "visibility": {
+          "value": "ausgeblendet oder sichtbar",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: visibility."
+        }
+      },
+      "errors": {
+        "account_in_address": {
+          "value": "lassen Sie das Konto aus der Adresse weg und geben Sie es getrennt ein",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: account in address."
+        },
+        "account_missing": {
+          "value": "geben Sie einen Kontonamen ein",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: account missing."
+        },
+        "address": {
+          "value": "die Adresse ist ungültig: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: address."
+        },
+        "address_no_host": {
+          "value": "die Adresse enthält keinen Servernamen",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: address no host."
+        },
+        "address_scheme": {
+          "value": "{scheme}://-Adressen werden nicht unterstützt; verwenden Sie https:// oder http://",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {scheme} is a protocol or sign-in method. Subject: address scheme."
+        },
+        "already_exists": {
+          "value": "{path} ist schon vorhanden",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: already exists."
+        },
+        "ca_file": {
+          "value": "{file}: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error; {file} is a file. Subject: ca file."
+        },
+        "cancelled": {
+          "value": "abgebrochen",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: cancelled."
+        },
+        "changed": {
+          "value": "seit dem Erstellen des Plans geändert",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: changed."
+        },
+        "check_domain_password": {
+          "value": "prüfen Sie Kontoname und Kennwort. Domänenkonten schreibt man DOMÄNE\\Name",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: check domain password."
+        },
+        "check_password": {
+          "value": "prüfen Sie Kontoname und Kennwort",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: check password."
+        },
+        "connection": {
+          "value": "der Berichtsserver ist nicht erreichbar: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: connection."
+        },
+        "dataset_empty": {
+          "value": "das freigegebene Dataset hat kein DataSet-Element",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: dataset empty."
+        },
+        "definition_too_large": {
+          "value": "die Berichtsdefinition ist zu groß zum Lesen",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: definition too large."
+        },
+        "export_newer": {
+          "value": "dieser Export stammt aus einer neueren Version von SQLly",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: export newer."
+        },
+        "file_path": {
+          "value": "der Dateipfad {path} ist nicht erlaubt",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: file path."
+        },
+        "folder_not_empty": {
+          "value": "{folder} enthält schon andere Dateien. Wählen Sie einen leeren Ordner oder einen früheren Export",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {folder} is a folder."
+        },
+        "forbidden": {
+          "value": "nicht erlaubt: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: forbidden."
+        },
+        "gone": {
+          "value": "seit dem Erstellen des Plans entfernt",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: gone."
+        },
+        "insecure_auth": {
+          "value": "eine {scheme}-Anmeldung über unverschlüsseltes http:// kann jeder auf dem Netzwerkweg lesen oder weiterreichen. Verwenden Sie https:// oder erlauben Sie es für diesen Server",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {scheme} is a protocol or sign-in method. Subject: insecure auth."
+        },
+        "item_path": {
+          "value": "{path} ist kein gültiger Berichtspfad",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: item path."
+        },
+        "link_nowhere": {
+          "value": "der verknüpfte Bericht zeigt auf nichts",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: link nowhere."
+        },
+        "list_newer": {
+          "value": "die gespeicherten Berichtsserver stammen aus einer neueren Version von SQLly",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: list newer."
+        },
+        "manifest_too_large": {
+          "value": "das Manifest ist zu groß zum Lesen",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: manifest too large."
+        },
+        "manifest_twice": {
+          "value": "{file} nennt {path} zweimal",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {file} is a file; {path} is a path on the report server."
+        },
+        "manifest_unreadable": {
+          "value": "{file} kann nicht gelesen werden: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error; {file} is a file. Subject: manifest unreadable."
+        },
+        "mapping_password": {
+          "value": "die Verbindungszeichenfolge für {source} enthält ein Kennwort. Lassen Sie es weg und geben Sie es als Anmeldung ein",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: mapping password."
+        },
+        "name_missing": {
+          "value": "geben Sie dem Server einen Namen",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: name missing."
+        },
+        "name_taken": {
+          "value": "es gibt schon einen Berichtsserver namens {name}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: name taken."
+        },
+        "needs_portal": {
+          "value": "Power BI-Berichte, Arbeitsmappen und KPIs brauchen die REST-API des Webportals: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: needs portal."
+        },
+        "no_file": {
+          "value": "{path} hat keine Datei",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: no file."
+        },
+        "no_sign_in_offered": {
+          "value": "der Server bietet keine Anmeldung an, die SQLly kennt",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: no sign in offered."
+        },
+        "no_such_server": {
+          "value": "es gibt keinen gespeicherten Berichtsserver namens {name}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: no such server."
+        },
+        "no_web_service": {
+          "value": "das Konto darf den Webdienst des Berichtsservers nicht verwenden",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: no web service."
+        },
+        "no_windows_sign_in": {
+          "value": "der Server bietet keine Windows-Anmeldung an, nur {offered}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {offered} lists sign-in methods."
+        },
+        "not_a_dataset": {
+          "value": "das ist keine Definition eines freigegebenen Datasets",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: not a dataset."
+        },
+        "not_a_kpi": {
+          "value": "{path} ist keine KPI-Datei",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: not a kpi."
+        },
+        "not_a_report": {
+          "value": "das ist keine Berichtsdefinition: Das Stammelement ist {element}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {element} is an XML element name. Subject: not a report."
+        },
+        "not_a_source": {
+          "value": "das ist keine Datenquellendatei: Das Stammelement ist {element}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {element} is an XML element name. Subject: not a source."
+        },
+        "not_found": {
+          "value": "{path} wurde nicht gefunden",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: not found."
+        },
+        "not_through_portal": {
+          "value": "Elemente dieser Art werden nicht über das Webportal gelesen: {kind}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {kind} is a kind of item."
+        },
+        "only_kerberos": {
+          "value": "der Server nimmt nur Kerberos-Tickets an, die SQLly noch nicht verwenden kann. Schalten Sie für den Berichtsserver NTLM ein oder Basic über https",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: only kerberos."
+        },
+        "other_server": {
+          "value": "die Anfrage gilt einem anderen Server als die Verbindung",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: other server."
+        },
+        "other_sign_in": {
+          "value": "gesendet wurde die Anmeldung {used}, der Server bietet aber an: {offered}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {offered} lists sign-in methods; {used} is a sign-in method."
+        },
+        "password_missing": {
+          "value": "geben Sie das Kennwort für {name} ein",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: password missing."
+        },
+        "portal_differs": {
+          "value": "das Webportal hat die neue Version angenommen, hat jetzt aber nicht das, was gesendet wurde. Prüfen Sie es dort",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: portal differs from what was sent."
+        },
+        "portal_kept_old": {
+          "value": "das Webportal hat die neue Version angenommen und hat trotzdem noch die alte",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: portal kept old."
+        },
+        "portal_pages": {
+          "value": "das Webportal listet Elemente seitenweise auf, was SQLly noch nicht liest",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: portal pages."
+        },
+        "portal_unread": {
+          "value": "Power BI-Berichte, Arbeitsmappen und KPIs konnten nicht gelesen werden, weil das Webportal sie nicht geliefert hat: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: portal items could not be read."
+        },
+        "production_not_confirmed": {
+          "value": "{name} ist ein Produktionsserver und wurde nicht bestätigt",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: production not confirmed."
+        },
+        "protocol": {
+          "value": "unerwartete Antwort des Berichtsservers: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: protocol."
+        },
+        "request_unbuildable": {
+          "value": "die Anfrage kann nicht erstellt werden: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: request unbuildable."
+        },
+        "run_finished": {
+          "value": "in diesem Lauf ist nichts mehr zu tun",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: nothing left in a run."
+        },
+        "run_format": {
+          "value": "{file} wurde von einer anderen SQLly-Version geschrieben, daher kann diese nicht damit weitermachen",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: record from another version."
+        },
+        "run_in_use": {
+          "value": "ein anderer Lauf verwendet {file}. Warten Sie, bis er beendet ist",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: record in use."
+        },
+        "run_moved": {
+          "value": "der frühere Lauf nutzte {was}, und das ist jetzt {now}. Ihn dort abzuschließen könnte Elemente auslassen, machen Sie also einen neuen Plan",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: retry after an address change."
+        },
+        "run_onto_itself": {
+          "value": "{target} ist die Quelle selbst",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: retry onto the source."
+        },
+        "run_other": {
+          "value": "der frühere Lauf ging von {source} nach {target}. Ein erneuter Versuch braucht dieselben beiden",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: retry between other places."
+        },
+        "run_unreadable": {
+          "value": "{file} ist nicht die Aufzeichnung eines Laufs: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: record of a run is damaged."
+        },
+        "schedule_missing": {
+          "value": "der freigegebene Zeitplan {name} fehlt",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: schedule missing."
+        },
+        "server_name": {
+          "value": "{host} ist kein gültiger Servername",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {host} is a server name."
+        },
+        "sign_in_unsendable": {
+          "value": "die Anmeldung kann nicht gesendet werden",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: sign in unsendable."
+        },
+        "source_changed": {
+          "value": "in der Quelle seit dem Erstellen des Plans geändert",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: source changed."
+        },
+        "source_empty": {
+          "value": "die Datenquelle hat keine ConnectionProperties",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: source empty."
+        },
+        "source_gone": {
+          "value": "in der Quelle seit dem Erstellen des Plans entfernt",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: source gone."
+        },
+        "source_undefined": {
+          "value": "die Datenquelle hat keine Definition",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: source undefined."
+        },
+        "subscription_not_off": {
+          "value": "dieser Server kann ein Abonnement nicht ausschalten, deshalb wurde es nicht behalten ({detail}). Kopieren Sie Abonnements eingeschaltet oder legen Sie es von Hand an",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: subscription not off."
+        },
+        "subscription_stuck": {
+          "value": "das Abonnement wurde angelegt und ließ sich weder ausschalten ({off}) noch entfernen ({remove}). Entfernen Sie es auf dem Server",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {off} and {remove} are underlying errors."
+        },
+        "text_encoding": {
+          "value": "die Datei ist kein gültiger UTF-8- oder UTF-16-Text",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: text encoding."
+        },
+        "too_many_files": {
+          "value": "der Ordner enthält zu viele Dateien",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: too many files."
+        },
+        "unauthorized": {
+          "value": "der Berichtsserver hat die Anmeldung abgelehnt: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: unauthorized."
+        },
+        "utf16": {
+          "value": "die Datei ist kein gültiges UTF-16",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: utf16."
+        },
+        "utf16_short": {
+          "value": "die UTF-16-Datei ist abgeschnitten",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: utf16 short."
+        },
+        "xml_dtd": {
+          "value": "das XML enthält eine DTD, die in einer Definition nicht erlaubt ist",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: xml dtd."
+        },
+        "xml_too_deep": {
+          "value": "das XML ist tiefer als {limit} Ebenen verschachtelt",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {limit} is a number."
+        },
+        "xml_too_large": {
+          "value": "das XML ist {size} MB groß, erlaubt sind {limit} MB",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {limit} is a number; {size} is a number."
+        },
+        "xml_unreadable": {
+          "value": "das XML kann nicht gelesen werden: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: xml unreadable."
+        }
+      },
+      "impact": {
+        "kind_not_searched": {
+          "value": "SQLly liest die Abfragen dieser Art nicht: {kind}",
+          "location": "Report Servers tab → Find uses → Why column of the grid: why an item was not searched. Subject: kind not searched."
+        },
+        "subscription_not_searched": {
+          "value": "ein datengesteuertes Abonnement hat eine eigene Abfrage, die SQLly nicht liest",
+          "location": "Report Servers tab → Find uses → Why column of the grid: why an item was not searched. Subject: subscription not searched."
+        }
+      },
+      "kinds": {
+        "data_source": {
+          "value": "Datenquelle",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: data source."
+        },
+        "dataset": {
+          "value": "freigegebenes Dataset",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: dataset."
+        },
+        "folder": {
+          "value": "Ordner",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: folder."
+        },
+        "kpi": {
+          "value": "KPI",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: kpi."
+        },
+        "linked_report": {
+          "value": "verknüpfter Bericht",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: linked report."
+        },
+        "mobile_report": {
+          "value": "mobiler Bericht",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: mobile report."
+        },
+        "power_bi": {
+          "value": "Power BI-Bericht",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: power bi."
+        },
+        "report": {
+          "value": "Bericht",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: report."
+        },
+        "report_model": {
+          "value": "Berichtsmodell",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: report model."
+        },
+        "report_part": {
+          "value": "Berichtsteil",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: report part."
+        },
+        "resource": {
+          "value": "Ressource",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: resource."
+        },
+        "unknown": {
+          "value": "unbekannte Art",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: unknown."
+        },
+        "workbook": {
+          "value": "Excel-Arbeitsmappe",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: workbook."
+        }
+      },
+      "not_carried": {
+        "data_driven": {
+          "value": "Datengesteuerte Abonnements ({count}). Legen Sie sie auf dem Ziel neu an",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. {count} is a number. Subject: data driven."
+        },
+        "history": {
+          "value": "Berichtsverlauf, Momentaufnahmen, Cache-Einstellungen, Kommentare und Einstellungen von Meine Berichte",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: history."
+        },
+        "owners": {
+          "value": "Besitzer von Abonnements. Das kopierende Konto wird Besitzer",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: owners."
+        },
+        "passwords": {
+          "value": "Kennwörter von Datenquellen ({count}). Berichtsserver geben sie nie heraus, geben Sie sie also neu ein",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. {count} is a number. Subject: passwords."
+        },
+        "power_bi": {
+          "value": "Datenquellen-Anmeldungen, Aktualisierungspläne und Rollen auf Zeilenebene von Power BI-Berichten. Richten Sie sie auf dem Ziel ein",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: power bi."
+        },
+        "security": {
+          "value": "Sicherheit der Elemente, weil sie nicht gewählt wurde. Neue Elemente erben von ihrem Ordner",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: security."
+        },
+        "server": {
+          "value": "Servereinstellungen, Systemrollen und Verschlüsselungsschlüssel",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: server."
+        },
+        "share_passwords": {
+          "value": "Kennwörter in Dateifreigabe-Abonnements",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: share passwords."
+        },
+        "subscription_language": {
+          "value": "Die Sprache von Abonnements. Ein Berichtsserver sagt nicht, welche sie haben, daher fragt SQLly US-Englisch an, und die Kopien können dessen Formate verwenden. Prüfen Sie die Datumswerte in den Parametern",
+          "location": "Report Servers tab → Copy and deploy → plan, list of what is not copied: entry about the language of subscriptions."
+        },
+        "subscriptions": {
+          "value": "Abonnements und freigegebene Zeitpläne, weil sie nicht gewählt wurden",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: subscriptions."
+        }
+      },
+      "plan": {
+        "changed_since_run": {
+          "value": "was auf dem Ziel liegt, ist nicht das, was der frühere Lauf geschrieben hat. Vielleicht hat es jemand geändert, oder dieser Server speichert es in anderer Form. Es bleibt, wie es ist; machen Sie einen neuen Plan, um es zu ersetzen",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: changed since run."
+        },
+        "current_source": {
+          "value": "es hat sich an der Quelle seit dem früheren Lauf geändert, und dies ist die aktuelle Version. Elemente, die jener Lauf abgeschlossen hat, behalten ihre damalige Version",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: current source version."
+        },
+        "dataset_broken": {
+          "value": "das Dataset {name} ist schon in der Quelle defekt",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {name} is a name. Subject: dataset broken."
+        },
+        "dataset_not_there": {
+          "value": "das Dataset {name} zeigt auf {path}, das auf dem Ziel fehlt",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {name} is a name; {path} is a path on the report server. Subject: dataset not there."
+        },
+        "folder_permissions": {
+          "value": "er hat nicht die Berechtigungen, die der Ordner an der Quelle hat. Der frühere Lauf kam nicht mehr dazu, sie zu setzen, und jemand hat andere gesetzt. Prüfen Sie, wer ihn öffnen kann; machen Sie einen neuen Plan, um sie zu ersetzen",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: folder permissions."
+        },
+        "link_not_there": {
+          "value": "es verweist auf {path}, das auf dem Ziel fehlt",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {path} is a path on the report server."
+        },
+        "login_overwritten": {
+          "value": "beim Ersetzen geht das auf diesem Server gespeicherte Kennwort verloren",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: login overwritten."
+        },
+        "no_rest": {
+          "value": "das Ziel hat keine REST-API für diese Art von Element",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case."
+        },
+        "not_copied": {
+          "value": "Elemente dieser Art können nicht kopiert werden: {kind}",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {kind} is a kind of item. Subject: not copied."
+        },
+        "other_kind": {
+          "value": "unter diesem Namen gibt es schon etwas anderes: {kind}",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {kind} is a kind of item. Subject: other kind."
+        },
+        "set_again": {
+          "value": "beim Fertigstellen werden Datenquellen, Parameter und, falls sie mitkopiert werden, Berechtigungen neu gesetzt, auch wo sie seither jemand von Hand geändert hat",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: set again."
+        },
+        "shared_lost_password": {
+          "value": "es behält seine Verbindung, weil der neuen das Kennwort fehlt. Geben Sie eine Verbindung für diesen Server ein",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: shared lost password."
+        },
+        "source_broken": {
+          "value": "die Datenquelle {name} ist schon in der Quelle defekt",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {name} is a name. Subject: source broken."
+        },
+        "source_changed_since_run": {
+          "value": "es hat sich an der Quelle seit dem früheren Lauf geändert, daher würde ein Abschluss jetzt zwei Versionen mischen. Es bleibt, wie es ist; machen Sie einen neuen Plan, um die aktuelle Version zu kopieren",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: source changed since run."
+        },
+        "source_gone": {
+          "value": "es ist nicht mehr in der Quelle und bleibt deshalb, wie es ist",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: no longer at the source."
+        },
+        "source_lost_password": {
+          "value": "Datenquelle {name} behält ihre Verbindung, weil der neuen das Kennwort fehlt. Geben Sie eine Verbindung für diesen Server ein",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: source lost password."
+        },
+        "source_needs_login": {
+          "value": "Datenquelle {name} behält ihre Verbindung, weil die neue eine Anmeldung braucht. Geben Sie sie für diesen Server ein",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: source needs login."
+        },
+        "source_not_there": {
+          "value": "die Datenquelle {name} zeigt auf {path}, das auf dem Ziel fehlt",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {name} is a name; {path} is a path on the report server. Subject: source not there."
+        },
+        "source_unreadable": {
+          "value": "kann nicht gelesen werden: {detail}",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {detail} is the underlying error. Subject: source unreadable."
+        },
+        "source_version_unknown": {
+          "value": "der frühere Lauf hat nicht vermerkt, welche Version er genommen hat, daher kann die aktuelle neuer sein als die auf anderen Servern. Ein neuer Plan kopiert die aktuelle Version",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: source version unknown."
+        },
+        "subscription_left_on": {
+          "value": "{what} wurde vom früheren Lauf angelegt, der es nicht ausschalten konnte. Es läuft noch; schalten Sie es auf dem Server aus",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: subscription left on."
+        },
+        "subscription_off": {
+          "value": "{what} läuft an der Quelle nicht, deshalb ist auch die Kopie aus",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: subscription off."
+        },
+        "subscription_unsure": {
+          "value": "{what} läuft auf diesem Server, und es ist nicht bekannt, ob der frühere Lauf es angelegt hat. Es bleibt an; schalten Sie es auf dem Server aus, wenn es nicht laufen soll",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: subscription of unknown origin."
+        },
+        "target_unreadable": {
+          "value": "das Element auf dem Ziel kann nicht gelesen werden: {detail}",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {detail} is the underlying error. Subject: target unreadable."
+        }
+      },
+      "readiness": {
+        "already": {
+          "detail": {
+            "value": "Der Umzug auf einen anderen folgt denselben Schritten. Beide können sich keinen Computer teilen.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"This is already Power BI Report Server\"."
+          },
+          "title": {
+            "value": "Das ist schon Power BI Report Server",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: already."
+          }
+        },
+        "assemblies": {
+          "detail": {
+            "value": "Installieren Sie dieselben Assemblys auf dem neuen Server und erlauben Sie sie in seiner Richtliniendatei, sonst schlagen diese Berichte fehl.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Reports that need custom assemblies\"."
+          },
+          "title": {
+            "value": "Berichte, die eigene Assemblys brauchen",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: assemblies."
+          }
+        },
+        "backup": {
+          "detail": {
+            "value": "Ein direktes Upgrade gibt es nicht. Gespeicherte Anmeldungen lassen sich nur mit dem Schlüssel lesen.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Back up the encryption key and both databases\"."
+          },
+          "title": {
+            "value": "Sichern Sie den Verschlüsselungsschlüssel und beide Datenbanken",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: backup."
+          }
+        },
+        "broken": {
+          "detail": {
+            "value": "Eine Datenquelle oder ein freigegebenes Dataset, das diese Berichte brauchen, fehlt schon. Sie schlagen heute fehl und auch nach dem Umzug.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Reports with broken references\"."
+          },
+          "title": {
+            "value": "Berichte mit defekten Verweisen",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: broken."
+          }
+        },
+        "custom_items": {
+          "detail": {
+            "value": "Jedes eigene Steuerelement muss auf dem neuen Server installiert und registriert werden.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Reports with custom report items\"."
+          },
+          "title": {
+            "value": "Berichte mit benutzerdefinierten Berichtselementen",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: custom items."
+          }
+        },
+        "data_driven": {
+          "detail": {
+            "value": "Sie werden nicht einzeln kopiert und brauchen die Enterprise Edition. Beim Umzug der Datenbank bleiben sie erhalten.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Data-driven subscriptions\"."
+          },
+          "title": {
+            "value": "Datengesteuerte Abonnements",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: data driven."
+          }
+        },
+        "images": {
+          "detail": {
+            "value": "Das Konto für die unbeaufsichtigte Ausführung des neuen Servers muss diese Adressen erreichen.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Reports with external images\"."
+          },
+          "title": {
+            "value": "Berichte mit externen Bildern",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: images."
+          }
+        },
+        "license": {
+          "detail": {
+            "value": "Power BI Report Server gehört zu SQL Server 2025 Standard und Enterprise. Bei 2022 und früher sind Enterprise-Core-Lizenzen mit aktiver Software Assurance nötig.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Check the license\"."
+          },
+          "title": {
+            "value": "Prüfen Sie die Lizenz",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: license."
+          }
+        },
+        "logins": {
+          "detail": {
+            "value": "Beim Kopieren der Elemente bleiben diese Kennwörter zurück; geben Sie sie neu ein. Beim Umzug der Berichtsserver-Datenbank mitsamt Verschlüsselungsschlüssel bleiben sie erhalten.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Stored logins\"."
+          },
+          "title": {
+            "value": "Gespeicherte Anmeldungen",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: logins."
+          }
+        },
+        "mobile": {
+          "detail": {
+            "value": "Seit 2019 veraltet. Microsoft verweist auf Power BI-Berichte; bauen Sie die noch genutzten neu.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Mobile reports\"."
+          },
+          "title": {
+            "value": "Mobile Berichte",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: mobile."
+          }
+        },
+        "models": {
+          "detail": {
+            "value": "Modelle (.smdl) lassen sich über keine der APIs übertragen. Berichte darauf brauchen eine Abfrage an die Datenbank.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Report models\"."
+          },
+          "title": {
+            "value": "Berichtsmodelle",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: models."
+          }
+        },
+        "old_schema": {
+          "detail": {
+            "value": "Für SQL Server 2008 oder früher geschrieben. Sie laufen weiter; beim Öffnen in einem aktuellen Designer wird das Format aktualisiert.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Older report definitions\"."
+          },
+          "title": {
+            "value": "Ältere Berichtsdefinitionen",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: old schema."
+          }
+        },
+        "parts": {
+          "detail": {
+            "value": "Der Berichtsteilkatalog ist veraltet und hat keinen Ersatz. Berichte behalten die Kopien, die sie schon haben.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Report parts\"."
+          },
+          "title": {
+            "value": "Berichtsteile",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: parts."
+          }
+        },
+        "portal": {
+          "title": {
+            "value": "Das Webportal konnte nicht gelesen werden",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: portal not read."
+          }
+        },
+        "recent": {
+          "detail": {
+            "value": "Für den Umzug von Version 2022 ist Power BI Report Server vom Mai 2025 oder neuer nötig.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Choose a recent release\"."
+          },
+          "title": {
+            "value": "Wählen Sie eine aktuelle Version",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: recent."
+          }
+        },
+        "time": {
+          "detail": {
+            "value": "Version 2022 bekommt Sicherheitsupdates bis zum 11. Januar 2033. Neuere Reporting Services wird es nicht geben.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Time you have\"."
+          },
+          "title": {
+            "value": "Wie viel Zeit bleibt",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: time."
+          }
+        },
+        "too_old": {
+          "detail": {
+            "value": "Microsoft unterstützt die Migration ab Version 2008. Kopieren Sie stattdessen die Elemente.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"This server is too old to migrate\"."
+          },
+          "title": {
+            "value": "Dieser Server ist zu alt für die Migration",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: too old."
+          }
+        },
+        "typed_passwords": {
+          "detail": {
+            "value": "In der Verbindung steht ein Kennwort. Machen Sie daraus eine gespeicherte Anmeldung, bevor Sie Dateien weitergeben.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Passwords inside connection strings\"."
+          },
+          "title": {
+            "value": "Kennwörter in Verbindungszeichenfolgen",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: typed passwords."
+          }
+        },
+        "unknown_kind": {
+          "detail": {
+            "value": "Sie wurden nicht geprüft und werden nicht kopiert. Sehen Sie sie sich auf dem Server an.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Items of a kind SQLly does not know\"."
+          },
+          "title": {
+            "value": "Elemente einer Art, die SQLly nicht kennt",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: unknown kind."
+          }
+        },
+        "unreadable": {
+          "detail": {
+            "value": "Für diese wurde nichts von dieser Liste geprüft. Öffnen Sie sie in einem Berichts-Designer.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Items that could not be read\"."
+          },
+          "title": {
+            "value": "Elemente, die nicht gelesen werden konnten",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: unreadable."
+          }
+        },
+        "version_unknown": {
+          "detail": {
+            "value": "Ob er migriert werden kann, hängt von der Version ab. Öffnen Sie den Server selbst, um das prüfen zu lassen.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"The server's version is not known\"."
+          },
+          "title": {
+            "value": "Die Version des Servers ist nicht bekannt",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: version unknown."
+          }
+        }
+      },
+      "reasons": {
+        "database": {
+          "value": "die Datenbank des Berichts ist nicht bekannt",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: database."
+        },
+        "dialect": {
+          "value": "die Datenquelle sagt nicht, welche Art von SQL das ist",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: dialect."
+        },
+        "dynamic": {
+          "value": "die Abfrage führt eine Zeichenfolge aus",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: dynamic."
+        },
+        "expression": {
+          "value": "die Abfrage ist ein Ausdruck, den der Bericht auswertet",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: expression."
+        },
+        "in_string": {
+          "value": "der Name steht in SQL, das erst zur Laufzeit entsteht",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: in string."
+        },
+        "named": {
+          "value": "in der Abfrage genannt",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: named."
+        },
+        "not_looked_up": {
+          "value": "ruft {object} auf, und was das verwendet, wurde nicht nachgesehen",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: not looked up."
+        },
+        "not_parsed": {
+          "value": "Teile der Abfrage waren nicht verständlich",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: not parsed."
+        },
+        "not_sql": {
+          "value": "die Abfrage ist kein SQL",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: not sql."
+        },
+        "schema": {
+          "value": "ohne Schema geschrieben",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: schema."
+        },
+        "shared_column": {
+          "value": "eine Spalte dieses Namens, die aber mehreren Tabellen gehören könnte",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: shared column."
+        },
+        "star": {
+          "value": "liest mit SELECT * alle Spalten",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: star."
+        },
+        "through": {
+          "value": "über {object}",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. {object} is a view or procedure."
+        },
+        "unclear": {
+          "value": "verwendet {object}, und SQLly kann nicht allem folgen, was das verwendet",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: unclear."
+        },
+        "unreadable": {
+          "value": "die Definition konnte nicht gelesen werden",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: unreadable."
+        }
+      },
+      "results": {
+        "backup_failed": {
+          "value": "nichts wurde geschrieben, weil die Sicherung fehlschlug: {detail}",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {detail} is the underlying error. Subject: backup failed."
+        },
+        "cancelled": {
+          "value": "abgebrochen",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: cancelled."
+        },
+        "login_lost": {
+          "value": "Datenquelle {name} hat beim Ersetzen des Berichts ihre gespeicherte Anmeldung verloren. Geben Sie sie auf dem Server neu ein",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: login lost."
+        },
+        "may_be_written": {
+          "value": "der Server hat es nicht bestätigt, es kann also geschrieben sein. Ein neuer Versuch prüft das zuerst",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: may be written."
+        },
+        "no_folder": {
+          "value": "der Ordner {path} konnte nicht angelegt werden",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {path} is a path on the report server."
+        },
+        "not_backed_up": {
+          "value": "nicht ersetzt, weil keine Sicherung möglich war: {detail}",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {detail} is the underlying error. Subject: not backed up."
+        },
+        "not_in_retry": {
+          "value": "es gehört nicht zu den Elementen dieses neuen Versuchs und wurde deshalb nicht geschrieben",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: not in the retry list."
+        },
+        "not_removed_incomplete": {
+          "value": "nicht alles konnte gelesen werden, deshalb wurden keine alten Dateien entfernt",
+          "location": "Report Servers tab → Export section: warning under the result when old files stay, lower case. Subject: incomplete."
+        },
+        "not_removed_portal": {
+          "value": "das Webportal listet keine Power BI-Berichte, Arbeitsmappen und KPIs auf, deshalb blieben deren alte Dateien erhalten",
+          "location": "Report Servers tab → Export section: warning under the result when old files stay, lower case. Subject: portal."
+        },
+        "not_removed_scope": {
+          "value": "nur einige Elemente waren ausgewählt, deshalb wurden keine alten Dateien entfernt",
+          "location": "Report Servers tab → Export section: warning under the result when old files stay, lower case. Subject: scope."
+        },
+        "not_set": {
+          "value": "{what} nicht gesetzt: {detail}",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {detail} is the underlying error; {what} is a setting such as security."
+        },
+        "server_lost": {
+          "value": "die Verbindung zum Server ging verloren",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: server lost."
+        },
+        "stopped": {
+          "value": "nach einem Fehler angehalten",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: stopped."
+        },
+        "subscription": {
+          "value": "Abonnement „{name}“",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {name} is a name."
+        },
+        "subscription_language": {
+          "value": "SQLly hat beim Anlegen von {what} US-Englisch angefragt, weil ein Berichtsserver nicht sagt, welche Sprache das Original hat. Die Kopie kann US-Formate verwenden; prüfen Sie daher die Datumswerte in den Parametern",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: subscription language."
+        },
+        "subscription_unnamed": {
+          "value": "ein Abonnement ohne Namen",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: subscription unnamed."
+        }
+      },
+      "usage": {
+        "empty": {
+          "value": "Das Ausführungsprotokoll enthält keine einzige Ausführung, deshalb lässt sich nichts als unbenutzt bezeichnen",
+          "location": "Report Servers tab → Usage section: warning under the summary line. Subject: empty log."
+        },
+        "other_server": {
+          "value": "Keiner der Berichte in diesem Protokoll ist auf diesem Server. Prüfen Sie, ob es die richtige Berichtsserver-Datenbank ist",
+          "location": "Report Servers tab → Usage section: warning under the summary line. Subject: other server."
+        },
+        "turned_off": {
+          "value": "Dieser Server schreibt sein Ausführungsprotokoll nicht. Neuere Ausführungen fehlen, deshalb lässt sich nichts als unbenutzt bezeichnen",
+          "location": "Report Servers tab → Usage section: warning under the summary line. Subject: turned off log."
+        }
+      },
+      "warnings": {
+        "basic_http": {
+          "value": "Ihr Kennwort wird ungeschützt übertragen, weil diese Adresse mit http:// beginnt",
+          "location": "Report Servers tab → Servers: warning under a saved server. Subject: basic http."
+        },
+        "certificate": {
+          "value": "Die Zertifikatsprüfung ist für diesen Server aus. Jemand dazwischen könnte alles lesen oder ändern",
+          "location": "Report Servers tab → Servers: warning under a saved server. Subject: certificate."
+        },
+        "windows_http": {
+          "value": "Andere im Netzwerk können Ihre Windows-Anmeldung weiterreichen, weil diese Adresse mit http:// beginnt",
+          "location": "Report Servers tab → Servers: warning under a saved server. Subject: windows http."
+        }
+      }
+    },
+    "unfinished": {
+      "body": {
+        "value": "Diese Läufe wurden gestoppt oder haben etwas offen gelassen. Beim Abschließen werden die Server erneut geprüft, und vor dem Schreiben erscheint ein Plan.",
+        "location": "Report Servers tab → Copy and deploy section: explanation under the heading of the list of unfinished runs."
+      },
+      "forget_button": {
+        "value": "Verwerfen",
+        "location": "Report Servers tab → Copy and deploy section: small button after an unfinished run; removes it from the list and changes nothing on a server."
+      },
+      "plan_button": {
+        "value": "Abschließen…",
+        "location": "Report Servers tab → Copy and deploy section: small button after an unfinished run; makes a plan for the rest of it."
+      },
+      "run": {
+        "value": "Von {source} nach {targets}",
+        "location": "Report Servers tab → Copy and deploy section: one unfinished run in the list; {source} is a server or folder, {targets} is a list of servers."
+      },
+      "title": {
+        "value": "Noch nicht abgeschlossen",
+        "location": "Report Servers tab → Copy and deploy section: heading above a list of earlier runs that can still be finished."
       }
     }
   }

@@ -2150,6 +2150,8 @@ impl AppView {
             ExplorerMenuAction::ViewDependencies | ExplorerMenuAction::FindUsages => {
                 self.open_object_dependencies(&context, cx);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            ExplorerMenuAction::FindReports => self.find_reports_using(&context, cx),
             // Routed through `SchemaTreeEvent::ExportDatabaseSql` from the menu.
             ExplorerMenuAction::ExportDatabaseSql => {}
             ExplorerMenuAction::ExportTables => {

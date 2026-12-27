@@ -11809,6 +11809,10 @@
         "migration_check": {
           "location": "Command Palette → Tools commands: command title that opens Prove Migration, comparing all data of two databases after a migration.",
           "value": "移行の検証…"
+        },
+        "report_servers": {
+          "value": "レポート サーバー",
+          "location": "Command palette → Tools: command opening the Report Servers tab for SQL Server Reporting Services and Power BI Report Server."
         }
       },
       "transaction": {
@@ -24226,6 +24230,10 @@
       "tool_migration_check": {
         "location": "Explorer → Server or database context menu → Tools: opens the window that compares two databases after a migration.",
         "value": "移行の検証…"
+      },
+      "find_reports": {
+        "value": "これを使用するレポートを検索",
+        "location": "Explorer object context menu → Tools: item on tables, views, procedures and functions that finds the reports using the object."
       }
     },
     "native_restore": {
@@ -33820,6 +33828,10 @@
       "sql_to_kql": {
         "value": "SQL から KQL への翻訳ツール",
         "location": "Application menu bar → Tools menu: item that opens the SQL to KQL translator tab, which converts a SQL Server query into a Kusto (KQL) query locally."
+      },
+      "report_servers": {
+        "value": "レポート サーバー",
+        "location": "Menu bar → Tools menu: item opening the Report Servers tab for SQL Server Reporting Services and Power BI Report Server."
       }
     },
     "view": {
@@ -103844,6 +103856,2124 @@
       "not_saved": {
         "value": "コードの現在の最適化レベルを保存できなかったため、何もコンパイルしていません: {error}",
         "location": "Oracle query tab → PL/SQL debugger panel → error line: compiling for debug was stopped because the old optimization level could not be read or written down; {error} is the reason."
+      }
+    }
+  },
+  "report_servers": {
+    "actions": {
+      "conflict": {
+        "value": "競合",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item cannot be written as things are."
+      },
+      "create": {
+        "value": "作成",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item is new on the target server."
+      },
+      "keep": {
+        "value": "維持",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item differs, and what is on the server stays."
+      },
+      "replace": {
+        "value": "置換",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item differs and will be backed up and replaced."
+      },
+      "unchanged": {
+        "value": "変更なし",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item is the same on both sides."
+      }
+    },
+    "compare": {
+      "column_differences": {
+        "value": "相違点",
+        "location": "Report Servers tab → Compare section: grid column header listing the settings that differ."
+      },
+      "column_kind": {
+        "value": "種類",
+        "location": "Report Servers tab → Compare section: grid column header for the kind of item (report, folder)."
+      },
+      "column_note": {
+        "value": "備考",
+        "location": "Report Servers tab → Compare section: grid column header for remarks about the comparison."
+      },
+      "column_path": {
+        "value": "アイテム",
+        "location": "Report Servers tab → Compare section: grid column header for the item's path."
+      },
+      "column_result": {
+        "value": "結果",
+        "location": "Report Servers tab → Compare section: grid column header saying whether the item is the same, different or on one side only."
+      },
+      "compare_button": {
+        "value": "比較",
+        "location": "Report Servers tab → Compare section: button that starts the comparison."
+      },
+      "different": {
+        "value": "相違あり",
+        "location": "Report Servers tab → Compare section: grid value when the item differs between the two places."
+      },
+      "folder_button": {
+        "value": "フォルダーを選択…",
+        "location": "Report Servers tab → Compare section: button that picks an export folder to compare with."
+      },
+      "folder_prompt": {
+        "value": "このフォルダーと比較",
+        "location": "Report Servers tab → Compare section: confirm button of the system folder dialog."
+      },
+      "noted": {
+        "value": "同じだがメモあり: {count}",
+        "location": "Report Servers tab → Compare section: after the result line; {count} is a number of items whose Note column says what was not compared."
+      },
+      "only_differences_checkbox": {
+        "value": "相違点だけを表示",
+        "location": "Report Servers tab → Compare section: checkbox that hides items that are the same."
+      },
+      "only_left": {
+        "value": "開いている側のみ",
+        "location": "Report Servers tab → Compare section: grid value when the other side does not have the item."
+      },
+      "only_right": {
+        "value": "もう一方のみ",
+        "location": "Report Servers tab → Compare section: grid value when the open server or folder does not have the item."
+      },
+      "same": {
+        "value": "同じ",
+        "location": "Report Servers tab → Compare section: grid value when nothing differs."
+      },
+      "same_place": {
+        "value": "開いているものとは別のサーバーまたはフォルダーを選んでください。",
+        "location": "Report Servers tab → Compare section: hint beside the Compare button when both sides are the same place."
+      },
+      "security_checkbox": {
+        "value": "セキュリティを比較",
+        "location": "Report Servers tab → Compare section: checkbox that also compares who may see each item."
+      },
+      "server_placeholder": {
+        "value": "サーバーを選択",
+        "location": "Report Servers tab → Compare section: placeholder of the server dropdown."
+      },
+      "subscriptions_checkbox": {
+        "value": "サブスクリプションを比較",
+        "location": "Report Servers tab → Compare section: checkbox that also compares report subscriptions."
+      },
+      "summary": {
+        "value": "同じ {same} 件、それ以外 {other} 件",
+        "location": "Report Servers tab → Compare section: result line; {same} and {other} are counts of items."
+      },
+      "unknown": {
+        "value": "判定不能",
+        "location": "Report Servers tab → Compare section: grid value when one side could not be read."
+      },
+      "with_label": {
+        "value": "比較対象",
+        "location": "Report Servers tab → Compare section: label before the dropdown for the other server."
+      }
+    },
+    "deploy": {
+      "data_sources_button": {
+        "value": "データソース…",
+        "location": "Report Servers tab → Copy and deploy section: small button after a server name that opens its connection strings and logins."
+      },
+      "enable_subscriptions_checkbox": {
+        "value": "コピーしたサブスクリプションをすぐに有効にする",
+        "location": "Report Servers tab → Copy and deploy section: checkbox; when off, copied subscriptions arrive disabled."
+      },
+      "existing_heading": {
+        "value": "既に存在するもの",
+        "location": "Report Servers tab → Copy and deploy section: heading above the choice to keep or replace existing items."
+      },
+      "folder_label": {
+        "value": "サーバー上のフォルダー",
+        "location": "Report Servers tab → Copy and deploy section: label of the field for the folder everything is put under."
+      },
+      "folder_placeholder": {
+        "value": "/ (コピー元と同じフォルダー)",
+        "location": "Report Servers tab → Copy and deploy section: placeholder of the target folder field."
+      },
+      "intro": {
+        "value": "開いているサーバーまたはフォルダーのレポートを 1 台以上のサーバーに配置します。計画を確認するまで何も書き込みません。",
+        "location": "Report Servers tab → Copy and deploy section: explanation at the top."
+      },
+      "is_source": {
+        "value": "現在開いているコピー元",
+        "location": "Report Servers tab → Copy and deploy section: note after a server that is also the source."
+      },
+      "no_targets": {
+        "value": "先に [サーバー] セクションでサーバーを保存してください。",
+        "location": "Report Servers tab → Copy and deploy section: shown when there are no saved servers."
+      },
+      "onto_itself": {
+        "value": "サーバーを自分自身にコピーすることはできません。そのサーバー上のフォルダーか、別のサーバーを選んでください。",
+        "location": "Report Servers tab → Copy and deploy section: error in the message strip."
+      },
+      "overwrite_sources_checkbox": {
+        "value": "共有データソースも置き換える",
+        "location": "Report Servers tab → Copy and deploy section: checkbox; data sources usually differ between servers on purpose."
+      },
+      "parameters_checkbox": {
+        "value": "サーバーで設定されたパラメーターの既定値とプロンプト",
+        "location": "Report Servers tab → Copy and deploy section: checkbox that takes parameter settings along."
+      },
+      "plan_button": {
+        "value": "計画を作成",
+        "location": "Report Servers tab → Copy and deploy section: button that compares with every chosen server and shows what would change."
+      },
+      "plan_hint": {
+        "value": "読み取りだけを行います。",
+        "location": "Report Servers tab → Copy and deploy section: note beside the Make the plan button."
+      },
+      "policy_keep": {
+        "value": "維持する",
+        "location": "Report Servers tab → Copy and deploy section: choice: items that exist on the server are left alone."
+      },
+      "policy_replace": {
+        "value": "バックアップして相違のあるものを置き換える",
+        "location": "Report Servers tab → Copy and deploy section: choice: differing items are saved to a backup folder and replaced."
+      },
+      "stop_on_error_checkbox": {
+        "value": "最初のエラーでそのサーバーを停止する",
+        "location": "Report Servers tab → Copy and deploy section: checkbox; other servers still go on."
+      },
+      "targets_heading": {
+        "value": "配置先のサーバー",
+        "location": "Report Servers tab → Copy and deploy section: heading above the list of servers."
+      },
+      "what_heading": {
+        "value": "対象",
+        "location": "Report Servers tab → Copy and deploy section: heading above the choice of items."
+      }
+    },
+    "editor": {
+      "allow_plain_checkbox": {
+        "value": "それでも http:// でサインインする。ネットワーク上の他者がサインイン情報を読み取ったり悪用したりできます",
+        "location": "Report Servers tab → Servers section → server form: checkbox shown when the address starts with http://."
+      },
+      "any_certificate_checkbox": {
+        "value": "すべての証明書を受け入れる。テスト サーバー専用",
+        "location": "Report Servers tab → Servers section → server form: checkbox that turns certificate checks off."
+      },
+      "ca_choose_button": {
+        "value": "ファイルを選択…",
+        "location": "Report Servers tab → Servers section → server form: button that picks the certificate authority file."
+      },
+      "ca_clear_button": {
+        "value": "クリア",
+        "location": "Report Servers tab → Servers section → server form: button that removes the chosen certificate file."
+      },
+      "ca_label": {
+        "value": "会社の証明書 (CA ファイル)",
+        "location": "Report Servers tab → Servers section → server form: label of the certificate authority file row."
+      },
+      "ca_prompt": {
+        "value": "この証明書を使用",
+        "location": "Report Servers tab → Servers section → server form: confirm button of the system file dialog."
+      },
+      "cancel_button": {
+        "value": "キャンセル",
+        "location": "Report Servers tab → Servers section → server form: button that closes the form without saving."
+      },
+      "edit_title": {
+        "value": "レポート サーバーの編集",
+        "location": "Report Servers tab → Servers section → server form: form title for a saved server."
+      },
+      "environment_label": {
+        "value": "環境",
+        "location": "Report Servers tab → Servers section → server form: label of the choice between development, test, production."
+      },
+      "name_label": {
+        "value": "名前",
+        "location": "Report Servers tab → Servers section → server form: label of the name field."
+      },
+      "name_placeholder": {
+        "value": "本番レポート",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the name field, an example name."
+      },
+      "new_title": {
+        "value": "新しいレポート サーバー",
+        "location": "Report Servers tab → Servers section → server form: form title for a new server."
+      },
+      "password_hint": {
+        "value": "パスワードはこのコンピューターの資格情報ストアに保存されます。",
+        "location": "Report Servers tab → Servers section → server form: hint under the password field."
+      },
+      "password_keep_placeholder": {
+        "value": "空のままにすると保存済みのものを使います",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the password field for a saved server."
+      },
+      "password_label": {
+        "value": "パスワード",
+        "location": "Report Servers tab → Servers section → server form: label of the password field."
+      },
+      "password_placeholder": {
+        "value": "パスワード",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the password field for a new server."
+      },
+      "portal_label": {
+        "value": "Web ポータルのアドレス",
+        "location": "Report Servers tab → Servers section → server form: label of the optional web portal field."
+      },
+      "portal_placeholder": {
+        "value": "自動で判別できない場合のみ",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the web portal field."
+      },
+      "remove_button": {
+        "value": "削除",
+        "location": "Report Servers tab → Servers section → server form: button that removes the saved server."
+      },
+      "remove_confirm_button": {
+        "value": "パスワードも含めて削除",
+        "location": "Report Servers tab → Servers section → server form: the same button after the first press, asking once more."
+      },
+      "replacement_error": {
+        "value": "この行は 旧=新 の形で書いてください: {line}",
+        "location": "Report Servers tab → Servers section → server form: error in the message strip; {line} is the line the user typed."
+      },
+      "replacements_hint": {
+        "value": "1 行に 1 つ。このサーバーにレポートをコピーするとき、接続文字列に適用されます。",
+        "location": "Report Servers tab → Servers section → server form: hint under the database server names field."
+      },
+      "replacements_label": {
+        "value": "変更するデータベース サーバー名",
+        "location": "Report Servers tab → Servers section → server form: label of the field with old and new database server names."
+      },
+      "replacements_placeholder": {
+        "value": "SQLTEST=SQLPROD",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the same field, an example."
+      },
+      "save_button": {
+        "value": "保存してテスト",
+        "location": "Report Servers tab → Servers section → server form: button that saves the server and connects to it."
+      },
+      "sign_in_basic": {
+        "value": "基本",
+        "location": "Report Servers tab → Servers section → server form: sign-in choice: HTTP Basic authentication."
+      },
+      "sign_in_label": {
+        "value": "サインイン",
+        "location": "Report Servers tab → Servers section → server form: label of the sign-in method choice."
+      },
+      "sign_in_none": {
+        "value": "なし",
+        "location": "Report Servers tab → Servers section → server form: sign-in choice: no account."
+      },
+      "sign_in_windows": {
+        "value": "Windows",
+        "location": "Report Servers tab → Servers section → server form: sign-in choice: a Windows account (NTLM)."
+      },
+      "url_label": {
+        "value": "アドレス",
+        "location": "Report Servers tab → Servers section → server form: label of the server address field."
+      },
+      "url_placeholder": {
+        "value": "https://reports.example.com/ReportServer",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the address field, an example address."
+      },
+      "user_label": {
+        "value": "アカウント",
+        "location": "Report Servers tab → Servers section → server form: label of the account name field."
+      },
+      "user_placeholder": {
+        "value": "ドメイン\\名前",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the account field, showing how a domain account is written."
+      }
+    },
+    "empty": {
+      "no_servers_body": {
+        "value": "[サーバー] セクションで追加するか、レポート ファイルのあるフォルダーを開いてください。",
+        "location": "Report Servers tab → section body: when nothing is open, explanation. Subject: no servers body."
+      },
+      "no_servers_title": {
+        "value": "レポート サーバーはまだありません",
+        "location": "Report Servers tab → section body: when nothing is open, title. Subject: no servers title."
+      },
+      "nothing_open_body": {
+        "value": "上でサーバーを選ぶか、レポート ファイルのあるフォルダーを開いてください。サーバーがなくても使えます。",
+        "location": "Report Servers tab → section body: when nothing is open, explanation. Subject: nothing open body."
+      },
+      "nothing_open_title": {
+        "value": "レポートの場所を選んでください",
+        "location": "Report Servers tab → section body: when nothing is open, title. Subject: nothing open title."
+      },
+      "reading_body": {
+        "value": "定義、データソース、サブスクリプションは一度だけ読み取り、このタブを開いている間保持します。",
+        "location": "Report Servers tab → section body: when nothing is open, explanation while reading."
+      },
+      "reading_title": {
+        "value": "レポートを読み取っています",
+        "location": "Report Servers tab → section body: when nothing is open, title while reading."
+      }
+    },
+    "export": {
+      "done_title": {
+        "value": "エクスポートが完了しました",
+        "location": "Report Servers tab → Export section: title of the result."
+      },
+      "export_button": {
+        "value": "フォルダーにエクスポート…",
+        "location": "Report Servers tab → Export section: button that asks for a folder and exports."
+      },
+      "folder_prompt": {
+        "value": "ここにエクスポート",
+        "location": "Report Servers tab → Export section: confirm button of the system folder dialog."
+      },
+      "intro": {
+        "value": "サーバーのフォルダー構成のまま、通常の .rdl、.rds、.rsd ファイルとマニフェストを書き込みます。結果は Git で管理でき、後でインポートできます。",
+        "location": "Report Servers tab → Export section: explanation at the top."
+      },
+      "logins_heading": {
+        "value": "これらのデータソースにはパスワードが保存されています。レポート サーバーはパスワードを返さないため、エクスポートには含まれません:",
+        "location": "Report Servers tab → Export section: warning above a list of data sources."
+      },
+      "remove_missing_checkbox": {
+        "value": "サーバーから消えたアイテムのファイルを削除する",
+        "location": "Report Servers tab → Export section: checkbox for exporting again into the same folder."
+      },
+      "removed": {
+        "value": "サーバーにないファイルを {count} 件削除しました。",
+        "location": "Report Servers tab → Export section: result line; {count} is a number of files."
+      },
+      "show_folder_button": {
+        "value": "フォルダーを表示",
+        "location": "Report Servers tab → Export section: button that opens the export folder in the file manager."
+      },
+      "stopped_title": {
+        "value": "エクスポートは途中で停止しました",
+        "location": "Report Servers tab → Export section: title of the result after the user pressed Stop."
+      },
+      "typed_heading": {
+        "value": "これらのデータソースは接続文字列にパスワードがあり、ファイルには含まれません:",
+        "location": "Report Servers tab → export result, plan and results: warning above a list of data sources whose connection string had a password."
+      },
+      "typed_passwords": {
+        "value": "これらのレポートは定義にパスワードが書かれているため、エクスポートしたファイルにも含まれます:",
+        "location": "Report Servers tab → Export section: warning above a list of reports."
+      },
+      "written": {
+        "value": "{count} 件のアイテムを {folder} に書き込みました。",
+        "location": "Report Servers tab → Export section: result line; {folder} is a path."
+      }
+    },
+    "impact": {
+      "cannot_tell": {
+        "value": "判定不能",
+        "location": "Report Servers tab → Find uses section: grid value: the report's SQL cannot be read, so it may or may not use the object."
+      },
+      "column_confidence": {
+        "value": "結果",
+        "location": "Report Servers tab → Find uses section: grid column header saying how sure the match is."
+      },
+      "column_dataset": {
+        "value": "データセット",
+        "location": "Report Servers tab → Find uses section: grid column header for the query's name in the report."
+      },
+      "column_label": {
+        "value": "列 (省略可)",
+        "location": "Report Servers tab → Find uses section: label of the column name field."
+      },
+      "column_path": {
+        "value": "レポート",
+        "location": "Report Servers tab → Find uses section: grid column header for the report's path."
+      },
+      "column_placeholder": {
+        "value": "任意の列",
+        "location": "Report Servers tab → Find uses section: placeholder of the column name field."
+      },
+      "column_reason": {
+        "value": "理由",
+        "location": "Report Servers tab → Find uses section: grid column header for the reason of the match."
+      },
+      "column_shared": {
+        "value": "共有データセット",
+        "location": "Report Servers tab → Find uses section: grid column header for the shared dataset the use is in."
+      },
+      "dependents_unread": {
+        "value": "このオブジェクトを使用するビューとプロシージャを読み取れませんでした: {detail}",
+        "location": "Report Servers tab → Find uses section: status bar warning after Find Reports That Use This; {detail} is the database's error."
+      },
+      "intro": {
+        "value": "テーブル、ビュー、列、プロシージャの変更が影響するレポートを見つけます。",
+        "location": "Report Servers tab → Find uses section: explanation before the first search."
+      },
+      "may_use_it": {
+        "value": "使用の可能性あり",
+        "location": "Report Servers tab → Find uses section: grid value: the name matches but something is in doubt."
+      },
+      "maybe_views": {
+        "value": "調べていないテーブルまたはビューを読み取る他のレポート: {count}。その中にこのオブジェクトのビューがあるかもしれません。",
+        "location": "Report Servers tab → Find uses section: hint under the fields; {count} is a number of reports that are not in the grid."
+      },
+      "none_body": {
+        "value": "これだけでは、使用しているものがないとは言えません。",
+        "location": "Report Servers tab → Find uses section: explanation when nothing was found but not everything was searched."
+      },
+      "none_body_clear": {
+        "value": "すべてのクエリを読み取り、どのビューやプロシージャが使用しているかをデータベースに確認しました。",
+        "location": "Report Servers tab → Find uses section: explanation when nothing was found and nothing was left out."
+      },
+      "none_title": {
+        "value": "SQLly が読み取れるクエリに、この名前はありません",
+        "location": "Report Servers tab → Find uses section: title when nothing was found."
+      },
+      "not_all_seen": {
+        "value": "このログインではデータベースのすべての定義が見えない可能性があり、ビューやプロシージャが漏れている場合があります。",
+        "location": "Report Servers tab → Find uses section: hint under the fields when the database login lacks permissions."
+      },
+      "not_looked_up": {
+        "value": "ビューとプロシージャは調べていません。含めるには、スキーマ エクスプローラーでオブジェクトの「これを使用するレポートを検索」を選択してください。",
+        "location": "Report Servers tab → Find uses section: hint under the fields when the database was not asked. The quoted menu item is \"Find Reports That Use This\" in the schema explorer."
+      },
+      "not_searched": {
+        "value": "検索対象外",
+        "location": "Report Servers tab → Find uses section: grid value in the Result column: SQLly cannot read the queries of this item."
+      },
+      "object_label": {
+        "value": "テーブル、ビュー、またはプロシージャ",
+        "location": "Report Servers tab → Find uses section: label of the object name field."
+      },
+      "object_placeholder": {
+        "value": "dbo.Orders",
+        "location": "Report Servers tab → Find uses section: placeholder of the object name field, an example."
+      },
+      "same_name_hint": {
+        "value": "ビューとプロシージャは、選択した接続の {database} で調べました。別のサーバーにある同じ名前のデータベースを読み取るレポートも、これに基づいて判定しています。",
+        "location": "Report Servers tab → Find uses section: hint under the fields after a database was asked for dependent views and procedures."
+      },
+      "search_button": {
+        "value": "レポートを検索",
+        "location": "Report Servers tab → Find uses section: button that starts the search."
+      },
+      "through_hint": {
+        "value": "データベース内でこれを使用するものも検索します: {names}",
+        "location": "Report Servers tab → Find uses section: hint under the fields; {names} is a list of views and procedures."
+      },
+      "uses_it": {
+        "value": "使用",
+        "location": "Report Servers tab → Find uses section: grid value: the report certainly uses the object."
+      }
+    },
+    "jobs": {
+      "comparing": {
+        "value": "比較しています",
+        "location": "Report Servers tab → progress strip at the bottom: what is running. Subject: comparing."
+      },
+      "exporting": {
+        "value": "{folder} にエクスポートしています",
+        "location": "Report Servers tab → progress strip at the bottom: what is running; {folder} is a path."
+      },
+      "planning": {
+        "value": "計画を作成しています",
+        "location": "Report Servers tab → progress strip at the bottom: what is running. Subject: planning."
+      },
+      "progress": {
+        "value": "{done} / {total}",
+        "location": "Report Servers tab → progress strip at the bottom: progress; both are counts of items."
+      },
+      "reading": {
+        "value": "{name} を読み取っています",
+        "location": "Report Servers tab → progress strip at the bottom: what is running; {name} is a server name or a folder."
+      },
+      "reading_usage": {
+        "value": "実行ログを読み取っています",
+        "location": "Report Servers tab → progress strip at the bottom: what is running. Subject: reading usage."
+      },
+      "stop_button": {
+        "value": "停止",
+        "location": "Report Servers tab → progress strip at the bottom: button that stops the running work."
+      },
+      "stopping_button": {
+        "value": "停止しています…",
+        "location": "Report Servers tab → progress strip at the bottom: the same button after it was pressed."
+      },
+      "testing": {
+        "value": "{name} に接続しています",
+        "location": "Report Servers tab → progress strip at the bottom: what is running; {name} is a server name."
+      },
+      "writing": {
+        "value": "サーバーに書き込んでいます。このタブを閉じても停止しません",
+        "location": "Report Servers tab → progress strip at the bottom: what is running. Subject: writing."
+      }
+    },
+    "mapping": {
+      "back_button": {
+        "value": "戻る",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: button that returns to the deployment."
+      },
+      "clear_button": {
+        "value": "クリア",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: button that forgets the changes for the chosen data source."
+      },
+      "cleared": {
+        "value": "クリアしました。",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: message after Clear."
+      },
+      "connection_label": {
+        "value": "このサーバーでの接続文字列",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: label of the connection string field."
+      },
+      "connection_now": {
+        "value": "コピー元: {connection}",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: hint; {connection} is the data source's present connection string."
+      },
+      "connection_placeholder": {
+        "value": "空のままにするとコピー元のものを使います",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: placeholder of the connection string field."
+      },
+      "intro": {
+        "value": "ここでの設定は、このサーバーにレポートをコピーするたびに使われます。パスワードはこのコンピューターの資格情報ストアに保存されます。",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: explanation at the top."
+      },
+      "none": {
+        "value": "開いている場所にデータソースはありません。",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: shown instead of the list."
+      },
+      "password_label": {
+        "value": "パスワード",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: label of the password field."
+      },
+      "password_placeholder": {
+        "value": "空のままにすると保存済みのものを使います",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: placeholder of the password field."
+      },
+      "save_button": {
+        "value": "保存",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: button that saves the connection string and login."
+      },
+      "saved": {
+        "value": "保存しました。",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: message after Save."
+      },
+      "state_needs_login": {
+        "value": "ログイン情報が必要",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: list value: the data source stores a password that must be entered again."
+      },
+      "state_set": {
+        "value": "設定済み",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: list value: something was set for this data source."
+      },
+      "title": {
+        "value": "{name} のデータソース",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: title; {name} is a server name."
+      },
+      "user_label": {
+        "value": "アカウント",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: label of the account name field."
+      },
+      "user_placeholder": {
+        "value": "アカウント名",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: placeholder of the account name field."
+      },
+      "windows_checkbox": {
+        "value": "Windows アカウントです",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: checkbox; otherwise it is a database login."
+      }
+    },
+    "notices": {
+      "connected": {
+        "value": "{name} が応答しました: {server}",
+        "location": "Report Servers tab → message strip at the bottom: after a successful test; {server} is product, version and edition."
+      },
+      "cut_off": {
+        "value": "結果が {count} 行を超えて途中で切れたため、使用しません。",
+        "location": "Report Servers tab → message strip and status bar: error when a database answer is too long; {count} is a number of rows."
+      },
+      "dismiss_button": {
+        "value": "閉じる",
+        "location": "Report Servers tab → message strip at the bottom: button that hides the message."
+      },
+      "folder_not_shown": {
+        "value": "{folder} を表示できませんでした: {detail}",
+        "location": "Report Servers tab → message strip at the bottom: error when the file manager cannot open; {detail} is the system's error."
+      },
+      "no_portal": {
+        "value": "Power BI レポート、ブック、KPI は利用できません: {detail}",
+        "location": "Report Servers tab → message strip at the bottom: added after a successful test when the web portal does not answer."
+      },
+      "stopped": {
+        "value": "停止しました。",
+        "location": "Report Servers tab → message strip at the bottom: after the user pressed Stop."
+      }
+    },
+    "outcomes": {
+      "conflict": {
+        "value": "競合",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item could not be written as things were."
+      },
+      "created": {
+        "value": "作成済み",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item is new on the server."
+      },
+      "failed": {
+        "value": "失敗",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: writing the item failed."
+      },
+      "kept": {
+        "value": "維持",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item differs and was left as it was."
+      },
+      "not_run": {
+        "value": "未実行",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item was not reached."
+      },
+      "partial": {
+        "value": "一部完了",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item was written, but some settings were refused."
+      },
+      "replaced": {
+        "value": "置換済み",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item was replaced."
+      },
+      "unchanged": {
+        "value": "変更なし",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item was already the same."
+      },
+      "unknown": {
+        "value": "不明",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the server did not answer, so the item may or may not have been written."
+      }
+    },
+    "reports": {
+      "broken_source": {
+        "value": "データソースが見つかりません",
+        "location": "Report Servers tab → Reports section: grid and detail value: the data source a report points at is gone."
+      },
+      "column_datasets": {
+        "value": "データセット",
+        "location": "Report Servers tab → Reports section: grid column header for the number of queries."
+      },
+      "column_kind": {
+        "value": "種類",
+        "location": "Report Servers tab → Reports section: grid column header for the kind of item."
+      },
+      "column_modified": {
+        "value": "更新日時",
+        "location": "Report Servers tab → Reports section: grid column header for the last change's date."
+      },
+      "column_modified_by": {
+        "value": "更新者",
+        "location": "Report Servers tab → Reports section: grid column header for the account that made the last change."
+      },
+      "column_objects": {
+        "value": "テーブルとプロシージャ",
+        "location": "Report Servers tab → Reports section: grid column header listing the database objects the report's SQL uses."
+      },
+      "column_parameters": {
+        "value": "パラメーター",
+        "location": "Report Servers tab → Reports section: grid column header for the number of report parameters."
+      },
+      "column_path": {
+        "value": "レポート",
+        "location": "Report Servers tab → Reports section: grid column header for the report's path."
+      },
+      "column_problem": {
+        "value": "問題",
+        "location": "Report Servers tab → Reports section: grid column header for why part of a report could not be read."
+      },
+      "column_sources": {
+        "value": "データソース",
+        "location": "Report Servers tab → Reports section: grid column header listing data sources."
+      },
+      "column_subscriptions": {
+        "value": "サブスクリプション",
+        "location": "Report Servers tab → Reports section: grid column header for the number of subscriptions."
+      },
+      "empty_body": {
+        "value": "アカウントに表示する権限がない可能性があります。",
+        "location": "Report Servers tab → Reports section: explanation when the server shows no reports."
+      },
+      "empty_title": {
+        "value": "レポートがありません",
+        "location": "Report Servers tab → Reports section: title when there are no reports."
+      },
+      "link_label": {
+        "value": "表示するレポート",
+        "location": "Report Servers tab → Reports section: label before the path of the report a linked report shows."
+      },
+      "open_query_button": {
+        "value": "新しいクエリで開く",
+        "location": "Report Servers tab → Reports section: button that opens the report's query in a new tab."
+      },
+      "parameters_label": {
+        "value": "パラメーター",
+        "location": "Report Servers tab → Reports section: label before the names of the report's parameters."
+      },
+      "pick_hint": {
+        "value": "レポートを選ぶとクエリが表示されます。",
+        "location": "Report Servers tab → Reports section: hint in the empty detail area."
+      },
+      "queries_heading": {
+        "value": "クエリ",
+        "location": "Report Servers tab → Reports section: heading above the report's queries."
+      },
+      "sources_heading": {
+        "value": "データソース",
+        "location": "Report Servers tab → Reports section: heading above the report's data sources."
+      },
+      "subscriptions_heading": {
+        "value": "サブスクリプション",
+        "location": "Report Servers tab → Reports section: heading above the report's subscriptions."
+      },
+      "summary": {
+        "value": "レポートと共有データセット {reports} 件、アイテム合計 {items} 件",
+        "location": "Report Servers tab → Reports section: line above the grid; both are counts."
+      }
+    },
+    "results": {
+      "backup": {
+        "value": "置き換え前のものは {folder} に保存されています",
+        "location": "Report Servers tab → Copy and deploy → results: line under a server; {folder} is a path."
+      },
+      "backup_lacks_heading": {
+        "value": "バックアップには、次のデータソースのパスワードが含まれていません:",
+        "location": "Report Servers tab → Copy and deploy → results: warning above a list of data sources, under the backup folder."
+      },
+      "column_kind": {
+        "value": "種類",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for the kind of item."
+      },
+      "column_message": {
+        "value": "メッセージ",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for errors and warnings."
+      },
+      "column_outcome": {
+        "value": "結果",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for what happened to the item."
+      },
+      "column_path": {
+        "value": "アイテム",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for the item's path."
+      },
+      "column_server": {
+        "value": "サーバー",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for the server's name."
+      },
+      "logins_heading": {
+        "value": "これらのデータソースは、パスワードを入力するまで動作しません:",
+        "location": "Report Servers tab → Copy and deploy → results: warning above a list of data sources."
+      },
+      "not_recorded": {
+        "value": "結果を保存できませんでした。タブを閉じる前に完了させてください: {detail}",
+        "location": "Report Servers tab → Copy and deploy → results: error when the file for a later retry could not be written; {detail} is the reason."
+      },
+      "retry_button": {
+        "value": "未完了のアイテムを再試行",
+        "location": "Report Servers tab → Copy and deploy → results: button that makes a new plan for items that failed."
+      },
+      "server_done": {
+        "value": "完了",
+        "location": "Report Servers tab → Copy and deploy → results: state of a server when everything succeeded."
+      },
+      "server_unfinished": {
+        "value": "完了していないものがあります",
+        "location": "Report Servers tab → Copy and deploy → results: state of a server with failed or skipped items."
+      },
+      "show_backup_button": {
+        "value": "バックアップを表示",
+        "location": "Report Servers tab → Copy and deploy → results: button that opens the backup folder."
+      },
+      "title": {
+        "value": "結果",
+        "location": "Report Servers tab → Copy and deploy → results: title above what happened on each server."
+      }
+    },
+    "review": {
+      "back_button": {
+        "value": "戻る",
+        "location": "Report Servers tab → Copy and deploy → plan: button that returns to the choices."
+      },
+      "column_action": {
+        "value": "操作",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for what will happen."
+      },
+      "column_differences": {
+        "value": "相違点",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header listing the settings that differ."
+      },
+      "column_kind": {
+        "value": "種類",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for the kind of item."
+      },
+      "column_notes": {
+        "value": "備考",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for conflicts and warnings."
+      },
+      "column_path": {
+        "value": "アイテム",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for the item's path."
+      },
+      "column_server": {
+        "value": "サーバー",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for the server's name."
+      },
+      "confirm_production_checkbox": {
+        "value": "{name} は本番サーバーです。書き込む",
+        "location": "Report Servers tab → Copy and deploy → plan: checkbox that must be ticked for each production server; {name} is its name."
+      },
+      "enter_login_button": {
+        "value": "ログイン情報を入力…",
+        "location": "Report Servers tab → Copy and deploy → plan: small button after a data source that needs its password."
+      },
+      "logins_heading": {
+        "value": "これらのデータソースはパスワードの再入力が必要です:",
+        "location": "Report Servers tab → Copy and deploy → plan: warning above a list of data sources."
+      },
+      "not_carried_heading": {
+        "value": "コピーされないもの",
+        "location": "Report Servers tab → Copy and deploy → plan: heading above a list of things a copy does not include."
+      },
+      "nothing_to_write": {
+        "value": "書き込むものはありません。",
+        "location": "Report Servers tab → Copy and deploy → plan: note beside the disabled Write button."
+      },
+      "shared_schedule": {
+        "value": "共有スケジュール",
+        "location": "Report Servers tab → Copy and deploy → plan: grid value in the Kind column."
+      },
+      "source": {
+        "value": "コピー元: {source}",
+        "location": "Report Servers tab → Copy and deploy → plan: line under the title; {source} is the server or folder that is copied."
+      },
+      "title": {
+        "value": "計画。まだ何も書き込まれていません",
+        "location": "Report Servers tab → Copy and deploy → plan: title above what would change on each server."
+      },
+      "write_many_button": {
+        "value": "{count} 台のサーバーに書き込む",
+        "location": "Report Servers tab → Copy and deploy → plan: button that carries out the plan; {count} is a number, not 1."
+      },
+      "write_one_button": {
+        "value": "1 台のサーバーに書き込む",
+        "location": "Report Servers tab → Copy and deploy → plan: button that carries out the plan on one server."
+      }
+    },
+    "scope": {
+      "chosen": {
+        "value": "選択したアイテム",
+        "location": "Report Servers tab → Export and Copy and deploy sections, choice of items: choice: only ticked folders and items."
+      },
+      "count": {
+        "value": "{count} 件選択",
+        "location": "Report Servers tab → Export and Copy and deploy sections, choice of items: count of ticked folders and items."
+      },
+      "everything": {
+        "value": "すべて",
+        "location": "Report Servers tab → Export and Copy and deploy sections, choice of items: choice: all items."
+      }
+    },
+    "sections": {
+      "compare": {
+        "value": "比較",
+        "location": "Report Servers tab → section list on the left: section that compares two servers or folders."
+      },
+      "deploy": {
+        "value": "コピーと配置",
+        "location": "Report Servers tab → section list on the left: section for copying, importing and deploying reports."
+      },
+      "export": {
+        "value": "エクスポート",
+        "location": "Report Servers tab → section list on the left: section that writes reports to a folder."
+      },
+      "impact": {
+        "value": "使用箇所の検索",
+        "location": "Report Servers tab → section list on the left: section that finds reports using a table or column."
+      },
+      "reports": {
+        "value": "レポート",
+        "location": "Report Servers tab → section list on the left: section listing every report."
+      },
+      "servers": {
+        "value": "サーバー",
+        "location": "Report Servers tab → section list on the left: section with the saved report servers."
+      },
+      "upgrade": {
+        "value": "移行チェック",
+        "location": "Report Servers tab → section list on the left: section that lists what to do before moving to Power BI Report Server."
+      },
+      "usage": {
+        "value": "使用状況",
+        "location": "Report Servers tab → section list on the left: section with runs and failures from the execution log."
+      }
+    },
+    "servers": {
+      "add_button": {
+        "value": "サーバーを追加…",
+        "location": "Report Servers tab → Servers section: button that opens the form for a new server."
+      },
+      "edit_button": {
+        "value": "編集",
+        "location": "Report Servers tab → Servers section: button after a server that opens its form."
+      },
+      "empty_body": {
+        "value": "ネイティブ モードの SQL Server Reporting Services 2012 以降と、Power BI Report Server で使えます。",
+        "location": "Report Servers tab → Servers section: explanation when no server is saved."
+      },
+      "empty_title": {
+        "value": "レポート サーバーはまだありません",
+        "location": "Report Servers tab → Servers section: title when no server is saved."
+      },
+      "open_button": {
+        "value": "開く",
+        "location": "Report Servers tab → Servers section: button after a server that reads its reports."
+      },
+      "test_button": {
+        "value": "テスト",
+        "location": "Report Servers tab → Servers section: button after a server that connects to it."
+      }
+    },
+    "toolbar": {
+      "folder_place": {
+        "value": "このコンピューターのフォルダー",
+        "location": "Report Servers tab → bar at the top: text shown when a folder is open."
+      },
+      "open_folder_button": {
+        "value": "フォルダーを開く…",
+        "location": "Report Servers tab → bar at the top: button that opens an export or any folder with report files."
+      },
+      "open_folder_prompt": {
+        "value": "開く",
+        "location": "Report Servers tab → bar at the top: confirm button of the system folder dialog."
+      },
+      "place_label": {
+        "value": "レポートの場所",
+        "location": "Report Servers tab → bar at the top: label before the server dropdown."
+      },
+      "read_again_button": {
+        "value": "再読み取り",
+        "location": "Report Servers tab → bar at the top: button that reads the open place again."
+      },
+      "server_placeholder": {
+        "value": "サーバーを選択",
+        "location": "Report Servers tab → bar at the top: placeholder of the server dropdown."
+      }
+    },
+    "upgrade": {
+      "intro": {
+        "value": "SQL Server 2025 に Reporting Services はありません。後継は Power BI Report Server です。この一覧は、開いているレポートと Microsoft の移行ページをもとに作成しています。",
+        "location": "Report Servers tab → Upgrade check section: explanation at the top."
+      },
+      "level_action": {
+        "value": "要対応",
+        "location": "Report Servers tab → Upgrade check section: label of a finding that needs someone to act."
+      },
+      "level_blocker": {
+        "value": "停止",
+        "location": "Report Servers tab → Upgrade check section: label of a finding that prevents or breaks the move."
+      },
+      "level_info": {
+        "value": "補足",
+        "location": "Report Servers tab → Upgrade check section: label of a finding that is good to know."
+      },
+      "more_items": {
+        "value": "ほか {count} 件",
+        "location": "Report Servers tab → Upgrade check section: end of a shortened list of reports."
+      },
+      "source_button": {
+        "value": "Microsoft のページ",
+        "location": "Report Servers tab → Upgrade check section: link under a finding."
+      }
+    },
+    "usage": {
+      "column_average": {
+        "value": "平均時間 (ミリ秒)",
+        "location": "Report Servers tab → Usage section: grid column header, milliseconds."
+      },
+      "column_failure_status": {
+        "value": "最後のエラー",
+        "location": "Report Servers tab → Usage section: grid column header for the server's error code."
+      },
+      "column_failures": {
+        "value": "失敗数",
+        "location": "Report Servers tab → Usage section: grid column header for the number of failed runs."
+      },
+      "column_last_failure": {
+        "value": "最後の失敗",
+        "location": "Report Servers tab → Usage section: grid column header for a date. Subject: column last failure."
+      },
+      "column_last_run": {
+        "value": "最後の実行",
+        "location": "Report Servers tab → Usage section: grid column header for a date. Subject: column last run."
+      },
+      "column_path": {
+        "value": "レポート",
+        "location": "Report Servers tab → Usage section: grid column header for the report's path."
+      },
+      "column_runs": {
+        "value": "実行数",
+        "location": "Report Servers tab → Usage section: grid column header for the number of runs."
+      },
+      "column_shown_by": {
+        "value": "表示元",
+        "location": "Report Servers tab → Usage section: grid column header naming the reports that contain this one."
+      },
+      "column_state": {
+        "value": "状態",
+        "location": "Report Servers tab → Usage section: grid column header: used, failing or never run."
+      },
+      "column_subscription_runs": {
+        "value": "サブスクリプション経由",
+        "location": "Report Servers tab → Usage section: grid column header for runs started by subscriptions."
+      },
+      "column_users": {
+        "value": "ユーザー数",
+        "location": "Report Servers tab → Usage section: grid column header for the number of different users."
+      },
+      "connection_gone": {
+        "value": "保存済みの接続 {name} はもうありません。",
+        "location": "Report Servers tab → Usage section: error in the message strip."
+      },
+      "connection_label": {
+        "value": "接続",
+        "location": "Report Servers tab → Usage section: label before the dropdown of saved SQL Server connections."
+      },
+      "connection_placeholder": {
+        "value": "SQL Server 接続を選択",
+        "location": "Report Servers tab → Usage section: placeholder of that dropdown."
+      },
+      "database_label": {
+        "value": "データベース",
+        "location": "Report Servers tab → Usage section: label of the database name field."
+      },
+      "database_placeholder": {
+        "value": "ReportServer",
+        "location": "Report Servers tab → Usage section: placeholder of the database name field, the usual name; do not translate."
+      },
+      "days_kept": {
+        "value": "サーバーの保持期間は {days} 日です。",
+        "location": "Report Servers tab → Usage section: added after the summary; {days} is a number."
+      },
+      "intro": {
+        "value": "実行と失敗の記録は、レポート サーバー自身のデータベースにしかありません。読み取り可能な保存済みの SQL Server 接続を選んでください。",
+        "location": "Report Servers tab → Usage section: explanation at the top."
+      },
+      "log_since": {
+        "value": "{date} 以降のログ。",
+        "location": "Report Servers tab → Usage section: line above the grid when unused reports cannot be named."
+      },
+      "no_connections": {
+        "value": "保存済みの SQL Server 接続はまだありません。",
+        "location": "Report Servers tab → Usage section: shown when the dropdown is empty."
+      },
+      "read_button": {
+        "value": "ログを読み取る",
+        "location": "Report Servers tab → Usage section: button that reads the execution log."
+      },
+      "state_failing": {
+        "value": "失敗",
+        "location": "Report Servers tab → Usage section: grid value: the last run failed."
+      },
+      "state_no_run": {
+        "value": "実行なし",
+        "location": "Report Servers tab → Usage section: grid value: the log has no run of this report."
+      },
+      "state_shown_by_others": {
+        "value": "他のレポート内のみ",
+        "location": "Report Servers tab → Usage section: grid value: no run of its own, but another report shows it, which the log does not record."
+      },
+      "state_unknown": {
+        "value": "不明",
+        "location": "Report Servers tab → Usage section: grid value: the log cannot say whether the report is used."
+      },
+      "state_used": {
+        "value": "使用中",
+        "location": "Report Servers tab → Usage section: grid value: the report was run."
+      },
+      "summary": {
+        "value": "ログの開始: {date}。実行されていないレポート: {count} 件。",
+        "location": "Report Servers tab → Usage section: line above the grid; {count} is a number of reports."
+      },
+      "unknown_date": {
+        "value": "不明な日付",
+        "location": "Report Servers tab → Usage section: used in place of the date in the summary line."
+      }
+    },
+    "what": {
+      "dependencies_checkbox": {
+        "value": "必要なものも含める: データソース、データセット、サブレポート",
+        "location": "Report Servers tab → Export and Copy and deploy sections: checkbox; \"they\" are the chosen items."
+      },
+      "left_out_heading": {
+        "value": "対象外:",
+        "location": "Report Servers tab → Export and Copy and deploy sections: heading above items that could not be read."
+      },
+      "security_checkbox": {
+        "value": "アイテムのセキュリティ",
+        "location": "Report Servers tab → Export and Copy and deploy sections: checkbox that takes along who may see each item."
+      },
+      "subscriptions_checkbox": {
+        "value": "サブスクリプションとスケジュール",
+        "location": "Report Servers tab → Export and Copy and deploy sections: checkbox that takes report subscriptions along."
+      },
+      "unsupported_item": {
+        "value": "{path}: この種類のアイテムはコピーできません",
+        "location": "Report Servers tab → Export and Copy and deploy sections: line in the Left out list."
+      }
+    },
+    "tab_title": {
+      "value": "レポート サーバー",
+      "location": "Workbench → tab strip: title of the Report Servers tab."
+    },
+    "engine": {
+      "compare": {
+        "data_driven": {
+          "value": "データ駆動型サブスクリプションのクエリは比較されません",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about an item, lower case. Subject: data driven query."
+        },
+        "kinds": {
+          "value": "同じ名前で種類が異なります: {left} と {right}",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about one item. {left} and {right} are kinds of item."
+        },
+        "not_compared": {
+          "value": "この種類のアイテムは比較されません: {kind}",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about one item. {kind} is a kind of item."
+        },
+        "only_file": {
+          "value": "比較したのはファイルだけです。アイテムの設定はファイルに含まれません",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about an item, lower case. Subject: only the file."
+        },
+        "password_unknown": {
+          "value": "接続文字列内のパスワードは比較できませんでした",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about an item, lower case. Subject: password unknown."
+        }
+      },
+      "differences": {
+        "connection": {
+          "value": "接続",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: connection."
+        },
+        "data_sources": {
+          "value": "データソース",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: data sources."
+        },
+        "datasets": {
+          "value": "共有データセット",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: datasets."
+        },
+        "definition": {
+          "value": "定義",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: definition."
+        },
+        "description": {
+          "value": "説明",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: description."
+        },
+        "link": {
+          "value": "リンク レポート",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: link."
+        },
+        "parameters": {
+          "value": "パラメーター設定",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: parameters."
+        },
+        "security": {
+          "value": "セキュリティ",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: security."
+        },
+        "subscriptions": {
+          "value": "サブスクリプション",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: subscriptions."
+        },
+        "visibility": {
+          "value": "表示/非表示",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: visibility."
+        }
+      },
+      "errors": {
+        "account_in_address": {
+          "value": "アドレスにアカウントを含めず、別に入力してください",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: account in address."
+        },
+        "account_missing": {
+          "value": "アカウント名を入力してください",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: account missing."
+        },
+        "address": {
+          "value": "アドレスが無効です: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: address."
+        },
+        "address_no_host": {
+          "value": "アドレスにサーバー名がありません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: address no host."
+        },
+        "address_scheme": {
+          "value": "{scheme}:// のアドレスには対応していません。https:// または http:// を使ってください",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {scheme} is a protocol or sign-in method. Subject: address scheme."
+        },
+        "already_exists": {
+          "value": "{path} は既に存在します",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: already exists."
+        },
+        "ca_file": {
+          "value": "{file}: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error; {file} is a file. Subject: ca file."
+        },
+        "cancelled": {
+          "value": "キャンセルしました",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: cancelled."
+        },
+        "changed": {
+          "value": "計画の作成後に変更されました",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: changed."
+        },
+        "check_domain_password": {
+          "value": "アカウント名とパスワードを確認してください。ドメイン アカウントは ドメイン\\名前 と書きます",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: check domain password."
+        },
+        "check_password": {
+          "value": "アカウント名とパスワードを確認してください",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: check password."
+        },
+        "connection": {
+          "value": "レポート サーバーに接続できませんでした: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: connection."
+        },
+        "dataset_empty": {
+          "value": "共有データセットに DataSet 要素がありません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: dataset empty."
+        },
+        "definition_too_large": {
+          "value": "レポート定義が大きすぎて読み取れません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: definition too large."
+        },
+        "export_newer": {
+          "value": "このエクスポートは新しいバージョンの SQLly で作成されました",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: export newer."
+        },
+        "file_path": {
+          "value": "ファイル パス {path} は許可されていません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: file path."
+        },
+        "folder_not_empty": {
+          "value": "{folder} には既に他のファイルがあります。空のフォルダーか以前のエクスポートを選んでください",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {folder} is a folder."
+        },
+        "forbidden": {
+          "value": "許可されていません: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: forbidden."
+        },
+        "gone": {
+          "value": "計画の作成後に削除されました",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: gone."
+        },
+        "insecure_auth": {
+          "value": "暗号化されていない http:// での {scheme} サインインは、ネットワーク経路上の誰でも読み取りや中継ができます。https:// を使うか、このサーバーで許可してください",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {scheme} is a protocol or sign-in method. Subject: insecure auth."
+        },
+        "item_path": {
+          "value": "{path} は有効なレポート パスではありません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: item path."
+        },
+        "link_nowhere": {
+          "value": "リンク レポートの参照先がありません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: link nowhere."
+        },
+        "list_newer": {
+          "value": "保存済みのレポート サーバーは新しいバージョンの SQLly で書き込まれています",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: list newer."
+        },
+        "manifest_too_large": {
+          "value": "マニフェストが大きすぎて読み取れません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: manifest too large."
+        },
+        "manifest_twice": {
+          "value": "{file} に {path} が 2 回記載されています",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {file} is a file; {path} is a path on the report server."
+        },
+        "manifest_unreadable": {
+          "value": "{file} を読み取れません: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error; {file} is a file. Subject: manifest unreadable."
+        },
+        "mapping_password": {
+          "value": "{source} の接続文字列にパスワードが含まれています。取り除いて、ログイン情報として入力してください",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: mapping password."
+        },
+        "name_missing": {
+          "value": "サーバーに名前を付けてください",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: name missing."
+        },
+        "name_taken": {
+          "value": "{name} という名前のレポート サーバーは既にあります",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: name taken."
+        },
+        "needs_portal": {
+          "value": "Power BI レポート、ブック、KPI には Web ポータルの REST API が必要です: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: needs portal."
+        },
+        "no_file": {
+          "value": "{path} にファイルがありません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: no file."
+        },
+        "no_sign_in_offered": {
+          "value": "SQLly が対応するサインイン方法をサーバーが提供していません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: no sign in offered."
+        },
+        "no_such_server": {
+          "value": "{name} という名前の保存済みレポート サーバーはありません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: no such server."
+        },
+        "no_web_service": {
+          "value": "このアカウントはレポート サーバーの Web サービスを使用できません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: no web service."
+        },
+        "no_windows_sign_in": {
+          "value": "サーバーは Windows サインインを提供していません。提供されているのは {offered} のみです",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {offered} lists sign-in methods."
+        },
+        "not_a_dataset": {
+          "value": "共有データセットの定義ではありません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: not a dataset."
+        },
+        "not_a_kpi": {
+          "value": "{path} は KPI ファイルではありません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: not a kpi."
+        },
+        "not_a_report": {
+          "value": "レポート定義ではありません。ルート要素は {element} です",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {element} is an XML element name. Subject: not a report."
+        },
+        "not_a_source": {
+          "value": "データソース ファイルではありません。ルート要素は {element} です",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {element} is an XML element name. Subject: not a source."
+        },
+        "not_found": {
+          "value": "{path} が見つかりませんでした",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: not found."
+        },
+        "not_through_portal": {
+          "value": "この種類のアイテムは Web ポータル経由で読み取りません: {kind}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {kind} is a kind of item."
+        },
+        "only_kerberos": {
+          "value": "サーバーは Kerberos チケットのみを受け付けますが、SQLly はまだ対応していません。レポート サーバーで NTLM を有効にするか、https で基本認証を有効にしてください",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: only kerberos."
+        },
+        "other_server": {
+          "value": "要求先が接続中のサーバーと異なります",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: other server."
+        },
+        "other_sign_in": {
+          "value": "{used} サインインを送信しましたが、サーバーが提供しているのは次のとおりです: {offered}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {offered} lists sign-in methods; {used} is a sign-in method."
+        },
+        "password_missing": {
+          "value": "{name} のパスワードを入力してください",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: password missing."
+        },
+        "portal_differs": {
+          "value": "Web ポータルは新しいバージョンを受け付けましたが、現在の内容は送信したものと異なります。ポータルで確認してください",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: portal differs from what was sent."
+        },
+        "portal_kept_old": {
+          "value": "Web ポータルは新しいバージョンを受け付けましたが、古いバージョンのままです",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: portal kept old."
+        },
+        "portal_pages": {
+          "value": "Web ポータルがアイテムをページに分けて返しましたが、SQLly はまだ読み取れません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: portal pages."
+        },
+        "portal_unread": {
+          "value": "Web ポータルから取得できなかったため、Power BI レポート、ブック、KPI を読み取れませんでした: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: portal items could not be read."
+        },
+        "production_not_confirmed": {
+          "value": "{name} は本番サーバーですが、確認されていません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: production not confirmed."
+        },
+        "protocol": {
+          "value": "レポート サーバーから予期しない応答がありました: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: protocol."
+        },
+        "request_unbuildable": {
+          "value": "要求を作成できません: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: request unbuildable."
+        },
+        "run_finished": {
+          "value": "この実行で残っている作業はありません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: nothing left in a run."
+        },
+        "run_format": {
+          "value": "{file} は別のバージョンの SQLly で書き込まれたため、このバージョンでは続行できません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: record from another version."
+        },
+        "run_in_use": {
+          "value": "別の実行が {file} を使用しています。終了するまでお待ちください",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: record in use."
+        },
+        "run_moved": {
+          "value": "前回の実行では {was} を使いましたが、現在は {now} です。そこで完了させるとアイテムが漏れる可能性があるため、新しい計画を作成してください",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: retry after an address change."
+        },
+        "run_onto_itself": {
+          "value": "{target} はソースそのものです",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: retry onto the source."
+        },
+        "run_other": {
+          "value": "前回の実行は {source} から {target} へのものでした。再試行には同じ組み合わせが必要です",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: retry between other places."
+        },
+        "run_unreadable": {
+          "value": "{file} は実行の記録ではありません: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: record of a run is damaged."
+        },
+        "schedule_missing": {
+          "value": "共有スケジュール {name} がありません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: schedule missing."
+        },
+        "server_name": {
+          "value": "{host} は有効なサーバー名ではありません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {host} is a server name."
+        },
+        "sign_in_unsendable": {
+          "value": "サインイン情報を送信できません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: sign in unsendable."
+        },
+        "source_changed": {
+          "value": "計画の作成後にコピー元で変更されました",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: source changed."
+        },
+        "source_empty": {
+          "value": "データソースに ConnectionProperties がありません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: source empty."
+        },
+        "source_gone": {
+          "value": "計画の作成後にコピー元で削除されました",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: source gone."
+        },
+        "source_undefined": {
+          "value": "データソースに定義がありません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: source undefined."
+        },
+        "subscription_not_off": {
+          "value": "このサーバーはサブスクリプションを無効にできないため、残しませんでした ({detail})。有効のままコピーするか、手動で作成してください",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: subscription not off."
+        },
+        "subscription_stuck": {
+          "value": "サブスクリプションを作成しましたが、無効化 ({off}) も削除 ({remove}) もできませんでした。サーバー上で削除してください",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {off} and {remove} are underlying errors."
+        },
+        "text_encoding": {
+          "value": "ファイルは有効な UTF-8 または UTF-16 テキストではありません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: text encoding."
+        },
+        "too_many_files": {
+          "value": "フォルダー内のファイルが多すぎます",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: too many files."
+        },
+        "unauthorized": {
+          "value": "レポート サーバーがサインインを拒否しました: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: unauthorized."
+        },
+        "utf16": {
+          "value": "ファイルは有効な UTF-16 ではありません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: utf16."
+        },
+        "utf16_short": {
+          "value": "UTF-16 ファイルが途中で切れています",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: utf16 short."
+        },
+        "xml_dtd": {
+          "value": "XML に DTD が含まれています。定義では許可されていません",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: xml dtd."
+        },
+        "xml_too_deep": {
+          "value": "XML の入れ子が {limit} 階層を超えています",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {limit} is a number."
+        },
+        "xml_too_large": {
+          "value": "XML は {size} MB で、上限の {limit} MB を超えています",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {limit} is a number; {size} is a number."
+        },
+        "xml_unreadable": {
+          "value": "XML を読み取れません: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: xml unreadable."
+        }
+      },
+      "impact": {
+        "kind_not_searched": {
+          "value": "SQLly はこの種類のクエリを読み取りません: {kind}",
+          "location": "Report Servers tab → Find uses → Why column of the grid: why an item was not searched. Subject: kind not searched."
+        },
+        "subscription_not_searched": {
+          "value": "データ駆動型サブスクリプションには独自のクエリがあり、SQLly はそれを読み取りません",
+          "location": "Report Servers tab → Find uses → Why column of the grid: why an item was not searched. Subject: subscription not searched."
+        }
+      },
+      "kinds": {
+        "data_source": {
+          "value": "データソース",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: data source."
+        },
+        "dataset": {
+          "value": "共有データセット",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: dataset."
+        },
+        "folder": {
+          "value": "フォルダー",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: folder."
+        },
+        "kpi": {
+          "value": "KPI",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: kpi."
+        },
+        "linked_report": {
+          "value": "リンク レポート",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: linked report."
+        },
+        "mobile_report": {
+          "value": "モバイル レポート",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: mobile report."
+        },
+        "power_bi": {
+          "value": "Power BI レポート",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: power bi."
+        },
+        "report": {
+          "value": "レポート",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: report."
+        },
+        "report_model": {
+          "value": "レポート モデル",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: report model."
+        },
+        "report_part": {
+          "value": "レポート パーツ",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: report part."
+        },
+        "resource": {
+          "value": "リソース",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: resource."
+        },
+        "unknown": {
+          "value": "不明な種類",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: unknown."
+        },
+        "workbook": {
+          "value": "Excel ブック",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: workbook."
+        }
+      },
+      "not_carried": {
+        "data_driven": {
+          "value": "データ ドリブン サブスクリプション ({count})。コピー先で作り直してください",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. {count} is a number. Subject: data driven."
+        },
+        "history": {
+          "value": "レポート履歴、スナップショット、キャッシュ設定、コメント、個人用レポートの設定",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: history."
+        },
+        "owners": {
+          "value": "サブスクリプションの所有者。コピーを実行したアカウントが所有者になります",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: owners."
+        },
+        "passwords": {
+          "value": "データソースのパスワード ({count})。レポート サーバーは返さないため、入力し直してください",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. {count} is a number. Subject: passwords."
+        },
+        "power_bi": {
+          "value": "Power BI レポートのデータソースのログイン、更新計画、行レベルのロール。コピー先で設定してください",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: power bi."
+        },
+        "security": {
+          "value": "アイテムのセキュリティ (選択されていないため)。新しいアイテムはフォルダーから継承します",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: security."
+        },
+        "server": {
+          "value": "サーバー設定、システム ロール、暗号化キー",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: server."
+        },
+        "share_passwords": {
+          "value": "ファイル共有サブスクリプション内のパスワード",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: share passwords."
+        },
+        "subscription_language": {
+          "value": "サブスクリプションの言語。レポート サーバーは設定されている言語を示さないため、SQLly は米国英語を指定し、コピーはその書式を使う可能性があります。パラメーターの日付を確認してください",
+          "location": "Report Servers tab → Copy and deploy → plan, list of what is not copied: entry about the language of subscriptions."
+        },
+        "subscriptions": {
+          "value": "サブスクリプションと共有スケジュール (選択されていないため)",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: subscriptions."
+        }
+      },
+      "plan": {
+        "changed_since_run": {
+          "value": "ターゲットにある内容は、前回の実行が書き込もうとしたものと異なります。誰かが変更したか、このサーバーが別の形式で保存している可能性があります。そのまま残します。置き換えるには新しい計画を作成してください",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: changed since run."
+        },
+        "current_source": {
+          "value": "前回の実行以降にソースで変更されており、これは現在のバージョンです。その実行で完了したアイテムは当時のバージョンのままです",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: current source version."
+        },
+        "dataset_broken": {
+          "value": "データセット {name} はコピー元で既に壊れています",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {name} is a name. Subject: dataset broken."
+        },
+        "dataset_not_there": {
+          "value": "データセット {name} の参照先 {path} がコピー先にありません",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {name} is a name; {path} is a path on the report server. Subject: dataset not there."
+        },
+        "folder_permissions": {
+          "value": "ソースのフォルダーと同じ権限がありません。前回の実行では設定できず、その後に別の権限が設定されています。誰が開けるか確認してください。置き換えるには新しい計画を作成してください",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: folder permissions."
+        },
+        "link_not_there": {
+          "value": "リンク先の {path} がコピー先にありません",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {path} is a path on the report server."
+        },
+        "login_overwritten": {
+          "value": "置き換えると、このサーバーに保存されているパスワードが削除されます",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: login overwritten."
+        },
+        "no_rest": {
+          "value": "コピー先にはこの種類のアイテム用の REST API がありません",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case."
+        },
+        "not_copied": {
+          "value": "この種類のアイテムはコピーできません: {kind}",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {kind} is a kind of item. Subject: not copied."
+        },
+        "other_kind": {
+          "value": "同じ名前の別のものが既にあります: {kind}",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {kind} is a kind of item. Subject: other kind."
+        },
+        "set_again": {
+          "value": "完了させるとデータ ソース、パラメーター、およびコピー対象の場合は権限が再設定されます。その後に手動で変更されたものも対象です",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: set again."
+        },
+        "shared_lost_password": {
+          "value": "新しい接続はパスワードが失われているため、現在の接続を維持します。このサーバー用の接続を入力してください",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: shared lost password."
+        },
+        "source_broken": {
+          "value": "データソース {name} はコピー元で既に壊れています",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {name} is a name. Subject: source broken."
+        },
+        "source_changed_since_run": {
+          "value": "前回の実行以降にソースで変更されたため、今完了させると 2 つのバージョンが混在します。そのまま残します。現在のバージョンをコピーするには新しい計画を作成してください",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: source changed since run."
+        },
+        "source_gone": {
+          "value": "ソースにはもう存在しないため、そのままにします",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: no longer at the source."
+        },
+        "source_lost_password": {
+          "value": "新しい接続はパスワードが失われているため、データソース {name} は現在の接続を維持します。このサーバー用の接続を入力してください",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: source lost password."
+        },
+        "source_needs_login": {
+          "value": "新しい接続にはログイン情報が必要なため、データソース {name} は現在の接続を維持します。このサーバー用に入力してください",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: source needs login."
+        },
+        "source_not_there": {
+          "value": "データソース {name} の参照先 {path} がコピー先にありません",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {name} is a name; {path} is a path on the report server. Subject: source not there."
+        },
+        "source_unreadable": {
+          "value": "読み取れません: {detail}",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {detail} is the underlying error. Subject: source unreadable."
+        },
+        "source_version_unknown": {
+          "value": "前回の実行はどのバージョンを使ったかを記録していないため、現在のバージョンは他のサーバーが受け取ったものより新しい可能性があります。新しい計画では現在のバージョンをコピーします",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: source version unknown."
+        },
+        "subscription_left_on": {
+          "value": "{what} は前回の実行で作成されましたが、無効にできませんでした。まだ動作しています。サーバーで無効にしてください",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: subscription left on."
+        },
+        "subscription_off": {
+          "value": "{what} はコピー元で動作していないため、コピーもオフになります",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: subscription off."
+        },
+        "subscription_unsure": {
+          "value": "{what} はこのサーバーで動作していますが、前回の実行で作成されたものかどうか不明です。有効のままにします。不要な場合はサーバーで無効にしてください",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: subscription of unknown origin."
+        },
+        "target_unreadable": {
+          "value": "コピー先のアイテムを読み取れません: {detail}",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {detail} is the underlying error. Subject: target unreadable."
+        }
+      },
+      "readiness": {
+        "already": {
+          "detail": {
+            "value": "別のサーバーへの移行手順も同じです。2 つを同じコンピューターに置くことはできません。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"This is already Power BI Report Server\"."
+          },
+          "title": {
+            "value": "既に Power BI Report Server です",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: already."
+          }
+        },
+        "assemblies": {
+          "detail": {
+            "value": "新しいサーバーに同じアセンブリをインストールし、ポリシー ファイルで許可してください。そうしないとこれらのレポートは失敗します。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Reports that need custom assemblies\"."
+          },
+          "title": {
+            "value": "カスタム アセンブリが必要なレポート",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: assemblies."
+          }
+        },
+        "backup": {
+          "detail": {
+            "value": "インプレース アップグレードはありません。保存されたログイン情報はキーがないと読み取れません。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Back up the encryption key and both databases\"."
+          },
+          "title": {
+            "value": "暗号化キーと 2 つのデータベースをバックアップする",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: backup."
+          }
+        },
+        "broken": {
+          "detail": {
+            "value": "これらのレポートに必要なデータソースまたは共有データセットが既にありません。現在も失敗し、移行後も失敗します。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Reports with broken references\"."
+          },
+          "title": {
+            "value": "参照が壊れているレポート",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: broken."
+          }
+        },
+        "custom_items": {
+          "detail": {
+            "value": "カスタム コントロールごとに、新しいサーバーへのインストールと登録が必要です。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Reports with custom report items\"."
+          },
+          "title": {
+            "value": "カスタム レポート アイテムを含むレポート",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: custom items."
+          }
+        },
+        "data_driven": {
+          "detail": {
+            "value": "アイテム単位ではコピーされず、Enterprise エディションが必要です。データベースごと移行すると維持されます。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Data-driven subscriptions\"."
+          },
+          "title": {
+            "value": "データ ドリブン サブスクリプション",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: data driven."
+          }
+        },
+        "images": {
+          "detail": {
+            "value": "新しいサーバーの自動実行アカウントがこれらのアドレスにアクセスできる必要があります。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Reports with external images\"."
+          },
+          "title": {
+            "value": "外部画像を含むレポート",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: images."
+          }
+        },
+        "license": {
+          "detail": {
+            "value": "Power BI Report Server は SQL Server 2025 Standard と Enterprise に付属します。2022 以前では、有効なソフトウェア アシュアランス付きの Enterprise コア ライセンスが必要です。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Check the license\"."
+          },
+          "title": {
+            "value": "ライセンスを確認する",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: license."
+          }
+        },
+        "logins": {
+          "detail": {
+            "value": "アイテムをコピーしてもこれらのパスワードは移りません。入力し直してください。レポート サーバー データベースを暗号化キーと一緒に移行すると維持されます。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Stored logins\"."
+          },
+          "title": {
+            "value": "保存されたログイン情報",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: logins."
+          }
+        },
+        "mobile": {
+          "detail": {
+            "value": "2019 年から非推奨です。Microsoft は Power BI レポートを案内しています。まだ使っているものは作り直してください。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Mobile reports\"."
+          },
+          "title": {
+            "value": "モバイル レポート",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: mobile."
+          }
+        },
+        "models": {
+          "detail": {
+            "value": "モデル (.smdl) はどの API でも移せません。モデルを使うレポートは、データベースへのクエリに変える必要があります。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Report models\"."
+          },
+          "title": {
+            "value": "レポート モデル",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: models."
+          }
+        },
+        "old_schema": {
+          "detail": {
+            "value": "SQL Server 2008 以前向けに書かれています。今も動作します。現在のデザイナーで開くと形式が更新されます。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Older report definitions\"."
+          },
+          "title": {
+            "value": "古いレポート定義",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: old schema."
+          }
+        },
+        "parts": {
+          "detail": {
+            "value": "レポート パーツ ギャラリーは非推奨で、代わりはありません。レポートには既にあるコピーが残ります。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Report parts\"."
+          },
+          "title": {
+            "value": "レポート パーツ",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: parts."
+          }
+        },
+        "portal": {
+          "title": {
+            "value": "Web ポータルを読み取れませんでした",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: portal not read."
+          }
+        },
+        "recent": {
+          "detail": {
+            "value": "2022 リリースからの移行には、2025 年 5 月以降の Power BI Report Server が必要です。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Choose a recent release\"."
+          },
+          "title": {
+            "value": "新しいリリースを選ぶ",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: recent."
+          }
+        },
+        "time": {
+          "detail": {
+            "value": "2022 リリースのセキュリティ更新は 2033 年 1 月 11 日までです。これより新しい Reporting Services は出ません。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Time you have\"."
+          },
+          "title": {
+            "value": "残された時間",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: time."
+          }
+        },
+        "too_old": {
+          "detail": {
+            "value": "Microsoft がサポートする移行元は 2008 リリース以降です。代わりにアイテムをコピーしてください。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"This server is too old to migrate\"."
+          },
+          "title": {
+            "value": "このサーバーは古すぎて移行できません",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: too old."
+          }
+        },
+        "typed_passwords": {
+          "detail": {
+            "value": "接続にパスワードが書かれています。ファイルを共有する前に、保存されたログイン情報に移してください。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Passwords inside connection strings\"."
+          },
+          "title": {
+            "value": "接続文字列内のパスワード",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: typed passwords."
+          }
+        },
+        "unknown_kind": {
+          "detail": {
+            "value": "これらは確認されておらず、コピーもされません。サーバー上で確認してください。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Items of a kind SQLly does not know\"."
+          },
+          "title": {
+            "value": "SQLly が認識しない種類のアイテム",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: unknown kind."
+          }
+        },
+        "unreadable": {
+          "detail": {
+            "value": "これらについては、この一覧の確認は何も行われていません。レポート デザイナーで開いてください。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Items that could not be read\"."
+          },
+          "title": {
+            "value": "読み取れなかったアイテム",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: unreadable."
+          }
+        },
+        "version_unknown": {
+          "detail": {
+            "value": "移行できるかどうかはバージョンによります。確認するにはサーバー自体を開いてください。",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"The server's version is not known\"."
+          },
+          "title": {
+            "value": "サーバーのバージョンが不明です",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: version unknown."
+          }
+        }
+      },
+      "reasons": {
+        "database": {
+          "value": "レポートのデータベースが不明",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: database."
+        },
+        "dialect": {
+          "value": "データソースからは、どの種類の SQL かわかりません",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: dialect."
+        },
+        "dynamic": {
+          "value": "クエリが文字列を実行している",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: dynamic."
+        },
+        "expression": {
+          "value": "クエリはレポートが評価する式",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: expression."
+        },
+        "in_string": {
+          "value": "実行時に組み立てられる SQL に名前がある",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: in string."
+        },
+        "named": {
+          "value": "クエリ内に名前がある",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: named."
+        },
+        "not_looked_up": {
+          "value": "{object} を呼び出していますが、それが何を使用しているかは調べていません",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: not looked up."
+        },
+        "not_parsed": {
+          "value": "クエリの一部を解釈できませんでした",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: not parsed."
+        },
+        "not_sql": {
+          "value": "クエリが SQL ではない",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: not sql."
+        },
+        "schema": {
+          "value": "スキーマなしで書かれている",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: schema."
+        },
+        "shared_column": {
+          "value": "同名の列があるが、複数のテーブルのどれか不明",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: shared column."
+        },
+        "star": {
+          "value": "SELECT * ですべての列を読み取る",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: star."
+        },
+        "through": {
+          "value": "{object} 経由",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. {object} is a view or procedure."
+        },
+        "unclear": {
+          "value": "{object} を使用していますが、それが使用しているすべてを SQLly は追跡できません",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: unclear."
+        },
+        "unreadable": {
+          "value": "定義を読み取れなかった",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: unreadable."
+        }
+      },
+      "results": {
+        "backup_failed": {
+          "value": "バックアップに失敗したため、何も書き込みませんでした: {detail}",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {detail} is the underlying error. Subject: backup failed."
+        },
+        "cancelled": {
+          "value": "キャンセルしました",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: cancelled."
+        },
+        "login_lost": {
+          "value": "レポートの置き換え時に、データソース {name} の保存されたログイン情報が失われました。サーバーで再入力してください",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: login lost."
+        },
+        "may_be_written": {
+          "value": "サーバーからの確認がないため、書き込まれた可能性があります。再試行時に最初に確認します",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: may be written."
+        },
+        "no_folder": {
+          "value": "フォルダー {path} を作成できませんでした",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {path} is a path on the report server."
+        },
+        "not_backed_up": {
+          "value": "バックアップできなかったため、置き換えませんでした: {detail}",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {detail} is the underlying error. Subject: not backed up."
+        },
+        "not_in_retry": {
+          "value": "再試行の対象ではないため、書き込みませんでした",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: not in the retry list."
+        },
+        "not_removed_incomplete": {
+          "value": "一部を読み取れなかったため、古いファイルは削除していません",
+          "location": "Report Servers tab → Export section: warning under the result when old files stay, lower case. Subject: incomplete."
+        },
+        "not_removed_portal": {
+          "value": "Web ポータルが Power BI レポート、ブック、KPI を一覧表示しないため、それらの古いファイルは残しました",
+          "location": "Report Servers tab → Export section: warning under the result when old files stay, lower case. Subject: portal."
+        },
+        "not_removed_scope": {
+          "value": "一部のアイテムだけが選択されたため、古いファイルは削除していません",
+          "location": "Report Servers tab → Export section: warning under the result when old files stay, lower case. Subject: scope."
+        },
+        "not_set": {
+          "value": "{what}を設定できませんでした: {detail}",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {detail} is the underlying error; {what} is a setting such as security."
+        },
+        "server_lost": {
+          "value": "サーバーとの接続が切れました",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: server lost."
+        },
+        "stopped": {
+          "value": "エラーの後に停止しました",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: stopped."
+        },
+        "subscription": {
+          "value": "サブスクリプション「{name}」",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {name} is a name."
+        },
+        "subscription_language": {
+          "value": "{what} の作成時、SQLly は米国英語を指定しました。レポート サーバーは元の言語を示さないためです。コピーは米国の書式を使う可能性があるため、パラメーターの日付を確認してください",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: subscription language."
+        },
+        "subscription_unnamed": {
+          "value": "名前のないサブスクリプション",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: subscription unnamed."
+        }
+      },
+      "usage": {
+        "empty": {
+          "value": "実行ログに実行記録がまったくないため、未使用とは判断できません",
+          "location": "Report Servers tab → Usage section: warning under the summary line. Subject: empty log."
+        },
+        "other_server": {
+          "value": "このログのレポートはいずれもこのサーバーにありません。正しいレポート サーバー データベースか確認してください",
+          "location": "Report Servers tab → Usage section: warning under the summary line. Subject: other server."
+        },
+        "turned_off": {
+          "value": "このサーバーは実行ログを記録していないため、新しい実行が欠けており、未使用とは判断できません",
+          "location": "Report Servers tab → Usage section: warning under the summary line. Subject: turned off log."
+        }
+      },
+      "warnings": {
+        "basic_http": {
+          "value": "このアドレスは http:// なので、パスワードは保護されずに送信されます",
+          "location": "Report Servers tab → Servers: warning under a saved server. Subject: basic http."
+        },
+        "certificate": {
+          "value": "このサーバーでは証明書の確認が無効です。途中の第三者がすべてを読み取ったり変更したりできます",
+          "location": "Report Servers tab → Servers: warning under a saved server. Subject: certificate."
+        },
+        "windows_http": {
+          "value": "このアドレスは http:// なので、ネットワーク上の他者が Windows サインインを中継できます",
+          "location": "Report Servers tab → Servers: warning under a saved server. Subject: windows http."
+        }
+      }
+    },
+    "unfinished": {
+      "body": {
+        "value": "これらの実行は停止されたか、やり残しがあります。完了させる際はサーバーをもう一度確認し、書き込む前に計画を表示します。",
+        "location": "Report Servers tab → Copy and deploy section: explanation under the heading of the list of unfinished runs."
+      },
+      "forget_button": {
+        "value": "記録を破棄",
+        "location": "Report Servers tab → Copy and deploy section: small button after an unfinished run; removes it from the list and changes nothing on a server."
+      },
+      "plan_button": {
+        "value": "完了させる…",
+        "location": "Report Servers tab → Copy and deploy section: small button after an unfinished run; makes a plan for the rest of it."
+      },
+      "run": {
+        "value": "{source} から {targets} へ",
+        "location": "Report Servers tab → Copy and deploy section: one unfinished run in the list; {source} is a server or folder, {targets} is a list of servers."
+      },
+      "title": {
+        "value": "未完了",
+        "location": "Report Servers tab → Copy and deploy section: heading above a list of earlier runs that can still be finished."
       }
     }
   }

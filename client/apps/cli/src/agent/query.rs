@@ -280,7 +280,7 @@ async fn run_dry_run(args: QueryArgs) -> Result<(String, Value), CliError> {
     Ok((text, data))
 }
 
-fn cell_to_text(cell: &CellValue) -> String {
+pub(crate) fn cell_to_text(cell: &CellValue) -> String {
     match cell {
         CellValue::Null => String::new(),
         CellValue::Bool(b) => b.to_string(),

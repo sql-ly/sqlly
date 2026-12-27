@@ -72,6 +72,9 @@ pub enum ExplorerMenuAction {
     EditDefinition,
     ViewDependencies,
     FindUsages,
+    /// Reports on the open report server that use this object.
+    #[cfg(not(target_arch = "wasm32"))]
+    FindReports,
 
     RunProcedure,
     CopyInvocation,
@@ -2510,6 +2513,17 @@ fn object_extras(kind: &NodeKind, availability: &MenuAvailability) -> Vec<MenuEn
                 })
                 .collect(),
         });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(
+        availability.db,
+        DatabaseType::SqlServer | DatabaseType::AzureSqlDatabase
+    ) {
+        out.push(localized_action(
+            "explorer.menus.find_reports",
+            A::FindReports,
+            true,
+        ));
     }
     // The cart's script generation is native-only (the dump pipeline writes
     // files), so the browser preview never collects into a cart it can't open.

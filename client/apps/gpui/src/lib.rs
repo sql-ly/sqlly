@@ -290,6 +290,8 @@ mod redis_key_dialog;
 mod redis_key_view;
 #[cfg(not(target_arch = "wasm32"))]
 mod redis_streams;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod report_servers;
 mod schema_documentation;
 pub mod security_simulator;
 pub mod sql_to_kql;
@@ -349,8 +351,8 @@ mod notebook;
 /// A test binary keeps everything it writes (preferences, query history,
 /// notebooks, recovery copies) in a home folder of its own, never the real
 /// one: CI runs these tests under a real user account. macOS and Linux find
-/// the data folder from `HOME` / `XDG_DATA_HOME`; the notebook override also
-/// covers platforms that don't.
+/// the data folder from `HOME` / `XDG_DATA_HOME`; the notebook and report
+/// server overrides also cover platforms that don't.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[ctor::ctor(unsafe)]
 fn isolate_test_data() {
@@ -365,6 +367,7 @@ fn isolate_test_data() {
             "SQLLY_NOTEBOOK_DATA_DIR",
             home.join("sqlly-data").join("SQLLY").join("notebooks"),
         );
+        std::env::set_var("SQLLY_REPORT_SERVERS_DIR", home.join("report-servers"));
     }
 }
 use notebook::view as notebook_view;

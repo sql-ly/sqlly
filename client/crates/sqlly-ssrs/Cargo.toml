@@ -1,0 +1,57 @@
+[package]
+name = "sqlly-ssrs"
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "SQL Server Reporting Services and Power BI Report Server: inventory, SQL impact, export folders, copy, import and deployment to many servers. Native targets only."
+
+[lints]
+workspace = true
+
+[features]
+# An in-process report server that speaks the published SOAP and REST shapes
+# and checks NTLMv2 proofs. Used by tests and the docs-screenshot demo only.
+mock = []
+
+[dependencies]
+sqlly-lang = { workspace = true }
+sqlly-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+bytes = { workspace = true }
+sha2 = { workspace = true }
+rand = { workspace = true }
+base64 = "0.23"
+hmac = "0.13"
+md-5 = "0.11"
+url = "2"
+dirs = "7"
+roxmltree = "0.21"
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+keyring = { workspace = true }
+# NTLM signs in one TCP connection, so requests are sent on connections this
+# crate holds itself; a pooling client could move a handshake to another socket.
+hyper = { version = "1", features = ["http1", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+tokio-rustls = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+# Checks certificates against the OS trust store, company roots included.
+rustls-platform-verifier = "0.7"
+
+[dev-dependencies]
+sqlly-ssrs = { path = ".", features = ["mock"], version = "0.2.0" }
+tempfile = "3"
+
+[[example]]
+name = "mock_report_server"
+required-features = ["mock"]

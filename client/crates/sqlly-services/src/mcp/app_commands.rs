@@ -32,6 +32,7 @@ pub const APP_COMMANDS: &[(&str, &str)] = &[
     ("tools.sqlAgent", "Open SQL Server Agent jobs"),
     ("tools.extendedEvents", "Open Extended Events"),
     ("tools.fabricStudio", "Open Fabric Studio"),
+    ("tools.reportServers", "Open Report Servers"),
     ("tools.sqlToKql", "Open the SQL to KQL translator"),
     ("kusto.extentXray", "Open Extent X-ray"),
     ("tools.redisProfiler", "Open the Redis profiler"),

@@ -886,6 +886,9 @@ pub struct QueryTab {
     pub security_simulator: Option<Entity<crate::security_simulator::SecuritySimulatorView>>,
     /// Session-only Fabric Studio workbench tab.
     pub fabric_studio: Option<Entity<crate::fabric_studio::FabricStudioView>>,
+    /// Session-only Report Servers workbench tab.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub report_servers: Option<Entity<crate::report_servers::ReportServersView>>,
     /// Session-only SQL to KQL translator tab.
     pub sql_to_kql: Option<Entity<crate::sql_to_kql::SqlToKqlView>>,
     /// The language this tab's text is written in whatever its connection
@@ -1056,6 +1059,8 @@ impl QueryTab {
             lance_view: None,
             security_simulator: None,
             fabric_studio: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            report_servers: None,
             sql_to_kql: None,
             language_override: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1197,6 +1202,30 @@ impl QueryTab {
         false
     }
 
+    /// The Report Servers workbench, which only native builds have.
+    pub fn is_report_servers(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.report_servers.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
+    /// The tool tabs that are drawn whole, in place of editor and results.
+    pub fn workbench_view(&self) -> Option<gpui::AnyView> {
+        let view = self
+            .security_simulator
+            .clone()
+            .map(gpui::AnyView::from)
+            .or_else(|| self.fabric_studio.clone().map(gpui::AnyView::from));
+        #[cfg(not(target_arch = "wasm32"))]
+        let view = view.or_else(|| self.report_servers.clone().map(gpui::AnyView::from));
+        view
+    }
+
     /// A tab that hosts a tool surface (the DDL view, the security
     /// simulator, the SQL to KQL translator, Extent X-ray) instead of a
     /// query editor: it is not run, pinned to a connection, split, moved to
@@ -1206,6 +1235,7 @@ impl QueryTab {
         self.ddl_view.is_some()
             || self.security_simulator.is_some()
             || self.fabric_studio.is_some()
+            || self.is_report_servers()
             || self.sql_to_kql.is_some()
             || self.is_extent_xray()
             || self.is_diagram()

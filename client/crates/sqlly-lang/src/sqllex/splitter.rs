@@ -268,7 +268,7 @@ pub fn split_statement_tokens(src: &str, dialect: Dialect) -> Vec<Vec<Token<'_>>
 /// Token index ranges (trimmed of edge whitespace) for each statement in a
 /// pre-tokenized non-MySQL document. Lets `sqlparse` reuse a single token
 /// buffer across all statements without allocating per-statement `Vec<Token>`s.
-pub(crate) fn split_statement_token_ranges(
+pub fn split_statement_token_ranges(
     tokens: &[Token<'_>],
     src_len: usize,
     dialect: Dialect,

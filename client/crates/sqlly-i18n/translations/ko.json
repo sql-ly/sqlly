@@ -11809,6 +11809,10 @@
         "migration_check": {
           "location": "Command Palette → Tools commands: command title that opens Prove Migration, comparing all data of two databases after a migration.",
           "value": "마이그레이션 검증…"
+        },
+        "report_servers": {
+          "value": "보고서 서버",
+          "location": "Command palette → Tools: command opening the Report Servers tab for SQL Server Reporting Services and Power BI Report Server."
         }
       },
       "transaction": {
@@ -24226,6 +24230,10 @@
       "tool_migration_check": {
         "location": "Explorer → Server or database context menu → Tools: opens the window that compares two databases after a migration.",
         "value": "마이그레이션 검증…"
+      },
+      "find_reports": {
+        "value": "이 개체를 사용하는 보고서 찾기",
+        "location": "Explorer object context menu → Tools: item on tables, views, procedures and functions that finds the reports using the object."
       }
     },
     "native_restore": {
@@ -33820,6 +33828,10 @@
       "sql_to_kql": {
         "value": "SQL → KQL 번역기",
         "location": "Application menu bar → Tools menu: item that opens the SQL to KQL translator tab, which converts a SQL Server query into a Kusto (KQL) query locally."
+      },
+      "report_servers": {
+        "value": "보고서 서버",
+        "location": "Menu bar → Tools menu: item opening the Report Servers tab for SQL Server Reporting Services and Power BI Report Server."
       }
     },
     "view": {
@@ -103844,6 +103856,2124 @@
       "not_saved": {
         "value": "코드의 현재 최적화 수준을 저장할 수 없어 아무것도 컴파일하지 않았습니다: {error}",
         "location": "Oracle query tab → PL/SQL debugger panel → error line: compiling for debug was stopped because the old optimization level could not be read or written down; {error} is the reason."
+      }
+    }
+  },
+  "report_servers": {
+    "actions": {
+      "conflict": {
+        "value": "충돌",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item cannot be written as things are."
+      },
+      "create": {
+        "value": "만들기",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item is new on the target server."
+      },
+      "keep": {
+        "value": "유지",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item differs, and what is on the server stays."
+      },
+      "replace": {
+        "value": "바꾸기",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item differs and will be backed up and replaced."
+      },
+      "unchanged": {
+        "value": "변경 없음",
+        "location": "Report Servers tab → Copy and deploy → plan grid, Action column: the item is the same on both sides."
+      }
+    },
+    "compare": {
+      "column_differences": {
+        "value": "차이점",
+        "location": "Report Servers tab → Compare section: grid column header listing the settings that differ."
+      },
+      "column_kind": {
+        "value": "종류",
+        "location": "Report Servers tab → Compare section: grid column header for the kind of item (report, folder)."
+      },
+      "column_note": {
+        "value": "참고",
+        "location": "Report Servers tab → Compare section: grid column header for remarks about the comparison."
+      },
+      "column_path": {
+        "value": "항목",
+        "location": "Report Servers tab → Compare section: grid column header for the item's path."
+      },
+      "column_result": {
+        "value": "결과",
+        "location": "Report Servers tab → Compare section: grid column header saying whether the item is the same, different or on one side only."
+      },
+      "compare_button": {
+        "value": "비교",
+        "location": "Report Servers tab → Compare section: button that starts the comparison."
+      },
+      "different": {
+        "value": "다름",
+        "location": "Report Servers tab → Compare section: grid value when the item differs between the two places."
+      },
+      "folder_button": {
+        "value": "폴더 선택…",
+        "location": "Report Servers tab → Compare section: button that picks an export folder to compare with."
+      },
+      "folder_prompt": {
+        "value": "이 폴더와 비교",
+        "location": "Report Servers tab → Compare section: confirm button of the system folder dialog."
+      },
+      "noted": {
+        "value": "같지만 메모 있음: {count}",
+        "location": "Report Servers tab → Compare section: after the result line; {count} is a number of items whose Note column says what was not compared."
+      },
+      "only_differences_checkbox": {
+        "value": "차이점만 표시",
+        "location": "Report Servers tab → Compare section: checkbox that hides items that are the same."
+      },
+      "only_left": {
+        "value": "열린 쪽에만 있음",
+        "location": "Report Servers tab → Compare section: grid value when the other side does not have the item."
+      },
+      "only_right": {
+        "value": "다른 쪽에만 있음",
+        "location": "Report Servers tab → Compare section: grid value when the open server or folder does not have the item."
+      },
+      "same": {
+        "value": "같음",
+        "location": "Report Servers tab → Compare section: grid value when nothing differs."
+      },
+      "same_place": {
+        "value": "열려 있는 것과 다른 서버나 폴더를 선택하세요.",
+        "location": "Report Servers tab → Compare section: hint beside the Compare button when both sides are the same place."
+      },
+      "security_checkbox": {
+        "value": "보안 비교",
+        "location": "Report Servers tab → Compare section: checkbox that also compares who may see each item."
+      },
+      "server_placeholder": {
+        "value": "서버 선택",
+        "location": "Report Servers tab → Compare section: placeholder of the server dropdown."
+      },
+      "subscriptions_checkbox": {
+        "value": "구독 비교",
+        "location": "Report Servers tab → Compare section: checkbox that also compares report subscriptions."
+      },
+      "summary": {
+        "value": "같음 {same}개, 그 외 {other}개",
+        "location": "Report Servers tab → Compare section: result line; {same} and {other} are counts of items."
+      },
+      "unknown": {
+        "value": "알 수 없음",
+        "location": "Report Servers tab → Compare section: grid value when one side could not be read."
+      },
+      "with_label": {
+        "value": "비교 대상",
+        "location": "Report Servers tab → Compare section: label before the dropdown for the other server."
+      }
+    },
+    "deploy": {
+      "data_sources_button": {
+        "value": "데이터 원본…",
+        "location": "Report Servers tab → Copy and deploy section: small button after a server name that opens its connection strings and logins."
+      },
+      "enable_subscriptions_checkbox": {
+        "value": "복사한 구독을 바로 켜기",
+        "location": "Report Servers tab → Copy and deploy section: checkbox; when off, copied subscriptions arrive disabled."
+      },
+      "existing_heading": {
+        "value": "이미 있는 항목",
+        "location": "Report Servers tab → Copy and deploy section: heading above the choice to keep or replace existing items."
+      },
+      "folder_label": {
+        "value": "서버의 폴더",
+        "location": "Report Servers tab → Copy and deploy section: label of the field for the folder everything is put under."
+      },
+      "folder_placeholder": {
+        "value": "/ (원본과 같은 폴더)",
+        "location": "Report Servers tab → Copy and deploy section: placeholder of the target folder field."
+      },
+      "intro": {
+        "value": "열린 서버나 폴더의 보고서를 하나 이상의 서버에 배치합니다. 계획을 확인하기 전에는 아무것도 쓰지 않습니다.",
+        "location": "Report Servers tab → Copy and deploy section: explanation at the top."
+      },
+      "is_source": {
+        "value": "현재 열려 있는 원본",
+        "location": "Report Servers tab → Copy and deploy section: note after a server that is also the source."
+      },
+      "no_targets": {
+        "value": "먼저 서버 섹션에서 서버를 저장하세요.",
+        "location": "Report Servers tab → Copy and deploy section: shown when there are no saved servers."
+      },
+      "onto_itself": {
+        "value": "서버를 자기 자신에게 복사할 수 없습니다. 그 서버의 폴더나 다른 서버를 선택하세요.",
+        "location": "Report Servers tab → Copy and deploy section: error in the message strip."
+      },
+      "overwrite_sources_checkbox": {
+        "value": "공유 데이터 원본도 바꾸기",
+        "location": "Report Servers tab → Copy and deploy section: checkbox; data sources usually differ between servers on purpose."
+      },
+      "parameters_checkbox": {
+        "value": "서버에서 설정한 매개 변수 기본값과 프롬프트",
+        "location": "Report Servers tab → Copy and deploy section: checkbox that takes parameter settings along."
+      },
+      "plan_button": {
+        "value": "계획 만들기",
+        "location": "Report Servers tab → Copy and deploy section: button that compares with every chosen server and shows what would change."
+      },
+      "plan_hint": {
+        "value": "이 단계에서는 읽기만 합니다.",
+        "location": "Report Servers tab → Copy and deploy section: note beside the Make the plan button."
+      },
+      "policy_keep": {
+        "value": "유지",
+        "location": "Report Servers tab → Copy and deploy section: choice: items that exist on the server are left alone."
+      },
+      "policy_replace": {
+        "value": "백업하고 다른 항목 바꾸기",
+        "location": "Report Servers tab → Copy and deploy section: choice: differing items are saved to a backup folder and replaced."
+      },
+      "stop_on_error_checkbox": {
+        "value": "첫 오류에서 해당 서버 중지",
+        "location": "Report Servers tab → Copy and deploy section: checkbox; other servers still go on."
+      },
+      "targets_heading": {
+        "value": "대상 서버",
+        "location": "Report Servers tab → Copy and deploy section: heading above the list of servers."
+      },
+      "what_heading": {
+        "value": "포함할 내용",
+        "location": "Report Servers tab → Copy and deploy section: heading above the choice of items."
+      }
+    },
+    "editor": {
+      "allow_plain_checkbox": {
+        "value": "그래도 http://로 로그인합니다. 네트워크의 다른 사람이 로그인 정보를 읽거나 악용할 수 있습니다",
+        "location": "Report Servers tab → Servers section → server form: checkbox shown when the address starts with http://."
+      },
+      "any_certificate_checkbox": {
+        "value": "모든 인증서를 허용합니다. 테스트 서버에만 사용하세요",
+        "location": "Report Servers tab → Servers section → server form: checkbox that turns certificate checks off."
+      },
+      "ca_choose_button": {
+        "value": "파일 선택…",
+        "location": "Report Servers tab → Servers section → server form: button that picks the certificate authority file."
+      },
+      "ca_clear_button": {
+        "value": "지우기",
+        "location": "Report Servers tab → Servers section → server form: button that removes the chosen certificate file."
+      },
+      "ca_label": {
+        "value": "회사 인증서(CA 파일)",
+        "location": "Report Servers tab → Servers section → server form: label of the certificate authority file row."
+      },
+      "ca_prompt": {
+        "value": "이 인증서 사용",
+        "location": "Report Servers tab → Servers section → server form: confirm button of the system file dialog."
+      },
+      "cancel_button": {
+        "value": "취소",
+        "location": "Report Servers tab → Servers section → server form: button that closes the form without saving."
+      },
+      "edit_title": {
+        "value": "보고서 서버 편집",
+        "location": "Report Servers tab → Servers section → server form: form title for a saved server."
+      },
+      "environment_label": {
+        "value": "환경",
+        "location": "Report Servers tab → Servers section → server form: label of the choice between development, test, production."
+      },
+      "name_label": {
+        "value": "이름",
+        "location": "Report Servers tab → Servers section → server form: label of the name field."
+      },
+      "name_placeholder": {
+        "value": "운영 보고서",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the name field, an example name."
+      },
+      "new_title": {
+        "value": "새 보고서 서버",
+        "location": "Report Servers tab → Servers section → server form: form title for a new server."
+      },
+      "password_hint": {
+        "value": "암호는 이 컴퓨터의 자격 증명 저장소에 보관됩니다.",
+        "location": "Report Servers tab → Servers section → server form: hint under the password field."
+      },
+      "password_keep_placeholder": {
+        "value": "비워 두면 저장된 암호를 유지합니다",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the password field for a saved server."
+      },
+      "password_label": {
+        "value": "암호",
+        "location": "Report Servers tab → Servers section → server form: label of the password field."
+      },
+      "password_placeholder": {
+        "value": "암호",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the password field for a new server."
+      },
+      "portal_label": {
+        "value": "웹 포털 주소",
+        "location": "Report Servers tab → Servers section → server form: label of the optional web portal field."
+      },
+      "portal_placeholder": {
+        "value": "자동으로 알아낼 수 없을 때만 입력",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the web portal field."
+      },
+      "remove_button": {
+        "value": "제거",
+        "location": "Report Servers tab → Servers section → server form: button that removes the saved server."
+      },
+      "remove_confirm_button": {
+        "value": "암호까지 함께 제거",
+        "location": "Report Servers tab → Servers section → server form: the same button after the first press, asking once more."
+      },
+      "replacement_error": {
+        "value": "이 줄을 이전=새 형식으로 쓰세요: {line}",
+        "location": "Report Servers tab → Servers section → server form: error in the message strip; {line} is the line the user typed."
+      },
+      "replacements_hint": {
+        "value": "한 줄에 하나씩 입력하세요. 이 서버로 보고서를 복사할 때 연결 문자열에 적용됩니다.",
+        "location": "Report Servers tab → Servers section → server form: hint under the database server names field."
+      },
+      "replacements_label": {
+        "value": "변경할 데이터베이스 서버 이름",
+        "location": "Report Servers tab → Servers section → server form: label of the field with old and new database server names."
+      },
+      "replacements_placeholder": {
+        "value": "SQLTEST=SQLPROD",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the same field, an example."
+      },
+      "save_button": {
+        "value": "저장 후 테스트",
+        "location": "Report Servers tab → Servers section → server form: button that saves the server and connects to it."
+      },
+      "sign_in_basic": {
+        "value": "기본",
+        "location": "Report Servers tab → Servers section → server form: sign-in choice: HTTP Basic authentication."
+      },
+      "sign_in_label": {
+        "value": "로그인 방식",
+        "location": "Report Servers tab → Servers section → server form: label of the sign-in method choice."
+      },
+      "sign_in_none": {
+        "value": "없음",
+        "location": "Report Servers tab → Servers section → server form: sign-in choice: no account."
+      },
+      "sign_in_windows": {
+        "value": "Windows",
+        "location": "Report Servers tab → Servers section → server form: sign-in choice: a Windows account (NTLM)."
+      },
+      "url_label": {
+        "value": "주소",
+        "location": "Report Servers tab → Servers section → server form: label of the server address field."
+      },
+      "url_placeholder": {
+        "value": "https://reports.example.com/ReportServer",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the address field, an example address."
+      },
+      "user_label": {
+        "value": "계정",
+        "location": "Report Servers tab → Servers section → server form: label of the account name field."
+      },
+      "user_placeholder": {
+        "value": "도메인\\이름",
+        "location": "Report Servers tab → Servers section → server form: placeholder of the account field, showing how a domain account is written."
+      }
+    },
+    "empty": {
+      "no_servers_body": {
+        "value": "서버 섹션에서 추가하거나 보고서 파일이 있는 폴더를 여세요.",
+        "location": "Report Servers tab → section body: when nothing is open, explanation. Subject: no servers body."
+      },
+      "no_servers_title": {
+        "value": "아직 보고서 서버가 없습니다",
+        "location": "Report Servers tab → section body: when nothing is open, title. Subject: no servers title."
+      },
+      "nothing_open_body": {
+        "value": "위에서 서버를 선택하거나 보고서 파일이 있는 폴더를 여세요. 서버가 없어도 사용할 수 있습니다.",
+        "location": "Report Servers tab → section body: when nothing is open, explanation. Subject: nothing open body."
+      },
+      "nothing_open_title": {
+        "value": "보고서 위치를 선택하세요",
+        "location": "Report Servers tab → section body: when nothing is open, title. Subject: nothing open title."
+      },
+      "reading_body": {
+        "value": "정의, 데이터 원본, 구독은 한 번만 읽고 이 탭이 열려 있는 동안 유지합니다.",
+        "location": "Report Servers tab → section body: when nothing is open, explanation while reading."
+      },
+      "reading_title": {
+        "value": "보고서를 읽는 중",
+        "location": "Report Servers tab → section body: when nothing is open, title while reading."
+      }
+    },
+    "export": {
+      "done_title": {
+        "value": "내보내기 완료",
+        "location": "Report Servers tab → Export section: title of the result."
+      },
+      "export_button": {
+        "value": "폴더로 내보내기…",
+        "location": "Report Servers tab → Export section: button that asks for a folder and exports."
+      },
+      "folder_prompt": {
+        "value": "여기로 내보내기",
+        "location": "Report Servers tab → Export section: confirm button of the system folder dialog."
+      },
+      "intro": {
+        "value": "서버의 폴더 구조대로 일반 .rdl, .rds, .rsd 파일과 매니페스트를 씁니다. 결과는 Git에 넣기 좋고 나중에 가져올 수 있습니다.",
+        "location": "Report Servers tab → Export section: explanation at the top."
+      },
+      "logins_heading": {
+        "value": "이 데이터 원본에는 저장된 암호가 있습니다. 보고서 서버는 암호를 돌려주지 않으므로 내보내기에 포함되지 않습니다:",
+        "location": "Report Servers tab → Export section: warning above a list of data sources."
+      },
+      "remove_missing_checkbox": {
+        "value": "서버에서 없어진 항목의 파일 제거",
+        "location": "Report Servers tab → Export section: checkbox for exporting again into the same folder."
+      },
+      "removed": {
+        "value": "서버에 없는 파일 {count}개를 제거했습니다.",
+        "location": "Report Servers tab → Export section: result line; {count} is a number of files."
+      },
+      "show_folder_button": {
+        "value": "폴더 표시",
+        "location": "Report Servers tab → Export section: button that opens the export folder in the file manager."
+      },
+      "stopped_title": {
+        "value": "내보내기가 끝나기 전에 중지됨",
+        "location": "Report Servers tab → Export section: title of the result after the user pressed Stop."
+      },
+      "typed_heading": {
+        "value": "이 데이터 원본은 연결 문자열에 암호가 있으며, 파일에는 들어 있지 않습니다:",
+        "location": "Report Servers tab → export result, plan and results: warning above a list of data sources whose connection string had a password."
+      },
+      "typed_passwords": {
+        "value": "이 보고서는 정의에 암호가 적혀 있으며, 내보낸 파일에도 들어 있습니다:",
+        "location": "Report Servers tab → Export section: warning above a list of reports."
+      },
+      "written": {
+        "value": "항목 {count}개를 {folder}에 썼습니다.",
+        "location": "Report Servers tab → Export section: result line; {folder} is a path."
+      }
+    },
+    "impact": {
+      "cannot_tell": {
+        "value": "알 수 없음",
+        "location": "Report Servers tab → Find uses section: grid value: the report's SQL cannot be read, so it may or may not use the object."
+      },
+      "column_confidence": {
+        "value": "결과",
+        "location": "Report Servers tab → Find uses section: grid column header saying how sure the match is."
+      },
+      "column_dataset": {
+        "value": "데이터 세트",
+        "location": "Report Servers tab → Find uses section: grid column header for the query's name in the report."
+      },
+      "column_label": {
+        "value": "열(선택 사항)",
+        "location": "Report Servers tab → Find uses section: label of the column name field."
+      },
+      "column_path": {
+        "value": "보고서",
+        "location": "Report Servers tab → Find uses section: grid column header for the report's path."
+      },
+      "column_placeholder": {
+        "value": "모든 열",
+        "location": "Report Servers tab → Find uses section: placeholder of the column name field."
+      },
+      "column_reason": {
+        "value": "이유",
+        "location": "Report Servers tab → Find uses section: grid column header for the reason of the match."
+      },
+      "column_shared": {
+        "value": "공유 데이터 세트",
+        "location": "Report Servers tab → Find uses section: grid column header for the shared dataset the use is in."
+      },
+      "dependents_unread": {
+        "value": "이 개체를 사용하는 뷰와 프로시저를 읽을 수 없습니다: {detail}",
+        "location": "Report Servers tab → Find uses section: status bar warning after Find Reports That Use This; {detail} is the database's error."
+      },
+      "intro": {
+        "value": "테이블, 뷰, 열 또는 프로시저를 변경하면 영향을 받는 보고서를 찾습니다.",
+        "location": "Report Servers tab → Find uses section: explanation before the first search."
+      },
+      "may_use_it": {
+        "value": "사용할 수 있음",
+        "location": "Report Servers tab → Find uses section: grid value: the name matches but something is in doubt."
+      },
+      "maybe_views": {
+        "value": "조회하지 않은 테이블이나 뷰를 읽는 다른 보고서: {count}. 그중 이 개체에 대한 뷰가 있을 수 있습니다.",
+        "location": "Report Servers tab → Find uses section: hint under the fields; {count} is a number of reports that are not in the grid."
+      },
+      "none_body": {
+        "value": "이것만으로 사용하는 것이 없다고 할 수는 없습니다.",
+        "location": "Report Servers tab → Find uses section: explanation when nothing was found but not everything was searched."
+      },
+      "none_body_clear": {
+        "value": "모든 쿼리를 읽었고, 이를 사용하는 뷰와 프로시저를 데이터베이스에서 조회했습니다.",
+        "location": "Report Servers tab → Find uses section: explanation when nothing was found and nothing was left out."
+      },
+      "none_title": {
+        "value": "SQLly가 읽을 수 있는 쿼리 중 이 이름을 쓰는 것이 없습니다",
+        "location": "Report Servers tab → Find uses section: title when nothing was found."
+      },
+      "not_all_seen": {
+        "value": "이 로그인으로는 데이터베이스의 모든 정의를 볼 수 없을 수 있어 뷰와 프로시저가 빠졌을 수 있습니다.",
+        "location": "Report Servers tab → Find uses section: hint under the fields when the database login lacks permissions."
+      },
+      "not_looked_up": {
+        "value": "뷰와 프로시저는 조회하지 않았습니다. 포함하려면 스키마 탐색기에서 개체의 \"이 개체를 사용하는 보고서 찾기\"를 선택하세요.",
+        "location": "Report Servers tab → Find uses section: hint under the fields when the database was not asked. The quoted menu item is \"Find Reports That Use This\" in the schema explorer."
+      },
+      "not_searched": {
+        "value": "검색 안 함",
+        "location": "Report Servers tab → Find uses section: grid value in the Result column: SQLly cannot read the queries of this item."
+      },
+      "object_label": {
+        "value": "테이블, 뷰 또는 프로시저",
+        "location": "Report Servers tab → Find uses section: label of the object name field."
+      },
+      "object_placeholder": {
+        "value": "dbo.Orders",
+        "location": "Report Servers tab → Find uses section: placeholder of the object name field, an example."
+      },
+      "same_name_hint": {
+        "value": "선택한 연결의 {database}에서 뷰와 프로시저를 조회했습니다. 다른 서버에 있는 같은 이름의 데이터베이스를 읽는 보고서도 이를 기준으로 판단했습니다.",
+        "location": "Report Servers tab → Find uses section: hint under the fields after a database was asked for dependent views and procedures."
+      },
+      "search_button": {
+        "value": "보고서 찾기",
+        "location": "Report Servers tab → Find uses section: button that starts the search."
+      },
+      "through_hint": {
+        "value": "데이터베이스에서 이를 사용하는 개체도 검색합니다: {names}",
+        "location": "Report Servers tab → Find uses section: hint under the fields; {names} is a list of views and procedures."
+      },
+      "uses_it": {
+        "value": "사용함",
+        "location": "Report Servers tab → Find uses section: grid value: the report certainly uses the object."
+      }
+    },
+    "jobs": {
+      "comparing": {
+        "value": "비교하는 중",
+        "location": "Report Servers tab → progress strip at the bottom: what is running. Subject: comparing."
+      },
+      "exporting": {
+        "value": "{folder}(으)로 내보내는 중",
+        "location": "Report Servers tab → progress strip at the bottom: what is running; {folder} is a path."
+      },
+      "planning": {
+        "value": "계획을 만드는 중",
+        "location": "Report Servers tab → progress strip at the bottom: what is running. Subject: planning."
+      },
+      "progress": {
+        "value": "{done}/{total}",
+        "location": "Report Servers tab → progress strip at the bottom: progress; both are counts of items."
+      },
+      "reading": {
+        "value": "{name} 읽는 중",
+        "location": "Report Servers tab → progress strip at the bottom: what is running; {name} is a server name or a folder."
+      },
+      "reading_usage": {
+        "value": "실행 로그를 읽는 중",
+        "location": "Report Servers tab → progress strip at the bottom: what is running. Subject: reading usage."
+      },
+      "stop_button": {
+        "value": "중지",
+        "location": "Report Servers tab → progress strip at the bottom: button that stops the running work."
+      },
+      "stopping_button": {
+        "value": "중지하는 중…",
+        "location": "Report Servers tab → progress strip at the bottom: the same button after it was pressed."
+      },
+      "testing": {
+        "value": "{name}에 연결하는 중",
+        "location": "Report Servers tab → progress strip at the bottom: what is running; {name} is a server name."
+      },
+      "writing": {
+        "value": "서버에 쓰는 중입니다. 이 탭을 닫아도 중지되지 않습니다",
+        "location": "Report Servers tab → progress strip at the bottom: what is running. Subject: writing."
+      }
+    },
+    "mapping": {
+      "back_button": {
+        "value": "뒤로",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: button that returns to the deployment."
+      },
+      "clear_button": {
+        "value": "지우기",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: button that forgets the changes for the chosen data source."
+      },
+      "cleared": {
+        "value": "지웠습니다.",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: message after Clear."
+      },
+      "connection_label": {
+        "value": "이 서버의 연결 문자열",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: label of the connection string field."
+      },
+      "connection_now": {
+        "value": "원본: {connection}",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: hint; {connection} is the data source's present connection string."
+      },
+      "connection_placeholder": {
+        "value": "비워 두면 원본의 연결 문자열을 유지합니다",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: placeholder of the connection string field."
+      },
+      "intro": {
+        "value": "여기서 설정한 내용은 이 서버로 보고서를 복사할 때마다 사용됩니다. 암호는 이 컴퓨터의 자격 증명 저장소에 보관됩니다.",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: explanation at the top."
+      },
+      "none": {
+        "value": "열린 위치에 데이터 원본이 없습니다.",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: shown instead of the list."
+      },
+      "password_label": {
+        "value": "암호",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: label of the password field."
+      },
+      "password_placeholder": {
+        "value": "비워 두면 저장된 암호를 유지합니다",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: placeholder of the password field."
+      },
+      "save_button": {
+        "value": "저장",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: button that saves the connection string and login."
+      },
+      "saved": {
+        "value": "저장했습니다.",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: message after Save."
+      },
+      "state_needs_login": {
+        "value": "로그인 정보 필요",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: list value: the data source stores a password that must be entered again."
+      },
+      "state_set": {
+        "value": "설정됨",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: list value: something was set for this data source."
+      },
+      "title": {
+        "value": "{name}의 데이터 원본",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: title; {name} is a server name."
+      },
+      "user_label": {
+        "value": "계정",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: label of the account name field."
+      },
+      "user_placeholder": {
+        "value": "계정 이름",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: placeholder of the account name field."
+      },
+      "windows_checkbox": {
+        "value": "Windows 계정입니다",
+        "location": "Report Servers tab → Copy and deploy → Data sources of one server: checkbox; otherwise it is a database login."
+      }
+    },
+    "notices": {
+      "connected": {
+        "value": "{name} 응답: {server}",
+        "location": "Report Servers tab → message strip at the bottom: after a successful test; {server} is product, version and edition."
+      },
+      "cut_off": {
+        "value": "결과가 {count}행을 넘어 잘렸으므로 사용하지 않습니다.",
+        "location": "Report Servers tab → message strip and status bar: error when a database answer is too long; {count} is a number of rows."
+      },
+      "dismiss_button": {
+        "value": "닫기",
+        "location": "Report Servers tab → message strip at the bottom: button that hides the message."
+      },
+      "folder_not_shown": {
+        "value": "{folder}을(를) 표시할 수 없습니다: {detail}",
+        "location": "Report Servers tab → message strip at the bottom: error when the file manager cannot open; {detail} is the system's error."
+      },
+      "no_portal": {
+        "value": "Power BI 보고서, 통합 문서, KPI를 사용할 수 없습니다: {detail}",
+        "location": "Report Servers tab → message strip at the bottom: added after a successful test when the web portal does not answer."
+      },
+      "stopped": {
+        "value": "중지했습니다.",
+        "location": "Report Servers tab → message strip at the bottom: after the user pressed Stop."
+      }
+    },
+    "outcomes": {
+      "conflict": {
+        "value": "충돌",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item could not be written as things were."
+      },
+      "created": {
+        "value": "만듦",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item is new on the server."
+      },
+      "failed": {
+        "value": "실패",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: writing the item failed."
+      },
+      "kept": {
+        "value": "유지됨",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item differs and was left as it was."
+      },
+      "not_run": {
+        "value": "시도 안 함",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item was not reached."
+      },
+      "partial": {
+        "value": "일부 완료",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item was written, but some settings were refused."
+      },
+      "replaced": {
+        "value": "바꿈",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item was replaced."
+      },
+      "unchanged": {
+        "value": "변경 없음",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the item was already the same."
+      },
+      "unknown": {
+        "value": "알 수 없음",
+        "location": "Report Servers tab → Copy and deploy → results grid, Result column: the server did not answer, so the item may or may not have been written."
+      }
+    },
+    "reports": {
+      "broken_source": {
+        "value": "끊어진 데이터 원본",
+        "location": "Report Servers tab → Reports section: grid and detail value: the data source a report points at is gone."
+      },
+      "column_datasets": {
+        "value": "데이터 세트",
+        "location": "Report Servers tab → Reports section: grid column header for the number of queries."
+      },
+      "column_kind": {
+        "value": "종류",
+        "location": "Report Servers tab → Reports section: grid column header for the kind of item."
+      },
+      "column_modified": {
+        "value": "수정한 날짜",
+        "location": "Report Servers tab → Reports section: grid column header for the last change's date."
+      },
+      "column_modified_by": {
+        "value": "수정한 사람",
+        "location": "Report Servers tab → Reports section: grid column header for the account that made the last change."
+      },
+      "column_objects": {
+        "value": "테이블 및 프로시저",
+        "location": "Report Servers tab → Reports section: grid column header listing the database objects the report's SQL uses."
+      },
+      "column_parameters": {
+        "value": "매개 변수",
+        "location": "Report Servers tab → Reports section: grid column header for the number of report parameters."
+      },
+      "column_path": {
+        "value": "보고서",
+        "location": "Report Servers tab → Reports section: grid column header for the report's path."
+      },
+      "column_problem": {
+        "value": "문제",
+        "location": "Report Servers tab → Reports section: grid column header for why part of a report could not be read."
+      },
+      "column_sources": {
+        "value": "데이터 원본",
+        "location": "Report Servers tab → Reports section: grid column header listing data sources."
+      },
+      "column_subscriptions": {
+        "value": "구독",
+        "location": "Report Servers tab → Reports section: grid column header for the number of subscriptions."
+      },
+      "empty_body": {
+        "value": "계정에 볼 수 있는 권한이 없을 수 있습니다.",
+        "location": "Report Servers tab → Reports section: explanation when the server shows no reports."
+      },
+      "empty_title": {
+        "value": "보고서가 없습니다",
+        "location": "Report Servers tab → Reports section: title when there are no reports."
+      },
+      "link_label": {
+        "value": "표시하는 보고서",
+        "location": "Report Servers tab → Reports section: label before the path of the report a linked report shows."
+      },
+      "open_query_button": {
+        "value": "새 쿼리에서 열기",
+        "location": "Report Servers tab → Reports section: button that opens the report's query in a new tab."
+      },
+      "parameters_label": {
+        "value": "매개 변수",
+        "location": "Report Servers tab → Reports section: label before the names of the report's parameters."
+      },
+      "pick_hint": {
+        "value": "보고서를 선택하면 쿼리가 표시됩니다.",
+        "location": "Report Servers tab → Reports section: hint in the empty detail area."
+      },
+      "queries_heading": {
+        "value": "쿼리",
+        "location": "Report Servers tab → Reports section: heading above the report's queries."
+      },
+      "sources_heading": {
+        "value": "데이터 원본",
+        "location": "Report Servers tab → Reports section: heading above the report's data sources."
+      },
+      "subscriptions_heading": {
+        "value": "구독",
+        "location": "Report Servers tab → Reports section: heading above the report's subscriptions."
+      },
+      "summary": {
+        "value": "보고서 및 공유 데이터 세트 {reports}개, 전체 항목 {items}개",
+        "location": "Report Servers tab → Reports section: line above the grid; both are counts."
+      }
+    },
+    "results": {
+      "backup": {
+        "value": "바꾸기 전 내용은 {folder}에 저장되어 있습니다",
+        "location": "Report Servers tab → Copy and deploy → results: line under a server; {folder} is a path."
+      },
+      "backup_lacks_heading": {
+        "value": "백업에는 다음 데이터 원본의 암호가 없습니다:",
+        "location": "Report Servers tab → Copy and deploy → results: warning above a list of data sources, under the backup folder."
+      },
+      "column_kind": {
+        "value": "종류",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for the kind of item."
+      },
+      "column_message": {
+        "value": "메시지",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for errors and warnings."
+      },
+      "column_outcome": {
+        "value": "결과",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for what happened to the item."
+      },
+      "column_path": {
+        "value": "항목",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for the item's path."
+      },
+      "column_server": {
+        "value": "서버",
+        "location": "Report Servers tab → Copy and deploy → results: grid column header for the server's name."
+      },
+      "logins_heading": {
+        "value": "이 데이터 원본은 암호를 입력해야 작동합니다:",
+        "location": "Report Servers tab → Copy and deploy → results: warning above a list of data sources."
+      },
+      "not_recorded": {
+        "value": "진행 결과를 저장할 수 없으니 탭을 닫기 전에 마무리하세요: {detail}",
+        "location": "Report Servers tab → Copy and deploy → results: error when the file for a later retry could not be written; {detail} is the reason."
+      },
+      "retry_button": {
+        "value": "완료되지 않은 항목 다시 시도",
+        "location": "Report Servers tab → Copy and deploy → results: button that makes a new plan for items that failed."
+      },
+      "server_done": {
+        "value": "완료",
+        "location": "Report Servers tab → Copy and deploy → results: state of a server when everything succeeded."
+      },
+      "server_unfinished": {
+        "value": "일부가 완료되지 않음",
+        "location": "Report Servers tab → Copy and deploy → results: state of a server with failed or skipped items."
+      },
+      "show_backup_button": {
+        "value": "백업 표시",
+        "location": "Report Servers tab → Copy and deploy → results: button that opens the backup folder."
+      },
+      "title": {
+        "value": "결과",
+        "location": "Report Servers tab → Copy and deploy → results: title above what happened on each server."
+      }
+    },
+    "review": {
+      "back_button": {
+        "value": "뒤로",
+        "location": "Report Servers tab → Copy and deploy → plan: button that returns to the choices."
+      },
+      "column_action": {
+        "value": "작업",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for what will happen."
+      },
+      "column_differences": {
+        "value": "차이점",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header listing the settings that differ."
+      },
+      "column_kind": {
+        "value": "종류",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for the kind of item."
+      },
+      "column_notes": {
+        "value": "참고",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for conflicts and warnings."
+      },
+      "column_path": {
+        "value": "항목",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for the item's path."
+      },
+      "column_server": {
+        "value": "서버",
+        "location": "Report Servers tab → Copy and deploy → plan: grid column header for the server's name."
+      },
+      "confirm_production_checkbox": {
+        "value": "{name}은(는) 프로덕션 서버입니다. 이 서버에 쓰기",
+        "location": "Report Servers tab → Copy and deploy → plan: checkbox that must be ticked for each production server; {name} is its name."
+      },
+      "enter_login_button": {
+        "value": "로그인 정보 입력…",
+        "location": "Report Servers tab → Copy and deploy → plan: small button after a data source that needs its password."
+      },
+      "logins_heading": {
+        "value": "이 데이터 원본은 암호를 다시 입력해야 합니다:",
+        "location": "Report Servers tab → Copy and deploy → plan: warning above a list of data sources."
+      },
+      "not_carried_heading": {
+        "value": "복사되지 않는 항목",
+        "location": "Report Servers tab → Copy and deploy → plan: heading above a list of things a copy does not include."
+      },
+      "nothing_to_write": {
+        "value": "쓸 내용이 없습니다.",
+        "location": "Report Servers tab → Copy and deploy → plan: note beside the disabled Write button."
+      },
+      "shared_schedule": {
+        "value": "공유 일정",
+        "location": "Report Servers tab → Copy and deploy → plan: grid value in the Kind column."
+      },
+      "source": {
+        "value": "원본: {source}",
+        "location": "Report Servers tab → Copy and deploy → plan: line under the title; {source} is the server or folder that is copied."
+      },
+      "title": {
+        "value": "계획입니다. 아직 아무것도 쓰지 않았습니다",
+        "location": "Report Servers tab → Copy and deploy → plan: title above what would change on each server."
+      },
+      "write_many_button": {
+        "value": "서버 {count}대에 쓰기",
+        "location": "Report Servers tab → Copy and deploy → plan: button that carries out the plan; {count} is a number, not 1."
+      },
+      "write_one_button": {
+        "value": "서버 1대에 쓰기",
+        "location": "Report Servers tab → Copy and deploy → plan: button that carries out the plan on one server."
+      }
+    },
+    "scope": {
+      "chosen": {
+        "value": "선택한 항목",
+        "location": "Report Servers tab → Export and Copy and deploy sections, choice of items: choice: only ticked folders and items."
+      },
+      "count": {
+        "value": "{count}개 선택됨",
+        "location": "Report Servers tab → Export and Copy and deploy sections, choice of items: count of ticked folders and items."
+      },
+      "everything": {
+        "value": "전체",
+        "location": "Report Servers tab → Export and Copy and deploy sections, choice of items: choice: all items."
+      }
+    },
+    "sections": {
+      "compare": {
+        "value": "비교",
+        "location": "Report Servers tab → section list on the left: section that compares two servers or folders."
+      },
+      "deploy": {
+        "value": "복사 및 배포",
+        "location": "Report Servers tab → section list on the left: section for copying, importing and deploying reports."
+      },
+      "export": {
+        "value": "내보내기",
+        "location": "Report Servers tab → section list on the left: section that writes reports to a folder."
+      },
+      "impact": {
+        "value": "사용처 찾기",
+        "location": "Report Servers tab → section list on the left: section that finds reports using a table or column."
+      },
+      "reports": {
+        "value": "보고서",
+        "location": "Report Servers tab → section list on the left: section listing every report."
+      },
+      "servers": {
+        "value": "서버",
+        "location": "Report Servers tab → section list on the left: section with the saved report servers."
+      },
+      "upgrade": {
+        "value": "업그레이드 점검",
+        "location": "Report Servers tab → section list on the left: section that lists what to do before moving to Power BI Report Server."
+      },
+      "usage": {
+        "value": "사용 현황",
+        "location": "Report Servers tab → section list on the left: section with runs and failures from the execution log."
+      }
+    },
+    "servers": {
+      "add_button": {
+        "value": "서버 추가…",
+        "location": "Report Servers tab → Servers section: button that opens the form for a new server."
+      },
+      "edit_button": {
+        "value": "편집",
+        "location": "Report Servers tab → Servers section: button after a server that opens its form."
+      },
+      "empty_body": {
+        "value": "기본 모드의 SQL Server Reporting Services 2012 이상과 Power BI Report Server에서 작동합니다.",
+        "location": "Report Servers tab → Servers section: explanation when no server is saved."
+      },
+      "empty_title": {
+        "value": "아직 보고서 서버가 없습니다",
+        "location": "Report Servers tab → Servers section: title when no server is saved."
+      },
+      "open_button": {
+        "value": "열기",
+        "location": "Report Servers tab → Servers section: button after a server that reads its reports."
+      },
+      "test_button": {
+        "value": "테스트",
+        "location": "Report Servers tab → Servers section: button after a server that connects to it."
+      }
+    },
+    "toolbar": {
+      "folder_place": {
+        "value": "이 컴퓨터의 폴더",
+        "location": "Report Servers tab → bar at the top: text shown when a folder is open."
+      },
+      "open_folder_button": {
+        "value": "폴더 열기…",
+        "location": "Report Servers tab → bar at the top: button that opens an export or any folder with report files."
+      },
+      "open_folder_prompt": {
+        "value": "열기",
+        "location": "Report Servers tab → bar at the top: confirm button of the system folder dialog."
+      },
+      "place_label": {
+        "value": "보고서 위치",
+        "location": "Report Servers tab → bar at the top: label before the server dropdown."
+      },
+      "read_again_button": {
+        "value": "다시 읽기",
+        "location": "Report Servers tab → bar at the top: button that reads the open place again."
+      },
+      "server_placeholder": {
+        "value": "서버 선택",
+        "location": "Report Servers tab → bar at the top: placeholder of the server dropdown."
+      }
+    },
+    "upgrade": {
+      "intro": {
+        "value": "SQL Server 2025에는 Reporting Services가 없습니다. 후속 제품은 Power BI Report Server입니다. 이 목록은 열린 보고서와 Microsoft의 마이그레이션 페이지를 바탕으로 만듭니다.",
+        "location": "Report Servers tab → Upgrade check section: explanation at the top."
+      },
+      "level_action": {
+        "value": "할 일",
+        "location": "Report Servers tab → Upgrade check section: label of a finding that needs someone to act."
+      },
+      "level_blocker": {
+        "value": "중단",
+        "location": "Report Servers tab → Upgrade check section: label of a finding that prevents or breaks the move."
+      },
+      "level_info": {
+        "value": "참고",
+        "location": "Report Servers tab → Upgrade check section: label of a finding that is good to know."
+      },
+      "more_items": {
+        "value": "외 {count}개",
+        "location": "Report Servers tab → Upgrade check section: end of a shortened list of reports."
+      },
+      "source_button": {
+        "value": "Microsoft 페이지",
+        "location": "Report Servers tab → Upgrade check section: link under a finding."
+      }
+    },
+    "usage": {
+      "column_average": {
+        "value": "평균 시간(ms)",
+        "location": "Report Servers tab → Usage section: grid column header, milliseconds."
+      },
+      "column_failure_status": {
+        "value": "마지막 오류",
+        "location": "Report Servers tab → Usage section: grid column header for the server's error code."
+      },
+      "column_failures": {
+        "value": "실패 횟수",
+        "location": "Report Servers tab → Usage section: grid column header for the number of failed runs."
+      },
+      "column_last_failure": {
+        "value": "마지막 실패",
+        "location": "Report Servers tab → Usage section: grid column header for a date. Subject: column last failure."
+      },
+      "column_last_run": {
+        "value": "마지막 실행",
+        "location": "Report Servers tab → Usage section: grid column header for a date. Subject: column last run."
+      },
+      "column_path": {
+        "value": "보고서",
+        "location": "Report Servers tab → Usage section: grid column header for the report's path."
+      },
+      "column_runs": {
+        "value": "실행 횟수",
+        "location": "Report Servers tab → Usage section: grid column header for the number of runs."
+      },
+      "column_shown_by": {
+        "value": "표시하는 보고서",
+        "location": "Report Servers tab → Usage section: grid column header naming the reports that contain this one."
+      },
+      "column_state": {
+        "value": "상태",
+        "location": "Report Servers tab → Usage section: grid column header: used, failing or never run."
+      },
+      "column_subscription_runs": {
+        "value": "구독 실행",
+        "location": "Report Servers tab → Usage section: grid column header for runs started by subscriptions."
+      },
+      "column_users": {
+        "value": "사용자 수",
+        "location": "Report Servers tab → Usage section: grid column header for the number of different users."
+      },
+      "connection_gone": {
+        "value": "저장된 연결 {name}이(가) 더 이상 없습니다.",
+        "location": "Report Servers tab → Usage section: error in the message strip."
+      },
+      "connection_label": {
+        "value": "연결",
+        "location": "Report Servers tab → Usage section: label before the dropdown of saved SQL Server connections."
+      },
+      "connection_placeholder": {
+        "value": "SQL Server 연결 선택",
+        "location": "Report Servers tab → Usage section: placeholder of that dropdown."
+      },
+      "database_label": {
+        "value": "데이터베이스",
+        "location": "Report Servers tab → Usage section: label of the database name field."
+      },
+      "database_placeholder": {
+        "value": "ReportServer",
+        "location": "Report Servers tab → Usage section: placeholder of the database name field, the usual name; do not translate."
+      },
+      "days_kept": {
+        "value": "서버는 {days}일 동안 보관합니다.",
+        "location": "Report Servers tab → Usage section: added after the summary; {days} is a number."
+      },
+      "intro": {
+        "value": "실행 및 실패 기록은 보고서 서버 자체 데이터베이스에만 있습니다. 읽을 수 있는 저장된 SQL Server 연결을 선택하세요.",
+        "location": "Report Servers tab → Usage section: explanation at the top."
+      },
+      "log_since": {
+        "value": "{date}부터의 로그입니다.",
+        "location": "Report Servers tab → Usage section: line above the grid when unused reports cannot be named."
+      },
+      "no_connections": {
+        "value": "아직 저장된 SQL Server 연결이 없습니다.",
+        "location": "Report Servers tab → Usage section: shown when the dropdown is empty."
+      },
+      "read_button": {
+        "value": "로그 읽기",
+        "location": "Report Servers tab → Usage section: button that reads the execution log."
+      },
+      "state_failing": {
+        "value": "실패",
+        "location": "Report Servers tab → Usage section: grid value: the last run failed."
+      },
+      "state_no_run": {
+        "value": "실행 없음",
+        "location": "Report Servers tab → Usage section: grid value: the log has no run of this report."
+      },
+      "state_shown_by_others": {
+        "value": "다른 보고서 안에서만",
+        "location": "Report Servers tab → Usage section: grid value: no run of its own, but another report shows it, which the log does not record."
+      },
+      "state_unknown": {
+        "value": "알 수 없음",
+        "location": "Report Servers tab → Usage section: grid value: the log cannot say whether the report is used."
+      },
+      "state_used": {
+        "value": "사용됨",
+        "location": "Report Servers tab → Usage section: grid value: the report was run."
+      },
+      "summary": {
+        "value": "로그 시작: {date}. 실행 기록이 없는 보고서: {count}개.",
+        "location": "Report Servers tab → Usage section: line above the grid; {count} is a number of reports."
+      },
+      "unknown_date": {
+        "value": "알 수 없는 날짜",
+        "location": "Report Servers tab → Usage section: used in place of the date in the summary line."
+      }
+    },
+    "what": {
+      "dependencies_checkbox": {
+        "value": "필요한 항목도 포함: 데이터 원본, 데이터 세트, 하위 보고서",
+        "location": "Report Servers tab → Export and Copy and deploy sections: checkbox; \"they\" are the chosen items."
+      },
+      "left_out_heading": {
+        "value": "제외됨:",
+        "location": "Report Servers tab → Export and Copy and deploy sections: heading above items that could not be read."
+      },
+      "security_checkbox": {
+        "value": "항목 보안",
+        "location": "Report Servers tab → Export and Copy and deploy sections: checkbox that takes along who may see each item."
+      },
+      "subscriptions_checkbox": {
+        "value": "구독 및 일정",
+        "location": "Report Servers tab → Export and Copy and deploy sections: checkbox that takes report subscriptions along."
+      },
+      "unsupported_item": {
+        "value": "{path}: 이 종류의 항목은 복사할 수 없습니다",
+        "location": "Report Servers tab → Export and Copy and deploy sections: line in the Left out list."
+      }
+    },
+    "tab_title": {
+      "value": "보고서 서버",
+      "location": "Workbench → tab strip: title of the Report Servers tab."
+    },
+    "engine": {
+      "compare": {
+        "data_driven": {
+          "value": "데이터 기반 구독의 쿼리는 비교하지 않습니다",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about an item, lower case. Subject: data driven query."
+        },
+        "kinds": {
+          "value": "이름은 같지만 종류가 다름: {left}, {right}",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about one item. {left} and {right} are kinds of item."
+        },
+        "not_compared": {
+          "value": "이 종류의 항목은 비교하지 않음: {kind}",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about one item. {kind} is a kind of item."
+        },
+        "only_file": {
+          "value": "파일만 비교했습니다. 파일에는 항목의 설정이 없습니다",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about an item, lower case. Subject: only the file."
+        },
+        "password_unknown": {
+          "value": "연결 문자열의 암호를 비교할 수 없었습니다",
+          "location": "Report Servers tab → Compare → Note column of the grid: remark about an item, lower case. Subject: password unknown."
+        }
+      },
+      "differences": {
+        "connection": {
+          "value": "연결",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: connection."
+        },
+        "data_sources": {
+          "value": "데이터 원본",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: data sources."
+        },
+        "datasets": {
+          "value": "공유 데이터 세트",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: datasets."
+        },
+        "definition": {
+          "value": "정의",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: definition."
+        },
+        "description": {
+          "value": "설명",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: description."
+        },
+        "link": {
+          "value": "연결된 보고서",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: link."
+        },
+        "parameters": {
+          "value": "매개 변수 설정",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: parameters."
+        },
+        "security": {
+          "value": "보안",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: security."
+        },
+        "subscriptions": {
+          "value": "구독",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: subscriptions."
+        },
+        "visibility": {
+          "value": "숨김 또는 표시",
+          "location": "Report Servers tab → plan and comparison grids, What differs column: one entry of a comma-separated list, lower case; also starts the message that a setting was not set. Subject: visibility."
+        }
+      },
+      "errors": {
+        "account_in_address": {
+          "value": "주소에서 계정을 빼고 따로 입력하세요",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: account in address."
+        },
+        "account_missing": {
+          "value": "계정 이름을 입력하세요",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: account missing."
+        },
+        "address": {
+          "value": "주소가 올바르지 않습니다: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: address."
+        },
+        "address_no_host": {
+          "value": "주소에 서버 이름이 없습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: address no host."
+        },
+        "address_scheme": {
+          "value": "{scheme}:// 주소는 지원되지 않습니다. https:// 또는 http://를 사용하세요",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {scheme} is a protocol or sign-in method. Subject: address scheme."
+        },
+        "already_exists": {
+          "value": "{path}이(가) 이미 있습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: already exists."
+        },
+        "ca_file": {
+          "value": "{file}: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error; {file} is a file. Subject: ca file."
+        },
+        "cancelled": {
+          "value": "취소됨",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: cancelled."
+        },
+        "changed": {
+          "value": "계획을 만든 후 변경되었습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: changed."
+        },
+        "check_domain_password": {
+          "value": "계정 이름과 암호를 확인하세요. 도메인 계정은 도메인\\이름 형식으로 씁니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: check domain password."
+        },
+        "check_password": {
+          "value": "계정 이름과 암호를 확인하세요",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: check password."
+        },
+        "connection": {
+          "value": "보고서 서버에 연결할 수 없습니다: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: connection."
+        },
+        "dataset_empty": {
+          "value": "공유 데이터 세트에 DataSet 요소가 없습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: dataset empty."
+        },
+        "definition_too_large": {
+          "value": "보고서 정의가 너무 커서 읽을 수 없습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: definition too large."
+        },
+        "export_newer": {
+          "value": "이 내보내기는 최신 버전의 SQLly에서 만들어졌습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: export newer."
+        },
+        "file_path": {
+          "value": "파일 경로 {path}은(는) 허용되지 않습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: file path."
+        },
+        "folder_not_empty": {
+          "value": "{folder}에 이미 다른 파일이 있습니다. 빈 폴더나 이전 내보내기를 선택하세요",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {folder} is a folder."
+        },
+        "forbidden": {
+          "value": "허용되지 않음: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: forbidden."
+        },
+        "gone": {
+          "value": "계획을 만든 후 제거되었습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: gone."
+        },
+        "insecure_auth": {
+          "value": "암호화되지 않은 http://를 통한 {scheme} 로그인은 네트워크 경로의 누구나 읽거나 전달할 수 있습니다. https://를 사용하거나 이 서버에 대해 허용하세요",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {scheme} is a protocol or sign-in method. Subject: insecure auth."
+        },
+        "item_path": {
+          "value": "{path}은(는) 올바른 보고서 경로가 아닙니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: item path."
+        },
+        "link_nowhere": {
+          "value": "연결된 보고서가 가리키는 대상이 없습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: link nowhere."
+        },
+        "list_newer": {
+          "value": "저장된 보고서 서버 목록은 최신 버전의 SQLly에서 작성되었습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: list newer."
+        },
+        "manifest_too_large": {
+          "value": "매니페스트가 너무 커서 읽을 수 없습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: manifest too large."
+        },
+        "manifest_twice": {
+          "value": "{file}에 {path}이(가) 두 번 나옵니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {file} is a file; {path} is a path on the report server."
+        },
+        "manifest_unreadable": {
+          "value": "{file}을(를) 읽을 수 없습니다: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error; {file} is a file. Subject: manifest unreadable."
+        },
+        "mapping_password": {
+          "value": "{source}의 연결 문자열에 암호가 들어 있습니다. 암호를 빼고 로그인으로 입력하세요",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: mapping password."
+        },
+        "name_missing": {
+          "value": "서버 이름을 지정하세요",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: name missing."
+        },
+        "name_taken": {
+          "value": "이름이 {name}인 보고서 서버가 이미 있습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: name taken."
+        },
+        "needs_portal": {
+          "value": "Power BI 보고서, 통합 문서, KPI에는 웹 포털의 REST API가 필요합니다: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: needs portal."
+        },
+        "no_file": {
+          "value": "{path}에 파일이 없습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: no file."
+        },
+        "no_sign_in_offered": {
+          "value": "서버가 SQLly에서 지원하는 로그인 방식을 제공하지 않습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: no sign in offered."
+        },
+        "no_such_server": {
+          "value": "이름이 {name}인 저장된 보고서 서버가 없습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: no such server."
+        },
+        "no_web_service": {
+          "value": "계정이 보고서 서버 웹 서비스를 사용할 수 없습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: no web service."
+        },
+        "no_windows_sign_in": {
+          "value": "서버가 Windows 로그인을 제공하지 않고 {offered}만 제공합니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {offered} lists sign-in methods."
+        },
+        "not_a_dataset": {
+          "value": "공유 데이터 세트 정의가 아닙니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: not a dataset."
+        },
+        "not_a_kpi": {
+          "value": "{path}은(는) KPI 파일이 아닙니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: not a kpi."
+        },
+        "not_a_report": {
+          "value": "보고서 정의가 아닙니다. 루트 요소: {element}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {element} is an XML element name. Subject: not a report."
+        },
+        "not_a_source": {
+          "value": "데이터 원본 파일이 아닙니다. 루트 요소: {element}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {element} is an XML element name. Subject: not a source."
+        },
+        "not_found": {
+          "value": "{path}을(를) 찾을 수 없습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {path} is a path on the report server. Subject: not found."
+        },
+        "not_through_portal": {
+          "value": "이 종류의 항목은 웹 포털로 읽지 않습니다: {kind}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {kind} is a kind of item."
+        },
+        "only_kerberos": {
+          "value": "서버가 Kerberos 티켓만 허용하는데 SQLly는 아직 이를 사용할 수 없습니다. 보고서 서버에서 NTLM을 켜거나 https를 통한 기본 인증을 켜세요",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: only kerberos."
+        },
+        "other_server": {
+          "value": "요청 대상 서버가 연결된 서버와 다릅니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: other server."
+        },
+        "other_sign_in": {
+          "value": "{used} 로그인을 보냈지만 서버가 제공하는 방식은 다음과 같습니다: {offered}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {offered} lists sign-in methods; {used} is a sign-in method."
+        },
+        "password_missing": {
+          "value": "{name}의 암호를 입력하세요",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: password missing."
+        },
+        "portal_differs": {
+          "value": "웹 포털이 새 버전을 받아들였지만 지금 있는 내용은 보낸 것과 다릅니다. 포털에서 확인하세요",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: portal differs from what was sent."
+        },
+        "portal_kept_old": {
+          "value": "웹 포털이 새 버전을 받았지만 여전히 이전 버전을 가지고 있습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: portal kept old."
+        },
+        "portal_pages": {
+          "value": "웹 포털이 항목을 페이지로 나누어 제공하는데 SQLly는 아직 이를 읽지 못합니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: portal pages."
+        },
+        "portal_unread": {
+          "value": "웹 포털이 제공하지 않아 Power BI 보고서, 통합 문서, KPI를 읽을 수 없습니다: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: portal items could not be read."
+        },
+        "production_not_confirmed": {
+          "value": "{name}은(는) 프로덕션 서버이며 확인되지 않았습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: production not confirmed."
+        },
+        "protocol": {
+          "value": "보고서 서버가 예기치 않은 응답을 보냈습니다: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: protocol."
+        },
+        "request_unbuildable": {
+          "value": "요청을 만들 수 없습니다: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: request unbuildable."
+        },
+        "run_finished": {
+          "value": "이 실행에는 남은 작업이 없습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: nothing left in a run."
+        },
+        "run_format": {
+          "value": "{file}은(는) 다른 버전의 SQLly에서 작성되어 이 버전에서는 이어서 진행할 수 없습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: record from another version."
+        },
+        "run_in_use": {
+          "value": "다른 실행이 {file}을(를) 사용 중입니다. 끝날 때까지 기다리세요",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: record in use."
+        },
+        "run_moved": {
+          "value": "이전 실행은 {was}을(를) 사용했지만 지금은 {now}입니다. 거기서 마무리하면 항목이 빠질 수 있으니 새 계획을 만드세요",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: retry after an address change."
+        },
+        "run_onto_itself": {
+          "value": "{target}은(는) 원본 자체입니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: retry onto the source."
+        },
+        "run_other": {
+          "value": "이전 실행은 {source}에서 {target}(으)로 진행되었습니다. 다시 시도하려면 둘 다 같아야 합니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: retry between other places."
+        },
+        "run_unreadable": {
+          "value": "{file}은(는) 실행 기록이 아닙니다: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: record of a run is damaged."
+        },
+        "schedule_missing": {
+          "value": "공유 일정 {name}이(가) 없습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {name} is a name. Subject: schedule missing."
+        },
+        "server_name": {
+          "value": "{host}은(는) 올바른 서버 이름이 아닙니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {host} is a server name."
+        },
+        "sign_in_unsendable": {
+          "value": "로그인 정보를 보낼 수 없습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: sign in unsendable."
+        },
+        "source_changed": {
+          "value": "계획을 만든 후 원본에서 변경되었습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: source changed."
+        },
+        "source_empty": {
+          "value": "데이터 원본에 ConnectionProperties가 없습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: source empty."
+        },
+        "source_gone": {
+          "value": "계획을 만든 후 원본에서 제거되었습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: source gone."
+        },
+        "source_undefined": {
+          "value": "데이터 원본에 정의가 없습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: source undefined."
+        },
+        "subscription_not_off": {
+          "value": "이 서버는 구독을 끌 수 없어서 구독을 남기지 않았습니다({detail}). 구독을 켠 상태로 복사하거나 직접 만드세요",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: subscription not off."
+        },
+        "subscription_stuck": {
+          "value": "구독을 만들었지만 끄지도({off}) 제거하지도({remove}) 못했습니다. 서버에서 제거하세요",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {off} and {remove} are underlying errors."
+        },
+        "text_encoding": {
+          "value": "파일이 올바른 UTF-8 또는 UTF-16 텍스트가 아닙니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: text encoding."
+        },
+        "too_many_files": {
+          "value": "폴더에 파일이 너무 많습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: too many files."
+        },
+        "unauthorized": {
+          "value": "보고서 서버가 로그인을 거부했습니다: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: unauthorized."
+        },
+        "utf16": {
+          "value": "파일이 올바른 UTF-16이 아닙니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: utf16."
+        },
+        "utf16_short": {
+          "value": "UTF-16 파일이 중간에 잘렸습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: utf16 short."
+        },
+        "xml_dtd": {
+          "value": "XML에 DTD가 있습니다. 정의에서는 허용되지 않습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. Subject: xml dtd."
+        },
+        "xml_too_deep": {
+          "value": "XML 중첩이 {limit}단계를 넘습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {limit} is a number."
+        },
+        "xml_too_large": {
+          "value": "XML 크기가 {size}MB로 제한인 {limit}MB를 넘습니다",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {limit} is a number; {size} is a number."
+        },
+        "xml_unreadable": {
+          "value": "XML을 읽을 수 없습니다: {detail}",
+          "location": "Report Servers tab → message strip, plan and results: problem, written in lower case because it often follows a colon. {detail} is the underlying error. Subject: xml unreadable."
+        }
+      },
+      "impact": {
+        "kind_not_searched": {
+          "value": "SQLly는 이 종류의 쿼리를 읽지 않습니다: {kind}",
+          "location": "Report Servers tab → Find uses → Why column of the grid: why an item was not searched. Subject: kind not searched."
+        },
+        "subscription_not_searched": {
+          "value": "데이터 기반 구독에는 자체 쿼리가 있으며 SQLly는 이를 읽지 않습니다",
+          "location": "Report Servers tab → Find uses → Why column of the grid: why an item was not searched. Subject: subscription not searched."
+        }
+      },
+      "kinds": {
+        "data_source": {
+          "value": "데이터 원본",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: data source."
+        },
+        "dataset": {
+          "value": "공유 데이터 세트",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: dataset."
+        },
+        "folder": {
+          "value": "폴더",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: folder."
+        },
+        "kpi": {
+          "value": "KPI",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: kpi."
+        },
+        "linked_report": {
+          "value": "연결된 보고서",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: linked report."
+        },
+        "mobile_report": {
+          "value": "모바일 보고서",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: mobile report."
+        },
+        "power_bi": {
+          "value": "Power BI 보고서",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: power bi."
+        },
+        "report": {
+          "value": "보고서",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: report."
+        },
+        "report_model": {
+          "value": "보고서 모델",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: report model."
+        },
+        "report_part": {
+          "value": "보고서 파트",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: report part."
+        },
+        "resource": {
+          "value": "리소스",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: resource."
+        },
+        "unknown": {
+          "value": "알 수 없는 종류",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: unknown."
+        },
+        "workbook": {
+          "value": "Excel 통합 문서",
+          "location": "Report Servers tab → Kind column of every grid: kind of item on a report server, lower case. Subject: workbook."
+        }
+      },
+      "not_carried": {
+        "data_driven": {
+          "value": "데이터 기반 구독({count}). 대상에서 다시 만드세요",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. {count} is a number. Subject: data driven."
+        },
+        "history": {
+          "value": "보고서 기록, 스냅샷, 캐시 설정, 메모, 내 보고서 설정",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: history."
+        },
+        "owners": {
+          "value": "구독 소유자. 복사를 수행하는 계정이 소유자가 됩니다",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: owners."
+        },
+        "passwords": {
+          "value": "데이터 원본 암호({count}). 보고서 서버는 암호를 돌려주지 않으므로 다시 입력하세요",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. {count} is a number. Subject: passwords."
+        },
+        "power_bi": {
+          "value": "Power BI 보고서의 데이터 원본 로그인, 새로 고침 계획, 행 수준 역할. 대상에서 설정하세요",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: power bi."
+        },
+        "security": {
+          "value": "항목 보안(선택하지 않음). 새 항목은 폴더의 보안을 상속합니다",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: security."
+        },
+        "server": {
+          "value": "서버 설정, 시스템 역할, 암호화 키",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: server."
+        },
+        "share_passwords": {
+          "value": "파일 공유 구독에 포함된 암호",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: share passwords."
+        },
+        "subscription_language": {
+          "value": "구독의 언어. 보고서 서버는 구독의 언어를 알려 주지 않으므로 SQLly는 미국 영어를 요청하며 복사본은 그 형식을 사용할 수 있습니다. 매개 변수의 날짜를 확인하세요",
+          "location": "Report Servers tab → Copy and deploy → plan, list of what is not copied: entry about the language of subscriptions."
+        },
+        "subscriptions": {
+          "value": "구독 및 공유 일정(선택하지 않음)",
+          "location": "Report Servers tab → Copy and deploy → plan, What stays behind: one entry of the list. Subject: subscriptions."
+        }
+      },
+      "plan": {
+        "changed_since_run": {
+          "value": "대상에 있는 내용이 이전 실행에서 쓰려던 것과 다릅니다. 누군가 변경했거나 이 서버가 다른 형식으로 저장했을 수 있습니다. 그대로 둡니다. 바꾸려면 새 계획을 만드세요",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: changed since run."
+        },
+        "current_source": {
+          "value": "이전 실행 이후 원본에서 변경되었으며 이것이 현재 버전입니다. 그 실행에서 완료된 항목은 당시 버전을 유지합니다",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: current source version."
+        },
+        "dataset_broken": {
+          "value": "데이터 세트 {name}은(는) 원본에서 이미 끊어져 있습니다",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {name} is a name. Subject: dataset broken."
+        },
+        "dataset_not_there": {
+          "value": "데이터 세트 {name}이(가) 가리키는 {path}이(가) 대상에 없습니다",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {name} is a name; {path} is a path on the report server. Subject: dataset not there."
+        },
+        "folder_permissions": {
+          "value": "원본 폴더의 권한이 적용되어 있지 않습니다. 이전 실행에서 설정하지 못했고 누군가 다른 권한을 설정했습니다. 누가 열 수 있는지 확인하세요. 바꾸려면 새 계획을 만드세요",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: folder permissions."
+        },
+        "link_not_there": {
+          "value": "연결 대상인 {path}이(가) 대상에 없습니다",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {path} is a path on the report server."
+        },
+        "login_overwritten": {
+          "value": "바꾸면 이 서버에 저장된 암호가 제거됩니다",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: login overwritten."
+        },
+        "no_rest": {
+          "value": "대상에 이 종류의 항목을 위한 REST API가 없습니다",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case."
+        },
+        "not_copied": {
+          "value": "이 종류의 항목은 복사할 수 없습니다: {kind}",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {kind} is a kind of item. Subject: not copied."
+        },
+        "other_kind": {
+          "value": "이 이름의 다른 항목이 이미 있습니다: {kind}",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {kind} is a kind of item. Subject: other kind."
+        },
+        "set_again": {
+          "value": "마무리하면 데이터 원본, 매개 변수, 그리고 함께 복사하는 경우 권한을 다시 설정하며, 그 후 누군가 직접 변경한 것도 포함됩니다",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: set again."
+        },
+        "shared_lost_password": {
+          "value": "새 연결의 암호가 없어졌으므로 기존 연결을 유지합니다. 이 서버의 연결을 입력하세요",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: shared lost password."
+        },
+        "source_broken": {
+          "value": "데이터 원본 {name}은(는) 원본에서 이미 끊어져 있습니다",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {name} is a name. Subject: source broken."
+        },
+        "source_changed_since_run": {
+          "value": "이전 실행 이후 원본에서 변경되어 지금 마무리하면 두 버전이 섞입니다. 그대로 둡니다. 현재 버전을 복사하려면 새 계획을 만드세요",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: source changed since run."
+        },
+        "source_gone": {
+          "value": "원본에 더 이상 없으므로 그대로 둡니다",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: no longer at the source."
+        },
+        "source_lost_password": {
+          "value": "새 연결의 암호가 없어졌으므로 데이터 원본 {name}은(는) 기존 연결을 유지합니다. 이 서버의 연결을 입력하세요",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: source lost password."
+        },
+        "source_needs_login": {
+          "value": "새 연결에 로그인이 필요하므로 데이터 원본 {name}은(는) 기존 연결을 유지합니다. 이 서버의 로그인을 입력하세요",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: source needs login."
+        },
+        "source_not_there": {
+          "value": "데이터 원본 {name}이(가) 가리키는 {path}이(가) 대상에 없습니다",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {name} is a name; {path} is a path on the report server. Subject: source not there."
+        },
+        "source_unreadable": {
+          "value": "읽을 수 없습니다: {detail}",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {detail} is the underlying error. Subject: source unreadable."
+        },
+        "source_version_unknown": {
+          "value": "이전 실행이 어떤 버전을 사용했는지 기록하지 않아 현재 버전이 다른 서버가 받은 것보다 최신일 수 있습니다. 새 계획은 현재 버전을 복사합니다",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: source version unknown."
+        },
+        "subscription_left_on": {
+          "value": "{what}: 이전 실행에서 만들었지만 끄지 못했습니다. 아직 실행 중이므로 서버에서 끄세요",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: subscription left on."
+        },
+        "subscription_off": {
+          "value": "{what}: 원본에서 실행되지 않으므로 복사본도 꺼집니다",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: subscription off."
+        },
+        "subscription_unsure": {
+          "value": "{what}: 이 서버에서 실행 중이며 이전 실행에서 만든 것인지 알 수 없습니다. 켜진 상태로 두므로, 실행하지 않아야 하면 서버에서 끄세요",
+          "location": "Report Servers tab → Copy and deploy → plan, Note column of the grid: what to know before writing, lower case. Subject: subscription of unknown origin."
+        },
+        "target_unreadable": {
+          "value": "대상의 항목을 읽을 수 없습니다: {detail}",
+          "location": "Report Servers tab → Copy and deploy → plan grid, Note column: why an item is a conflict or what to know, lower case. {detail} is the underlying error. Subject: target unreadable."
+        }
+      },
+      "readiness": {
+        "already": {
+          "detail": {
+            "value": "다른 서버로 옮기는 절차도 같습니다. 둘을 한 컴퓨터에 둘 수는 없습니다.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"This is already Power BI Report Server\"."
+          },
+          "title": {
+            "value": "이미 Power BI Report Server입니다",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: already."
+          }
+        },
+        "assemblies": {
+          "detail": {
+            "value": "새 서버에 같은 어셈블리를 설치하고 정책 파일에서 허용하세요. 그러지 않으면 이 보고서가 실패합니다.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Reports that need custom assemblies\"."
+          },
+          "title": {
+            "value": "사용자 지정 어셈블리가 필요한 보고서",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: assemblies."
+          }
+        },
+        "backup": {
+          "detail": {
+            "value": "현재 위치 업그레이드는 없습니다. 저장된 로그인은 키가 있어야만 읽을 수 있습니다.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Back up the encryption key and both databases\"."
+          },
+          "title": {
+            "value": "암호화 키와 두 데이터베이스 백업",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: backup."
+          }
+        },
+        "broken": {
+          "detail": {
+            "value": "이 보고서에 필요한 데이터 원본이나 공유 데이터 세트가 이미 없습니다. 지금도 실패하고 옮긴 뒤에도 실패합니다.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Reports with broken references\"."
+          },
+          "title": {
+            "value": "참조가 끊어진 보고서",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: broken."
+          }
+        },
+        "custom_items": {
+          "detail": {
+            "value": "각 사용자 지정 컨트롤을 새 서버에 설치하고 등록해야 합니다.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Reports with custom report items\"."
+          },
+          "title": {
+            "value": "사용자 지정 보고서 항목이 있는 보고서",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: custom items."
+          }
+        },
+        "data_driven": {
+          "detail": {
+            "value": "항목별로 복사되지 않으며 Enterprise 버전이 필요합니다. 데이터베이스를 옮기면 유지됩니다.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Data-driven subscriptions\"."
+          },
+          "title": {
+            "value": "데이터 기반 구독",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: data driven."
+          }
+        },
+        "images": {
+          "detail": {
+            "value": "새 서버의 무인 실행 계정이 이 주소에 접근할 수 있어야 합니다.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Reports with external images\"."
+          },
+          "title": {
+            "value": "외부 이미지가 있는 보고서",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: images."
+          }
+        },
+        "license": {
+          "detail": {
+            "value": "Power BI Report Server는 SQL Server 2025 Standard 및 Enterprise에 포함됩니다. 2022 이하에서는 활성 Software Assurance가 있는 Enterprise 코어 라이선스가 필요합니다.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Check the license\"."
+          },
+          "title": {
+            "value": "라이선스 확인",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: license."
+          }
+        },
+        "logins": {
+          "detail": {
+            "value": "항목을 복사하면 이 암호는 옮겨지지 않으므로 다시 입력하세요. 보고서 서버 데이터베이스를 암호화 키와 함께 옮기면 유지됩니다.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Stored logins\"."
+          },
+          "title": {
+            "value": "저장된 로그인",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: logins."
+          }
+        },
+        "mobile": {
+          "detail": {
+            "value": "2019년부터 사용되지 않습니다. Microsoft는 대신 Power BI 보고서를 안내합니다. 아직 쓰는 보고서는 다시 만드세요.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Mobile reports\"."
+          },
+          "title": {
+            "value": "모바일 보고서",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: mobile."
+          }
+        },
+        "models": {
+          "detail": {
+            "value": "어떤 API로도 모델(.smdl)을 옮길 수 없습니다. 모델 기반 보고서는 데이터베이스에 대한 쿼리로 바꿔야 합니다.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Report models\"."
+          },
+          "title": {
+            "value": "보고서 모델",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: models."
+          }
+        },
+        "old_schema": {
+          "detail": {
+            "value": "SQL Server 2008 이하용으로 작성되었습니다. 여전히 실행되며, 현재 디자이너에서 열면 형식이 업그레이드됩니다.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Older report definitions\"."
+          },
+          "title": {
+            "value": "오래된 보고서 정의",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: old schema."
+          }
+        },
+        "parts": {
+          "detail": {
+            "value": "보고서 파트 갤러리는 더 이상 사용되지 않으며 대체 기능이 없습니다. 보고서에는 이미 있는 복사본이 그대로 남습니다.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Report parts\"."
+          },
+          "title": {
+            "value": "보고서 파트",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: parts."
+          }
+        },
+        "portal": {
+          "title": {
+            "value": "웹 포털을 읽을 수 없습니다",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: portal not read."
+          }
+        },
+        "recent": {
+          "detail": {
+            "value": "2022 릴리스에서 옮기려면 2025년 5월 이후의 Power BI Report Server가 필요합니다.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Choose a recent release\"."
+          },
+          "title": {
+            "value": "최신 릴리스 선택",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: recent."
+          }
+        },
+        "time": {
+          "detail": {
+            "value": "2022 릴리스는 2033년 1월 11일까지 보안 업데이트를 받습니다. 더 새로운 Reporting Services는 나오지 않습니다.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Time you have\"."
+          },
+          "title": {
+            "value": "남은 시간",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: time."
+          }
+        },
+        "too_old": {
+          "detail": {
+            "value": "Microsoft는 2008 릴리스 이상에서의 마이그레이션을 지원합니다. 대신 항목을 복사하세요.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"This server is too old to migrate\"."
+          },
+          "title": {
+            "value": "이 서버는 너무 오래되어 마이그레이션할 수 없습니다",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: too old."
+          }
+        },
+        "typed_passwords": {
+          "detail": {
+            "value": "연결에 암호가 적혀 있습니다. 파일을 공유하기 전에 저장된 로그인으로 옮기세요.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Passwords inside connection strings\"."
+          },
+          "title": {
+            "value": "연결 문자열에 있는 암호",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: typed passwords."
+          }
+        },
+        "unknown_kind": {
+          "detail": {
+            "value": "확인하지 않았으며 복사되지 않습니다. 서버에서 확인하세요.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Items of a kind SQLly does not know\"."
+          },
+          "title": {
+            "value": "SQLly가 모르는 종류의 항목",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: unknown kind."
+          }
+        },
+        "unreadable": {
+          "detail": {
+            "value": "이 항목들에 대해서는 이 목록의 어떤 것도 확인하지 않았습니다. 보고서 디자이너에서 여세요.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"Items that could not be read\"."
+          },
+          "title": {
+            "value": "읽을 수 없는 항목",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: unreadable."
+          }
+        },
+        "version_unknown": {
+          "detail": {
+            "value": "마이그레이션 가능 여부는 버전에 따라 다릅니다. 확인하려면 서버 자체를 여세요.",
+            "location": "Report Servers tab → Upgrade check: explanation under the finding \"The server's version is not known\"."
+          },
+          "title": {
+            "value": "서버 버전을 알 수 없습니다",
+            "location": "Report Servers tab → Upgrade check: title of a finding. Subject: version unknown."
+          }
+        }
+      },
+      "reasons": {
+        "database": {
+          "value": "보고서의 데이터베이스를 알 수 없음",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: database."
+        },
+        "dialect": {
+          "value": "데이터 원본에서 어떤 종류의 SQL인지 알 수 없습니다",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: dialect."
+        },
+        "dynamic": {
+          "value": "쿼리가 문자열을 실행함",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: dynamic."
+        },
+        "expression": {
+          "value": "쿼리가 보고서에서 계산하는 식임",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: expression."
+        },
+        "in_string": {
+          "value": "실행할 때 만들어지는 SQL에 이름이 있음",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: in string."
+        },
+        "named": {
+          "value": "쿼리에 이름이 있음",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: named."
+        },
+        "not_looked_up": {
+          "value": "{object}을(를) 호출하며, 그것이 무엇을 사용하는지는 조회하지 않았습니다",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: not looked up."
+        },
+        "not_parsed": {
+          "value": "쿼리의 일부를 해석할 수 없었습니다",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: not parsed."
+        },
+        "not_sql": {
+          "value": "쿼리가 SQL이 아님",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: not sql."
+        },
+        "schema": {
+          "value": "스키마 없이 작성됨",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: schema."
+        },
+        "shared_column": {
+          "value": "같은 이름의 열이 있지만 여러 테이블의 열일 수 있음",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: shared column."
+        },
+        "star": {
+          "value": "SELECT *로 모든 열을 읽음",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: star."
+        },
+        "through": {
+          "value": "{object}을(를) 통해",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. {object} is a view or procedure."
+        },
+        "unclear": {
+          "value": "{object}을(를) 사용하는데, SQLly는 이 개체가 사용하는 모든 것을 추적할 수 없습니다",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: unclear."
+        },
+        "unreadable": {
+          "value": "정의를 읽을 수 없음",
+          "location": "Report Servers tab → Find uses → Why column of the grid: reason a report is listed, lower case. Subject: unreadable."
+        }
+      },
+      "results": {
+        "backup_failed": {
+          "value": "백업에 실패하여 아무것도 쓰지 않았습니다: {detail}",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {detail} is the underlying error. Subject: backup failed."
+        },
+        "cancelled": {
+          "value": "취소됨",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: cancelled."
+        },
+        "login_lost": {
+          "value": "보고서를 바꾸면서 데이터 원본 {name}의 저장된 로그인이 없어졌습니다. 서버에서 다시 입력하세요",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: login lost."
+        },
+        "may_be_written": {
+          "value": "서버가 확인해 주지 않아 이미 쓰였을 수 있습니다. 다시 시도하면 먼저 확인합니다",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: may be written."
+        },
+        "no_folder": {
+          "value": "폴더 {path}을(를) 만들 수 없습니다",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {path} is a path on the report server."
+        },
+        "not_backed_up": {
+          "value": "백업할 수 없어 바꾸지 않았습니다: {detail}",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {detail} is the underlying error. Subject: not backed up."
+        },
+        "not_in_retry": {
+          "value": "다시 시도하는 항목이 아니므로 쓰지 않았습니다",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: not in the retry list."
+        },
+        "not_removed_incomplete": {
+          "value": "모두 읽지 못했으므로 이전 파일을 제거하지 않았습니다",
+          "location": "Report Servers tab → Export section: warning under the result when old files stay, lower case. Subject: incomplete."
+        },
+        "not_removed_portal": {
+          "value": "웹 포털이 Power BI 보고서, 통합 문서, KPI를 나열하지 않아 해당 이전 파일을 유지했습니다",
+          "location": "Report Servers tab → Export section: warning under the result when old files stay, lower case. Subject: portal."
+        },
+        "not_removed_scope": {
+          "value": "일부 항목만 선택했으므로 이전 파일을 제거하지 않았습니다",
+          "location": "Report Servers tab → Export section: warning under the result when old files stay, lower case. Subject: scope."
+        },
+        "not_set": {
+          "value": "{what} 설정 안 됨: {detail}",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {detail} is the underlying error; {what} is a setting such as security."
+        },
+        "server_lost": {
+          "value": "서버와의 연결이 끊어졌습니다",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: server lost."
+        },
+        "stopped": {
+          "value": "오류 후 중지됨",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: stopped."
+        },
+        "subscription": {
+          "value": "구독 \"{name}\"",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. {name} is a name."
+        },
+        "subscription_language": {
+          "value": "SQLly는 {what}을(를) 만들 때 미국 영어를 요청했습니다. 보고서 서버가 원본의 언어를 알려 주지 않기 때문입니다. 복사본은 미국 형식을 사용할 수 있으므로 매개 변수의 날짜를 확인하세요",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: subscription language."
+        },
+        "subscription_unnamed": {
+          "value": "이름 없는 구독",
+          "location": "Report Servers tab → Copy and deploy → results grid, Message column: what happened to an item, lower case. Subject: subscription unnamed."
+        }
+      },
+      "usage": {
+        "empty": {
+          "value": "실행 로그에 실행 기록이 전혀 없으므로 사용되지 않는다고 말할 수 없습니다",
+          "location": "Report Servers tab → Usage section: warning under the summary line. Subject: empty log."
+        },
+        "other_server": {
+          "value": "이 로그의 보고서 중 이 서버에 있는 것이 없습니다. 올바른 보고서 서버 데이터베이스인지 확인하세요",
+          "location": "Report Servers tab → Usage section: warning under the summary line. Subject: other server."
+        },
+        "turned_off": {
+          "value": "이 서버는 실행 로그를 기록하지 않으므로 최근 실행이 빠져 있고, 사용되지 않는다고 말할 수 없습니다",
+          "location": "Report Servers tab → Usage section: warning under the summary line. Subject: turned off log."
+        }
+      },
+      "warnings": {
+        "basic_http": {
+          "value": "이 주소는 http://이므로 암호가 보호되지 않은 채 전송됩니다",
+          "location": "Report Servers tab → Servers: warning under a saved server. Subject: basic http."
+        },
+        "certificate": {
+          "value": "이 서버의 인증서 확인이 꺼져 있습니다. 중간에 있는 누군가가 모든 내용을 읽거나 바꿀 수 있습니다",
+          "location": "Report Servers tab → Servers: warning under a saved server. Subject: certificate."
+        },
+        "windows_http": {
+          "value": "이 주소는 http://이므로 네트워크의 다른 사람이 Windows 로그인을 전달할 수 있습니다",
+          "location": "Report Servers tab → Servers: warning under a saved server. Subject: windows http."
+        }
+      }
+    },
+    "unfinished": {
+      "body": {
+        "value": "중지되었거나 끝내지 못한 작업이 있는 실행입니다. 마무리하면 서버를 다시 확인하고 쓰기 전에 계획을 보여 줍니다.",
+        "location": "Report Servers tab → Copy and deploy section: explanation under the heading of the list of unfinished runs."
+      },
+      "forget_button": {
+        "value": "기록 지우기",
+        "location": "Report Servers tab → Copy and deploy section: small button after an unfinished run; removes it from the list and changes nothing on a server."
+      },
+      "plan_button": {
+        "value": "마무리…",
+        "location": "Report Servers tab → Copy and deploy section: small button after an unfinished run; makes a plan for the rest of it."
+      },
+      "run": {
+        "value": "{source}에서 {targets}(으)로",
+        "location": "Report Servers tab → Copy and deploy section: one unfinished run in the list; {source} is a server or folder, {targets} is a list of servers."
+      },
+      "title": {
+        "value": "아직 끝나지 않음",
+        "location": "Report Servers tab → Copy and deploy section: heading above a list of earlier runs that can still be finished."
       }
     }
   }

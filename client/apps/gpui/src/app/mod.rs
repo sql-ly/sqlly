@@ -117,6 +117,8 @@ mod kql_debugger;
 mod mcp_proposals;
 #[cfg(not(target_arch = "wasm32"))]
 mod plsql_debugger;
+#[cfg(not(target_arch = "wasm32"))]
+mod report_servers;
 mod saved_charts;
 mod security_simulator;
 mod sql_to_kql;
@@ -365,6 +367,7 @@ actions!(
         Security,
         SecuritySimulator,
         FabricStudio,
+        ReportServers,
         SqlToKqlTranslator,
         ExplainQueryAccess,
         Designers,
@@ -8584,11 +8587,7 @@ impl AppView {
         let ddl_view = tab.ddl_view.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let lance_view = tab.lance_view.clone();
-        let security_simulator = tab
-            .security_simulator
-            .clone()
-            .map(gpui::AnyView::from)
-            .or_else(|| tab.fabric_studio.clone().map(gpui::AnyView::from));
+        let security_simulator = tab.workbench_view();
         let sql_to_kql = tab.sql_to_kql.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let extent_xray = tab.extent_xray.clone();
@@ -9483,13 +9482,7 @@ impl Render for AppView {
         #[cfg(target_arch = "wasm32")]
         let extent_xray_view: Option<gpui::AnyView> = None;
         let (ddl_view, security_simulator) = match self.active_tab() {
-            Some(tab) => (
-                tab.ddl_view.clone(),
-                tab.security_simulator
-                    .clone()
-                    .map(gpui::AnyView::from)
-                    .or_else(|| tab.fabric_studio.clone().map(gpui::AnyView::from)),
-            ),
+            Some(tab) => (tab.ddl_view.clone(), tab.workbench_view()),
             // Connected with every query tab closed: fall through to the
             // normal workbench layout so the server explorer, status bar, and
             // overlay stack keep their places — only the query area swaps to
@@ -10248,6 +10241,11 @@ impl Render for AppView {
             .on_action(cx.listener(Self::handle_sqlly_help))
             .on_action(cx.listener(Self::handle_security_simulator))
             .on_action(cx.listener(Self::handle_fabric_studio))
+            .map(|root| {
+                #[cfg(not(target_arch = "wasm32"))]
+                let root = root.on_action(cx.listener(Self::handle_report_servers));
+                root
+            })
             .on_action(cx.listener(Self::handle_explain_query_access))
             .on_action(cx.listener(Self::handle_minimize_window))
             .on_action(cx.listener(Self::handle_zoom_window))
