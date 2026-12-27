@@ -98,13 +98,24 @@ if [ -n "${CARGO_FEATURES:-}" ]; then
   echo "Cargo features: $CARGO_FEATURES"
 fi
 
+# Other workspace packages to resolve features with (space-separated). Only
+# SQLLY itself is built, but a later build of those packages then reuses its
+# dependencies instead of compiling them again with different features.
+PACKAGE_ARGS=(-p sqlly-gpui)
+for package in ${CARGO_SHARED_PACKAGES:-}; do
+  PACKAGE_ARGS+=(-p "$package")
+done
+if [ -n "${CARGO_SHARED_PACKAGES:-}" ]; then
+  PACKAGE_ARGS+=(--bin "$CARGO_BIN_NAME")
+fi
+
 if [ -n "$CARGO_TARGET" ]; then
   echo "Building $CARGO_BIN_NAME ($CARGO_FLAG) for $CARGO_TARGET ..."
-  cargo build -p sqlly-gpui --target "$CARGO_TARGET" $CARGO_FLAG ${FEATURE_ARGS[@]+"${FEATURE_ARGS[@]}"} --manifest-path "$WORKSPACE_ROOT/Cargo.toml"
+  cargo build "${PACKAGE_ARGS[@]}" --target "$CARGO_TARGET" $CARGO_FLAG ${FEATURE_ARGS[@]+"${FEATURE_ARGS[@]}"} --manifest-path "$WORKSPACE_ROOT/Cargo.toml"
   BIN_DIR="$TARGET_DIR/$CARGO_TARGET/$PROFILE_DIR"
 else
   echo "Building $CARGO_BIN_NAME ($CARGO_FLAG) for native target ..."
-  cargo build -p sqlly-gpui $CARGO_FLAG ${FEATURE_ARGS[@]+"${FEATURE_ARGS[@]}"} --manifest-path "$WORKSPACE_ROOT/Cargo.toml"
+  cargo build "${PACKAGE_ARGS[@]}" $CARGO_FLAG ${FEATURE_ARGS[@]+"${FEATURE_ARGS[@]}"} --manifest-path "$WORKSPACE_ROOT/Cargo.toml"
   BIN_DIR="$TARGET_DIR/$PROFILE_DIR"
 fi
 
