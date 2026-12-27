@@ -276,6 +276,30 @@ impl DatabaseType {
         }
     }
 
+    /// Whether the two dashes in front of `next` start a line comment.
+    ///
+    /// To MySQL and the servers that share its lexer they do only before a
+    /// space, a control character or the end of the text: `5--1` is a sum
+    /// and `--DELETE …` an error. The engines are listed one by one, because
+    /// others borrow the MySQL family (ClickHouse, BigQuery) and read every
+    /// `--` as a comment. Cutting a script by the wrong rule runs what its
+    /// author commented out.
+    pub fn dashes_open_comment(self, next: Option<char>) -> bool {
+        use DatabaseType::*;
+        let needs_space = matches!(
+            self,
+            MySql
+                | MariaDb
+                | AmazonAurora
+                | AmazonRds
+                | AzureMySqlFlexible
+                | CloudSqlMySql
+                | PlanetScale
+                | TiDb
+        );
+        !needs_space || next.is_none_or(|c| c <= ' ' || c == '\x7f')
+    }
+
     /// True for engines whose "queries" are not SQL at all (Redis and its
     /// protocol relatives): no parser, IntelliSense, validation, formatting,
     /// or statement splitting applies; the editor runs one command per line.

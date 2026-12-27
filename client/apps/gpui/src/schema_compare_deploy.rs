@@ -55,7 +55,9 @@ impl DeployModel {
                 | ConnectionKind::SqliteFile
                 | ConnectionKind::DuckDbFile
                 | ConnectionKind::HranaHttp
-        );
+        )
+            // It commits each schema change by itself.
+            && target_type != DatabaseType::YugabyteDb;
         Self {
             runnable_steps: plan.steps.iter().filter(|step| step.runnable).count(),
             manual_steps: plan

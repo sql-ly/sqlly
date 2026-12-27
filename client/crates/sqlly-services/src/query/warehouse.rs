@@ -128,16 +128,8 @@ pub(super) async fn run_redshift(
     cancel_slot: &CancelSlot,
 ) -> StudioResult<Option<String>> {
     use sqlly_engines::redshift::{self, RedshiftClient};
-    let register_cancel = |client: &RedshiftClient| {
-        let handle = redshift::cancel_handle(client);
-        register(cancel_slot, events, move |events| {
-            let running: Option<SessionId> = handle.running_session();
-            let cancel = handle.cancel();
-            async move {
-                redshift::publish_cancel_outcome(&events, running, &cancel.await);
-            }
-        });
-    };
+    let register_cancel =
+        |client: &RedshiftClient| register_redshift_cancel(client, events, cancel_slot);
     // Declared before any hook exists, so every way out drops it.
     let _release = ReleaseHook(cancel_slot);
     let key = PgPool::pool_key(session, profile);
@@ -164,8 +156,38 @@ pub(super) async fn run_redshift(
         }
     }
     let ready = signed_in(profile).await?;
-    let client = match redshift::open_client(&ready.profile).await {
-        Ok(client) => client,
+    let client = open_redshift(profile, &ready).await?;
+    register_cancel(&client);
+    redshift::execute_on_client(&client, &ready.profile, sql, events, Some(rows_tx)).await?;
+    if let Some(warm) = client.into_pooled() {
+        pool.checkin(key, warm);
+    }
+    Ok(None)
+}
+
+pub(super) fn register_redshift_cancel(
+    client: &sqlly_engines::redshift::RedshiftClient,
+    events: &EventBus,
+    cancel_slot: &CancelSlot,
+) {
+    use sqlly_engines::redshift;
+    let handle = redshift::cancel_handle(client);
+    register(cancel_slot, events, move |events| {
+        let running: Option<SessionId> = handle.running_session();
+        let cancel = handle.cancel();
+        async move {
+            redshift::publish_cancel_outcome(&events, running, &cancel.await);
+        }
+    });
+}
+
+/// A new session, signed in with `ready`'s credential.
+pub(super) async fn open_redshift(
+    profile: &ConnectionProfile,
+    ready: &cloud_auth::warehouse::SignedIn<'_>,
+) -> StudioResult<sqlly_engines::redshift::RedshiftClient> {
+    match sqlly_engines::redshift::open_client(&ready.profile).await {
+        Ok(client) => Ok(client),
         Err(error) => {
             // A refused temporary login must not be offered again. Nothing
             // reconnects here: repeated failures lock a Redshift account.
@@ -177,13 +199,7 @@ pub(super) async fn run_redshift(
             {
                 cloud_auth::redshift::forget_credentials(profile).await;
             }
-            return Err(error);
+            Err(error)
         }
-    };
-    register_cancel(&client);
-    redshift::execute_on_client(&client, &ready.profile, sql, events, Some(rows_tx)).await?;
-    if let Some(warm) = client.into_pooled() {
-        pool.checkin(key, warm);
     }
-    Ok(None)
 }

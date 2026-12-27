@@ -663,3 +663,18 @@ fn a_word_directly_after_a_number_is_a_word() {
         );
     }
 }
+
+/// The security scan and the script splitter must agree on what a comment
+/// is.
+#[test]
+fn dashes_follow_the_rule_of_the_database() {
+    for db in crate::sqlmodel::DatabaseType::ALL {
+        if let Some(engine) = LexEngine::for_database(db) {
+            assert_eq!(
+                super::rules::primary(engine).dash_needs_space,
+                !db.dashes_open_comment(Some('x')),
+                "{db:?}"
+            );
+        }
+    }
+}

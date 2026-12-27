@@ -9740,7 +9740,7 @@
         "location": "AI panel → Local coding-agent CLI run: note shown in the chat when the temporary MCP server configuration file for the agent CLI (Claude Code, Codex) cannot be written, so the run never starts; {detail} is the operating system's own error text."
       },
       "output_truncated_marker": {
-        "value": "…（已截斷）\\n\n",
+        "value": "…（已截斷）\n",
         "location": "AI panel → Agent mode output: marker appended to an overly long line of coding-agent CLI output after it is cut short. Ends with a line break; keep the leading ellipsis."
       },
       "sandbox_action": {
@@ -30230,7 +30230,7 @@
         "location": "SQL Agent → Job editor: validation requiring a job name."
       },
       "load_failed": {
-        "value": "無法載入 {tab}：{error}\\n\\n讀取 Agent 中繼資料需要 msdb SQLAgent 角色（或 sysadmin）的成員資格。",
+        "value": "無法載入 {tab}：{error}\n\n讀取 Agent 中繼資料需要 msdb SQLAgent 角色（或 sysadmin）的成員資格。",
         "location": "SQL Agent → Overview: item-list load error."
       },
       "loading": {
@@ -31262,7 +31262,7 @@
         "location": "Extended Events → Details: title naming the selected session."
       },
       "load_failed": {
-        "value": "無法列出事件工作階段：{error}\\n\\n讀取擴充事件中繼資料需要 VIEW SERVER STATE（或在 Azure SQL 上需要 VIEW DATABASE STATE）。",
+        "value": "無法列出事件工作階段：{error}\n\n讀取擴充事件中繼資料需要 VIEW SERVER STATE（或在 Azure SQL 上需要 VIEW DATABASE STATE）。",
         "location": "Extended Events → Overview: session-list load error."
       },
       "loading": {
@@ -35950,7 +35950,7 @@
         "location": "Results → Batch Insert dialog → Column list: lowercase word filling {nullability} in the column type summary when the column accepts NULL."
       },
       "preview_truncation": {
-        "value": "{preview}\\n… 另有 {hidden_line_count} 行",
+        "value": "{preview}\n… 另有 {hidden_line_count} 行",
         "location": "Results → Batch Insert dialog → SQL preview box: shown when the preview script exceeds 20 lines; {preview} is the first 20 lines, then on a new line an ellipsis note where {hidden_line_count} is the number of hidden lines."
       },
       "seed_label": {
@@ -44167,6 +44167,22 @@
         "user_types_unavailable": {
           "value": "無法讀取使用者定義型別，請在還原前手動建立：{detail}",
           "location": "Database Dump → Structure Export Warnings: warning shown when PostgreSQL user-defined types (enums, domains, composite types) cannot be read; preserve the catalog detail."
+        },
+        "names_source_database": {
+          "value": "{object_name}：其定義中寫明了資料庫 {database}，因此還原到其他資料庫後仍會使用 {database}",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, for a view, routine or trigger whose own text names the exported database; {object_name} is the object and {database} the database name."
+        },
+        "events_not_exported": {
+          "value": "排程事件和套件不會匯出：{names}",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, when the database has scheduled events (CREATE EVENT) or MariaDB packages (CREATE PACKAGE); {names} lists them."
+        },
+        "plain_backslash": {
+          "value": "{object_name}：它是在 SQL 模式 NO_BACKSLASH_ESCAPES 下建立的，並且包含反斜線，而「執行 SQL 檔案」會將其視為逸出字元。請在還原後檢查它，或使用 mysql 用戶端還原該檔案。",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, one line per routine or trigger with a backslash that was created with the SQL mode NO_BACKSLASH_ESCAPES; {object_name} is its name."
+        },
+        "row_history": {
+          "value": "{object_name}：匯出內容包含此系統版本設定資料表的目前資料列，但不包含其資料列歷程記錄",
+          "location": "Database Dump → Warnings: MariaDB, one line per system-versioned table whose rows are exported; {object_name} is its name."
         }
       }
     },
@@ -55661,7 +55677,7 @@
       },
       "operators": {
         "detail": {
-          "value": "節點 {node_id}\\n實體運算：{physical_operator}\\n邏輯運算：{logical_operator}\\n預估成本：{estimated_cost}（佔陳述式的 {cost_percent}%）\\n預估列數：{estimated_rows}\\n實際列數：{actual_rows}\\n預估 CPU：{estimated_cpu}\\n預估 I/O：{estimated_io}\\n警告：{warnings}\\n輸出\\n{output_list}",
+          "value": "節點 {node_id}\n實體運算：{physical_operator}\n邏輯運算：{logical_operator}\n預估成本：{estimated_cost}（佔陳述式的 {cost_percent}%）\n預估列數：{estimated_rows}\n實際列數：{actual_rows}\n預估 CPU：{estimated_cpu}\n預估 I/O：{estimated_io}\n警告：{warnings}\n輸出\n{output_list}",
           "location": "Execution Plan → Operators → Expanded Details: full technical detail shown after expanding an operator; keep operator names, warning data, and output columns unchanged."
         },
         "summary_actual": {
@@ -59299,7 +59315,7 @@
     "script_runner": {
       "connection_lost": {
         "value": "已停止：與伺服器的連線已中斷，伺服器已回復其開啟的交易。",
-        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to SQL Server dropped in the middle of the script."
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to the server dropped in the middle of the script."
       },
       "left_transaction_open": {
         "value": "指令碼留下了一個未認可的交易，因此已將其回復，其中的變更均未保留。",
@@ -59308,6 +59324,74 @@
       "use_ended_transaction": {
         "value": "已停止：USE {database} 關閉了持有單一交易的連線，因此之前的所有操作均已回復。切換資料庫的指令碼請不要使用單一交易選項執行。",
         "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a USE statement switched database while the whole script ran as one transaction."
+      },
+      "single_engine_unsupported": {
+        "value": "SQLly 無法在 {engine_name} 上將指令碼作為單一交易執行：已執行的內容無法回復。請不要使用單一交易執行。",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). The database engine {engine_name} has no transactions a script could be rolled back with."
+      },
+      "single_rollback_connection": {
+        "value": "此連線會回復其執行的每個陳述式，因此指令碼無法在其上作為單一交易執行。",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). The connection has the safety option that wraps every statement in a transaction and rolls it back."
+      },
+      "single_own_transaction": {
+        "value": "指令碼自行控制交易（第 {line} 行的 {statement}），因此不能再作為單一交易執行。請移除該陳述式，或不使用單一交易執行指令碼。",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). {statement} is a SQL keyword from the script such as BEGIN or COMMIT; {line} is its line number in the file."
+      },
+      "single_commits_by_itself": {
+        "value": "在 {engine_name} 上，第 {line} 行的 {statement} 可能會自行認可交易，因此無法回復此指令碼。請不要使用單一交易執行。",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). {statement} is the start of a statement from the script such as CREATE TABLE; {line} is its line number in the file; {engine_name} is the database engine, for example MySQL or Oracle."
+      },
+      "single_foreign_keys": {
+        "value": "第 {line} 行的 PRAGMA {pragma} 在交易內不會變更任何內容。如果資料庫已有正確的設定，請刪除該行；否則請不要使用單一交易執行指令碼。",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). SQLite and libSQL ignore some settings inside a transaction; {pragma} is foreign_keys or journal_mode; {line} is its line number in the file."
+      },
+      "single_not_pinned": {
+        "value": "SQLly 在此處無法為整個指令碼保持同一個連線，因此無法將其作為單一交易執行。請不要使用單一交易執行。",
+        "location": "File → Run SQL File → Run: error when Single transaction is chosen on a connection that runs through a remote SQLly bridge, where the statements of a script may use different connections."
+      },
+      "oracle_rollback_ignored": {
+        "value": "第 {line} 行的 ROLLBACK 沒有復原任何內容：SQLly 會在每個 Oracle 陳述式執行時認可。若要能夠復原指令碼，請將其作為單一交易執行。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on Oracle when a script without the single transaction contains ROLLBACK; {line} is its line number in the file."
+      },
+      "transaction_ended": {
+        "value": "已停止：第 {line} 行的陳述式結束了包住指令碼的交易。到該處為止的變更可能已保留，因此請在再次執行指令碼之前檢查資料庫。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a statement, for example a procedure containing COMMIT, ended the single transaction before the script was done; {line} is a line number in the file."
+      },
+      "transaction_aborted": {
+        "value": "一個失敗的陳述式使交易無法繼續使用，因此無法認可。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a statement failed, the run continued, and the server then refused to commit the single transaction."
+      },
+      "transaction_unknown": {
+        "value": "由於認可沒有得到回應，SQLly 無法判斷指令碼的變更是否已保留。請在再次執行指令碼之前檢查資料庫。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection dropped while the single transaction was being committed."
+      },
+      "rolled_back": {
+        "value": "交易已回復：指令碼的變更均未保留。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the single transaction was rolled back after an error or a cancel."
+      },
+      "nontransactional_tables": {
+        "value": "回復無法復原所有內容：指令碼變更了不支援交易的資料表（例如 MyISAM），這些變更會保留。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the rolled-back script had written to MyISAM or MEMORY tables, which have no transactions."
+      },
+      "transaction_interrupted": {
+        "value": "第 {line} 行的陳述式被中斷，在此之前它可能已自行認可。SQLly 無法判斷變更是否已保留，因此請在再次執行指令碼之前檢查資料庫。",
+        "location": "File → Run SQL File → Summary: notice when the run was cancelled or lost its connection while a statement that can commit by itself, for example a procedure call, was running inside the single transaction; {line} is a line number in the file."
+      },
+      "rollback_unchecked": {
+        "value": "連線在 SQLly 能夠檢查回復之前就已結束。不支援交易的資料表（例如 MyISAM）會保留指令碼所做的變更。再次執行之前，請在指令碼使用的資料表中查找其變更；SHOW TABLE STATUS 會列出每個資料表的引擎。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the connection was lost or the run cancelled after a statement that may have changed something."
+      },
+      "transaction_untraced": {
+        "value": "第 {line} 行的陳述式可能已自行認可或回復，而此伺服器版本無法判斷。請在再次執行指令碼之前檢查資料庫。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on SQL Server 2014 and older, when a batch containing COMMIT, ROLLBACK or EXEC ran inside the single transaction; {line} is a line number in the file."
+      },
+      "only_reads_left_open": {
+        "value": "指令碼結束時留有一個只執行了讀取的未結束交易，SQLly 已將其復原。檢視或函式在其中寫入的內容已遺失。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the script succeeded but ended inside a transaction that held nothing but reads."
+      },
+      "left_open_unclear": {
+        "value": "SQLly 無法判斷指令碼是否留有未結束的交易：在 BEGIN 之後，它執行了可能自行提交的 CALL 或 TRUNCATE，之後沒有 COMMIT。部分變更可能未保留，請檢查資料庫。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on Amazon Redshift when a CALL or TRUNCATE ran after the script's BEGIN and no COMMIT followed."
       }
     },
     "redshift": {
@@ -66750,7 +66834,7 @@
         "location": "Workbench → Status bar → AI panel: confirmation after the user chooses to open SQL from an AI answer in a new query tab."
       },
       "truncated_sql_comment": {
-        "value": "\n\\n-- (已截斷)",
+        "value": "\n-- (已截斷)",
         "location": "AI panel → Ask → Prompt box: SQL comment appended to the selected SQL sent by “Send Selection to AI” when the selection exceeds 4,000 characters, marking that the SQL was cut off."
       }
     },
@@ -66810,7 +66894,7 @@
         "location": "Add My IP to Firewall output window → Pending message: pending message shown while SQLLY contacts Azure to add the current IP address to the server firewall; {server} is the server host name."
       },
       "firewall_not_azure": {
-        "value": "使用中的伺服器 {server} 不是 Azure SQL 端點。\\n\\n防火牆規則流程僅適用於在 Azure 代管的伺服器（例如 *.database.windows.net）。在 SQL Server / 內部部署環境中，用戶端 IP 規則存在於防火牆產品本身或伺服器的網路設定中。",
+        "value": "使用中的伺服器 {server} 不是 Azure SQL 端點。\n\n防火牆規則流程僅適用於在 Azure 代管的伺服器（例如 *.database.windows.net）。在 SQL Server / 內部部署環境中，用戶端 IP 規則存在於防火牆產品本身或伺服器的網路設定中。",
         "location": "Add My IP to Firewall output window → Not Azure SQL message: message shown when the active connection is not an Azure SQL server, so no firewall rule can be added; {server} is the server host name."
       },
       "firewall_preview_unavailable": {
@@ -70381,7 +70465,7 @@
       },
       "committed": {
         "value": "已提交 {count} 個陳述式",
-        "location": "Editor → Manual commit mode → Status bar: success message shown after Transaction: Commit; {count} is the number of statements committed."
+        "location": "Editor → Manual commit mode → Status bar: success message shown after Transaction: Commit; {count} is the number of statements committed. Also the last count line of the Run SQL File summary after a script that ran as a single transaction."
       },
       "connect_manual": {
         "value": "連線到資料庫以使用手動提交模式",
@@ -72344,8 +72428,8 @@
         "location": "File menu → Run SQL File dialog → Run summary → Failures list: one indented line per failed statement; {ordinal} is the statement number, {line} its starting line, {message} the error, {decision} the choice made."
       },
       "failure_line": {
-        "value": "第 {line} 行：{message}",
-        "location": "File menu → Run SQL File dialog → Progress step: red line listed under the progress text for each statement that failed during the run; {line} is its starting line and {message} the database error."
+        "value": "陳述式 {statement} · 第 {line} 行：{message}",
+        "location": "File menu → Run SQL File dialog → Progress step: red line listed under the progress text for each statement that failed during the run; {statement} is its number in the script counted from 1, {line} its starting line and {message} the database error."
       },
       "failures_heading": {
         "value": "\n\n失敗：\n",

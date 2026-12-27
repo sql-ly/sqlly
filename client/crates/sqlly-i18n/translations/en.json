@@ -44167,6 +44167,22 @@
         "user_types_unavailable": {
           "location": "Database Dump → Structure Export Warnings: warning shown when PostgreSQL user-defined types (enums, domains, composite types) cannot be read; preserve the catalog detail.",
           "value": "user-defined types unavailable, create them before restoring: {detail}"
+        },
+        "names_source_database": {
+          "value": "{object_name}: its definition names the database {database}, so after a restore into another database it still uses {database}",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, for a view, routine or trigger whose own text names the exported database; {object_name} is the object and {database} the database name."
+        },
+        "events_not_exported": {
+          "value": "Scheduled events and packages are not exported: {names}",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, when the database has scheduled events (CREATE EVENT) or MariaDB packages (CREATE PACKAGE); {names} lists them."
+        },
+        "plain_backslash": {
+          "value": "{object_name}: it was created with the SQL mode NO_BACKSLASH_ESCAPES and contains a backslash, which Run SQL File reads as an escape. Check it after the restore, or restore the file with the mysql client.",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, one line per routine or trigger with a backslash that was created with the SQL mode NO_BACKSLASH_ESCAPES; {object_name} is its name."
+        },
+        "row_history": {
+          "value": "{object_name}: the export has the current rows of this system-versioned table, but not its row history",
+          "location": "Database Dump → Warnings: MariaDB, one line per system-versioned table whose rows are exported; {object_name} is its name."
         }
       }
     },
@@ -59299,7 +59315,7 @@
     "script_runner": {
       "connection_lost": {
         "value": "Stopped: the connection to the server was lost, and the server rolled back the transaction it had open.",
-        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to SQL Server dropped in the middle of the script."
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to the server dropped in the middle of the script."
       },
       "left_transaction_open": {
         "value": "The script left a transaction open, so it was rolled back and nothing in it was kept.",
@@ -59308,6 +59324,74 @@
       "use_ended_transaction": {
         "value": "Stopped: USE {database} closed the connection holding the single transaction, so everything before it was rolled back. Run scripts that switch databases without the single-transaction option.",
         "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a USE statement switched database while the whole script ran as one transaction."
+      },
+      "single_engine_unsupported": {
+        "value": "SQLly cannot run a script as one transaction on {engine_name}: what has run cannot be rolled back. Run it without the single transaction.",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). The database engine {engine_name} has no transactions a script could be rolled back with."
+      },
+      "single_rollback_connection": {
+        "value": "This connection rolls back every statement it runs, so a script cannot run on it as one transaction.",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). The connection has the safety option that wraps every statement in a transaction and rolls it back."
+      },
+      "single_own_transaction": {
+        "value": "The script controls its own transaction ({statement} on line {line}), so it cannot also run as one transaction. Remove that statement, or run the script without the single transaction.",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). {statement} is a SQL keyword from the script such as BEGIN or COMMIT; {line} is its line number in the file."
+      },
+      "single_commits_by_itself": {
+        "value": "{statement} on line {line} can commit the transaction by itself on {engine_name}, so this script could not be rolled back. Run it without the single transaction.",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). {statement} is the start of a statement from the script such as CREATE TABLE; {line} is its line number in the file; {engine_name} is the database engine, for example MySQL or Oracle."
+      },
+      "single_foreign_keys": {
+        "value": "PRAGMA {pragma} on line {line} changes nothing inside a transaction. Remove the line if the database already has the right setting, or run the script without the single transaction.",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). SQLite and libSQL ignore some settings inside a transaction; {pragma} is foreign_keys or journal_mode; {line} is its line number in the file."
+      },
+      "single_not_pinned": {
+        "value": "SQLly cannot hold one connection for the whole script here, so it cannot run it as one transaction. Run it without the single transaction.",
+        "location": "File → Run SQL File → Run: error when Single transaction is chosen on a connection that runs through a remote SQLly bridge, where the statements of a script may use different connections."
+      },
+      "oracle_rollback_ignored": {
+        "value": "The ROLLBACK on line {line} undid nothing: SQLly commits each Oracle statement as it runs. To be able to undo the script, run it as a single transaction.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on Oracle when a script without the single transaction contains ROLLBACK; {line} is its line number in the file."
+      },
+      "transaction_ended": {
+        "value": "Stopped: the statement on line {line} ended the transaction around the script. The changes made up to there may have been kept, so check the database before you run the script again.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a statement, for example a procedure containing COMMIT, ended the single transaction before the script was done; {line} is a line number in the file."
+      },
+      "transaction_aborted": {
+        "value": "A failed statement made the transaction unusable, so it could not be committed.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a statement failed, the run continued, and the server then refused to commit the single transaction."
+      },
+      "transaction_unknown": {
+        "value": "SQLly cannot tell whether the script's changes were kept, because the commit got no answer. Check the database before you run the script again.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection dropped while the single transaction was being committed."
+      },
+      "rolled_back": {
+        "value": "The transaction was rolled back: none of the script's changes were kept.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the single transaction was rolled back after an error or a cancel."
+      },
+      "nontransactional_tables": {
+        "value": "The rollback could not undo everything: the script changed tables that keep no transactions (MyISAM, for example), and those changes stay.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the rolled-back script had written to MyISAM or MEMORY tables, which have no transactions."
+      },
+      "transaction_interrupted": {
+        "value": "The statement on line {line} was interrupted, and it may have committed by itself before that. SQLly cannot tell whether changes were kept, so check the database before you run the script again.",
+        "location": "File → Run SQL File → Summary: notice when the run was cancelled or lost its connection while a statement that can commit by itself, for example a procedure call, was running inside the single transaction; {line} is a line number in the file."
+      },
+      "rollback_unchecked": {
+        "value": "The connection ended before SQLly could check the rollback. Tables without transactions (MyISAM, for example) keep what the script changed. Before you run it again, look for its changes in the tables it uses; SHOW TABLE STATUS lists the engine of each table.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the connection was lost or the run cancelled after a statement that may have changed something."
+      },
+      "transaction_untraced": {
+        "value": "The statement on line {line} may have committed or rolled back by itself, and this server version cannot tell. Check the database before you run the script again.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on SQL Server 2014 and older, when a batch containing COMMIT, ROLLBACK or EXEC ran inside the single transaction; {line} is a line number in the file."
+      },
+      "only_reads_left_open": {
+        "value": "The script ended with an open transaction in which it only read, so SQLly rolled it back. Anything a view or function wrote in it is lost.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the script succeeded but ended inside a transaction that held nothing but reads."
+      },
+      "left_open_unclear": {
+        "value": "SQLly cannot tell whether the script left a transaction open: after its BEGIN it ran a CALL or TRUNCATE, which may commit, and no COMMIT followed. Some of its changes may not have been kept, so check the database.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on Amazon Redshift when a CALL or TRUNCATE ran after the script's BEGIN and no COMMIT followed."
       }
     },
     "redshift": {
@@ -70380,7 +70464,7 @@
         "value": "Transaction lost — the connection dropped; the server rolled it back"
       },
       "committed": {
-        "location": "Editor → Manual commit mode → Status bar: success message shown after Transaction: Commit; {count} is the number of statements committed.",
+        "location": "Editor → Manual commit mode → Status bar: success message shown after Transaction: Commit; {count} is the number of statements committed. Also the last count line of the Run SQL File summary after a script that ran as a single transaction.",
         "value": "Committed {count} statement(s)"
       },
       "connect_manual": {
@@ -72344,8 +72428,8 @@
         "value": "  #{ordinal} line {line}: {message} ({decision})\n"
       },
       "failure_line": {
-        "location": "File menu → Run SQL File dialog → Progress step: red line listed under the progress text for each statement that failed during the run; {line} is its starting line and {message} the database error.",
-        "value": "Line {line}: {message}"
+        "location": "File menu → Run SQL File dialog → Progress step: red line listed under the progress text for each statement that failed during the run; {statement} is its number in the script counted from 1, {line} its starting line and {message} the database error.",
+        "value": "Statement {statement} · line {line}: {message}"
       },
       "failures_heading": {
         "location": "File menu → Run SQL File dialog → Run summary in the Tool output dialog: heading on its own line, after a blank line, introducing the list of statements that failed.",

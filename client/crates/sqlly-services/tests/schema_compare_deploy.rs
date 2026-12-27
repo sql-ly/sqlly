@@ -65,6 +65,32 @@ impl QueryExecutor for FakeQueries {
     async fn cancel(&self, _task_id: &str) -> StudioResult<()> {
         Ok(())
     }
+
+    async fn open_script_session(
+        &self,
+        _profile: &ConnectionProfile,
+        _session: &str,
+        begin: bool,
+    ) -> StudioResult<bool> {
+        if begin {
+            let sql = begin_sql(Dialect::SqlServer);
+            self.executed.lock().unwrap().push(sql.into());
+        }
+        Ok(true)
+    }
+
+    async fn close_script_session(
+        &self,
+        _profile: &ConnectionProfile,
+        _session: &str,
+        commit: Option<bool>,
+    ) -> StudioResult<bool> {
+        if let Some(commit) = commit {
+            let sql = if commit { commit_sql() } else { rollback_sql() };
+            self.executed.lock().unwrap().push(sql.into());
+        }
+        Ok(false)
+    }
 }
 
 fn profile() -> ConnectionProfile {

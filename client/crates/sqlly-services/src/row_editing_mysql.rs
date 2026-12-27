@@ -207,7 +207,10 @@ impl RowEditEngine for MySqlEngine<'_> {
             )));
         };
         let table_type = cell_str(row.first()).unwrap_or_default();
-        if !table_type.eq_ignore_ascii_case("BASE TABLE") {
+        if !["BASE TABLE", "SYSTEM VERSIONED"]
+            .iter()
+            .any(|known| table_type.eq_ignore_ascii_case(known))
+        {
             return Ok(Err(crate::row_editing::not_editable::not_base_table(
                 &quoted,
             )));
@@ -588,7 +591,8 @@ mod tests {
 
     /// Live lifecycle test: set SQLLY_MYSQL_SERVER / SQLLY_MYSQL_USER /
     /// SQLLY_MYSQL_PASSWORD / SQLLY_MYSQL_DATABASE (and optionally
-    /// SQLLY_MYSQL_PORT). Skips silently when no live server is configured.
+    /// SQLLY_MYSQL_PORT). With SQLLY_MYSQL_ENGINE=mariadb the table is
+    /// system-versioned. Skipped when no live server is configured.
     #[tokio::test]
     async fn live_mysql_row_edit_lifecycle() {
         use crate::row_editing::{
@@ -603,11 +607,20 @@ mod tests {
         };
 
         let client = sqlly_engines::mysql::open_client(&profile).await.unwrap();
-        for statement in [
-            "DROP TABLE IF EXISTS sqlly_rowedit_live",
+        let mariadb = std::env::var("SQLLY_MYSQL_ENGINE").is_ok_and(|e| e == "mariadb");
+        let versioned = if mariadb {
+            " WITH SYSTEM VERSIONING"
+        } else {
+            ""
+        };
+        let create = format!(
             "CREATE TABLE sqlly_rowedit_live (\
              id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50) NOT NULL, \
-             price DECIMAL(10,2), flag TINYINT(1))",
+             price DECIMAL(10,2), flag TINYINT(1)){versioned}"
+        );
+        for statement in [
+            "DROP TABLE IF EXISTS sqlly_rowedit_live",
+            create.as_str(),
             "INSERT INTO sqlly_rowedit_live (name, price, flag) \
              VALUES ('Ada', 1.50, 1), ('Grace', 2.25, 0)",
         ] {

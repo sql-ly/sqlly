@@ -6,8 +6,8 @@ use std::time::Instant;
 use web_time::Instant;
 
 use serde::Serialize;
-use sqlly_core::{ConnectionProfile, DisplayMessage, StudioError};
-use sqlly_lang::sqllex::{ScriptUnit, StreamSplitter, strip_leading_comments_in};
+use sqlly_core::{ConnectionKind, ConnectionProfile, DatabaseType, DisplayMessage, StudioError};
+use sqlly_lang::sqllex::{ScriptUnit, StreamSplitter, strip_leading_comments_for};
 use sqlly_lang::sqlmodel::Dialect;
 use std::sync::{
     Arc,
@@ -15,8 +15,9 @@ use std::sync::{
 };
 use tokio::sync::mpsc;
 
-use crate::query::{QueryEvent, QueryExecutor};
+use crate::query::{QueryEvent, QueryExecutor, ScriptTransactionState};
 use crate::script_runner::reader::ChunkReader;
+use crate::script_runner::transaction::{self, Effect, LeftOpen, Settles};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnError {
@@ -102,6 +103,20 @@ pub struct ScriptOutcome {
     pub cancelled: bool,
     pub stopped_on_error: bool,
     pub database_changed_to: Option<String>,
+    pub transaction: ScriptTransaction,
+}
+
+/// What became of the transaction around the whole script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptTransaction {
+    /// The run did not ask for one, or never got as far as beginning it.
+    None,
+    Committed,
+    RolledBack,
+    /// Some or all of the script's changes may have been kept; a notice says
+    /// why SQLLY cannot tell.
+    Unknown,
 }
 
 const MESSAGE_CAP: usize = 2_000;
@@ -192,6 +207,11 @@ pub fn rollback_sql() -> &'static str {
     "ROLLBACK"
 }
 
+/// Marks the single transaction on an executor that cannot pin its
+/// connection: releasing it before the commit fails when the script ended up
+/// on another connection, or outside the transaction.
+const MARK: &str = "sqlly_script_run";
+
 // Cohesive step signature; grouping args into a struct adds no clarity here.
 #[allow(clippy::too_many_arguments)]
 fn progress_snapshot(
@@ -230,7 +250,7 @@ async fn send_progress(
 }
 
 pub fn coalesce_inserts(
-    dialect: Dialect,
+    db: DatabaseType,
     units: &[ScriptUnit],
     max_rows: usize,
     max_bytes: usize,
@@ -238,8 +258,7 @@ pub fn coalesce_inserts(
     let mut out = Vec::new();
     let mut i = 0;
     while i < units.len() {
-        if let Some((sql, consumed)) = try_coalesce_group(dialect, &units[i..], max_rows, max_bytes)
-        {
+        if let Some((sql, consumed)) = try_coalesce_group(db, &units[i..], max_rows, max_bytes) {
             out.push(sql);
             i += consumed;
         } else {
@@ -251,7 +270,7 @@ pub fn coalesce_inserts(
 }
 
 fn try_coalesce_group(
-    dialect: Dialect,
+    db: DatabaseType,
     units: &[ScriptUnit],
     max_rows: usize,
     max_bytes: usize,
@@ -259,14 +278,14 @@ fn try_coalesce_group(
     // Comments above the first INSERT lead the merged batch; a later INSERT
     // with its own comment starts a new batch so its comment is kept.
     let first_text = &units[0].text;
-    let first_body = strip_leading_comments_in(dialect, first_text);
+    let first_body = strip_leading_comments_for(db, first_text);
     let comments = first_text[..first_text.len() - first_body.len()].to_string();
     let first = parse_insert_prefix(first_body)?;
     let mut tuples = vec![first.values];
     let prefix = first.prefix;
     let mut count = 1usize;
     for unit in units.iter().skip(1) {
-        if strip_leading_comments_in(dialect, &unit.text).len() != unit.text.trim_start().len() {
+        if strip_leading_comments_for(db, &unit.text).len() != unit.text.trim_start().len() {
             break;
         }
         let parsed = parse_insert_prefix(&unit.text)?;
@@ -357,7 +376,7 @@ pub async fn run_script<R: Read + Send>(
     > + Send,
 ) -> Result<ScriptOutcome, StudioError> {
     let started = Instant::now();
-    let mut splitter = StreamSplitter::new(options.dialect);
+    let mut splitter = StreamSplitter::new(options.dialect).for_database(profile.database_type);
     let mut pending_units: Vec<ScriptUnit> = Vec::new();
     let mut units_done = 0usize;
     let mut units_failed = 0usize;
@@ -372,6 +391,23 @@ pub async fn run_script<R: Read + Send>(
     let mut skip_all = false;
     let mut throttle = ProgressThrottle::new(Duration::from_millis(100));
     let mut in_transaction = false;
+    let mut transaction_result = ScriptTransaction::None;
+    // The line of a statement that can commit by itself and was cut off.
+    let mut interrupted_at = None::<u32>;
+    // The line of a statement that may have ended the transaction and begun
+    // another, on a server that cannot tell the two apart.
+    let mut untraced_at = None::<u32>;
+    // MySQL and MariaDB: whether anything ran that may have changed
+    // something, and whether it may still wait for the script's own COMMIT.
+    let mysql = profile.database_type.connection_kind() == ConnectionKind::MySqlWire;
+    let mut may_have_changed = false;
+    let mut unsaved = false;
+    // Redshift cannot say whether the script left a transaction open.
+    let redshift = profile.database_type.connection_kind() == ConnectionKind::RedshiftWire;
+    let mut left_open = LeftOpen::No;
+    // The rollback happened out of sight, so nothing reported what it could
+    // not undo.
+    let mut unseen_rollback = false;
     let mut current_line = 1u32;
     // A `USE` ends the unit's connection (it no longer matches its pool
     // key), so later units must open theirs at the new database.
@@ -432,10 +468,17 @@ pub async fn run_script<R: Read + Send>(
 
     let units = std::mem::take(&mut pending_units);
     let units_total = units.len();
+    let single = options.transaction == TransactionMode::Single;
+    if single
+        && !cancelled
+        && let Some(reason) = transaction::single_transaction_refusal(profile, &units)
+    {
+        return Err(StudioError::InvalidInputMessage(reason));
+    }
 
     let sql_units = if options.coalesce_inserts && options.dialect != Dialect::SqlServer {
         coalesce_inserts(
-            options.dialect,
+            profile.database_type,
             &units,
             options.coalesce_max_rows(),
             options.coalesce_max_bytes(),
@@ -450,28 +493,40 @@ pub async fn run_script<R: Read + Send>(
     // split, so a file that cannot be read leaves no connection behind.
     let pinned = !cancelled
         && queries
-            .open_script_session(
-                profile,
-                &options.session_key,
-                options.transaction == TransactionMode::Single,
-            )
+            .open_script_session(profile, &options.session_key, single)
             .await?;
     if pinned {
-        in_transaction = options.transaction == TransactionMode::Single;
-    } else if !cancelled && options.transaction == TransactionMode::Single {
-        execute_unit(
-            queries,
-            profile,
-            &options.session_key,
-            begin_sql(options.dialect),
-            &cancel,
-            false,
-            &mut rows_affected,
-            &mut messages,
-            &mut database_changed_to,
-        )
-        .await
-        .map_err(StudioError::InvalidInput)?;
+        in_transaction = single;
+    } else if !cancelled && single {
+        // The pools of the other engines give each statement a connection
+        // without the transaction.
+        if !matches!(
+            profile.database_type.connection_kind(),
+            ConnectionKind::PostgresWire | ConnectionKind::MySqlWire
+        ) {
+            return Err(StudioError::InvalidInputMessage(DisplayMessage::new(
+                "services.script_runner.single_not_pinned",
+                "SQLly cannot hold one connection for the whole script here, so it cannot run it as one transaction. Run it without the single transaction.",
+            )));
+        }
+        for sql in [
+            begin_sql(options.dialect).to_string(),
+            format!("SAVEPOINT {MARK}"),
+        ] {
+            execute_unit(
+                queries,
+                profile,
+                &options.session_key,
+                &sql,
+                &cancel,
+                false,
+                &mut rows_affected,
+                &mut messages,
+                &mut database_changed_to,
+            )
+            .await
+            .map_err(|failure| StudioError::QueryExecution(failure.into_message()))?;
+        }
         in_transaction = true;
     }
 
@@ -480,17 +535,8 @@ pub async fn run_script<R: Read + Send>(
             cancelled = true;
             break;
         }
-        if pinned {
-            if queries.script_session_lost(profile, &options.session_key) {
-                stopped_on_error = true;
-                in_transaction = false;
-                notices.push(DisplayMessage::new(
-                    "services.script_runner.connection_lost",
-                    "Stopped: the connection to the server was lost, and the server rolled back the transaction it had open.",
-                ));
-                break;
-            }
-        } else if options.dialect == Dialect::SqlServer
+        if !pinned
+            && matches!(options.dialect, Dialect::SqlServer | Dialect::MySql)
             && !follow_database(
                 &mut session_profile,
                 database_changed_to.as_deref(),
@@ -499,6 +545,7 @@ pub async fn run_script<R: Read + Send>(
             )
         {
             stopped_on_error = true;
+            transaction_result = ScriptTransaction::RolledBack;
             break;
         }
         let unit_meta = units.get(idx).or_else(|| units.last());
@@ -520,7 +567,22 @@ pub async fn run_script<R: Read + Send>(
                 cancelled = true;
                 break 'units;
             }
+            // Before a retry too: another connection would run the statement
+            // outside the script's transaction and settings.
+            if pinned && queries.script_session_lost(profile, &options.session_key) {
+                stopped_on_error = true;
+                notices.push(connection_lost());
+                if std::mem::take(&mut in_transaction) {
+                    transaction_result = ScriptTransaction::RolledBack;
+                }
+                break 'units;
+            }
             let mut unit_database = None;
+            if mysql {
+                let effect = transaction::effect(&sql);
+                may_have_changed |= effect != Effect::Nothing;
+                unsaved |= effect == Effect::Change;
+            }
             let result = execute_unit(
                 queries,
                 &session_profile,
@@ -533,12 +595,71 @@ pub async fn run_script<R: Read + Send>(
                 &mut unit_database,
             )
             .await;
+            if redshift && !single {
+                left_open = left_open.after(&sql, result.is_ok());
+            }
+            if unsaved && result.is_ok() {
+                unsaved = match transaction::settles(profile.database_type, &sql) {
+                    Settles::Yes => false,
+                    Settles::Perhaps if pinned && !single => {
+                        queries
+                            .script_transaction_state(profile, &options.session_key, false)
+                            .await
+                            .ok()
+                            .flatten()
+                            != Some(ScriptTransactionState::Ended)
+                    }
+                    _ => true,
+                };
+            }
             if unit_database.is_some() {
                 database_changed_to = unit_database;
             } else if confirms_database
                 && !queries.script_session_lost(profile, &options.session_key)
             {
                 database_changed_to = None;
+            }
+            // Cut off in the middle, nothing says how far it came.
+            let cut_off = match &result {
+                Err(UnitFailure::Cancelled) => true,
+                _ if pinned => queries.script_session_lost(profile, &options.session_key),
+                other => other.is_err(),
+            };
+            if in_transaction
+                && cut_off
+                && transaction::may_hide_commit(profile.database_type, &sql)
+            {
+                interrupted_at = Some(start_line);
+            }
+            if matches!(result, Err(UnitFailure::Cancelled)) {
+                cancelled = true;
+                break 'units;
+            }
+            let state = if pinned
+                && in_transaction
+                && (result.is_err()
+                    || transaction::may_end_transaction(profile.database_type, &sql))
+                && !queries.script_session_lost(profile, &options.session_key)
+            {
+                queries
+                    .script_transaction_state(profile, &options.session_key, false)
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            let ended = state == Some(ScriptTransactionState::Ended);
+            if state == Some(ScriptTransactionState::Untraceable)
+                && transaction::may_hide_commit(profile.database_type, &sql)
+            {
+                untraced_at = Some(start_line);
+            }
+            if ended {
+                stopped_on_error = true;
+                in_transaction = false;
+                transaction_result = ScriptTransaction::Unknown;
+                notices.push(transaction_ended(start_line));
             }
             match result {
                 Ok(()) => {
@@ -560,9 +681,13 @@ pub async fn run_script<R: Read + Send>(
                         ),
                     )
                     .await;
+                    if ended {
+                        break 'units;
+                    }
                     break;
                 }
-                Err(message) => {
+                Err(failure) => {
+                    let message = failure.into_message();
                     units_failed += 1;
                     let failure = ScriptUnitFailure {
                         ordinal,
@@ -570,15 +695,25 @@ pub async fn run_script<R: Read + Send>(
                         message: message.clone(),
                         decision: ErrorDecision::Stop,
                     };
-                    let asked = if skip_all {
+                    // Nothing is left to continue in: the transaction or the
+                    // connection is gone.
+                    let over = ended
+                        || (in_transaction && !pinned)
+                        || (pinned && queries.script_session_lost(profile, &options.session_key));
+                    let asked = if over {
+                        None
+                    } else if skip_all {
                         Some(ErrorDecision::Skip)
                     } else if options.on_error == OnError::Ask {
                         Some(on_error(&failure).await)
                     } else {
                         None
                     };
-                    let decision =
-                        decide_after_error(options.on_error, asked, skip_all, consecutive_retries);
+                    let decision = if over {
+                        ErrorDecision::Stop
+                    } else {
+                        decide_after_error(options.on_error, asked, skip_all, consecutive_retries)
+                    };
                     if matches!(decision, ErrorDecision::SkipAll) {
                         skip_all = true;
                     }
@@ -644,56 +779,204 @@ pub async fn run_script<R: Read + Send>(
         }
     }
 
+    if cancel.is_cancelled() && in_transaction {
+        // Pressed while the last statement ran: nothing is committed yet.
+        cancelled = true;
+    }
     if pinned {
-        let commit = in_transaction.then_some(!(cancelled || stopped_on_error));
-        in_transaction = false;
-        match queries
+        let lost = queries.script_session_lost(profile, &options.session_key);
+        if lost && !cancelled && !notices.iter().any(is_connection_lost_notice) {
+            stopped_on_error = true;
+            notices.push(connection_lost());
+        }
+        let mut commit = None;
+        if in_transaction {
+            let mut keep = !(cancelled || stopped_on_error);
+            let mut ended = false;
+            if keep {
+                match queries
+                    .script_transaction_state(profile, &options.session_key, true)
+                    .await
+                {
+                    Ok(Some(ScriptTransactionState::Ended)) => {
+                        ended = true;
+                        stopped_on_error = true;
+                        transaction_result = ScriptTransaction::Unknown;
+                        notices.push(transaction_ended(current_line));
+                    }
+                    Ok(Some(ScriptTransactionState::Aborted)) => {
+                        keep = false;
+                        stopped_on_error = true;
+                        notices.push(DisplayMessage::new(
+                            "services.script_runner.transaction_aborted",
+                            "A failed statement made the transaction unusable, so it could not be committed.",
+                        ));
+                    }
+                    Ok(
+                        Some(ScriptTransactionState::Open | ScriptTransactionState::Untraceable)
+                        | None,
+                    ) => {}
+                    Err(_) => {
+                        keep = false;
+                        stopped_on_error = true;
+                        notices.push(connection_lost());
+                    }
+                }
+            }
+            if !ended {
+                commit = Some(keep);
+            }
+        }
+        // Nothing can ask what the rollback left behind once it is gone.
+        unseen_rollback = queries.script_session_lost(profile, &options.session_key);
+        let closed = queries
             .close_script_session(profile, &options.session_key, commit)
-            .await
-        {
+            .await;
+        match closed.map(|had_open| had_open || left_open == LeftOpen::Yes) {
+            // With autocommit off, MySQL opens a transaction for the last
+            // SELECT too.
+            Ok(true) if mysql && commit.is_none() && !unsaved => {
+                notices.push(DisplayMessage::new(
+                    "services.script_runner.only_reads_left_open",
+                    "The script ended with an open transaction in which it only read, so SQLly rolled it back. Anything a view or function wrote in it is lost.",
+                ));
+            }
             // Work the script left uncommitted is gone: not a success.
             Ok(true) => {
                 stopped_on_error = true;
+                if commit.is_some() {
+                    transaction_result = ScriptTransaction::RolledBack;
+                }
                 notices.push(DisplayMessage::new(
                     "services.script_runner.left_transaction_open",
                     "The script left a transaction open, so it was rolled back and nothing in it was kept.",
                 ));
             }
-            Ok(false) => {}
+            Ok(false) => {
+                transaction_result = match commit {
+                    Some(true) => ScriptTransaction::Committed,
+                    Some(false) => ScriptTransaction::RolledBack,
+                    None if left_open == LeftOpen::Unclear => {
+                        stopped_on_error = true;
+                        notices.push(DisplayMessage::new(
+                            "services.script_runner.left_open_unclear",
+                            "SQLly cannot tell whether the script left a transaction open: after its BEGIN it ran a CALL or TRUNCATE, which may commit, and no COMMIT followed. Some of its changes may not have been kept, so check the database.",
+                        ));
+                        ScriptTransaction::Unknown
+                    }
+                    None => transaction_result,
+                };
+            }
             Err(error) => {
                 stopped_on_error = true;
-                notices.push(DisplayMessage::raw(error.to_string()));
+                notices.push(error.message());
+                if commit.is_some() {
+                    transaction_result = match error {
+                        StudioError::Connection(_) => {
+                            notices.push(outcome_unknown());
+                            ScriptTransaction::Unknown
+                        }
+                        // The rollback could not undo everything.
+                        StudioError::QueryExecutionMessage(_) => ScriptTransaction::Unknown,
+                        _ => {
+                            unseen_rollback = true;
+                            ScriptTransaction::RolledBack
+                        }
+                    };
+                }
             }
         }
-    } else if !stopped_on_error
-        && options.dialect == Dialect::SqlServer
-        && !follow_database(
-            &mut session_profile,
-            database_changed_to.as_deref(),
-            &mut in_transaction,
-            &mut notices,
+    } else {
+        if !stopped_on_error
+            && matches!(options.dialect, Dialect::SqlServer | Dialect::MySql)
+            && !follow_database(
+                &mut session_profile,
+                database_changed_to.as_deref(),
+                &mut in_transaction,
+                &mut notices,
+            )
+        {
+            stopped_on_error = true;
+            transaction_result = ScriptTransaction::RolledBack;
+        }
+        if in_transaction {
+            let mut run = async |sql: &str| {
+                execute_unit(
+                    queries,
+                    &session_profile,
+                    &options.session_key,
+                    sql,
+                    &cancel,
+                    false,
+                    &mut rows_affected,
+                    &mut messages,
+                    &mut database_changed_to,
+                )
+                .await
+                .map_err(UnitFailure::into_message)
+            };
+            let keep = !(cancelled || stopped_on_error);
+            unseen_rollback = true;
+            let marked = !keep || run(&format!("RELEASE SAVEPOINT {MARK}")).await.is_ok();
+            transaction_result = if !keep || !marked {
+                // After a failure the connection may be a new one, with
+                // nothing to roll back: closing the old one did that.
+                let _ = run(rollback_sql()).await;
+                if marked {
+                    ScriptTransaction::RolledBack
+                } else {
+                    stopped_on_error = true;
+                    notices.push(transaction_ended(current_line));
+                    ScriptTransaction::Unknown
+                }
+            } else {
+                match run(commit_sql()).await {
+                    Ok(()) => ScriptTransaction::Committed,
+                    Err(message) => {
+                        stopped_on_error = true;
+                        notices.push(DisplayMessage::raw(message));
+                        notices.push(outcome_unknown());
+                        ScriptTransaction::Unknown
+                    }
+                }
+            };
+        }
+    }
+    if let Some(line) = interrupted_at
+        && transaction_result == ScriptTransaction::RolledBack
+    {
+        transaction_result = ScriptTransaction::Unknown;
+        notices.push(transaction_interrupted(line));
+    }
+    if let Some(line) = untraced_at
+        && matches!(
+            transaction_result,
+            ScriptTransaction::RolledBack | ScriptTransaction::Committed
         )
     {
-        stopped_on_error = true;
+        transaction_result = ScriptTransaction::Unknown;
+        notices.push(transaction_untraced(line));
     }
-    if in_transaction {
-        let sql = if cancelled || stopped_on_error {
-            rollback_sql()
-        } else {
-            commit_sql()
-        };
-        let _ = execute_unit(
-            queries,
-            &session_profile,
-            &options.session_key,
-            sql,
-            &cancel,
-            false,
-            &mut rows_affected,
-            &mut messages,
-            &mut database_changed_to,
-        )
-        .await;
+    if transaction_result == ScriptTransaction::RolledBack && unseen_rollback && may_have_changed {
+        transaction_result = ScriptTransaction::Unknown;
+        notices.push(DisplayMessage::new(
+            "services.script_runner.rollback_unchecked",
+            "The connection ended before SQLly could check the rollback. Tables without transactions (MyISAM, for example) keep what the script changed. Before you run it again, look for its changes in the tables it uses; SHOW TABLE STATUS lists the engine of each table.",
+        ));
+    }
+    if transaction_result == ScriptTransaction::RolledBack {
+        notices.push(DisplayMessage::new(
+            "services.script_runner.rolled_back",
+            "The transaction was rolled back: none of the script's changes were kept.",
+        ));
+    }
+    if pinned && !single {
+        notices.extend(
+            units
+                .iter()
+                .take(units_done + units_failed)
+                .find_map(|unit| transaction::ineffective_rollback(profile.database_type, unit)),
+        );
     }
 
     if messages.len() > MESSAGE_CAP {
@@ -733,7 +1016,56 @@ pub async fn run_script<R: Read + Send>(
         cancelled,
         stopped_on_error,
         database_changed_to,
+        transaction: transaction_result,
     })
+}
+
+fn connection_lost() -> DisplayMessage {
+    DisplayMessage::new(
+        "services.script_runner.connection_lost",
+        "Stopped: the connection to the server was lost, and the server rolled back the transaction it had open.",
+    )
+}
+
+fn is_connection_lost_notice(notice: &DisplayMessage) -> bool {
+    *notice == connection_lost()
+}
+
+fn transaction_ended(line: u32) -> DisplayMessage {
+    DisplayMessage::new(
+        "services.script_runner.transaction_ended",
+        format!(
+            "Stopped: the statement on line {line} ended the transaction around the script. The changes made up to there may have been kept, so check the database before you run the script again."
+        ),
+    )
+    .with_arg("line", line.to_string())
+}
+
+fn transaction_interrupted(line: u32) -> DisplayMessage {
+    DisplayMessage::new(
+        "services.script_runner.transaction_interrupted",
+        format!(
+            "The statement on line {line} was interrupted, and it may have committed by itself before that. SQLly cannot tell whether changes were kept, so check the database before you run the script again."
+        ),
+    )
+    .with_arg("line", line.to_string())
+}
+
+fn transaction_untraced(line: u32) -> DisplayMessage {
+    DisplayMessage::new(
+        "services.script_runner.transaction_untraced",
+        format!(
+            "The statement on line {line} may have committed or rolled back by itself, and this server version cannot tell. Check the database before you run the script again."
+        ),
+    )
+    .with_arg("line", line.to_string())
+}
+
+fn outcome_unknown() -> DisplayMessage {
+    DisplayMessage::new(
+        "services.script_runner.transaction_unknown",
+        "SQLly cannot tell whether the script's changes were kept, because the commit got no answer. Check the database before you run the script again.",
+    )
 }
 
 fn english_texts<S: serde::Serializer>(
@@ -775,6 +1107,25 @@ fn follow_database(
     true
 }
 
+enum UnitFailure {
+    /// The user stopped the run.
+    Cancelled,
+    Error(String),
+}
+
+impl UnitFailure {
+    fn into_message(self) -> String {
+        match self {
+            Self::Cancelled => "cancelled".into(),
+            Self::Error(message) => message,
+        }
+    }
+}
+
+/// How often a running statement looks whether the user pressed Cancel.
+#[cfg(not(target_arch = "wasm32"))]
+const CANCEL_POLL: Duration = Duration::from_millis(100);
+
 // Cohesive step signature; grouping args into a struct adds no clarity here.
 #[allow(clippy::too_many_arguments)]
 async fn execute_unit(
@@ -787,18 +1138,23 @@ async fn execute_unit(
     rows_affected: &mut u64,
     messages: &mut Vec<String>,
     database_changed_to: &mut Option<String>,
-) -> Result<(), String> {
+) -> Result<(), UnitFailure> {
     let handle = queries
         .execute_in_session(profile, Some(session_key), sql, 16)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| UnitFailure::Error(e.to_string()))?;
     let task_id = handle.task_id.clone();
     let mut events = handle.events;
     loop {
         if honor_cancel && cancel.is_cancelled() {
             let _ = queries.cancel(&task_id).await;
-            return Err("cancelled".into());
+            return Err(UnitFailure::Cancelled);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let Ok(event) = tokio::time::timeout(CANCEL_POLL, events.recv()).await else {
+            continue;
+        };
+        #[cfg(target_arch = "wasm32")]
         let event = events.recv().await;
         match event {
             Some(QueryEvent::RowCount {
@@ -807,8 +1163,13 @@ async fn execute_unit(
             Some(QueryEvent::Message { text }) => messages.push(text),
             Some(QueryEvent::DatabaseChanged { name }) => *database_changed_to = Some(name),
             Some(QueryEvent::SpillManifest { manifest }) => discard_spill_manifest(&manifest),
-            Some(QueryEvent::Error { message }) => return Err(message),
-            Some(QueryEvent::Completed { .. }) | Some(QueryEvent::Cancelled) => return Ok(()),
+            Some(QueryEvent::Error { message }) => return Err(UnitFailure::Error(message)),
+            Some(QueryEvent::Completed { .. }) => return Ok(()),
+            Some(QueryEvent::Cancelled) | None => {
+                return Err(UnitFailure::Error(
+                    "The statement was stopped before it finished.".into(),
+                ));
+            }
             Some(QueryEvent::Rows { .. })
             | Some(QueryEvent::TruncatedCells { .. })
             | Some(QueryEvent::ResultSet { .. })
@@ -817,7 +1178,6 @@ async fn execute_unit(
             | Some(QueryEvent::ServerStatistics { .. })
             | Some(QueryEvent::Visualization { .. })
             | Some(QueryEvent::Started) => {}
-            None => return Ok(()),
         }
     }
 }
@@ -929,7 +1289,7 @@ mod tests {
             unit("INSERT INTO t (a,b) VALUES (3,4)"),
             unit("INSERT INTO t (a,b) VALUES (5,6)"),
         ];
-        let merged = coalesce_inserts(Dialect::Postgres, &units, 500, 1024 * 1024);
+        let merged = coalesce_inserts(DatabaseType::Postgres, &units, 500, 1024 * 1024);
         assert_eq!(merged.len(), 1);
         assert!(merged[0].contains("(1,2)"));
         assert!(merged[0].contains("(3,4)"));
@@ -943,7 +1303,7 @@ mod tests {
             unit("INSERT INTO t (a,b) VALUES (2,3)"),
         ];
         assert_eq!(
-            coalesce_inserts(Dialect::Postgres, &units, 500, 1024 * 1024).len(),
+            coalesce_inserts(DatabaseType::Postgres, &units, 500, 1024 * 1024).len(),
             2
         );
     }
@@ -956,7 +1316,7 @@ mod tests {
             unit("INSERT INTO t (a) VALUES (2)"),
         ];
         assert_eq!(
-            coalesce_inserts(Dialect::Postgres, &units, 500, 1024 * 1024).len(),
+            coalesce_inserts(DatabaseType::Postgres, &units, 500, 1024 * 1024).len(),
             3
         );
     }
@@ -965,11 +1325,11 @@ mod tests {
     fn coalesce_insert_select_passes_through() {
         let units = vec![unit("INSERT INTO t SELECT 1")];
         assert_eq!(
-            coalesce_inserts(Dialect::Postgres, &units, 500, 1024 * 1024).len(),
+            coalesce_inserts(DatabaseType::Postgres, &units, 500, 1024 * 1024).len(),
             1
         );
         assert_eq!(
-            coalesce_inserts(Dialect::Postgres, &units, 500, 1024 * 1024)[0],
+            coalesce_inserts(DatabaseType::Postgres, &units, 500, 1024 * 1024)[0],
             units[0].text
         );
     }
@@ -985,13 +1345,30 @@ mod tests {
             unit("/* part two */\nINSERT INTO t (a) VALUES (3)"),
             unit("INSERT INTO t (a) VALUES (4)"),
         ];
-        let merged = coalesce_inserts(Dialect::Postgres, &units, 500, 1024 * 1024);
+        let merged = coalesce_inserts(DatabaseType::Postgres, &units, 500, 1024 * 1024);
         assert_eq!(
             merged,
             vec![
                 "-- Data for t\nINSERT INTO t (a) VALUES (1), (2)".to_string(),
                 "/* part two */\nINSERT INTO t (a) VALUES (3), (4)".to_string(),
             ]
+        );
+    }
+
+    /// MySQL rejects the first piece; the INSERT after it must not go with it.
+    #[test]
+    fn coalesce_leaves_a_piece_mysql_rejects_alone() {
+        let units = [
+            unit("--x\nINSERT INTO t VALUES (1)"),
+            unit("INSERT INTO t VALUES (2)"),
+        ];
+        assert_eq!(
+            coalesce_inserts(DatabaseType::MySql, &units, 500, 1024).len(),
+            2
+        );
+        assert_eq!(
+            coalesce_inserts(DatabaseType::ClickHouse, &units, 500, 1024).len(),
+            1
         );
     }
 
@@ -1006,7 +1383,7 @@ mod tests {
             unit("# part two\nINSERT INTO t (a) VALUES (3)"),
             unit("INSERT INTO t (a) VALUES (4)"),
         ];
-        let merged = coalesce_inserts(Dialect::MySql, &units, 500, 1024 * 1024);
+        let merged = coalesce_inserts(DatabaseType::MySql, &units, 500, 1024 * 1024);
         assert_eq!(
             merged,
             vec![
@@ -1014,7 +1391,7 @@ mod tests {
                 "# part two\nINSERT INTO t (a) VALUES (3), (4)".to_string(),
             ]
         );
-        let merged = coalesce_inserts(Dialect::Postgres, &units, 500, 1024 * 1024);
+        let merged = coalesce_inserts(DatabaseType::Postgres, &units, 500, 1024 * 1024);
         assert_eq!(merged.len(), 4, "{merged:#?}");
         assert_eq!(merged[0], units[0].text);
     }

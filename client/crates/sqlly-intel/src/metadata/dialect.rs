@@ -708,7 +708,7 @@ fn mysql_sql(query: &MetadataQuery) -> String {
         MetadataQuery::Schemas => "SELECT DATABASE() AS name".to_string(),
         MetadataQuery::SchemaObjectCounts => "SELECT DATABASE() AS name, (SELECT COUNT(*) FROM information_schema.tables t WHERE t.table_schema = DATABASE()) + (SELECT COUNT(*) FROM information_schema.routines r WHERE r.routine_schema = DATABASE() AND r.routine_type <> 'PACKAGE BODY') AS object_count".to_string(),
         MetadataQuery::Tables { schema } => format!(
-            "SELECT t.table_schema AS schema_name, t.table_name AS name, t.create_time AS create_date, t.update_time AS modify_date FROM information_schema.tables t WHERE t.table_schema = {} AND t.table_type = 'BASE TABLE' ORDER BY schema_name, name",
+            "SELECT t.table_schema AS schema_name, t.table_name AS name, t.create_time AS create_date, t.update_time AS modify_date FROM information_schema.tables t WHERE t.table_schema = {} AND t.table_type IN ('BASE TABLE', 'SYSTEM VERSIONED') ORDER BY schema_name, name",
             mysql_schema_scope(schema.as_deref())
         ),
         MetadataQuery::Views { schema } => format!(
@@ -3181,6 +3181,13 @@ mod tests {
             assert!(!lower.contains("like '%generated%'"), "{sql}");
             assert!(lower.contains(" as is_computed"), "{sql}");
         }
+    }
+
+    /// MariaDB gives system-versioned tables a type of their own; without it
+    /// they are missing from the explorer and from exports.
+    #[test]
+    fn mysql_tables_include_system_versioned_ones() {
+        assert!(mysql_sql(&MetadataQuery::Tables { schema: None }).contains("'SYSTEM VERSIONED'"));
     }
 
     // https://github.com/vrana/adminer/issues/1307 — Adminer's routine page

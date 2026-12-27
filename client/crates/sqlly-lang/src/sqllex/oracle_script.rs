@@ -13,12 +13,13 @@
 //!   `CREATE` runs to the `/` separator; without one it ends at the `;` that
 //!   closes its outermost `BEGIN`/`END` pair (a package spec or type body
 //!   opens that pair at the header, `CASE` and `END CASE` balance, `END IF`
-//!   and `END LOOP` are neutral);
+//!   and `END LOOP` are neutral; a local procedure's own `END` does not end
+//!   the unit around it);
 //! - `WITH FUNCTION …` (a SQL statement carrying PL/SQL) runs to the `/`;
 //! - everything else ends at the next top-level `;` or `/`;
 //! - SQL*Plus `EXEC`/`EXECUTE proc(...)` is sugar for `BEGIN proc(...); END;`.
 
-use crate::sqllex::{CommentShape, StrictLexer, Token, TokenKind};
+use crate::sqllex::{CommentShape, LexErrorKind, StrictLexer, Token, TokenKind};
 use crate::sqlmodel::{Dialect, Span};
 
 /// One statement ready for OCI: plain SQL has no terminator; PL/SQL keeps
@@ -62,6 +63,92 @@ pub fn split_script_spans(src: &str) -> Vec<(ScriptStatement, usize, usize)> {
         }
     });
     out
+}
+
+/// Where Run SQL File cuts an Oracle script: the byte ranges
+/// [`split_script`] cuts at, each reaching back over the comments and
+/// SQL*Plus lines above its statement, plus whatever such lines are left
+/// after the last one. `Err` when a string, comment or PL/SQL body is still
+/// open at the end.
+pub(crate) fn file_units(src: &str) -> Result<Vec<(usize, usize)>, String> {
+    let tokens = tokenize_without_directives(src);
+    for t in &tokens {
+        if let TokenKind::Error(kind) = &t.kind {
+            match kind {
+                LexErrorKind::UnterminatedString => {
+                    return Err("unterminated single-quoted string".into());
+                }
+                LexErrorKind::UnterminatedQuotedIdent => {
+                    return Err("unterminated double-quoted string".into());
+                }
+                LexErrorKind::UnterminatedBlockComment => {
+                    return Err("unterminated block comment".into());
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut from = 0;
+    let mut open = false;
+    for_each_unit(&tokens, |start, end, unit| {
+        let to = tokens.get(end).map_or(src.len(), |t| t.span.start);
+        // Terminators and separators between two statements belong to
+        // neither.
+        let lead = tokens[..start]
+            .iter()
+            .rposition(|t| !t.is_trivia())
+            .map_or(0, |i| tokens[i].span.end);
+        out.push((lead.max(from), to));
+        from = to;
+        open = matches!(unit, Unit::PlSql { .. })
+            && end == tokens.len()
+            && !plsql_is_complete(&tokens[start..end], unit);
+    });
+    if open {
+        return Err("unfinished PL/SQL block: its body has no closing END".into());
+    }
+    let tail = tokens
+        .iter()
+        .rposition(|t| !t.is_trivia())
+        .map_or(0, |i| tokens[i].span.end);
+    out.push((tail.max(from), src.len()));
+    Ok(out)
+}
+
+/// Whether a PL/SQL unit that runs to the end of the script has its closing
+/// `END`. A call specification (`LANGUAGE JAVA …`, `CALL p`) has no body.
+fn plsql_is_complete(tokens: &[Token<'_>], unit: &Unit) -> bool {
+    let Unit::PlSql { initial_depth } = unit else {
+        return true;
+    };
+    let mut blocks = Blocks::new(*initial_depth);
+    let mut i = 0;
+    while i < tokens.len() {
+        i = blocks.advance(tokens, i);
+    }
+    blocks.closed()
+        || (!blocks.opened
+            && (tokens.iter().any(|t| {
+                ["language", "external", "call"]
+                    .iter()
+                    .any(|w| word_eq(t, w))
+            }) || has_implementation_elsewhere(tokens)))
+}
+
+/// `… AS MLE MODULE m …`, `… PIPELINED USING t` and the like: the words count
+/// only in that place, since a body may have a `USING` of its own.
+fn has_implementation_elsewhere(tokens: &[Token<'_>]) -> bool {
+    let words: Vec<_> = tokens.iter().filter(|t| !t.is_trivia()).collect();
+    let one_of = |t: &Token<'_>, of: &[&str]| of.iter().any(|w| word_eq(t, w));
+    words
+        .windows(2)
+        .any(|w| one_of(w[0], &["pipelined", "polymorphic", "aggregate"]) && word_eq(w[1], "using"))
+        || words.windows(3).any(|w| {
+            one_of(w[0], &["as", "is"])
+                && word_eq(w[1], "mle")
+                && one_of(w[2], &["module", "language"])
+        })
 }
 
 /// Visit each executable unit as `(first token, end token (exclusive), unit)`.
@@ -207,7 +294,7 @@ fn is_directive(line: &str) -> bool {
 enum Unit {
     Sql,
     PlSql {
-        initial_depth: i32,
+        initial_depth: usize,
     },
     /// `WITH FUNCTION … SELECT …`: SQL that embeds PL/SQL and needs `/`.
     SqlWithPlSql,
@@ -357,51 +444,109 @@ fn end_of_sql(tokens: &[Token<'_>], start: usize) -> (usize, usize) {
     (tokens.len(), tokens.len())
 }
 
+/// The open blocks of a PL/SQL unit.
+struct Blocks {
+    /// Innermost last; `true` for a `CASE`, whose `END` closes no block.
+    open: Vec<bool>,
+    /// The unit's own block has begun.
+    opened: bool,
+    /// Local procedures and functions whose header (`PROCEDURE q IS`) has
+    /// been read and whose own block has not closed yet: their `END;` does
+    /// not end the unit around them.
+    local_bodies: usize,
+    /// The first subprogram word is the unit's own header.
+    header_read: bool,
+}
+
+impl Blocks {
+    fn new(initial_depth: usize) -> Self {
+        Self {
+            open: vec![false; initial_depth],
+            opened: initial_depth > 0,
+            local_bodies: 0,
+            header_read: false,
+        }
+    }
+
+    fn closed(&self) -> bool {
+        self.opened && self.open.is_empty() && self.local_bodies == 0
+    }
+
+    fn close_one(&mut self) {
+        let block = self.open.pop() == Some(false);
+        if block && self.open.is_empty() && self.local_bodies > 0 {
+            self.local_bodies -= 1;
+            // The enclosing block is still to come.
+            self.opened = false;
+        }
+    }
+
+    /// Read the token at `i`; returns the index to read next.
+    fn advance(&mut self, tokens: &[Token<'_>], i: usize) -> usize {
+        let t = &tokens[i];
+        if !t.is_word() {
+            return i + 1;
+        }
+        let is = |w: &str| t.text.eq_ignore_ascii_case(w);
+        if is("begin") {
+            self.open.push(false);
+            self.opened = true;
+        } else if is("case") {
+            self.open.push(true);
+        } else if is("declare") || is("trigger") {
+            self.header_read = true;
+        } else if self.open.is_empty() && (is("procedure") || is("function")) {
+            if self.header_read && has_local_body(tokens, i + 1) {
+                self.local_bodies += 1;
+            }
+            self.header_read = true;
+        } else if is("compound") {
+            // Compound triggers close each timing section with `END
+            // <timing>` and the whole trigger with a final END.
+            if next_significant(tokens, i + 1).is_some_and(|n| word_eq(&tokens[n], "trigger")) {
+                self.open.push(false);
+                self.opened = true;
+            }
+        } else if is("end") {
+            // `END IF` / `END LOOP` close constructs that never opened a
+            // block; `END CASE` closes the CASE counted above. The trailing
+            // word is consumed with the END so it is not re-read as an
+            // opener.
+            if let Some(n) = next_significant(tokens, i + 1) {
+                if word_eq(&tokens[n], "if") || word_eq(&tokens[n], "loop") {
+                    return n + 1;
+                }
+                if word_eq(&tokens[n], "case") {
+                    self.close_one();
+                    return n + 1;
+                }
+            }
+            self.close_one();
+        }
+        i + 1
+    }
+}
+
+/// Whether the subprogram header after `from` is followed by a body: `IS` or
+/// `AS` before the `;` that would make it a forward declaration.
+fn has_local_body(tokens: &[Token<'_>], from: usize) -> bool {
+    tokens[from..]
+        .iter()
+        .take_while(|t| t.kind != TokenKind::Semicolon)
+        .any(|t| word_eq(t, "is") || word_eq(t, "as"))
+}
+
 /// A PL/SQL unit: to the `/` separator, or to the `;` that closes its
 /// outermost block when no separator follows.
-fn end_of_plsql(tokens: &[Token<'_>], start: usize, initial_depth: i32) -> (usize, usize) {
-    let mut depth = initial_depth;
-    let mut opened = initial_depth > 0;
+fn end_of_plsql(tokens: &[Token<'_>], start: usize, initial_depth: usize) -> (usize, usize) {
+    let mut blocks = Blocks::new(initial_depth);
     let mut i = start;
     while i < tokens.len() {
         let t = &tokens[i];
         if is_slash_separator(tokens, i) {
             return (i, i + 1);
         }
-        if t.is_word() {
-            if t.text.eq_ignore_ascii_case("begin") || t.text.eq_ignore_ascii_case("case") {
-                depth += 1;
-                opened = true;
-            } else if t.text.eq_ignore_ascii_case("compound") {
-                // Compound triggers close each timing section with `END
-                // <timing>` and the whole trigger with a final END.
-                if next_significant(tokens, i + 1)
-                    .map(|n| word_eq(&tokens[n], "trigger"))
-                    .unwrap_or(false)
-                {
-                    depth += 1;
-                    opened = true;
-                }
-            } else if t.text.eq_ignore_ascii_case("end") {
-                // `END IF` / `END LOOP` close constructs that never
-                // opened a block; `END CASE` closes the CASE counted
-                // above. The trailing word is consumed with the END so
-                // it is not re-read as an opener.
-                if let Some(n) = next_significant(tokens, i + 1) {
-                    if word_eq(&tokens[n], "if") || word_eq(&tokens[n], "loop") {
-                        i = n + 1;
-                        continue;
-                    }
-                    if word_eq(&tokens[n], "case") {
-                        depth -= 1;
-                        i = n + 1;
-                        continue;
-                    }
-                }
-                depth -= 1;
-            }
-        }
-        if t.kind == TokenKind::Semicolon && opened && depth <= 0 {
+        if t.kind == TokenKind::Semicolon && blocks.closed() {
             // Include this `;` (it closes the unit), then skip a `/` that
             // may follow so it is not re-read as a stray separator.
             let mut next = i + 1;
@@ -412,7 +557,7 @@ fn end_of_plsql(tokens: &[Token<'_>], start: usize, initial_depth: i32) -> (usiz
             }
             return (i + 1, next);
         }
-        i += 1;
+        i = blocks.advance(tokens, i);
     }
     (tokens.len(), tokens.len())
 }
@@ -627,5 +772,31 @@ mod tests {
         assert_eq!(got.len(), 2, "{got:?}");
         assert!(got[0].0.contains("q'[it's; :no]'") && got[0].1);
         assert_eq!(got[1].0, "SELECT 2 FROM dual");
+    }
+
+    #[test]
+    fn functions_without_a_block_are_complete_at_the_end_of_a_file() {
+        for body in [
+            "CREATE FUNCTION f(x NUMBER) RETURN NUMBER AS MLE MODULE m SIGNATURE 'f(number)';",
+            "CREATE OR REPLACE FUNCTION f RETURN t_tab PIPELINED USING t_impl;",
+            "CREATE FUNCTION f(x NUMBER) RETURN NUMBER AGGREGATE USING t_impl;",
+            "CREATE FUNCTION f(t TABLE) RETURN TABLE PIPELINED ROW POLYMORPHIC USING p;",
+        ] {
+            let src = format!("SELECT 1 FROM dual;\n{body}\n");
+            let units = file_units(&src).expect(body);
+            assert!(
+                src[units[1].0..units[1].1].contains("FUNCTION f"),
+                "{units:?}"
+            );
+        }
+        assert!(file_units("CREATE FUNCTION f RETURN NUMBER IS\nBEGIN\n  RETURN 1;").is_err());
+        assert!(file_units("CREATE FUNCTION f RETURN NUMBER IS\n  x NUMBER;").is_err());
+        for body in [
+            "CREATE PROCEDURE p IS\n  PROCEDURE q IS BEGIN EXECUTE IMMEDIATE s USING 1; END;",
+            "CREATE PROCEDURE p IS\n  CURSOR c IS SELECT * FROM a JOIN b USING (id);",
+            "CREATE PROCEDURE p IS\n  mle NUMBER;\n  aggregate NUMBER;",
+        ] {
+            assert!(file_units(body).is_err(), "{body}");
+        }
     }
 }

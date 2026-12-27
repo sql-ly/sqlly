@@ -4161,7 +4161,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.3",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -8944,7 +8944,7 @@ dependencies = [
  "mac-notification-sys",
  "serde",
  "tauri-winrt-notification",
- "zbus 6.5.0",
+ "zbus 6.9.0",
 ]
 
 [[package]]
@@ -13480,7 +13480,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-browser"
-version = "1.72.1"
+version = "1.72.3"
 dependencies = [
  "chrono",
  "console_error_panic_hook",
@@ -13507,7 +13507,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-cli"
-version = "1.49.0"
+version = "1.50.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -13659,7 +13659,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-diagram-io"
-version = "1.57.0"
+version = "1.58.0"
 dependencies = [
  "proptest",
  "prost",
@@ -13822,7 +13822,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-engines"
-version = "1.54.0"
+version = "1.55.0"
 dependencies = [
  "arrow 59.3.3",
  "async-http-proxy",
@@ -13892,7 +13892,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-gpui"
-version = "1.72.1"
+version = "1.72.3"
 dependencies = [
  "ab_glyph",
  "async-trait",
@@ -13993,7 +13993,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-i18n"
-version = "1.59.0"
+version = "1.60.0"
 dependencies = [
  "criterion",
  "serde",
@@ -14002,7 +14002,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-intel"
-version = "1.53.0"
+version = "1.54.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -14075,7 +14075,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-lang"
-version = "1.38.0"
+version = "1.39.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -14152,7 +14152,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-services"
-version = "1.75.0"
+version = "1.76.0"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-schema 59.3.3",
@@ -16785,6 +16785,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b39de7c7fe78858b0144c50c3fc000bab3be17d5e9b85b1053871693c7f7415"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-native-keyring-store"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16964,6 +16970,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -17494,9 +17509,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "6.5.0"
+version = "6.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a7f9f5dd97fa527c1202ba1cb35d48e07f77d4de8542317c854f7aef22b0668"
+checksum = "e4adc72f1c326825fe21d3f56b348c70f0c300910f33154204b9b661f0803142"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -17505,17 +17520,16 @@ dependencies = [
  "hex",
  "libc",
  "ordered-stream",
- "rustix",
  "serde",
  "serde_repr",
- "socket2",
  "uds_windows",
  "uuid",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "winnow 1.0.5",
- "zbus_macros 6.5.0",
+ "zbus_macros 6.9.0",
  "zbus_utils",
  "zcheapstr",
+ "zocket",
  "zruntime",
 ]
 
@@ -17560,9 +17574,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "6.5.0"
+version = "6.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f5aa7f2c4ea81b7ccfb26bafefdb4d1a44dd9d4f82c8426173a3727311743e4"
+checksum = "20a1d9475002d1c9c4384c132dc115c530a26780472885d271202e1c7366e375"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -17583,9 +17597,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_utils"
-version = "6.1.0"
+version = "6.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af55e52da295311b368c45bcae221f020e28e97a2420360170ce389218e76ec7"
+checksum = "7b180774785a9d3ae6695dbf0d0baac91eb4facef62f7be0007d3e3965d86fc6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -17811,6 +17825,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
+name = "zocket"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17f93525a9098423fbb5e6106aec63a65c00ef72ead7e25b8c494b68ba6ce66c"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "zopfli"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -17824,15 +17848,15 @@ dependencies = [
 
 [[package]]
 name = "zruntime"
-version = "0.2.4"
+version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac67096b97c00742108c4674db6bb6178adb78c4b66a506b0e4a7a9593aa5d9e"
+checksum = "48c0667dd8e1db295f4b839a567215743351653ab1668026f47bf8ebc848eb23"
 dependencies = [
  "futures-core",
  "futures-io",
- "rustix",
- "socket2",
+ "libc",
  "windows-sys 0.61.2",
+ "zocket",
 ]
 
 [[package]]

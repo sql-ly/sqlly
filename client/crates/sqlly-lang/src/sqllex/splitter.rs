@@ -3,6 +3,7 @@
 //! `DELIMITER` redefinition (MySQL). Operates on the strict token stream so
 //! strings/comments never confuse the split.
 
+use crate::sqllex::body::BodyTracker;
 use crate::sqllex::{StrictLexer, Token, TokenKind};
 use crate::sqlmodel::{Dialect, Span};
 
@@ -106,6 +107,9 @@ struct Region {
 /// there would detach the body's statements from their definition and hand
 /// them to the parser as free-standing DML. Track whether the current slice
 /// began as such a definition and suppress `;` splits until the separator.
+/// SQLite trigger bodies and PostgreSQL `BEGIN ATOMIC` bodies are kept whole
+/// by the [`BodyTracker`] the streaming splitter uses too. A body still being
+/// typed runs to the end of the text.
 fn split_regions<'a>(tokens: &[Token<'a>], src_len: usize, dialect: Dialect) -> Vec<Region> {
     let mut out = Vec::new();
     let mut byte_start = 0usize;
@@ -121,6 +125,7 @@ fn split_regions<'a>(tokens: &[Token<'a>], src_len: usize, dialect: Dialect) -> 
     let mut head: Option<&'a str> = None;
     let mut prev: Option<&'a str> = None;
     let mut seen_values = false;
+    let mut body = BodyTracker::applies(dialect).then(|| BodyTracker::new(dialect));
 
     let mut i = 0;
     while i < tokens.len() {
@@ -162,6 +167,9 @@ fn split_regions<'a>(tokens: &[Token<'a>], src_len: usize, dialect: Dialect) -> 
             tok_start = i;
             awaiting_head = true;
             paren_depth = 0;
+            if let Some(body) = &mut body {
+                body.reset();
+            }
         }
         if awaiting_head && !t.is_trivia() && t.kind != TokenKind::Semicolon {
             in_routine = routine_dialect && starts_routine_definition(tokens, i);
@@ -177,8 +185,20 @@ fn split_regions<'a>(tokens: &[Token<'a>], src_len: usize, dialect: Dialect) -> 
         if paren_depth == 0 && t.is_word() && t.text.eq_ignore_ascii_case("values") {
             seen_values = true;
         }
+        let in_body = match &mut body {
+            Some(body) if t.kind == TokenKind::Semicolon => !body.semicolon(),
+            Some(body) if !t.is_trivia() => {
+                if is_bare_word(t) {
+                    body.word(t.text);
+                } else {
+                    body.other(t.text.chars().next().unwrap_or(' '));
+                }
+                false
+            }
+            _ => false,
+        };
         let split = match t.kind {
-            TokenKind::Semicolon if !in_routine && paren_depth == 0 => true,
+            TokenKind::Semicolon if !in_routine && !in_body && paren_depth == 0 => true,
             // SQL Server batch separator: GO alone on its line.
             TokenKind::Ident(crate::sqllex::IdentQuote::None) | TokenKind::Keyword
                 if dialect == Dialect::SqlServer
@@ -210,6 +230,9 @@ fn split_regions<'a>(tokens: &[Token<'a>], src_len: usize, dialect: Dialect) -> 
             head = None;
             prev = None;
             seen_values = false;
+            if let Some(body) = &mut body {
+                body.reset();
+            }
         } else if !t.is_trivia() {
             prev = Some(t.text);
         }
@@ -282,6 +305,14 @@ pub fn split_statement_token_ranges(
             Some((region.tok_start + first)..(region.tok_start + last + 1))
         })
         .collect()
+}
+
+/// A keyword or an unquoted name.
+fn is_bare_word(t: &Token<'_>) -> bool {
+    matches!(
+        t.kind,
+        TokenKind::Keyword | TokenKind::Ident(crate::sqllex::IdentQuote::None)
+    )
 }
 
 #[inline]
@@ -371,10 +402,7 @@ fn starts_unterminated_statement(
 ) -> bool {
     let t = &tokens[idx];
     // Only bare (unquoted) words can be statement keywords.
-    if !matches!(
-        t.kind,
-        TokenKind::Keyword | TokenKind::Ident(crate::sqllex::IdentQuote::None)
-    ) {
+    if !is_bare_word(t) {
         return false;
     }
     if !head_allows_split(head) {

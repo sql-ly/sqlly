@@ -151,6 +151,18 @@ async fn run_query_producer_unlimited(
 ) -> StudioResult<Option<String>> {
     use sqlly_core::ConnectionKind;
     crate::cloud_auth::warehouse::require_driver(profile.database_type)?;
+    if let Some(claimed) = super::script_session::claim(session, profile, pinned)? {
+        return super::script_session::run(
+            claimed,
+            profile,
+            sql,
+            events,
+            rows_tx,
+            pinned,
+            cancel_slot,
+        )
+        .await;
+    }
     match profile.database_type.connection_kind() {
         ConnectionKind::Tds => {
             run_tds_query(

@@ -611,6 +611,26 @@ pub async fn execute_batch_on_client(client: &MySqlClient, sql: &str) -> StudioR
     conn.query_drop(sql).await.map_err(to_query_error)
 }
 
+/// The codes of the warnings the last statement left. Over the text protocol:
+/// servers refuse `SHOW WARNINGS` as a prepared statement.
+pub async fn warning_codes(client: &MySqlClient) -> StudioResult<Vec<u32>> {
+    let mut conn = client.conn.lock().await;
+    let rows: Vec<(String, u32, String)> =
+        conn.query("SHOW WARNINGS").await.map_err(to_query_error)?;
+    Ok(rows.into_iter().map(|(_, code, _)| code).collect())
+}
+
+/// Whether the server has a transaction open on this session, from the status
+/// flags every MySQL-protocol server sends with its answers.
+pub async fn in_transaction(client: &MySqlClient) -> StudioResult<bool> {
+    let mut conn = client.conn.lock().await;
+    conn.query_drop("DO 0").await.map_err(to_query_error)?;
+    Ok(conn.last_ok_packet().is_some_and(|ok| {
+        ok.status_flags()
+            .contains(mysql_async::consts::StatusFlags::SERVER_STATUS_IN_TRANS)
+    }))
+}
+
 /// Parameterized non-query; returns affected rows. No safety policy.
 pub async fn execute_params_on_client(
     client: &MySqlClient,

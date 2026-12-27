@@ -9592,11 +9592,11 @@
         "location": "AI panel → History list → Export to Markdown: section heading written in the exported Markdown file and clipboard copy above each reply from the AI assistant."
       },
       "export_header": {
-        "value": "# {title}\\n\\nServer: {server} · Datenbank: {database} · Lane: {lane} · Aktualisiert: {updated_at}\\n\n",
+        "value": "# {title}\n\nServer: {server} · Datenbank: {database} · Lane: {lane} · Aktualisiert: {updated_at}\n",
         "location": "AI → Conversation History → Markdown export: heading containing the conversation title, server, database, lane, and update timestamp, including its trailing newline."
       },
       "export_pinned_context": {
-        "value": "\n\\nAngehefteter Kontext: {context}\\n\n",
+        "value": "\nAngehefteter Kontext: {context}\n",
         "location": "AI → Conversation History → Markdown export: optional pinned-context paragraph, including its leading and trailing newlines."
       },
       "export_tool_heading": {
@@ -9740,7 +9740,7 @@
         "location": "AI panel → Local coding-agent CLI run: note shown in the chat when the temporary MCP server configuration file for the agent CLI (Claude Code, Codex) cannot be written, so the run never starts; {detail} is the operating system's own error text."
       },
       "output_truncated_marker": {
-        "value": "… (gekürzt)\\n\n",
+        "value": "… (gekürzt)\n",
         "location": "AI panel → Agent mode output: marker appended to an overly long line of coding-agent CLI output after it is cut short. Ends with a line break; keep the leading ellipsis."
       },
       "sandbox_action": {
@@ -9910,7 +9910,7 @@
         "location": "AI → Assistant Panel → Generate and Ask → Conversation: error shown in place of a reply when the generated SQL is longer than the safe review limit and was discarded; tells the user to ask for less."
       },
       "grounded_in": {
-        "value": "Basierend auf:\\n{objects}",
+        "value": "Basierend auf:\n{objects}",
         "location": "AI → Assistant Panel → Generate and Ask → Conversation → Generated SQL: dimmed footer listing the database objects the generated SQL was based on; the label is followed by a line break, then {objects}, one indented line per object."
       },
       "history_button": {
@@ -9974,7 +9974,7 @@
         "location": "AI → Assistant Panel → Join Path: placeholder in the source-table input."
       },
       "join_step_declared": {
-        "value": "{from_object} ({from_columns}) → {to_object} ({to_columns})\\nDeklarierter Fremdschlüssel · 100 % Konfidenz",
+        "value": "{from_object} ({from_columns}) → {to_object} ({to_columns})\nDeklarierter Fremdschlüssel · 100 % Konfidenz",
         "location": "AI → Assistant Panel → Join Path → Results: relationship detail below a path step, identifying a declared foreign key and its confidence."
       },
       "join_step_inferred": {
@@ -10042,7 +10042,7 @@
         "location": "AI → Assistant Panel → Generate and Ask → Conversation → Generated SQL: button shown after asking the AI to explain a failed query; replaces the failing statement in the original query tab with the suggested SQL."
       },
       "response_truncated_marker": {
-        "value": "\n\\n[Antwort auf das Speicherlimit gekürzt.]",
+        "value": "\n[Antwort auf das Speicherlimit gekürzt.]",
         "location": "AI → Assistant Panel → Generate and Ask → Conversation: marker added on a new line at the end of a very long text reply that was cut to the in-memory size limit; keep the square brackets."
       },
       "resume_read_only": {
@@ -41666,7 +41666,7 @@
         "location": "Results → Structured Data Viewer → hex constructor: search-field placeholder “Search” in the binary hex-dump toolbar."
       },
       "hex_truncated_note": {
-        "value": "\n\\n… {hidden_bytes} weitere Bytes nicht angezeigt (von insgesamt {total_bytes})",
+        "value": "\n… {hidden_bytes} weitere Bytes nicht angezeigt (von insgesamt {total_bytes})",
         "location": "Results → Value viewer → Hex dump: line appended after the last row of a hex dump longer than 64 KB, starting on a new line; {hidden_bytes} is how many bytes are omitted, {total_bytes} the value’s full size."
       },
       "image_fit_button": {
@@ -44167,6 +44167,22 @@
         "user_types_unavailable": {
           "value": "Benutzerdefinierte Typen nicht lesbar, vor der Wiederherstellung von Hand anlegen: {detail}",
           "location": "Database Dump → Structure Export Warnings: warning shown when PostgreSQL user-defined types (enums, domains, composite types) cannot be read; preserve the catalog detail."
+        },
+        "names_source_database": {
+          "value": "{object_name}: Die Definition nennt die Datenbank {database}; nach dem Wiederherstellen in einer anderen Datenbank wird weiterhin {database} verwendet",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, for a view, routine or trigger whose own text names the exported database; {object_name} is the object and {database} the database name."
+        },
+        "events_not_exported": {
+          "value": "Geplante Ereignisse und Pakete werden nicht exportiert: {names}",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, when the database has scheduled events (CREATE EVENT) or MariaDB packages (CREATE PACKAGE); {names} lists them."
+        },
+        "plain_backslash": {
+          "value": "{object_name}: Das Objekt wurde mit dem SQL-Modus NO_BACKSLASH_ESCAPES erstellt und enthält einen Backslash, den „SQL-Datei ausführen“ als Escape-Zeichen liest. Prüfen Sie es nach der Wiederherstellung, oder stellen Sie die Datei mit dem mysql-Client wieder her.",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, one line per routine or trigger with a backslash that was created with the SQL mode NO_BACKSLASH_ESCAPES; {object_name} is its name."
+        },
+        "row_history": {
+          "value": "{object_name}: Der Export enthält die aktuellen Zeilen dieser systemversionierten Tabelle, aber nicht ihren Zeilenverlauf",
+          "location": "Database Dump → Warnings: MariaDB, one line per system-versioned table whose rows are exported; {object_name} is its name."
         }
       }
     },
@@ -59299,7 +59315,7 @@
     "script_runner": {
       "connection_lost": {
         "value": "Angehalten: Die Verbindung zum Server ist abgebrochen, und der Server hat die offene Transaktion zurückgesetzt.",
-        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to SQL Server dropped in the middle of the script."
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to the server dropped in the middle of the script."
       },
       "left_transaction_open": {
         "value": "Das Skript hat eine Transaktion offen gelassen; sie wurde zurückgesetzt, und nichts davon wurde übernommen.",
@@ -59308,6 +59324,74 @@
       "use_ended_transaction": {
         "value": "Angehalten: USE {database} hat die Verbindung mit der einzelnen Transaktion geschlossen, daher wurde alles davor zurückgesetzt. Führen Sie Skripte, die die Datenbank wechseln, ohne die Option für eine einzelne Transaktion aus.",
         "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a USE statement switched database while the whole script ran as one transaction."
+      },
+      "single_engine_unsupported": {
+        "value": "SQLly kann ein Skript auf {engine_name} nicht als einzelne Transaktion ausführen: Was ausgeführt wurde, lässt sich nicht zurücksetzen. Führen Sie es ohne die einzelne Transaktion aus.",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). The database engine {engine_name} has no transactions a script could be rolled back with."
+      },
+      "single_rollback_connection": {
+        "value": "Diese Verbindung setzt jede ausgeführte Anweisung zurück, daher kann ein Skript darauf nicht als einzelne Transaktion laufen.",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). The connection has the safety option that wraps every statement in a transaction and rolls it back."
+      },
+      "single_own_transaction": {
+        "value": "Das Skript steuert seine Transaktion selbst ({statement} in Zeile {line}) und kann daher nicht zusätzlich als einzelne Transaktion laufen. Entfernen Sie diese Anweisung, oder führen Sie das Skript ohne die einzelne Transaktion aus.",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). {statement} is a SQL keyword from the script such as BEGIN or COMMIT; {line} is its line number in the file."
+      },
+      "single_commits_by_itself": {
+        "value": "{statement} in Zeile {line} kann die Transaktion auf {engine_name} von selbst festschreiben, daher ließe sich dieses Skript nicht zurücksetzen. Führen Sie es ohne die einzelne Transaktion aus.",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). {statement} is the start of a statement from the script such as CREATE TABLE; {line} is its line number in the file; {engine_name} is the database engine, for example MySQL or Oracle."
+      },
+      "single_foreign_keys": {
+        "value": "PRAGMA {pragma} in Zeile {line} ändert innerhalb einer Transaktion nichts. Entfernen Sie die Zeile, wenn die Datenbank schon die richtige Einstellung hat, oder führen Sie das Skript ohne die einzelne Transaktion aus.",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). SQLite and libSQL ignore some settings inside a transaction; {pragma} is foreign_keys or journal_mode; {line} is its line number in the file."
+      },
+      "single_not_pinned": {
+        "value": "SQLly kann hier nicht eine Verbindung für das ganze Skript halten und es daher nicht als einzelne Transaktion ausführen. Führen Sie es ohne die einzelne Transaktion aus.",
+        "location": "File → Run SQL File → Run: error when Single transaction is chosen on a connection that runs through a remote SQLly bridge, where the statements of a script may use different connections."
+      },
+      "oracle_rollback_ignored": {
+        "value": "Das ROLLBACK in Zeile {line} hat nichts rückgängig gemacht: SQLly schreibt jede Oracle-Anweisung sofort fest. Um das Skript rückgängig machen zu können, führen Sie es als einzelne Transaktion aus.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on Oracle when a script without the single transaction contains ROLLBACK; {line} is its line number in the file."
+      },
+      "transaction_ended": {
+        "value": "Angehalten: Die Anweisung in Zeile {line} hat die Transaktion um das Skript beendet. Die Änderungen bis dorthin wurden möglicherweise übernommen; prüfen Sie die Datenbank, bevor Sie das Skript erneut ausführen.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a statement, for example a procedure containing COMMIT, ended the single transaction before the script was done; {line} is a line number in the file."
+      },
+      "transaction_aborted": {
+        "value": "Eine fehlgeschlagene Anweisung hat die Transaktion unbrauchbar gemacht, daher konnte sie nicht festgeschrieben werden.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a statement failed, the run continued, and the server then refused to commit the single transaction."
+      },
+      "transaction_unknown": {
+        "value": "SQLly kann nicht feststellen, ob die Änderungen des Skripts übernommen wurden, weil das Festschreiben unbeantwortet blieb. Prüfen Sie die Datenbank, bevor Sie das Skript erneut ausführen.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection dropped while the single transaction was being committed."
+      },
+      "rolled_back": {
+        "value": "Die Transaktion wurde zurückgesetzt: Keine der Änderungen des Skripts wurde übernommen.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the single transaction was rolled back after an error or a cancel."
+      },
+      "nontransactional_tables": {
+        "value": "Das Zurücksetzen konnte nicht alles rückgängig machen: Das Skript hat Tabellen ohne Transaktionen geändert (zum Beispiel MyISAM), und diese Änderungen bleiben.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the rolled-back script had written to MyISAM or MEMORY tables, which have no transactions."
+      },
+      "transaction_interrupted": {
+        "value": "Die Anweisung in Zeile {line} wurde unterbrochen und hat davor möglicherweise selbst festgeschrieben. SQLly kann nicht feststellen, ob Änderungen erhalten geblieben sind; prüfen Sie die Datenbank, bevor Sie das Skript erneut ausführen.",
+        "location": "File → Run SQL File → Summary: notice when the run was cancelled or lost its connection while a statement that can commit by itself, for example a procedure call, was running inside the single transaction; {line} is a line number in the file."
+      },
+      "rollback_unchecked": {
+        "value": "Die Verbindung endete, bevor SQLly das Zurücksetzen prüfen konnte. Tabellen ohne Transaktionen (zum Beispiel MyISAM) behalten, was das Skript geändert hat. Suchen Sie vor dem nächsten Lauf in den verwendeten Tabellen nach den Änderungen; SHOW TABLE STATUS zeigt die Engine jeder Tabelle.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the connection was lost or the run cancelled after a statement that may have changed something."
+      },
+      "transaction_untraced": {
+        "value": "Die Anweisung in Zeile {line} hat möglicherweise selbst festgeschrieben oder zurückgesetzt, und diese Serverversion kann das nicht feststellen. Prüfen Sie die Datenbank, bevor Sie das Skript erneut ausführen.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on SQL Server 2014 and older, when a batch containing COMMIT, ROLLBACK or EXEC ran inside the single transaction; {line} is a line number in the file."
+      },
+      "only_reads_left_open": {
+        "value": "Das Skript endete mit einer offenen Transaktion, in der es nur gelesen hat; SQLly hat sie zurückgesetzt. Was eine Sicht oder Funktion darin geschrieben hat, ist verloren.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the script succeeded but ended inside a transaction that held nothing but reads."
+      },
+      "left_open_unclear": {
+        "value": "SQLly kann nicht erkennen, ob das Skript eine Transaktion offen gelassen hat: Nach seinem BEGIN führte es ein CALL oder TRUNCATE aus, das selbst ein Commit auslösen kann, und es folgte kein COMMIT. Einige Änderungen wurden möglicherweise nicht übernommen; prüfen Sie die Datenbank.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on Amazon Redshift when a CALL or TRUNCATE ran after the script's BEGIN and no COMMIT followed."
       }
     },
     "redshift": {
@@ -66750,7 +66834,7 @@
         "location": "Workbench → Status bar → AI panel: confirmation after the user chooses to open SQL from an AI answer in a new query tab."
       },
       "truncated_sql_comment": {
-        "value": "\n\\n-- (gekürzt)",
+        "value": "\n-- (gekürzt)",
         "location": "AI panel → Ask → Prompt box: SQL comment appended to the selected SQL sent by “Send Selection to AI” when the selection exceeds 4,000 characters, marking that the SQL was cut off."
       }
     },
@@ -70381,7 +70465,7 @@
       },
       "committed": {
         "value": "{count} Anweisung(en) committet",
-        "location": "Editor → Manual commit mode → Status bar: success message shown after Transaction: Commit; {count} is the number of statements committed."
+        "location": "Editor → Manual commit mode → Status bar: success message shown after Transaction: Commit; {count} is the number of statements committed. Also the last count line of the Run SQL File summary after a script that ran as a single transaction."
       },
       "connect_manual": {
         "value": "Verbinde dich mit einer Datenbank, um den manuellen Commit-Modus zu nutzen",
@@ -72340,12 +72424,12 @@
         "location": "File menu → Run SQL File dialog: title of the dialog that streams a SQL script file to the current connection, also used as the prompt of its file picker. Command name."
       },
       "failure_detail": {
-        "value": "  #{ordinal} Zeile {line}: {message} ({decision})\\n\n",
+        "value": "  #{ordinal} Zeile {line}: {message} ({decision})\n",
         "location": "File menu → Run SQL File dialog → Run summary → Failures list: one indented line per failed statement; {ordinal} is the statement number, {line} its starting line, {message} the error, {decision} the choice made."
       },
       "failure_line": {
-        "value": "Zeile {line}: {message}",
-        "location": "File menu → Run SQL File dialog → Progress step: red line listed under the progress text for each statement that failed during the run; {line} is its starting line and {message} the database error."
+        "value": "Anweisung {statement} · Zeile {line}: {message}",
+        "location": "File menu → Run SQL File dialog → Progress step: red line listed under the progress text for each statement that failed during the run; {statement} is its number in the script counted from 1, {line} its starting line and {message} the database error."
       },
       "failures_heading": {
         "value": "\n\nFehler:\n",

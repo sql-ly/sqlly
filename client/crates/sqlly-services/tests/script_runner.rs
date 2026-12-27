@@ -94,6 +94,12 @@ fn profile() -> ConnectionProfile {
     )
 }
 
+fn postgres() -> ConnectionProfile {
+    let mut profile = profile();
+    profile.database_type = sqlly_core::DatabaseType::Postgres;
+    profile
+}
+
 fn options(dialect: Dialect, on_error: OnError) -> ScriptRunOptions {
     ScriptRunOptions {
         dialect,
@@ -251,7 +257,7 @@ async fn single_transaction_wraps_begin_commit() {
     let reader = ChunkReader::new(std::io::Cursor::new(sql.as_bytes().to_vec()));
     run_script(
         &fake,
-        &profile(),
+        &postgres(),
         reader,
         sql.len() as u64,
         &opts,
@@ -282,7 +288,7 @@ async fn single_transaction_rollback_on_stop() {
     let reader = ChunkReader::new(std::io::Cursor::new(sql.as_bytes().to_vec()));
     run_script(
         &fake,
-        &profile(),
+        &postgres(),
         reader,
         sql.len() as u64,
         &opts,
@@ -314,7 +320,7 @@ async fn cancel_token_stops_and_rolls_back() {
     cancel.cancel();
     let outcome = run_script(
         &fake,
-        &profile(),
+        &postgres(),
         reader,
         sql.len() as u64,
         &opts,

@@ -8,12 +8,20 @@ use std::sync::{Arc, Mutex};
 
 use sqlly_core::{ConnectionKind, StudioError, StudioResult};
 
-/// Engine client pinned to a tab for the life of a manual transaction.
+/// Engine client pinned to a tab for the life of a manual transaction, or to
+/// a script for the length of its run.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum PinnedClient {
     Tds(sqlly_engines::tds::TdsClient),
     Pg(sqlly_engines::pg::PgClient),
     MySql(sqlly_engines::mysql::MySqlClient),
+    /// The rest are pinned for script runs only.
+    Sqlite(sqlly_engines::sqlite::SqliteClient),
+    DuckDb(sqlly_engines::duckdb::DuckDbClient),
+    Oracle(sqlly_engines::oracle::OracleClient),
+    ClickHouse(sqlly_engines::clickhouse::ClickHouseClient),
+    LibSql(sqlly_engines::libsql::LibSqlStream),
+    Redshift(sqlly_engines::redshift::RedshiftClient),
 }
 
 /// What the host sees about a pinned session.
@@ -40,6 +48,15 @@ struct Slot {
     /// A script's session: a `USE` moves it to another database instead of
     /// ending it, as in `sqlcmd`.
     follows_use: bool,
+    single: Option<SingleTransaction>,
+}
+
+/// The transaction SQLLY began for a whole script.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SingleTransaction {
+    /// The server's id for it, where it has one, to tell it from another
+    /// transaction the script began after ending this one.
+    pub id: Option<String>,
 }
 
 /// Pinned sessions keyed by `WarmPool::pool_key(Some(lane), profile)`. Separate
@@ -116,16 +133,36 @@ impl PinnedSessions {
     }
 
     pub fn open(&self, key: String, client: PinnedClient) {
-        self.insert(key, client, false);
+        self.insert(key, client, false, None);
     }
 
     /// Pins a script's connection: it keeps its transactions, temporary
     /// tables and `USE` between batches.
-    pub fn open_script(&self, key: String, client: PinnedClient) {
-        self.insert(key, client, true);
+    pub fn open_script(
+        &self,
+        key: String,
+        client: PinnedClient,
+        single: Option<SingleTransaction>,
+    ) {
+        self.insert(key, client, true, single);
     }
 
-    fn insert(&self, key: String, client: PinnedClient, follows_use: bool) {
+    /// The single transaction the script at `key` was opened with.
+    pub fn single(&self, key: &str) -> Option<SingleTransaction> {
+        self.inner
+            .lock()
+            .expect("pinned sessions poisoned")
+            .get(key)
+            .and_then(|slot| slot.single.clone())
+    }
+
+    fn insert(
+        &self,
+        key: String,
+        client: PinnedClient,
+        follows_use: bool,
+        single: Option<SingleTransaction>,
+    ) {
         self.inner.lock().expect("pinned sessions poisoned").insert(
             key,
             Slot {
@@ -133,6 +170,7 @@ impl PinnedSessions {
                 statements: 0,
                 lost: false,
                 follows_use,
+                single,
             },
         );
     }
@@ -208,6 +246,7 @@ mod tests {
                 statements: 1,
                 lost: false,
                 follows_use: false,
+                single: None,
             },
         );
         let err = match pinned.take(&k) {
@@ -228,6 +267,7 @@ mod tests {
                 statements: 0,
                 lost: false,
                 follows_use: false,
+                single: None,
             },
         );
         assert_eq!(
@@ -256,6 +296,7 @@ mod tests {
                 statements: 2,
                 lost: false,
                 follows_use: false,
+                single: None,
             },
         );
         pinned.mark_lost(&k);
@@ -276,6 +317,7 @@ mod tests {
                 statements: 0,
                 lost: false,
                 follows_use: false,
+                single: None,
             },
         );
         pinned.inner.lock().unwrap().insert(
@@ -285,6 +327,7 @@ mod tests {
                 statements: 0,
                 lost: false,
                 follows_use: false,
+                single: None,
             },
         );
         pinned.inner.lock().unwrap().insert(
@@ -294,6 +337,7 @@ mod tests {
                 statements: 0,
                 lost: false,
                 follows_use: false,
+                single: None,
             },
         );
         let mut keys = pinned.keys_for_identity("identity-a");

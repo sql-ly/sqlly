@@ -47,6 +47,8 @@ pub mod deploy_cart;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dump;
 pub mod dump_catalog;
+#[cfg(not(target_arch = "wasm32"))]
+mod dump_mysql;
 pub mod dump_render;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod embedding_lab;
@@ -340,11 +342,12 @@ pub use script_runner::reader::{CHUNK_BYTES, ChunkReader};
 pub use script_runner::run::open_script_file;
 pub use script_runner::run::{
     ErrorDecision, OnError, ProgressThrottle, ScriptCancel, ScriptOutcome, ScriptProgress,
-    ScriptRunOptions, ScriptUnitFailure, TransactionMode, begin_sql, coalesce_inserts, commit_sql,
-    decide_after_error, rollback_sql, run_script,
+    ScriptRunOptions, ScriptTransaction, ScriptUnitFailure, TransactionMode, begin_sql,
+    coalesce_inserts, commit_sql, decide_after_error, rollback_sql, run_script,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use script_runner::sqlcmd_files::SqlcmdFiles;
+pub use script_runner::transaction::{single_transaction_refusal, supports_single_transaction};
 pub use script_set::{
     ScriptSetObject, ScriptSetReport, comment_safe, definition_dependencies, order_for_create,
     order_for_create_live, order_for_create_with_deps, order_for_drop, order_for_drop_with_deps,

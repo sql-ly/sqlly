@@ -15,13 +15,14 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::select::{Select, SelectEvent, SelectState};
+use sqlly_core::{ConnectionProfile, DisplayMessage};
 use sqlly_intel::query::safety::classify_select_only;
 use sqlly_lang::sqllex::StreamSplitter;
 use sqlly_lang::sqlmodel::Dialect;
 use sqlly_services::mysql_definer::{DefinerMode, DefinerRewriter};
 use sqlly_services::{
     ErrorDecision, OnError, ScriptCancel, ScriptOutcome, ScriptProgress, ScriptRunOptions,
-    ScriptUnitFailure, TransactionMode, open_script_file, run_script,
+    ScriptTransaction, ScriptUnitFailure, TransactionMode, open_script_file, run_script,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -218,6 +219,8 @@ struct ScanSummary {
     total_bytes: u64,
     /// DEFINER clauses in the script (MySQL family only).
     definer_clauses: usize,
+    /// Why the script cannot run as one transaction, if it cannot.
+    single_refusal: Option<DisplayMessage>,
 }
 
 impl EventEmitter<ToolDialogEvent> for RunSqlFileDialog {}
@@ -234,6 +237,8 @@ pub struct RunSqlFileDialog {
     scan: Option<ScanSummary>,
     scanning: bool,
     run_blocked_reason: Option<String>,
+    /// Why the last scan or run could not start or finish.
+    error: Option<String>,
     running: bool,
     progress: Option<ScriptProgress>,
     failures: Vec<ScriptUnitFailure>,
@@ -370,6 +375,7 @@ impl RunSqlFileDialog {
             scan: None,
             scanning: false,
             run_blocked_reason: None,
+            error: None,
             running: false,
             progress: None,
             failures: Vec::new(),
@@ -437,42 +443,61 @@ impl RunSqlFileDialog {
             });
             return;
         }
-        self.scanning = true;
-        self.scan = None;
-        self.run_blocked_reason = None;
+        self.begin_scan();
         let path = PathBuf::from(self.model.path.trim());
-        let dialect = self.context.profile.database_type.family();
+        let profile = self.context.profile.clone();
         let weak = cx.weak_entity();
         let async_cx = cx.to_async();
 
         cx.spawn(async move |_this, _cx| {
-            let summary = tokio::task::spawn_blocking(move || scan_file(&path, dialect)).await;
+            let summary = tokio::task::spawn_blocking(move || scan_file(&path, &profile)).await;
             let mut cx = async_cx.clone();
             weak.update(&mut cx, |this, cx| {
-                this.scanning = false;
-                match summary {
-                    Ok(Ok(scan)) => {
-                        this.apply_scan_review(scan);
-                        this.page = Page::Review;
-                    }
-                    Ok(Err(err)) => {
-                        cx.emit(ToolDialogEvent::Status {
-                            level: StatusLevel::Error,
-                            message: err,
-                        });
-                    }
-                    Err(_) => {
-                        cx.emit(ToolDialogEvent::Status {
-                            level: StatusLevel::Error,
-                            message: crate::localization::text("tools.run_sql_file.scan_failed"),
-                        });
-                    }
-                }
+                this.apply_scan_result(
+                    summary.unwrap_or_else(|_| {
+                        Err(crate::localization::deferred_text(
+                            "tools.run_sql_file.scan_failed",
+                        ))
+                    }),
+                    cx,
+                );
                 cx.notify();
             })
             .ok();
         })
         .detach();
+        cx.notify();
+    }
+
+    fn begin_scan(&mut self) {
+        self.scanning = true;
+        self.scan = None;
+        self.run_blocked_reason = None;
+        self.error = None;
+    }
+
+    fn apply_scan_result(
+        &mut self,
+        result: Result<ScanSummary, DisplayMessage>,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.scanning = false;
+        match result {
+            Ok(scan) => {
+                self.apply_scan_review(scan);
+                self.page = Page::Review;
+            }
+            Err(message) => self.fail(crate::localization::message(message), cx),
+        }
+    }
+
+    /// Shows the reason in the dialog, which covers the status bar.
+    fn fail(&mut self, message: String, cx: &mut gpui::Context<Self>) {
+        self.error = Some(message.clone());
+        cx.emit(ToolDialogEvent::Status {
+            level: StatusLevel::Error,
+            message,
+        });
         cx.notify();
     }
 
@@ -490,6 +515,10 @@ impl RunSqlFileDialog {
             self.run_blocked_reason = Some(crate::localization::text(
                 "tools.run_sql_file.transaction_go_blocked",
             ));
+        } else if self.model.transaction == TransactionChoice::Single
+            && let Some(reason) = &scan.single_refusal
+        {
+            self.run_blocked_reason = Some(crate::localization::message(reason));
         }
         self.scan = Some(scan);
     }
@@ -508,6 +537,7 @@ impl RunSqlFileDialog {
         self.page = Page::Progress;
         self.running = true;
         self.failures.clear();
+        self.error = None;
         self.progress = None;
         self.pending_failure = None;
 
@@ -556,14 +586,13 @@ impl RunSqlFileDialog {
                     weak_run
                         .update(&mut cx, |this, cx| {
                             this.running = false;
-                            cx.emit(ToolDialogEvent::Status {
-                                level: StatusLevel::Error,
-                                message: crate::localization::format(
+                            this.fail(
+                                crate::localization::format(
                                     "tools.run_sql_file.open_failed",
                                     &[("error", &err.to_string())],
                                 ),
-                            });
-                            cx.notify();
+                                cx,
+                            );
                         })
                         .ok();
                     return;
@@ -599,15 +628,13 @@ impl RunSqlFileDialog {
                     this.cancel_flag = None;
                     match outcome {
                         Ok(outcome) => this.finish_run(outcome, cx),
-                        Err(err) => {
-                            cx.emit(ToolDialogEvent::Status {
-                                level: StatusLevel::Error,
-                                message: crate::localization::format(
-                                    "tools.run_sql_file.run_failed",
-                                    &[("error", &err.to_string())],
-                                ),
-                            });
-                        }
+                        Err(err) => this.fail(
+                            crate::localization::format(
+                                "tools.run_sql_file.run_failed",
+                                &[("error", &crate::localization::message(err.message()))],
+                            ),
+                            cx,
+                        ),
                     }
                     cx.notify();
                 })
@@ -706,14 +733,17 @@ impl RunSqlFileDialog {
     }
 }
 
-fn scan_file(path: &std::path::Path, dialect: Dialect) -> Result<ScanSummary, String> {
+/// Runs on a worker thread, which does not know the UI language: every text
+/// leaves here as a message that the UI thread translates.
+fn scan_file(
+    path: &std::path::Path,
+    profile: &ConnectionProfile,
+) -> Result<ScanSummary, DisplayMessage> {
+    let dialect = profile.database_type.family();
     let (mut reader, total_bytes) = open_script_file(path).map_err(|e| {
-        crate::localization::format(
-            "tools.run_sql_file.scan_open_failed",
-            &[("error", &e.to_string())],
-        )
+        crate::localization::deferred("tools.run_sql_file.scan_open_failed", &[("error", &e)])
     })?;
-    let mut splitter = StreamSplitter::new(dialect);
+    let mut splitter = StreamSplitter::new(dialect).for_database(profile.database_type);
     let mut units = Vec::new();
     let mut raw = String::new();
     // Counting only: the review reports how many DEFINER clauses the chosen
@@ -721,7 +751,10 @@ fn scan_file(path: &std::path::Path, dialect: Dialect) -> Result<ScanSummary, St
     let mut definers =
         (dialect == Dialect::MySql).then(|| DefinerRewriter::new(DefinerMode::Strip));
 
-    while let Some(chunk) = reader.next_chunk().map_err(|e| e.to_string())? {
+    while let Some(chunk) = reader
+        .next_chunk()
+        .map_err(|e| DisplayMessage::raw(e.to_string()))?
+    {
         if raw.len() < 32_000 {
             raw.push_str(&chunk);
         }
@@ -730,7 +763,7 @@ fn scan_file(path: &std::path::Path, dialect: Dialect) -> Result<ScanSummary, St
         }
         splitter.push(&chunk, &mut units);
     }
-    splitter.finish(&mut units).map_err(|e| e.to_string())?;
+    splitter.finish(&mut units).map_err(DisplayMessage::raw)?;
     let definer_clauses = definers.as_mut().map_or(0, |counter| {
         counter.finish();
         counter.rewrites()
@@ -752,7 +785,24 @@ fn scan_file(path: &std::path::Path, dialect: Dialect) -> Result<ScanSummary, St
         mutating_units,
         total_bytes,
         definer_clauses,
+        single_refusal: sqlly_services::single_transaction_refusal(profile, &units),
     })
+}
+
+/// The runner counts statements from 0, people from 1.
+fn statement_number(failure: &ScriptUnitFailure) -> String {
+    (failure.ordinal + 1).to_string()
+}
+
+fn failure_line(failure: &ScriptUnitFailure) -> String {
+    crate::localization::format(
+        "tools.run_sql_file.failure_line",
+        &[
+            ("statement", &statement_number(failure)),
+            ("line", &failure.start_line.to_string()),
+            ("message", &failure.message),
+        ],
+    )
 }
 
 fn format_summary(outcome: &ScriptOutcome) -> String {
@@ -773,9 +823,16 @@ fn format_summary(outcome: &ScriptOutcome) -> String {
             &[("database", database)],
         ));
     }
-    for notice in &outcome.notices {
-        text.push_str(&crate::localization::message(notice));
+    if outcome.transaction == ScriptTransaction::Committed {
         text.push('\n');
+        text.push_str(&crate::localization::format(
+            "shell.transactions.committed",
+            &[("count", &outcome.units_done.to_string())],
+        ));
+    }
+    for notice in &outcome.notices {
+        text.push('\n');
+        text.push_str(&crate::localization::message(notice));
     }
     if !outcome.failures.is_empty() {
         text.push_str(&crate::localization::text(
@@ -799,7 +856,7 @@ fn format_summary(outcome: &ScriptOutcome) -> String {
             text.push_str(&crate::localization::format(
                 "tools.run_sql_file.failure_detail",
                 &[
-                    ("ordinal", &failure.ordinal.to_string()),
+                    ("ordinal", &statement_number(failure)),
                     ("line", &failure.start_line.to_string()),
                     ("message", &failure.message),
                     ("decision", &decision),
@@ -1047,6 +1104,43 @@ impl RunSqlFileDialog {
                 Input::new(&self.batch_input),
                 s,
             ))
+            .children(self.error_line())
+    }
+
+    fn error_line(&self) -> Option<gpui::Div> {
+        self.error.clone().map(|error| {
+            div()
+                .text_size(px(Theme::font_size_ratio(0.87)))
+                .text_color(Theme::error())
+                .child(error)
+        })
+    }
+
+    /// The status line. Progress reports are throttled, so while a failure
+    /// waits for an answer the last one is out of date and not shown.
+    fn status_line(&self) -> Option<String> {
+        if self.pending_failure.is_some() {
+            return None;
+        }
+        let progress = self.progress.as_ref()?;
+        let finished = progress.units_done + progress.units_failed + progress.units_skipped;
+        Some(crate::localization::format(
+            "tools.run_sql_file.progress_status",
+            &[
+                ("statement", &finished.max(1).to_string()),
+                ("line", &progress.current_line.to_string()),
+                ("rows", &progress.rows_affected.to_string()),
+            ],
+        ))
+    }
+
+    /// What failed, the failure waiting for an answer last.
+    fn failure_lines(&self) -> Vec<String> {
+        self.failures
+            .iter()
+            .chain(self.pending_failure.iter().map(|(failure, _)| failure))
+            .map(failure_line)
+            .collect()
     }
 
     fn render_review(&self, s: fn(f32) -> f32) -> impl IntoElement {
@@ -1124,12 +1218,6 @@ impl RunSqlFileDialog {
                 }
             })
             .unwrap_or(0.0);
-        let done = progress.as_ref().map(|p| p.units_done).unwrap_or(0);
-        let failed = progress.as_ref().map(|p| p.units_failed).unwrap_or(0);
-        let skipped = progress.as_ref().map(|p| p.units_skipped).unwrap_or(0);
-        let total = done + failed + skipped;
-        let line = progress.as_ref().map(|p| p.current_line).unwrap_or(0);
-        let rows = progress.as_ref().map(|p| p.rows_affected).unwrap_or(0);
         let last_msg = progress
             .as_ref()
             .and_then(|p| p.last_message.clone())
@@ -1152,30 +1240,33 @@ impl RunSqlFileDialog {
                             .rounded(px(s(2.0))),
                     ),
             )
-            .child(crate::localization::format(
-                "tools.run_sql_file.progress_status",
-                &[
-                    ("statement", &total.to_string()),
-                    ("line", &line.to_string()),
-                    ("rows", &rows.to_string()),
-                ],
-            ))
+            .children(self.status_line())
             .when(!last_msg.is_empty(), |el| el.child(last_msg))
-            .children(self.failures.iter().map(|f| {
+            .children(self.failure_lines().into_iter().map(|line| {
                 div()
                     .text_size(px(Theme::font_size_ratio(0.80)))
                     .text_color(Theme::error())
-                    .child(crate::localization::format(
-                        "tools.run_sql_file.failure_line",
-                        &[("line", &f.start_line.to_string()), ("message", &f.message)],
-                    ))
+                    .child(line)
             }))
+            .children(self.error_line())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlly_core::DatabaseType;
+
+    fn profile(db: DatabaseType) -> ConnectionProfile {
+        let mut profile = ConnectionProfile::sql_login(
+            "t",
+            "localhost",
+            "u",
+            sqlly_core::SecretRef::empty_in_memory(),
+        );
+        profile.database_type = db;
+        profile
+    }
 
     #[test]
     fn choices_dispatch_on_row() {
@@ -1255,10 +1346,196 @@ mod tests {
             "CREATE DEFINER=`root`@`localhost` PROCEDURE p() SELECT 1;\n/*!50013 DEFINER=`root`@`%` SQL SECURITY DEFINER */\nSELECT 'DEFINER=`x`@`y`';\n",
         )
         .unwrap();
-        assert_eq!(scan_file(&path, Dialect::MySql).unwrap().definer_clauses, 2);
-        assert_eq!(
-            scan_file(&path, Dialect::Postgres).unwrap().definer_clauses,
-            0
+        let clauses = |db| scan_file(&path, &profile(db)).unwrap().definer_clauses;
+        assert_eq!(clauses(DatabaseType::MySql), 2);
+        assert_eq!(clauses(DatabaseType::Postgres), 0);
+    }
+
+    #[test]
+    fn the_scan_says_when_a_script_cannot_be_one_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sql");
+        std::fs::write(
+            &path,
+            "INSERT INTO t VALUES (1);\nCREATE TABLE x (a INT);\n",
+        )
+        .unwrap();
+        let refusal = |db| scan_file(&path, &profile(db)).unwrap().single_refusal;
+        let reason = refusal(DatabaseType::MySql).expect("MySQL commits at CREATE TABLE");
+        assert!(crate::localization::message(&reason).contains("CREATE TABLE"));
+        assert_eq!(refusal(DatabaseType::Postgres), None);
+        assert_eq!(refusal(DatabaseType::Sqlite), None);
+        assert!(refusal(DatabaseType::ClickHouse).is_some());
+    }
+
+    #[test]
+    fn an_unfinished_trigger_body_stops_the_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sql");
+        std::fs::write(&path, "CREATE TRIGGER a AFTER INSERT ON t BEGIN SELECT 1;").unwrap();
+        assert!(scan_file(&path, &profile(DatabaseType::Sqlite)).is_err());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_dialog(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<RunSqlFileDialog>, &mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let context = crate::tool_dialog::unreachable_tool_context(DatabaseType::Sqlite);
+        cx.add_window_view(|window, cx| RunSqlFileDialog::new(context, None, window, cx))
+    }
+
+    fn failure(ordinal: usize, start_line: u32, message: &str) -> ScriptUnitFailure {
+        ScriptUnitFailure {
+            ordinal,
+            start_line,
+            message: message.into(),
+            decision: ErrorDecision::Stop,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn the_question_after_a_failure_names_the_statement_the_line_and_the_error(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = open_dialog(cx);
+        view.update(cx, |view, cx| {
+            view.page = Page::Progress;
+            view.running = true;
+            // The last report the runner's throttle let through.
+            view.progress = Some(ScriptProgress {
+                units_done: 0,
+                units_failed: 0,
+                units_skipped: 0,
+                bytes_read: 0,
+                total_bytes: 217,
+                rows_affected: 0,
+                current_line: 1,
+                last_message: None,
+                terminal: false,
+            });
+            assert_eq!(
+                view.status_line().as_deref(),
+                Some("Statement 1 · line 1 · 0 rows affected")
+            );
+            let (reply, mut answer) = oneshot::channel();
+            view.pending_failure = Some((failure(2, 7, "no such table: shipments"), reply));
+            assert_eq!(
+                view.failure_lines(),
+                ["Statement 3 · line 7: no such table: shipments"]
+            );
+            assert_eq!(view.status_line(), None);
+            view.resolve_failure(ErrorDecision::Skip, cx);
+            assert_eq!(answer.try_recv(), Ok(ErrorDecision::Skip));
+            assert_eq!(view.failure_lines().len(), 1);
+        });
+        cx.run_until_parked();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn a_scan_error_stays_in_the_dialog_until_the_next_scan(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        // The review looks up safety settings: not in the real connections file.
+        let _store = crate::connection::TestStoreGuard::with(
+            crate::connection::ConnectionStore::from_path(dir.path().join("connections.json")),
         );
+        let (view, cx) = open_dialog(cx);
+        let path = dir.path().join("a.sql");
+        std::fs::write(&path, "CREATE TRIGGER a AFTER INSERT ON t BEGIN SELECT 1;").unwrap();
+        view.update(cx, |view, cx| {
+            view.begin_scan();
+            view.apply_scan_result(scan_file(&path, &profile(DatabaseType::Sqlite)), cx);
+            assert!(view.page == Page::Setup && !view.scanning);
+            assert!(view.error.as_deref().unwrap().contains("CREATE TRIGGER"));
+            assert!(view.error_line().is_some());
+        });
+        cx.run_until_parked();
+        std::fs::write(&path, "SELECT 1;").unwrap();
+        view.update(cx, |view, cx| {
+            view.begin_scan();
+            assert_eq!(view.error, None);
+            view.apply_scan_result(scan_file(&path, &profile(DatabaseType::Sqlite)), cx);
+            assert!(view.page == Page::Review && view.error.is_none());
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn texts_of_the_scan_are_in_the_language_of_the_app(cx: &mut gpui::TestAppContext) {
+        let _language = crate::localization::test_language(crate::localization::Language::German);
+        let dir = tempfile::tempdir().unwrap();
+        let _store = crate::connection::TestStoreGuard::with(
+            crate::connection::ConnectionStore::from_path(dir.path().join("connections.json")),
+        );
+        // The language belongs to a thread, and the scan has one of its own.
+        let scan = |path: PathBuf, db| {
+            std::thread::spawn(move || scan_file(&path, &profile(db)))
+                .join()
+                .unwrap()
+        };
+        let (view, cx) = open_dialog(cx);
+        let missing = scan(dir.path().join("missing.sql"), DatabaseType::Sqlite);
+        let path = dir.path().join("a.sql");
+        std::fs::write(
+            &path,
+            "INSERT INTO t VALUES (1);\nCREATE TABLE x (a INT);\n",
+        )
+        .unwrap();
+        let refused = scan(path, DatabaseType::MySql);
+        view.update(cx, |view, cx| {
+            view.apply_scan_result(missing, cx);
+            let error = view.error.clone().unwrap();
+            assert!(
+                error.starts_with("Datei konnte nicht geöffnet werden: "),
+                "{error}"
+            );
+            view.model.transaction = TransactionChoice::Single;
+            let refusal = refused.as_ref().unwrap().single_refusal.clone().unwrap();
+            view.apply_scan_result(refused, cx);
+            let reason = view.run_blocked_reason.clone().unwrap();
+            assert_eq!(reason, crate::localization::message(&refusal));
+            assert_ne!(reason, refusal.fallback());
+        });
+    }
+
+    #[test]
+    fn the_summary_gives_each_notice_its_own_line_and_counts_from_one() {
+        let mut outcome = ScriptOutcome {
+            units_total: 4,
+            units_done: 2,
+            units_failed: 1,
+            units_skipped: 0,
+            rows_affected: 2,
+            elapsed_ms: 12,
+            failures: vec![failure(2, 3, "no such table: shipments")],
+            messages: Vec::new(),
+            notices: vec![
+                DisplayMessage::raw("First."),
+                DisplayMessage::raw("Second."),
+            ],
+            cancelled: false,
+            stopped_on_error: true,
+            database_changed_to: Some("shop".into()),
+            transaction: ScriptTransaction::RolledBack,
+        };
+        assert_eq!(
+            format_summary(&outcome),
+            "Statements: 4 total, 2 done, 1 failed, 0 skipped\nRows affected: 2\n\
+             Elapsed: 12 ms\nDatabase changed to: shop\nFirst.\nSecond.\n\n\
+             Failures:\n  #3 line 3: no such table: shipments (Stop)"
+        );
+        outcome.notices.clear();
+        outcome.failures.clear();
+        outcome.database_changed_to = None;
+        outcome.transaction = ScriptTransaction::Committed;
+        assert!(format_summary(&outcome).ends_with("12 ms\nCommitted 2 statement(s)"));
+        outcome.transaction = ScriptTransaction::None;
+        assert!(format_summary(&outcome).ends_with("12 ms"));
     }
 }

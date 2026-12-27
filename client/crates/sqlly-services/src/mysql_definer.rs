@@ -443,7 +443,10 @@ impl DefinerRewriter {
                 if i + 2 >= len && !fin {
                     return None;
                 }
-                if buf.get(i + 1) == Some(&b'-') && buf.get(i + 2).is_none_or(|&c| c <= b' ') {
+                if buf.get(i + 1) == Some(&b'-')
+                    && sqlly_core::DatabaseType::MySql
+                        .dashes_open_comment(buf.get(i + 2).map(|&c| c as char))
+                {
                     self.lex = Lex::LineComment;
                     self.emit(out, &buf[i..i + 2]);
                     return Some(i + 2);

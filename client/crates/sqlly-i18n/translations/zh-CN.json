@@ -9596,7 +9596,7 @@
         "location": "AI → Conversation History → Markdown export: heading containing the conversation title, server, database, lane, and update timestamp, including its trailing newline."
       },
       "export_pinned_context": {
-        "value": "\n\\n固定上下文：{context}\\n\n",
+        "value": "\n固定上下文：{context}\n",
         "location": "AI → Conversation History → Markdown export: optional pinned-context paragraph, including its leading and trailing newlines."
       },
       "export_tool_heading": {
@@ -9910,7 +9910,7 @@
         "location": "AI → Assistant Panel → Generate and Ask → Conversation: error shown in place of a reply when the generated SQL is longer than the safe review limit and was discarded; tells the user to ask for less."
       },
       "grounded_in": {
-        "value": "依据：\\n{objects}",
+        "value": "依据：\n{objects}",
         "location": "AI → Assistant Panel → Generate and Ask → Conversation → Generated SQL: dimmed footer listing the database objects the generated SQL was based on; the label is followed by a line break, then {objects}, one indented line per object."
       },
       "history_button": {
@@ -10042,7 +10042,7 @@
         "location": "AI → Assistant Panel → Generate and Ask → Conversation → Generated SQL: button shown after asking the AI to explain a failed query; replaces the failing statement in the original query tab with the suggested SQL."
       },
       "response_truncated_marker": {
-        "value": "\n\\n[响应已截断至内存上限。]",
+        "value": "\n[响应已截断至内存上限。]",
         "location": "AI → Assistant Panel → Generate and Ask → Conversation: marker added on a new line at the end of a very long text reply that was cut to the in-memory size limit; keep the square brackets."
       },
       "resume_read_only": {
@@ -23212,7 +23212,7 @@
         "location": "Explorer → Index Analyzer → Results: empty state."
       },
       "oracle_permission": {
-        "value": "{error}\\n\\nOracle 上的索引使用情况来自 DBA_INDEX_USAGE（12.2 及更高版本）；请让 DBA 为此登录名授予该视图的 SELECT 权限（或 SELECT ANY DICTIONARY）。",
+        "value": "{error}\n\nOracle 上的索引使用情况来自 DBA_INDEX_USAGE（12.2 及更高版本）；请让 DBA 为此登录名授予该视图的 SELECT 权限（或 SELECT ANY DICTIONARY）。",
         "location": "Index Analyzer → Oracle: permission error explaining the required DBA_INDEX_USAGE grant and including the server error."
       },
       "rebuild_button": {
@@ -31262,7 +31262,7 @@
         "location": "Extended Events → Details: title naming the selected session."
       },
       "load_failed": {
-        "value": "无法列出事件会话：{error}\\n\\n读取扩展事件元数据需要 VIEW SERVER STATE 权限（或 Azure SQL 上的 VIEW DATABASE STATE）。",
+        "value": "无法列出事件会话：{error}\n\n读取扩展事件元数据需要 VIEW SERVER STATE 权限（或 Azure SQL 上的 VIEW DATABASE STATE）。",
         "location": "Extended Events → Overview: session-list load error."
       },
       "loading": {
@@ -35950,7 +35950,7 @@
         "location": "Results → Batch Insert dialog → Column list: lowercase word filling {nullability} in the column type summary when the column accepts NULL."
       },
       "preview_truncation": {
-        "value": "{preview}\\n…另有 {hidden_line_count} 行",
+        "value": "{preview}\n…另有 {hidden_line_count} 行",
         "location": "Results → Batch Insert dialog → SQL preview box: shown when the preview script exceeds 20 lines; {preview} is the first 20 lines, then on a new line an ellipsis note where {hidden_line_count} is the number of hidden lines."
       },
       "seed_label": {
@@ -41666,7 +41666,7 @@
         "location": "Results → Structured Data Viewer → hex constructor: search-field placeholder “Search” in the binary hex-dump toolbar."
       },
       "hex_truncated_note": {
-        "value": "\n\\n… 另有 {hidden_bytes} 字节未显示（共 {total_bytes} 字节）",
+        "value": "\n… 另有 {hidden_bytes} 字节未显示（共 {total_bytes} 字节）",
         "location": "Results → Value viewer → Hex dump: line appended after the last row of a hex dump longer than 64 KB, starting on a new line; {hidden_bytes} is how many bytes are omitted, {total_bytes} the value’s full size."
       },
       "image_fit_button": {
@@ -44167,6 +44167,22 @@
         "user_types_unavailable": {
           "value": "无法读取用户定义类型，请在还原前手动创建：{detail}",
           "location": "Database Dump → Structure Export Warnings: warning shown when PostgreSQL user-defined types (enums, domains, composite types) cannot be read; preserve the catalog detail."
+        },
+        "names_source_database": {
+          "value": "{object_name}：其定义中写明了数据库 {database}，因此还原到其他数据库后仍会使用 {database}",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, for a view, routine or trigger whose own text names the exported database; {object_name} is the object and {database} the database name."
+        },
+        "events_not_exported": {
+          "value": "计划事件和包不会导出：{names}",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, when the database has scheduled events (CREATE EVENT) or MariaDB packages (CREATE PACKAGE); {names} lists them."
+        },
+        "plain_backslash": {
+          "value": "{object_name}：它是在 SQL 模式 NO_BACKSLASH_ESCAPES 下创建的，并且包含反斜杠，而“运行 SQL 文件”会将其视为转义符。请在恢复后检查它，或使用 mysql 客户端恢复该文件。",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, one line per routine or trigger with a backslash that was created with the SQL mode NO_BACKSLASH_ESCAPES; {object_name} is its name."
+        },
+        "row_history": {
+          "value": "{object_name}：导出内容包含此系统版本控制表的当前行，但不包含其行历史记录",
+          "location": "Database Dump → Warnings: MariaDB, one line per system-versioned table whose rows are exported; {object_name} is its name."
         }
       }
     },
@@ -59299,7 +59315,7 @@
     "script_runner": {
       "connection_lost": {
         "value": "已停止：与服务器的连接已断开，服务器已回滚其打开的事务。",
-        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to SQL Server dropped in the middle of the script."
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to the server dropped in the middle of the script."
       },
       "left_transaction_open": {
         "value": "脚本留下了一个未提交的事务，因此已将其回滚，其中的更改均未保留。",
@@ -59308,6 +59324,74 @@
       "use_ended_transaction": {
         "value": "已停止：USE {database} 关闭了持有单一事务的连接，因此之前的所有操作均已回滚。切换数据库的脚本请不要使用单一事务选项运行。",
         "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a USE statement switched database while the whole script ran as one transaction."
+      },
+      "single_engine_unsupported": {
+        "value": "SQLly 无法在 {engine_name} 上将脚本作为单一事务运行：已执行的内容无法回滚。请不使用单一事务运行。",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). The database engine {engine_name} has no transactions a script could be rolled back with."
+      },
+      "single_rollback_connection": {
+        "value": "此连接会回滚其运行的每条语句，因此脚本无法在其上作为单一事务运行。",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). The connection has the safety option that wraps every statement in a transaction and rolls it back."
+      },
+      "single_own_transaction": {
+        "value": "脚本自行控制事务（第 {line} 行的 {statement}），因此不能再作为单一事务运行。请删除该语句，或不使用单一事务运行脚本。",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). {statement} is a SQL keyword from the script such as BEGIN or COMMIT; {line} is its line number in the file."
+      },
+      "single_commits_by_itself": {
+        "value": "在 {engine_name} 上，第 {line} 行的 {statement} 可能会自行提交事务，因此无法回滚此脚本。请不使用单一事务运行。",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). {statement} is the start of a statement from the script such as CREATE TABLE; {line} is its line number in the file; {engine_name} is the database engine, for example MySQL or Oracle."
+      },
+      "single_foreign_keys": {
+        "value": "第 {line} 行的 PRAGMA {pragma} 在事务内不会更改任何内容。如果数据库已有正确的设置，请删除该行；否则请不使用单一事务运行脚本。",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). SQLite and libSQL ignore some settings inside a transaction; {pragma} is foreign_keys or journal_mode; {line} is its line number in the file."
+      },
+      "single_not_pinned": {
+        "value": "SQLly 在此处无法为整个脚本保持同一个连接，因此无法将其作为单一事务运行。请不使用单一事务运行。",
+        "location": "File → Run SQL File → Run: error when Single transaction is chosen on a connection that runs through a remote SQLly bridge, where the statements of a script may use different connections."
+      },
+      "oracle_rollback_ignored": {
+        "value": "第 {line} 行的 ROLLBACK 没有撤销任何内容：SQLly 会在每条 Oracle 语句运行时提交。若要能够撤销脚本，请将其作为单一事务运行。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on Oracle when a script without the single transaction contains ROLLBACK; {line} is its line number in the file."
+      },
+      "transaction_ended": {
+        "value": "已停止：第 {line} 行的语句结束了包裹脚本的事务。到该处为止的更改可能已保留，因此请在再次运行脚本之前检查数据库。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a statement, for example a procedure containing COMMIT, ended the single transaction before the script was done; {line} is a line number in the file."
+      },
+      "transaction_aborted": {
+        "value": "一条失败的语句使事务无法继续使用，因此无法提交。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a statement failed, the run continued, and the server then refused to commit the single transaction."
+      },
+      "transaction_unknown": {
+        "value": "由于提交没有得到响应，SQLly 无法判断脚本的更改是否已保留。请在再次运行脚本之前检查数据库。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection dropped while the single transaction was being committed."
+      },
+      "rolled_back": {
+        "value": "事务已回滚：脚本的更改均未保留。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the single transaction was rolled back after an error or a cancel."
+      },
+      "nontransactional_tables": {
+        "value": "回滚无法撤销所有内容：脚本更改了不支持事务的表（例如 MyISAM），这些更改会保留。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the rolled-back script had written to MyISAM or MEMORY tables, which have no transactions."
+      },
+      "transaction_interrupted": {
+        "value": "第 {line} 行的语句被中断，在此之前它可能已自行提交。SQLly 无法判断更改是否已保留，因此请在再次运行脚本之前检查数据库。",
+        "location": "File → Run SQL File → Summary: notice when the run was cancelled or lost its connection while a statement that can commit by itself, for example a procedure call, was running inside the single transaction; {line} is a line number in the file."
+      },
+      "rollback_unchecked": {
+        "value": "连接在 SQLly 能够检查回滚之前就已结束。不支持事务的表（例如 MyISAM）会保留脚本所做的更改。再次运行之前，请在脚本使用的表中查找其更改；SHOW TABLE STATUS 会列出每个表的引擎。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the connection was lost or the run cancelled after a statement that may have changed something."
+      },
+      "transaction_untraced": {
+        "value": "第 {line} 行的语句可能已自行提交或回滚，而此服务器版本无法判断。请在再次运行脚本之前检查数据库。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on SQL Server 2014 and older, when a batch containing COMMIT, ROLLBACK or EXEC ran inside the single transaction; {line} is a line number in the file."
+      },
+      "only_reads_left_open": {
+        "value": "脚本结束时留有一个只执行了读取的未结束事务，SQLly 已将其回滚。视图或函数在其中写入的内容已丢失。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the script succeeded but ended inside a transaction that held nothing but reads."
+      },
+      "left_open_unclear": {
+        "value": "SQLly 无法判断脚本是否留有未结束的事务：在 BEGIN 之后，它执行了可能自行提交的 CALL 或 TRUNCATE，之后没有 COMMIT。部分更改可能未保留，请检查数据库。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on Amazon Redshift when a CALL or TRUNCATE ran after the script's BEGIN and no COMMIT followed."
       }
     },
     "redshift": {
@@ -70381,7 +70465,7 @@
       },
       "committed": {
         "value": "已提交 {count} 条语句",
-        "location": "Editor → Manual commit mode → Status bar: success message shown after Transaction: Commit; {count} is the number of statements committed."
+        "location": "Editor → Manual commit mode → Status bar: success message shown after Transaction: Commit; {count} is the number of statements committed. Also the last count line of the Run SQL File summary after a script that ran as a single transaction."
       },
       "connect_manual": {
         "value": "连接到数据库以使用手动提交模式",
@@ -72312,7 +72396,7 @@
         "location": "File menu → Run SQL File dialog → Setup step: checkbox label; when on, consecutive single-row INSERT statements are merged into multi-row INSERTs for speed. Dimmed for SQL Server."
       },
       "database_changed": {
-        "value": "\n\\n数据库已更改为：{database}",
+        "value": "\n数据库已更改为：{database}",
         "location": "File menu → Run SQL File dialog → Run summary in the Tool output dialog: line added below the counts when the script switched databases; {database} is the database the session ended on."
       },
       "decision_retry": {
@@ -72344,11 +72428,11 @@
         "location": "File menu → Run SQL File dialog → Run summary → Failures list: one indented line per failed statement; {ordinal} is the statement number, {line} its starting line, {message} the error, {decision} the choice made."
       },
       "failure_line": {
-        "value": "第 {line} 行：{message}",
-        "location": "File menu → Run SQL File dialog → Progress step: red line listed under the progress text for each statement that failed during the run; {line} is its starting line and {message} the database error."
+        "value": "语句 {statement} · 第 {line} 行：{message}",
+        "location": "File menu → Run SQL File dialog → Progress step: red line listed under the progress text for each statement that failed during the run; {statement} is its number in the script counted from 1, {line} its starting line and {message} the database error."
       },
       "failures_heading": {
-        "value": "\n\n\\n\\n失败：\\n\n",
+        "value": "\n\n失败：\n",
         "location": "File menu → Run SQL File dialog → Run summary in the Tool output dialog: heading on its own line, after a blank line, introducing the list of statements that failed."
       },
       "file_label": {
@@ -72360,7 +72444,7 @@
         "location": "File menu → Run SQL File dialog → Status bar: validation message shown when Scan or Run is attempted with the SQL file path left empty."
       },
       "messages_heading": {
-        "value": "\n\n\\n\\n消息：\\n\n",
+        "value": "\n\n消息：\n",
         "location": "File menu → Run SQL File dialog → Run summary in the Tool output dialog: heading on its own line, after a blank line, introducing informational messages the server printed during the run."
       },
       "on_error_ask": {

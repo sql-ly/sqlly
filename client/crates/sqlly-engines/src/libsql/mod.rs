@@ -440,6 +440,11 @@ impl LibSqlStream {
         self.open
     }
 
+    /// The client the stream was opened on, for its cancel handle.
+    pub fn client(&self) -> &LibSqlClient {
+        &self.client
+    }
+
     async fn send(&mut self, requests: Vec<Value>, close: bool) -> StudioResult<PipelineResponse> {
         if !self.open {
             return Err(StudioError::QueryExecution(
@@ -539,11 +544,37 @@ pub async fn execute_on_client(
     rows_tx: Option<&RowSender>,
 ) -> StudioResult<()> {
     let sql = sqlly_intel::query::safety::apply_connection_policy_for(profile, sql)?;
-    let mut streamer = QueryStreamer::begin(events, rows_tx)?;
-    let statements = split_script(&sql);
-    let batch = run_batch_on_client(client, &statements).await?;
+    let streamer = QueryStreamer::begin(events, rows_tx)?;
+    let batch = run_batch_on_client(client, &split_script(&sql)).await?;
+    stream_batch(batch, &client.cancel, streamer).await
+}
+
+/// [`execute_on_client`] on a stream that stays open afterwards, so what the
+/// script sets up lasts until the next run.
+pub async fn execute_on_stream(
+    stream: &mut LibSqlStream,
+    profile: &ConnectionProfile,
+    sql: &str,
+    events: &EventBus,
+    rows_tx: Option<&RowSender>,
+) -> StudioResult<()> {
+    let sql = sqlly_intel::query::safety::apply_connection_policy_for(profile, sql)?;
+    let streamer = QueryStreamer::begin(events, rows_tx)?;
+    let steps: Vec<(String, Vec<SqlParam>)> = split_script(&sql)
+        .into_iter()
+        .map(|statement| (statement, Vec::new()))
+        .collect();
+    let batch = stream.batch(&steps).await?;
+    stream_batch(batch, &stream.client.cancel, streamer).await
+}
+
+async fn stream_batch(
+    batch: BatchOutcome,
+    cancel: &CancellationToken,
+    mut streamer: QueryStreamer<'_>,
+) -> StudioResult<()> {
     for outcome in batch.outcomes {
-        if client.cancel.is_cancelled() {
+        if cancel.is_cancelled() {
             return Err(StudioError::QueryCancelled);
         }
         if outcome.has_result_set() {

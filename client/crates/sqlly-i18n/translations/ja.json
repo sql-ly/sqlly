@@ -9974,7 +9974,7 @@
         "location": "AI → Assistant Panel → Join Path: placeholder in the source-table input."
       },
       "join_step_declared": {
-        "value": "{from_object} ({from_columns}) → {to_object} ({to_columns})\\n宣言された外部キー · 信頼度 100%",
+        "value": "{from_object} ({from_columns}) → {to_object} ({to_columns})\n宣言された外部キー · 信頼度 100%",
         "location": "AI → Assistant Panel → Join Path → Results: relationship detail below a path step, identifying a declared foreign key and its confidence."
       },
       "join_step_inferred": {
@@ -19726,7 +19726,7 @@
         "location": "Activity Monitor → Live tools → Summary: filtered display and buffered counts."
       },
       "load_failed": {
-        "value": "{tab} を読み込めませんでした: {error}\\n\\n{permission}",
+        "value": "{tab} を読み込めませんでした: {error}\n\n{permission}",
         "location": "Activity Monitor → Content: query error followed by engine-specific permission guidance."
       },
       "loading": {
@@ -30230,7 +30230,7 @@
         "location": "SQL Agent → Job editor: validation requiring a job name."
       },
       "load_failed": {
-        "value": "{tab} を読み込めませんでした: {error}\\n\\nエージェント メタデータを読み込むには、msdb の SQLAgent ロール (または sysadmin) のメンバーシップが必要です。",
+        "value": "{tab} を読み込めませんでした: {error}\n\nエージェント メタデータを読み込むには、msdb の SQLAgent ロール (または sysadmin) のメンバーシップが必要です。",
         "location": "SQL Agent → Overview: item-list load error."
       },
       "loading": {
@@ -31262,7 +31262,7 @@
         "location": "Extended Events → Details: title naming the selected session."
       },
       "load_failed": {
-        "value": "イベントセッションを一覧表示できませんでした：{error}\\n\\n拡張イベントのメタデータを読み取るには、VIEW SERVER STATE（Azure SQLではVIEW DATABASE STATE）権限が必要です。",
+        "value": "イベントセッションを一覧表示できませんでした：{error}\n\n拡張イベントのメタデータを読み取るには、VIEW SERVER STATE（Azure SQLではVIEW DATABASE STATE）権限が必要です。",
         "location": "Extended Events → Overview: session-list load error."
       },
       "loading": {
@@ -44167,6 +44167,22 @@
         "user_types_unavailable": {
           "value": "ユーザー定義型を取得できません。復元の前に作成してください：{detail}",
           "location": "Database Dump → Structure Export Warnings: warning shown when PostgreSQL user-defined types (enums, domains, composite types) cannot be read; preserve the catalog detail."
+        },
+        "names_source_database": {
+          "value": "{object_name}：定義内でデータベース {database} が指定されているため、別のデータベースに復元しても {database} を使用します",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, for a view, routine or trigger whose own text names the exported database; {object_name} is the object and {database} the database name."
+        },
+        "events_not_exported": {
+          "value": "スケジュールされたイベントとパッケージはエクスポートされません：{names}",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, when the database has scheduled events (CREATE EVENT) or MariaDB packages (CREATE PACKAGE); {names} lists them."
+        },
+        "plain_backslash": {
+          "value": "{object_name}: SQL モード NO_BACKSLASH_ESCAPES で作成され、バックスラッシュを含んでいます。SQL ファイルの実行ではこれがエスケープとして読み取られます。復元後に確認するか、mysql クライアントでファイルを復元してください。",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, one line per routine or trigger with a backslash that was created with the SQL mode NO_BACKSLASH_ESCAPES; {object_name} is its name."
+        },
+        "row_history": {
+          "value": "{object_name}: エクスポートには、このシステムバージョン管理テーブルの現在の行が含まれますが、行の履歴は含まれません",
+          "location": "Database Dump → Warnings: MariaDB, one line per system-versioned table whose rows are exported; {object_name} is its name."
         }
       }
     },
@@ -55661,7 +55677,7 @@
       },
       "operators": {
         "detail": {
-          "value": "ノード{node_id}\\n物理演算子：{physical_operator}\\n論理演算子：{logical_operator}\\n推定コスト：{estimated_cost}（ステートメントの{cost_percent}%）\\n推定行数：{estimated_rows}\\n実際の行数：{actual_rows}\\n推定CPU：{estimated_cpu}\\n推定I/O：{estimated_io}\\n警告：{warnings}\\n出力\\n{output_list}",
+          "value": "ノード{node_id}\n物理演算子：{physical_operator}\n論理演算子：{logical_operator}\n推定コスト：{estimated_cost}（ステートメントの{cost_percent}%）\n推定行数：{estimated_rows}\n実際の行数：{actual_rows}\n推定CPU：{estimated_cpu}\n推定I/O：{estimated_io}\n警告：{warnings}\n出力\n{output_list}",
           "location": "Execution Plan → Operators → Expanded Details: full technical detail shown after expanding an operator; keep operator names, warning data, and output columns unchanged."
         },
         "summary_actual": {
@@ -59299,7 +59315,7 @@
     "script_runner": {
       "connection_lost": {
         "value": "停止しました: サーバーとの接続が失われ、サーバーは開いていたトランザクションをロールバックしました。",
-        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to SQL Server dropped in the middle of the script."
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to the server dropped in the middle of the script."
       },
       "left_transaction_open": {
         "value": "スクリプトがトランザクションを開いたままにしたため、ロールバックされ、その中の変更は何も残っていません。",
@@ -59308,6 +59324,74 @@
       "use_ended_transaction": {
         "value": "停止しました: USE {database} が単一トランザクションを保持していた接続を閉じたため、それまでの処理はすべてロールバックされました。データベースを切り替えるスクリプトは単一トランザクションのオプションなしで実行してください。",
         "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a USE statement switched database while the whole script ran as one transaction."
+      },
+      "single_engine_unsupported": {
+        "value": "SQLly は {engine_name} でスクリプトを単一トランザクションとして実行できません。実行済みの処理をロールバックできないためです。単一トランザクションなしで実行してください。",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). The database engine {engine_name} has no transactions a script could be rolled back with."
+      },
+      "single_rollback_connection": {
+        "value": "この接続は実行したすべてのステートメントをロールバックするため、スクリプトを単一トランザクションとして実行できません。",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). The connection has the safety option that wraps every statement in a transaction and rolls it back."
+      },
+      "single_own_transaction": {
+        "value": "スクリプトが独自にトランザクションを制御しているため（{line} 行目の {statement}）、単一トランザクションとしては実行できません。そのステートメントを削除するか、単一トランザクションなしで実行してください。",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). {statement} is a SQL keyword from the script such as BEGIN or COMMIT; {line} is its line number in the file."
+      },
+      "single_commits_by_itself": {
+        "value": "{engine_name} では {line} 行目の {statement} がそれ自体でトランザクションをコミットすることがあるため、このスクリプトはロールバックできません。単一トランザクションなしで実行してください。",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). {statement} is the start of a statement from the script such as CREATE TABLE; {line} is its line number in the file; {engine_name} is the database engine, for example MySQL or Oracle."
+      },
+      "single_foreign_keys": {
+        "value": "{line} 行目の PRAGMA {pragma} はトランザクション内では何も変更しません。データベースの設定がすでに正しい場合はその行を削除し、そうでない場合は単一トランザクションなしで実行してください。",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). SQLite and libSQL ignore some settings inside a transaction; {pragma} is foreign_keys or journal_mode; {line} is its line number in the file."
+      },
+      "single_not_pinned": {
+        "value": "ここではスクリプト全体で 1 つの接続を維持できないため、単一トランザクションとして実行できません。単一トランザクションなしで実行してください。",
+        "location": "File → Run SQL File → Run: error when Single transaction is chosen on a connection that runs through a remote SQLly bridge, where the statements of a script may use different connections."
+      },
+      "oracle_rollback_ignored": {
+        "value": "{line} 行目の ROLLBACK では何も取り消されていません。SQLly は Oracle のステートメントを実行するたびにコミットします。スクリプトを取り消せるようにするには、単一トランザクションとして実行してください。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on Oracle when a script without the single transaction contains ROLLBACK; {line} is its line number in the file."
+      },
+      "transaction_ended": {
+        "value": "停止しました: {line} 行目のステートメントがスクリプト全体のトランザクションを終了させました。そこまでの変更が残っている可能性があるため、スクリプトを再実行する前にデータベースを確認してください。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a statement, for example a procedure containing COMMIT, ended the single transaction before the script was done; {line} is a line number in the file."
+      },
+      "transaction_aborted": {
+        "value": "失敗したステートメントによってトランザクションが使用できなくなったため、コミットできませんでした。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a statement failed, the run continued, and the server then refused to commit the single transaction."
+      },
+      "transaction_unknown": {
+        "value": "コミットに対する応答がなかったため、スクリプトの変更が残っているかどうか判断できません。スクリプトを再実行する前にデータベースを確認してください。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection dropped while the single transaction was being committed."
+      },
+      "rolled_back": {
+        "value": "トランザクションはロールバックされました。スクリプトの変更は何も残っていません。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the single transaction was rolled back after an error or a cancel."
+      },
+      "nontransactional_tables": {
+        "value": "ロールバックですべてを取り消すことはできませんでした。スクリプトがトランザクションに対応しないテーブル（MyISAM など）を変更しており、その変更は残ります。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the rolled-back script had written to MyISAM or MEMORY tables, which have no transactions."
+      },
+      "transaction_interrupted": {
+        "value": "{line} 行目のステートメントが中断されました。その前に自らコミットした可能性があります。変更が残っているかどうか SQLly には判断できないため、スクリプトを再実行する前にデータベースを確認してください。",
+        "location": "File → Run SQL File → Summary: notice when the run was cancelled or lost its connection while a statement that can commit by itself, for example a procedure call, was running inside the single transaction; {line} is a line number in the file."
+      },
+      "rollback_unchecked": {
+        "value": "SQLly がロールバックを確認する前に接続が終了しました。トランザクションに対応していないテーブル（MyISAM など）には、スクリプトによる変更が残ります。再実行する前に、スクリプトが使うテーブルに変更が残っていないか確認してください。各テーブルのエンジンは SHOW TABLE STATUS で確認できます。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the connection was lost or the run cancelled after a statement that may have changed something."
+      },
+      "transaction_untraced": {
+        "value": "{line} 行目のステートメントが自らコミットまたはロールバックした可能性がありますが、このサーバーのバージョンでは判断できません。スクリプトを再実行する前にデータベースを確認してください。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on SQL Server 2014 and older, when a batch containing COMMIT, ROLLBACK or EXEC ran inside the single transaction; {line} is a line number in the file."
+      },
+      "only_reads_left_open": {
+        "value": "スクリプトは、読み取りだけを行ったトランザクションを開いたまま終了したため、SQLly がロールバックしました。その中でビューや関数が書き込んだ内容は失われます。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the script succeeded but ended inside a transaction that held nothing but reads."
+      },
+      "left_open_unclear": {
+        "value": "スクリプトがトランザクションを開いたままにしたかどうか、SQLly には判断できません。BEGIN の後に、それ自体がコミットすることのある CALL または TRUNCATE を実行し、その後に COMMIT がありませんでした。一部の変更が保存されていない可能性があるため、データベースを確認してください。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on Amazon Redshift when a CALL or TRUNCATE ran after the script's BEGIN and no COMMIT followed."
       }
     },
     "redshift": {
@@ -70381,7 +70465,7 @@
       },
       "committed": {
         "value": "{count}件のステートメントをコミットしました",
-        "location": "Editor → Manual commit mode → Status bar: success message shown after Transaction: Commit; {count} is the number of statements committed."
+        "location": "Editor → Manual commit mode → Status bar: success message shown after Transaction: Commit; {count} is the number of statements committed. Also the last count line of the Run SQL File summary after a script that ran as a single transaction."
       },
       "connect_manual": {
         "value": "手動コミットモードを使用するには、データベースに接続してください。",
@@ -72340,15 +72424,15 @@
         "location": "File menu → Run SQL File dialog: title of the dialog that streams a SQL script file to the current connection, also used as the prompt of its file picker. Command name."
       },
       "failure_detail": {
-        "value": "  #{ordinal} 行 {line}: {message} ({decision})\\n\n",
+        "value": "  #{ordinal} 行 {line}: {message} ({decision})\n",
         "location": "File menu → Run SQL File dialog → Run summary → Failures list: one indented line per failed statement; {ordinal} is the statement number, {line} its starting line, {message} the error, {decision} the choice made."
       },
       "failure_line": {
-        "value": "{line}行目：{message}",
-        "location": "File menu → Run SQL File dialog → Progress step: red line listed under the progress text for each statement that failed during the run; {line} is its starting line and {message} the database error."
+        "value": "ステートメント {statement} · {line}行目：{message}",
+        "location": "File menu → Run SQL File dialog → Progress step: red line listed under the progress text for each statement that failed during the run; {statement} is its number in the script counted from 1, {line} its starting line and {message} the database error."
       },
       "failures_heading": {
-        "value": "\n\n\\n\\n失敗：\\n\n",
+        "value": "\n\n失敗：\n",
         "location": "File menu → Run SQL File dialog → Run summary in the Tool output dialog: heading on its own line, after a blank line, introducing the list of statements that failed."
       },
       "file_label": {
@@ -72360,7 +72444,7 @@
         "location": "File menu → Run SQL File dialog → Status bar: validation message shown when Scan or Run is attempted with the SQL file path left empty."
       },
       "messages_heading": {
-        "value": "\n\n\\n\\nメッセージ：\\n\n",
+        "value": "\n\nメッセージ：\n",
         "location": "File menu → Run SQL File dialog → Run summary in the Tool output dialog: heading on its own line, after a blank line, introducing informational messages the server printed during the run."
       },
       "on_error_ask": {

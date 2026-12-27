@@ -18,22 +18,22 @@ DROP DATABASE IF EXISTS `appdb`;
 CREATE DATABASE IF NOT EXISTS `appdb`;
 USE `appdb`;
 
-DROP TABLE IF EXISTS `dbo`.`audit`;
+DROP TABLE IF EXISTS `audit`;
 
 id;
 
-DROP TABLE IF EXISTS `dbo`.`customers`;
+DROP TABLE IF EXISTS `customers`;
 
 id;
 
-DROP TABLE IF EXISTS `dbo`.`orders`;
+DROP TABLE IF EXISTS `orders`;
 
 id;
 
-INSERT INTO `dbo`.`audit` (`id`, `note`) VALUES (1, 'seed'), (2, 'audit');
+INSERT INTO `audit` (`id`, `note`) VALUES (1, 'seed'), (2, 'audit');
 
-INSERT INTO `dbo`.`customers` (`id`, `name`) VALUES (1, 'seed'), (2, 'audit');
+INSERT INTO `customers` (`id`, `name`) VALUES (1, 'seed'), (2, 'audit');
 
-INSERT INTO `dbo`.`orders` (`id`, `customer_id`) VALUES (1, 'seed'), (2, 'audit');
+INSERT INTO `orders` (`id`, `customer_id`) VALUES (1, 'seed'), (2, 'audit');
 
 SET FOREIGN_KEY_CHECKS=1;

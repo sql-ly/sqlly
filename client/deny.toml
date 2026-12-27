@@ -107,6 +107,16 @@ ignore = [
     # is no RSA decryption oracle a network attacker can time. See ADR 024.
     # Drop when reqsign moves to rsa 0.10.
     { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 via lance-io → opendal → reqsign (Azure/GCS object stores) has no fixed release; used only for local JWT signing, no remote decryption oracle. Drop when reqsign moves to rsa 0.10." },
+    # RUSTSEC-2026-0724 (issued 2026-12-26): zbus stops reading from D-Bus when
+    # a message header has an unknown field. A local peer can cut the program
+    # off from the bus (denial of service, Linux only, no data exposure). Our
+    # zbus 6 is on the fixed 6.9.0. zbus 5.19 has no fixed release and comes in
+    # through gpui-pre-linux (accesskit_unix, atspi, ashpd 0.13, oo7 0.6);
+    # accesskit_unix 0.24 and atspi 0.30 still need zbus 5. Exception approved
+    # by the owner 2026-12-27. The ignore covers every zbus version, so keep
+    # zbus 6 at 6.9.0 or later. Drop when zbus 5 leaves the lockfile.
+    # Re-evaluate by 2027-02-28.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 via gpui-pre-linux has no fixed release; local denial of service on Linux only, no data exposure. zbus 6 is on the fixed 6.9.0. Drop when zbus 5 leaves the lockfile. Re-evaluate by 2027-02-28." },
 ]
 
 [sources]

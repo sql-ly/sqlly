@@ -555,8 +555,33 @@ pub async fn run_database_dump(
     } else {
         DatabaseDefaults::default()
     };
+    let mysql = db.connection_kind() == ConnectionKind::MySqlWire;
+    let mysql_rules = if mysql && writes_structure {
+        Some(
+            crate::dump_mysql::load_server_rules(
+                services.queries.as_ref(),
+                &profile_with_db(profile, database),
+            )
+            .await,
+        )
+    } else {
+        None
+    };
     let guarded = opts.wraps_in_transaction(db);
-    let header = dump_header(db, database, Utc::now(), opts);
+    let mut header = dump_header(db, database, Utc::now(), opts);
+    if mysql && writes_data {
+        let versioned = crate::dump_mysql::versioned_tables(
+            services.queries.as_ref(),
+            &profile_with_db(profile, database),
+        )
+        .await;
+        for table in data_tables.iter().filter(|t| versioned.contains(&t.name)) {
+            let warning = crate::dump_mysql::row_history_warning(&table.label);
+            let line = warning.fallback().replace(['\r', '\n'], " ");
+            header.push_str(&format!("-- {line}\n"));
+            warnings.push(warning);
+        }
+    }
     let opening = script_opening(db, database, opts, &defaults);
 
     // Every definition is read before anything is written, so a DROP is
@@ -589,6 +614,41 @@ pub async fn run_database_dump(
                 rows_written,
                 bytes_written: 0,
             });
+            if let Some(rules) = &mysql_rules
+                && obj.kind != ObjectKind::Table
+            {
+                let definition = match crate::dump_mysql::load_definition(
+                    services.queries.as_ref(),
+                    &profile_with_db(profile, database),
+                    &obj.kind,
+                    &obj.name,
+                    rules,
+                )
+                .await
+                {
+                    Ok(Some(found)) => {
+                        if found.names_database(database, rules) {
+                            warnings.push(crate::dump_mysql::names_source_warning(
+                                &obj.label, database,
+                            ));
+                        }
+                        if found.has_plain_backslash() {
+                            warnings.push(crate::dump_mysql::backslash_warning(&obj.label));
+                        }
+                        Definition::Defined(found.script(db, &obj.kind))
+                    }
+                    failed => {
+                        let detail = failed.err().unwrap_or_else(|| {
+                            "the server did not show its definition; reading it needs more privileges"
+                                .to_string()
+                        });
+                        warnings.push(definition_unavailable(&obj.label, &detail));
+                        Definition::Skipped(detail)
+                    }
+                };
+                fetched.push((obj.clone(), definition));
+                continue;
+            }
             let doc = fetch_ddl_document_with(
                 services.queries.as_ref(),
                 profile,
@@ -600,14 +660,7 @@ pub async fn run_database_dump(
             )
             .await?;
             let definition = if let Some(err) = doc.error {
-                warnings.push(
-                    sqlly_core::DisplayMessage::new(
-                        "services.dump.warnings.definition_unavailable",
-                        format!("{}: {err}", obj.label),
-                    )
-                    .with_arg("object_name", obj.label.clone())
-                    .with_arg("detail", err.clone()),
-                );
+                warnings.push(definition_unavailable(&obj.label, &err));
                 Definition::Skipped(err)
             } else if let Some(source) = doc.primary_source() {
                 Definition::Defined(guard_batches(
@@ -621,6 +674,37 @@ pub async fn run_database_dump(
             fetched.push((obj.clone(), definition));
         }
     }
+    if mysql && writes_structure {
+        if opts.structure_order.is_none() {
+            let objects: Vec<_> = fetched
+                .iter()
+                .map(|(obj, definition)| {
+                    let text = match definition {
+                        Definition::Defined(text) => Some(text.as_str()),
+                        _ => None,
+                    };
+                    (obj.kind.clone(), obj.name.as_str(), text)
+                })
+                .collect();
+            let order = crate::dump_mysql::creation_order(&objects, database);
+            let mut slots: Vec<_> = fetched.into_iter().map(Some).collect();
+            fetched = order.into_iter().filter_map(|i| slots[i].take()).collect();
+        }
+        if opts.objects.is_none() && opts.include_routines {
+            warnings.extend(
+                crate::dump_mysql::events_warning(
+                    services.queries.as_ref(),
+                    &profile_with_db(profile, database),
+                )
+                .await,
+            );
+        }
+    }
+    // Restoring rows must not fire the triggers: what they did is in the
+    // rows already.
+    let (fetched, after_data): (Vec<_>, Vec<_>) = fetched
+        .into_iter()
+        .partition(|(obj, _)| !(mysql && writes_data && obj.kind == ObjectKind::Trigger));
 
     let no_deps = PgDependencies::default();
     let deps = pg_deps.as_ref().unwrap_or(&no_deps);
@@ -694,43 +778,15 @@ pub async fn run_database_dump(
     let drops_up_front = db.connection_kind() == ConnectionKind::PostgresWire;
 
     for (obj, definition) in &fetched {
-        if opts.layout == DumpLayout::FilePerObject {
-            writer.close_current()?;
-            writer.open_part("structure", &obj.label)?;
-        } else {
-            writer.open_single()?;
-        }
-        match definition {
-            Definition::Defined(text) => {
-                if opts.drop_if_exists && !drops_up_front {
-                    let drop = drop_statement(db, obj.kind.clone(), Some(&obj.schema), &obj.name);
-                    writer.write_str(&drop)?;
-                    writer.write_str("\n")?;
-                    write_separator_to_writer(&mut writer)?;
-                }
-                writer.write_str(text)?;
-                if !text.ends_with('\n') {
-                    writer.write_str("\n")?;
-                }
-                if obj.kind == ObjectKind::Table {
-                    // An explicit sequence a column owns: once the table
-                    // exists, hand the sequence to it as the source had it.
-                    for sequence in &explicit_sequences {
-                        if let Some(owner) = &sequence.owner
-                            && owner.schema == obj.schema
-                            && owner.table == obj.name
-                            && let Some(sql) = sequence.owned_by_sql(db)
-                        {
-                            writer.write_str(&sql)?;
-                            writer.write_str("\n")?;
-                        }
-                    }
-                }
-            }
-            Definition::Skipped(err) => writer.write_str(&format!("-- SKIPPED: {err}\n"))?,
-            Definition::Missing => {}
-        }
-        write_separator_to_writer(&mut writer)?;
+        write_object(
+            &mut writer,
+            db,
+            opts,
+            obj,
+            definition,
+            drops_up_front,
+            &explicit_sequences,
+        )?;
     }
 
     if matches!(
@@ -821,8 +877,12 @@ pub async fn run_database_dump(
                 ),
             };
 
-            let insert_prefix =
-                insert_batch_prefix(db, Some(&table.schema), &table.name, &table.columns);
+            let insert_prefix = insert_batch_prefix(
+                db,
+                written_schema(db, &table.schema),
+                &table.name,
+                &table.columns,
+            );
             let sql = select_star_sql(db, &table.schema, &table.name);
             let handle = services
                 .queries
@@ -960,6 +1020,18 @@ pub async fn run_database_dump(
         }
     }
 
+    for (obj, definition) in &after_data {
+        write_object(
+            &mut writer,
+            db,
+            opts,
+            obj,
+            definition,
+            drops_up_front,
+            &explicit_sequences,
+        )?;
+    }
+
     progress(DumpProgress {
         phase: DumpPhase::Finishing,
         object: String::new(),
@@ -1019,6 +1091,76 @@ pub async fn run_database_dump(
         elapsed_ms: started.elapsed().as_millis(),
         cancelled: false,
     })
+}
+
+fn definition_unavailable(object: &str, detail: &str) -> sqlly_core::DisplayMessage {
+    sqlly_core::DisplayMessage::new(
+        "services.dump.warnings.definition_unavailable",
+        format!("{object}: {detail}"),
+    )
+    .with_arg("object_name", object)
+    .with_arg("detail", detail)
+}
+
+/// The schema to write in front of a name. On MySQL that would be the source
+/// database, which the script must not touch when it is run in another one.
+fn written_schema(db: DatabaseType, schema: &str) -> Option<&str> {
+    (db.connection_kind() != ConnectionKind::MySqlWire).then_some(schema)
+}
+
+/// Write one object's definition, with its DROP when asked for.
+fn write_object(
+    writer: &mut DumpWriter,
+    db: DatabaseType,
+    opts: &DumpOptions,
+    obj: &DumpObject,
+    definition: &Definition,
+    drops_up_front: bool,
+    explicit_sequences: &[PgSequence],
+) -> StudioResult<()> {
+    if opts.layout == DumpLayout::FilePerObject {
+        writer.close_current()?;
+        writer.open_part("structure", &obj.label)?;
+    } else {
+        writer.open_single()?;
+    }
+    match definition {
+        Definition::Defined(text) => {
+            if opts.drop_if_exists && !drops_up_front {
+                let drop = drop_statement(
+                    db,
+                    obj.kind.clone(),
+                    written_schema(db, &obj.schema),
+                    &obj.name,
+                );
+                writer.write_str(&drop)?;
+                writer.write_str("\n")?;
+                write_separator_to_writer(writer)?;
+            }
+            writer.write_str(text)?;
+            if !text.ends_with('\n') {
+                writer.write_str("\n")?;
+            }
+            if obj.kind == ObjectKind::Table {
+                // An explicit sequence a column owns: once the table
+                // exists, hand the sequence to it as the source had it.
+                for sequence in explicit_sequences {
+                    if let Some(owner) = &sequence.owner
+                        && owner.schema == obj.schema
+                        && owner.table == obj.name
+                        && let Some(sql) = sequence.owned_by_sql(db)
+                    {
+                        writer.write_str(&sql)?;
+                        writer.write_str("\n")?;
+                    }
+                }
+            }
+        }
+        Definition::Skipped(err) => writer.write_str(&format!("-- SKIPPED: {err}\n"))?,
+        Definition::Missing => {}
+    }
+    write_separator_to_writer(writer)?;
+    Ok(())
 }
 
 /// One structure object's definition, read before anything is written.

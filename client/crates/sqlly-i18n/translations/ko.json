@@ -9592,11 +9592,11 @@
         "location": "AI panel → History list → Export to Markdown: section heading written in the exported Markdown file and clipboard copy above each reply from the AI assistant."
       },
       "export_header": {
-        "value": "# {title}\\n\\n서버: {server} · 데이터베이스: {database} · 모드: {lane} · 업데이트: {updated_at}\\n\n",
+        "value": "# {title}\n\n서버: {server} · 데이터베이스: {database} · 모드: {lane} · 업데이트: {updated_at}\n",
         "location": "AI → Conversation History → Markdown export: heading containing the conversation title, server, database, lane, and update timestamp, including its trailing newline."
       },
       "export_pinned_context": {
-        "value": "\n\\n고정된 컨텍스트: {context}\\n\n",
+        "value": "\n고정된 컨텍스트: {context}\n",
         "location": "AI → Conversation History → Markdown export: optional pinned-context paragraph, including its leading and trailing newlines."
       },
       "export_tool_heading": {
@@ -9740,7 +9740,7 @@
         "location": "AI panel → Local coding-agent CLI run: note shown in the chat when the temporary MCP server configuration file for the agent CLI (Claude Code, Codex) cannot be written, so the run never starts; {detail} is the operating system's own error text."
       },
       "output_truncated_marker": {
-        "value": "… (생략됨)\\n\n",
+        "value": "… (생략됨)\n",
         "location": "AI panel → Agent mode output: marker appended to an overly long line of coding-agent CLI output after it is cut short. Ends with a line break; keep the leading ellipsis."
       },
       "sandbox_action": {
@@ -10042,7 +10042,7 @@
         "location": "AI → Assistant Panel → Generate and Ask → Conversation → Generated SQL: button shown after asking the AI to explain a failed query; replaces the failing statement in the original query tab with the suggested SQL."
       },
       "response_truncated_marker": {
-        "value": "\n\\n[응답이 메모리 제한으로 잘렸습니다.]",
+        "value": "\n[응답이 메모리 제한으로 잘렸습니다.]",
         "location": "AI → Assistant Panel → Generate and Ask → Conversation: marker added on a new line at the end of a very long text reply that was cut to the in-memory size limit; keep the square brackets."
       },
       "resume_read_only": {
@@ -15054,7 +15054,7 @@
         "location": "Server Firewall Is Blocking Your IP dialog → Rule form: small dimmed help line under the Start IP and End IP fields explaining that equal addresses allow a single IP and that an existing rule name is overwritten."
       },
       "applied_body": {
-        "value": "방화벽 규칙이 추가되었습니다.\\n\\n서버: {server}\\n주소: {range}\\n규칙 이름: {rule_name}\\n\\nAzure가 변경 사항을 적용하는 데 최대 5분이 걸릴 수 있으므로 지금 바로 재연결하면 여전히 거부될 수 있습니다. 잠시 후 다시 시도하세요.",
+        "value": "방화벽 규칙이 추가되었습니다.\n\n서버: {server}\n주소: {range}\n규칙 이름: {rule_name}\n\nAzure가 변경 사항을 적용하는 데 최대 5분이 걸릴 수 있으므로 지금 바로 재연결하면 여전히 거부될 수 있습니다. 잠시 후 다시 시도하세요.",
         "location": "Server Firewall Is Blocking Your IP dialog → Result: success message replacing the form after Azure accepts the rule; {server} is the server host name, {range} the single IP or start–end range, {rule_name} the rule; warns that reconnecting may fail for a few minutes."
       },
       "cancel_button": {
@@ -44167,6 +44167,22 @@
         "user_types_unavailable": {
           "value": "사용자 정의 형식을 읽을 수 없습니다. 복원하기 전에 만드세요: {detail}",
           "location": "Database Dump → Structure Export Warnings: warning shown when PostgreSQL user-defined types (enums, domains, composite types) cannot be read; preserve the catalog detail."
+        },
+        "names_source_database": {
+          "value": "{object_name}: 정의에 데이터베이스 {database}이(가) 명시되어 있어 다른 데이터베이스에 복원해도 계속 {database}을(를) 사용합니다",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, for a view, routine or trigger whose own text names the exported database; {object_name} is the object and {database} the database name."
+        },
+        "events_not_exported": {
+          "value": "예약된 이벤트와 패키지는 내보내지 않습니다: {names}",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, when the database has scheduled events (CREATE EVENT) or MariaDB packages (CREATE PACKAGE); {names} lists them."
+        },
+        "plain_backslash": {
+          "value": "{object_name}: SQL 모드 NO_BACKSLASH_ESCAPES로 만들어졌고 백슬래시가 들어 있는데, SQL 파일 실행은 이를 이스케이프로 읽습니다. 복원 후 확인하거나 mysql 클라이언트로 파일을 복원하세요.",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, one line per routine or trigger with a backslash that was created with the SQL mode NO_BACKSLASH_ESCAPES; {object_name} is its name."
+        },
+        "row_history": {
+          "value": "{object_name}: 내보내기에는 이 시스템 버전 관리 테이블의 현재 행만 있고 행 기록은 없습니다",
+          "location": "Database Dump → Warnings: MariaDB, one line per system-versioned table whose rows are exported; {object_name} is its name."
         }
       }
     },
@@ -59299,7 +59315,7 @@
     "script_runner": {
       "connection_lost": {
         "value": "중지됨: 서버와의 연결이 끊어져 서버가 열려 있던 트랜잭션을 롤백했습니다.",
-        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to SQL Server dropped in the middle of the script."
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to the server dropped in the middle of the script."
       },
       "left_transaction_open": {
         "value": "스크립트가 트랜잭션을 열어 둔 채 끝나서 롤백되었으며, 그 안의 변경 내용은 하나도 유지되지 않았습니다.",
@@ -59308,6 +59324,74 @@
       "use_ended_transaction": {
         "value": "중지됨: USE {database}가 단일 트랜잭션을 유지하던 연결을 닫아 그 이전의 모든 작업이 롤백되었습니다. 데이터베이스를 전환하는 스크립트는 단일 트랜잭션 옵션 없이 실행하세요.",
         "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a USE statement switched database while the whole script ran as one transaction."
+      },
+      "single_engine_unsupported": {
+        "value": "SQLly는 {engine_name}에서 스크립트를 단일 트랜잭션으로 실행할 수 없습니다. 이미 실행된 내용은 롤백할 수 없습니다. 단일 트랜잭션 없이 실행하세요.",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). The database engine {engine_name} has no transactions a script could be rolled back with."
+      },
+      "single_rollback_connection": {
+        "value": "이 연결은 실행하는 모든 문을 롤백하므로 스크립트를 단일 트랜잭션으로 실행할 수 없습니다.",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). The connection has the safety option that wraps every statement in a transaction and rolls it back."
+      },
+      "single_own_transaction": {
+        "value": "스크립트가 자체 트랜잭션을 제어하므로({line}행의 {statement}) 단일 트랜잭션으로 실행할 수 없습니다. 해당 문을 제거하거나 단일 트랜잭션 없이 스크립트를 실행하세요.",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). {statement} is a SQL keyword from the script such as BEGIN or COMMIT; {line} is its line number in the file."
+      },
+      "single_commits_by_itself": {
+        "value": "{engine_name}에서는 {line}행의 {statement}이(가) 스스로 트랜잭션을 커밋할 수 있으므로 이 스크립트를 롤백할 수 없습니다. 단일 트랜잭션 없이 실행하세요.",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). {statement} is the start of a statement from the script such as CREATE TABLE; {line} is its line number in the file; {engine_name} is the database engine, for example MySQL or Oracle."
+      },
+      "single_foreign_keys": {
+        "value": "{line}행의 PRAGMA {pragma}는 트랜잭션 안에서 아무것도 바꾸지 않습니다. 데이터베이스 설정이 이미 올바르면 그 줄을 삭제하고, 아니면 단일 트랜잭션 없이 스크립트를 실행하세요.",
+        "location": "File → Run SQL File → Review: red reason why Run is disabled when Single transaction is chosen (also the error from sqlly-cli run-file --transaction single and Schema Compare deploy). SQLite and libSQL ignore some settings inside a transaction; {pragma} is foreign_keys or journal_mode; {line} is its line number in the file."
+      },
+      "single_not_pinned": {
+        "value": "여기서는 스크립트 전체에 하나의 연결을 유지할 수 없어 단일 트랜잭션으로 실행할 수 없습니다. 단일 트랜잭션 없이 실행하세요.",
+        "location": "File → Run SQL File → Run: error when Single transaction is chosen on a connection that runs through a remote SQLly bridge, where the statements of a script may use different connections."
+      },
+      "oracle_rollback_ignored": {
+        "value": "{line}행의 ROLLBACK은 아무것도 취소하지 않았습니다. SQLly는 Oracle 문을 실행할 때마다 커밋합니다. 스크립트를 취소할 수 있게 하려면 단일 트랜잭션으로 실행하세요.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on Oracle when a script without the single transaction contains ROLLBACK; {line} is its line number in the file."
+      },
+      "transaction_ended": {
+        "value": "중지됨: {line}행의 문이 스크립트를 감싼 트랜잭션을 종료했습니다. 그 지점까지의 변경 내용이 유지되었을 수 있으므로 스크립트를 다시 실행하기 전에 데이터베이스를 확인하세요.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a statement, for example a procedure containing COMMIT, ended the single transaction before the script was done; {line} is a line number in the file."
+      },
+      "transaction_aborted": {
+        "value": "실패한 문 때문에 트랜잭션을 사용할 수 없게 되어 커밋할 수 없었습니다.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when a statement failed, the run continued, and the server then refused to commit the single transaction."
+      },
+      "transaction_unknown": {
+        "value": "커밋에 대한 응답이 없어 스크립트의 변경 내용이 유지되었는지 알 수 없습니다. 스크립트를 다시 실행하기 전에 데이터베이스를 확인하세요.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection dropped while the single transaction was being committed."
+      },
+      "rolled_back": {
+        "value": "트랜잭션이 롤백되었습니다. 스크립트의 변경 내용은 하나도 유지되지 않았습니다.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the single transaction was rolled back after an error or a cancel."
+      },
+      "nontransactional_tables": {
+        "value": "롤백으로 모든 것을 취소하지 못했습니다. 스크립트가 트랜잭션을 지원하지 않는 테이블(예: MyISAM)을 변경했으며, 그 변경 내용은 그대로 남습니다.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the rolled-back script had written to MyISAM or MEMORY tables, which have no transactions."
+      },
+      "transaction_interrupted": {
+        "value": "{line}행의 문이 중단되었으며, 그 전에 스스로 커밋했을 수 있습니다. 변경 내용이 유지되었는지 SQLly가 알 수 없으므로 스크립트를 다시 실행하기 전에 데이터베이스를 확인하세요.",
+        "location": "File → Run SQL File → Summary: notice when the run was cancelled or lost its connection while a statement that can commit by itself, for example a procedure call, was running inside the single transaction; {line} is a line number in the file."
+      },
+      "rollback_unchecked": {
+        "value": "SQLly가 롤백을 확인하기 전에 연결이 끝났습니다. 트랜잭션을 지원하지 않는 테이블(예: MyISAM)에는 스크립트의 변경 내용이 남습니다. 다시 실행하기 전에 스크립트가 사용하는 테이블에서 변경 내용을 찾아보세요. 각 테이블의 엔진은 SHOW TABLE STATUS로 확인할 수 있습니다.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the connection was lost or the run cancelled after a statement that may have changed something."
+      },
+      "transaction_untraced": {
+        "value": "{line}행의 문이 스스로 커밋하거나 롤백했을 수 있지만 이 서버 버전에서는 알 수 없습니다. 스크립트를 다시 실행하기 전에 데이터베이스를 확인하세요.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on SQL Server 2014 and older, when a batch containing COMMIT, ROLLBACK or EXEC ran inside the single transaction; {line} is a line number in the file."
+      },
+      "only_reads_left_open": {
+        "value": "스크립트가 읽기만 한 트랜잭션을 열어 둔 채 끝나서 SQLly가 롤백했습니다. 그 안에서 뷰나 함수가 쓴 내용은 사라집니다.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on MySQL and MariaDB when the script succeeded but ended inside a transaction that held nothing but reads."
+      },
+      "left_open_unclear": {
+        "value": "스크립트가 트랜잭션을 열어 두었는지 SQLly가 알 수 없습니다. BEGIN 뒤에 스스로 커밋할 수 있는 CALL 또는 TRUNCATE를 실행했고 그 뒤에 COMMIT이 없었습니다. 일부 변경 내용이 저장되지 않았을 수 있으니 데이터베이스를 확인하세요.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) on Amazon Redshift when a CALL or TRUNCATE ran after the script's BEGIN and no COMMIT followed."
       }
     },
     "redshift": {
@@ -66750,7 +66834,7 @@
         "location": "Workbench → Status bar → AI panel: confirmation after the user chooses to open SQL from an AI answer in a new query tab."
       },
       "truncated_sql_comment": {
-        "value": "\n\\n-- (생략됨)",
+        "value": "\n-- (생략됨)",
         "location": "AI panel → Ask → Prompt box: SQL comment appended to the selected SQL sent by “Send Selection to AI” when the selection exceeds 4,000 characters, marking that the SQL was cut off."
       }
     },
@@ -66802,7 +66886,7 @@
         "location": "Connection management dialog and connection editor → Azure SQL servers list: inline error shown when Azure SQL discovery fails, typically because the signed-in account lacks permission to list servers."
       },
       "firewall_connect_first": {
-        "value": "먼저 Azure SQL 서버에 연결한 다음, 이 명령을 다시 실행하세요.\\n\\n연결 표시줄에서 서버 이름을 확인하고 `.database.windows.net`(Azure SQL Database) 또는 `.database.azure.com`(Azure SQL Managed Instance)로 끝나는지 확인하세요.",
+        "value": "먼저 Azure SQL 서버에 연결한 다음, 이 명령을 다시 실행하세요.\n\n연결 표시줄에서 서버 이름을 확인하고 `.database.windows.net`(Azure SQL Database) 또는 `.database.azure.com`(Azure SQL Managed Instance)로 끝나는지 확인하세요.",
         "location": "Add My IP to Firewall output window → No connection message: message shown when the Tools menu command is run with no active connection; asks the user to connect to the Azure SQL server first."
       },
       "firewall_contacting": {
@@ -70381,7 +70465,7 @@
       },
       "committed": {
         "value": "명령문 {count}개를 커밋했습니다",
-        "location": "Editor → Manual commit mode → Status bar: success message shown after Transaction: Commit; {count} is the number of statements committed."
+        "location": "Editor → Manual commit mode → Status bar: success message shown after Transaction: Commit; {count} is the number of statements committed. Also the last count line of the Run SQL File summary after a script that ran as a single transaction."
       },
       "connect_manual": {
         "value": "수동 커밋 모드를 사용하려면 데이터베이스에 연결하세요",
@@ -72344,8 +72428,8 @@
         "location": "File menu → Run SQL File dialog → Run summary → Failures list: one indented line per failed statement; {ordinal} is the statement number, {line} its starting line, {message} the error, {decision} the choice made."
       },
       "failure_line": {
-        "value": "{line}번째 줄: {message}",
-        "location": "File menu → Run SQL File dialog → Progress step: red line listed under the progress text for each statement that failed during the run; {line} is its starting line and {message} the database error."
+        "value": "명령문 {statement} · {line}번째 줄: {message}",
+        "location": "File menu → Run SQL File dialog → Progress step: red line listed under the progress text for each statement that failed during the run; {statement} is its number in the script counted from 1, {line} its starting line and {message} the database error."
       },
       "failures_heading": {
         "value": "\n\n실패:\n",

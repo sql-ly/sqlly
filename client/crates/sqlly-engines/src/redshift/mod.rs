@@ -202,6 +202,10 @@ impl RedshiftClient {
         self.is_reusable().then_some(self.pg)
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.pg.is_closed()
+    }
+
     /// Whether the session is open and in the state it was opened in. `USE`,
     /// an unfinished statement and a closed socket all end that.
     pub fn is_reusable(&self) -> bool {
@@ -756,6 +760,11 @@ fn query_error(failure: Failure) -> StudioError {
         Failure::Abandoned => StudioError::QueryCancelled,
         Failure::Studio(error) => error,
     }
+}
+
+/// Run a statement SQLly wrote itself, without a result or connection policy.
+pub async fn execute_batch_on_client(client: &RedshiftClient, sql: &str) -> StudioResult<()> {
+    crate::pg::execute_batch_on_client(&client.pg, sql).await
 }
 
 /// Run one small read and collect its result. For SQLly's own queries: it

@@ -43,3 +43,47 @@ fn catalogs_use_precomposed_characters() {
         found.join("\n")
     );
 }
+
+/// Whether the text ends in the domain of a Windows account, as in
+/// `DOMAIN\name`, `DOMINIO\nombre` or `DOMAINE\nom`.
+fn ends_in_domain(text: &str) -> bool {
+    let word = text.rsplit(|ch: char| !ch.is_alphabetic()).next().unwrap();
+    word.starts_with("DOM") && word.chars().all(char::is_uppercase)
+}
+
+/// A backslash followed by "n" in a text is a line break escaped once too
+/// often: nothing turns it into one, so people would read the two characters.
+#[test]
+fn catalogs_have_no_literal_backslash_n() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("translations");
+    let mut found = Vec::new();
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&dir).expect("read translations") {
+        let path = entry.expect("catalog entry").path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        checked += 1;
+        let text = std::fs::read_to_string(&path).expect("read catalog");
+        for (index, line) in text.lines().enumerate() {
+            if line
+                .match_indices(r"\\n")
+                .any(|(at, _)| !ends_in_domain(&line[..at]))
+            {
+                found.push(format!(
+                    "{}:{}: {}",
+                    path.file_name().unwrap().to_string_lossy(),
+                    index + 1,
+                    line.trim()
+                ));
+            }
+        }
+    }
+    assert!(checked >= 10, "expected every catalog, found {checked}");
+    assert!(
+        found.is_empty(),
+        r"literal \n in catalogs; write the line break as \n in the JSON, not \\n:{}{}",
+        "\n",
+        found.join("\n")
+    );
+}

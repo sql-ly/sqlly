@@ -391,6 +391,13 @@ fn validate_transaction_for_engine(
             "--transaction single is not supported on {name} connections because {name} is a stateless HTTP warehouse; re-run with --transaction none (or omit --transaction)"
         )));
     }
+    if transaction != TransactionMode::None && !sqlly_services::supports_single_transaction(engine)
+    {
+        let name = engine.display_name();
+        return Err(CliError::usage(format!(
+            "--transaction single is not supported on {name} connections because {name} cannot roll back what a script has already done; re-run with --transaction none (or omit --transaction)"
+        )));
+    }
     Ok(())
 }
 
@@ -557,6 +564,18 @@ mod tests {
             validate_transaction_for_engine(TransactionMode::None, engine)
                 .expect("--transaction none should be accepted");
         }
+        // Engines that commit every statement on its own.
+        for engine in [
+            DatabaseType::ClickHouse,
+            DatabaseType::Redis,
+            DatabaseType::Kusto,
+            DatabaseType::Lance,
+        ] {
+            let err = validate_transaction_for_engine(TransactionMode::Single, engine)
+                .expect_err("an engine without transactions must reject --transaction single");
+            assert!(err.body.message.contains("cannot roll back"));
+            validate_transaction_for_engine(TransactionMode::None, engine).expect("none");
+        }
         // Traditional session-based engines allow `--transaction single`.
         for engine in [
             DatabaseType::Postgres,
@@ -564,6 +583,9 @@ mod tests {
             DatabaseType::MySql,
             DatabaseType::Sqlite,
             DatabaseType::Redshift,
+            DatabaseType::DuckDb,
+            DatabaseType::Oracle,
+            DatabaseType::LibSql,
         ] {
             validate_transaction_for_engine(TransactionMode::Single, engine)
                 .expect("session engine should allow --transaction single");

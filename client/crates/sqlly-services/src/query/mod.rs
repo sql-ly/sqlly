@@ -18,6 +18,8 @@ mod manual_tx;
 pub mod multi_target;
 #[cfg(not(target_arch = "wasm32"))]
 mod producer;
+#[cfg(not(target_arch = "wasm32"))]
+mod script_session;
 mod spill;
 // Used by the browser build; compiled natively for its tests.
 #[cfg(any(target_arch = "wasm32", test))]
@@ -163,6 +165,19 @@ fn manual_commit_unavailable() -> StudioError {
         "services.query.errors.manual_commit_unavailable",
         "Manual commit mode is not available for this query service",
     ))
+}
+
+/// The transaction on a script's pinned connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptTransactionState {
+    Open,
+    /// Still open, but an error in it means it can only be rolled back.
+    Aborted,
+    /// Something in the script committed it or rolled it back.
+    Ended,
+    /// A transaction is open, but the server has no way to say whether it is
+    /// still the one the run began (SQL Server 2014 and older).
+    Untraceable,
 }
 
 /// Handle returned by [`QueryExecutor::execute`]. The caller drains `events`
@@ -342,9 +357,25 @@ pub trait QueryExecutor: Send + Sync {
         false
     }
 
+    /// What became of the transaction on a pinned script session. `ending`
+    /// asks for the last check before the commit, which may drop the script's
+    /// own savepoints. `None` when this executor cannot tell.
+    async fn script_transaction_state(
+        &self,
+        profile: &ConnectionProfile,
+        session: &str,
+        ending: bool,
+    ) -> StudioResult<Option<ScriptTransactionState>> {
+        let _ = (profile, session, ending);
+        Ok(None)
+    }
+
     /// Ends a pinned script session: commits (`Some(true)`) or rolls back
     /// (`Some(false)`) the transaction `open_script_session` began, then rolls
     /// back anything the script itself left open. `Ok(true)` when it did.
+    /// [`StudioError::Connection`] means the connection broke during the
+    /// commit or rollback, so its outcome is not known; after any other
+    /// error nothing was committed.
     async fn close_script_session(
         &self,
         profile: &ConnectionProfile,
@@ -644,17 +675,7 @@ impl QueryExecutor for DefaultQueryExecutor {
             if let Some(mut client) = client {
                 let sql = rollback_sql;
                 tokio::spawn(async move {
-                    let _ = match &mut client {
-                        manual_tx::PinnedClient::Tds(c) => {
-                            sqlly_engines::tds::execute_batch_on_client(c, sql).await
-                        }
-                        manual_tx::PinnedClient::Pg(c) => {
-                            sqlly_engines::pg::execute_batch_on_client(c, sql).await
-                        }
-                        manual_tx::PinnedClient::MySql(c) => {
-                            sqlly_engines::mysql::execute_batch_on_client(c, sql).await
-                        }
-                    };
+                    let _ = client.batch(sql).await;
                 });
             }
         }
@@ -690,18 +711,7 @@ impl QueryExecutor for DefaultQueryExecutor {
             self.pinned.close(&key);
         }
         let mut client = self.checkout_manual_client(profile, session, kind).await?;
-        let begin = manual_tx::begin_sql(kind);
-        match &mut client {
-            manual_tx::PinnedClient::Tds(c) => {
-                sqlly_engines::tds::execute_batch_on_client(c, begin).await?
-            }
-            manual_tx::PinnedClient::Pg(c) => {
-                sqlly_engines::pg::execute_batch_on_client(c, begin).await?
-            }
-            manual_tx::PinnedClient::MySql(c) => {
-                sqlly_engines::mysql::execute_batch_on_client(c, begin).await?
-            }
-        }
+        client.batch(manual_tx::begin_sql(kind)).await?;
         self.pinned.open(key.clone(), client);
         Ok(self
             .pinned
@@ -721,24 +731,15 @@ impl QueryExecutor for DefaultQueryExecutor {
             self.pinned.close(&key);
             return Ok(());
         };
-        let sql = manual_tx::end_sql(kind, end);
-        let result = match &mut client {
-            manual_tx::PinnedClient::Tds(c) => {
-                sqlly_engines::tds::execute_batch_on_client(c, sql).await
-            }
-            manual_tx::PinnedClient::Pg(c) => {
-                sqlly_engines::pg::execute_batch_on_client(c, sql).await
-            }
-            manual_tx::PinnedClient::MySql(c) => {
-                sqlly_engines::mysql::execute_batch_on_client(c, sql).await
-            }
-        };
+        let result = client.batch(manual_tx::end_sql(kind, end)).await;
         self.pinned.close(&key);
         if result.is_ok() {
             match client {
                 manual_tx::PinnedClient::Tds(c) => self.pool.checkin(key, c),
                 manual_tx::PinnedClient::Pg(c) => self.pg_pool.checkin(key, c),
                 manual_tx::PinnedClient::MySql(c) => self.mysql_pool.checkin(key, c),
+                // The other engines have no manual transactions.
+                _ => {}
             }
         }
         result
@@ -760,24 +761,48 @@ impl QueryExecutor for DefaultQueryExecutor {
         begin: bool,
     ) -> StudioResult<bool> {
         use sqlly_core::ConnectionKind;
-        // SQL Server only: its pooled path rolls back what a batch leaves
-        // open, which breaks scripts that hold a transaction across batches.
-        if profile.database_type.connection_kind() != ConnectionKind::Tds {
+        crate::cloud_auth::warehouse::require_driver(profile.database_type)?;
+        let kind = profile.database_type.connection_kind();
+        let client = match kind {
+            ConnectionKind::Tds | ConnectionKind::PostgresWire | ConnectionKind::MySqlWire => {
+                Some(self.checkout_manual_client(profile, session, kind).await?)
+            }
+            _ => script_session::connect(profile, begin).await?,
+        };
+        let Some(mut client) = client else {
             return Ok(false);
-        }
+        };
+        let single = if begin {
+            let id = script_session::begin(&mut client, profile.database_type).await?;
+            Some(manual_tx::SingleTransaction { id })
+        } else {
+            None
+        };
         let key = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
-        let mut client = self
-            .checkout_manual_client(profile, session, ConnectionKind::Tds)
-            .await?;
-        if begin && let manual_tx::PinnedClient::Tds(c) = &mut client {
-            sqlly_engines::tds::execute_batch_on_client(
-                c,
-                manual_tx::begin_sql(ConnectionKind::Tds),
-            )
-            .await?;
-        }
-        self.pinned.open_script(key, client);
+        self.pinned.open_script(key, client, single);
         Ok(true)
+    }
+
+    async fn script_transaction_state(
+        &self,
+        profile: &ConnectionProfile,
+        session: &str,
+        ending: bool,
+    ) -> StudioResult<Option<ScriptTransactionState>> {
+        let key = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
+        let Some(mut client) = self.pinned.take(&key)? else {
+            return Err(StudioError::Connection(
+                "the script's connection was lost".into(),
+            ));
+        };
+        let single = self.pinned.single(&key);
+        let state = script_session::transaction_state(&mut client, single.as_ref(), ending).await;
+        if state.is_ok() {
+            self.pinned.put_back(&key, client);
+        } else {
+            self.pinned.mark_lost(&key);
+        }
+        state.map(Some)
     }
 
     fn script_session_lost(&self, profile: &ConnectionProfile, session: &str) -> bool {
@@ -794,7 +819,7 @@ impl QueryExecutor for DefaultQueryExecutor {
         let key = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
         let taken = self.pinned.take(&key);
         self.pinned.close(&key);
-        let Ok(Some(manual_tx::PinnedClient::Tds(mut client))) = taken else {
+        let Ok(Some(mut client)) = taken else {
             // The connection is gone: the server rolled its transaction back.
             if commit == Some(true) {
                 return Err(StudioError::QueryExecution(
@@ -803,31 +828,9 @@ impl QueryExecutor for DefaultQueryExecutor {
             }
             return Ok(false);
         };
-        if let Some(commit) = commit {
-            let end = if commit {
-                TransactionEnd::Commit
-            } else {
-                TransactionEnd::Rollback
-            };
-            sqlly_engines::tds::execute_batch_on_client(
-                &mut client,
-                manual_tx::end_sql(sqlly_core::ConnectionKind::Tds, end),
-            )
-            .await?;
-        }
-        let open = sqlly_engines::tds::query_rows_on_client(&mut client, "SELECT @@TRANCOUNT", &[])
-            .await?
-            .first()
-            .and_then(|set| set.rows.first())
-            .and_then(|row| row.first())
-            .is_some_and(|cell| !matches!(cell, CellValue::I64(0) | CellValue::Null));
-        if open {
-            sqlly_engines::tds::execute_batch_on_client(&mut client, "IF @@TRANCOUNT > 0 ROLLBACK")
-                .await?;
-        }
-        // Dropped, not pooled: a USE may have moved it off its pool key.
-        drop(client);
-        Ok(open)
+        // Dropped afterwards, not pooled: a USE may have moved it off its
+        // pool key.
+        script_session::finish(&mut client, commit).await
     }
 
     async fn cancel(&self, task_id: &str) -> StudioResult<()> {

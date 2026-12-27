@@ -217,7 +217,8 @@ enum Commands {
         /// stop | continue (default: stop)
         #[arg(long, default_value = "stop")]
         on_error: String,
-        /// none | single (default: none)
+        /// none | single (default: none). single keeps all of the script or nothing, and is
+        /// refused before anything runs when that is not possible
         #[arg(long, default_value = "none")]
         transaction: String,
         #[arg(long)]
