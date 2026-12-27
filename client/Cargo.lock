@@ -13480,7 +13480,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-browser"
-version = "1.71.1"
+version = "1.71.2"
 dependencies = [
  "chrono",
  "console_error_panic_hook",
@@ -13891,7 +13891,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-gpui"
-version = "1.71.1"
+version = "1.71.2"
 dependencies = [
  "ab_glyph",
  "async-trait",
@@ -14150,7 +14150,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-services"
-version = "1.73.0"
+version = "1.74.0"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-schema 59.3.3",

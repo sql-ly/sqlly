@@ -12269,3 +12269,51 @@ fn a_menu_command_runs_when_the_view_is_cached(cx: &mut gpui::TestAppContext) {
         assert!(s.pending_action.is_none(), "the command ran");
     });
 }
+
+#[gpui::test]
+fn a_rule_in_another_case_masks_the_grid_copies_exports_and_ai_samples(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ai_inline_run::trace_cases::ANY_CASE;
+    let (view, cx) = make_results_view_with_data(cx);
+    view.update(cx, |v, _| {
+        v.formatting = Some(ResultFormattingPreferences::default());
+        let mut check = |pattern: String, scope, sql: &str, name: &str| {
+            v.masking_rules = Some(crate::masking_rules::MaskingRules {
+                enabled: true,
+                patterns: vec![sqlly_core::MaskRule { pattern, scope }],
+            });
+            v.query_sql = Some(sql.into());
+            v.result_sets[0].columns = vec![sqlly_core::ResultColumn {
+                name: name.into(),
+                data_type: "text".into(),
+                nullable: true,
+            }];
+            assert!(
+                !v.columns_read_from_masked(0).is_empty(),
+                "AI: {sql} {name}"
+            );
+            // The grid goes by the names it shows, not by what an alias hides.
+            if name == "x" {
+                return;
+            }
+            assert_eq!(v.masked_columns(0), [0], "{sql} {name}");
+            let columns = v.result_sets[0].columns.clone();
+            let prefs = v.effective_formatting_for_slot(0);
+            let rows = vec![vec![CellValue::String("plantedvalue".into())]];
+            let out = crate::result_cell_format::apply_export_masks(&columns, rows, &prefs);
+            assert_ne!(out[0][0], CellValue::String("plantedvalue".into()), "{sql}");
+        };
+        for (pattern, sql, name) in ANY_CASE {
+            let column = sqlly_core::RuleScope::ColumnName;
+            check(pattern.to_string(), column, sql, name);
+            let table = sqlly_core::RuleScope::TableDotColumn;
+            check(format!("users.{pattern}"), table, sql, name);
+        }
+        for from in ["año", "AÑO", "dbo.año", "[año]", "año WHERE id = 1"] {
+            let table = sqlly_core::RuleScope::TableDotColumn;
+            let sql = format!("SELECT email FROM {from}");
+            check("año.email".into(), table, &sql, "email");
+        }
+    });
+}

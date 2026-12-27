@@ -894,9 +894,75 @@ mod tests {
         assert!(out.unwrap().contains("Oslo"));
     }
 
+    /// What a model gets for each query when its one column, `c`, holds a
+    /// value of the masked `users.email`.
+    async fn shown(queries: &[(DatabaseType, &'static str)]) -> Vec<(&'static str, bool)> {
+        let mut all = Vec::new();
+        for (engine, sql) in queries {
+            let fixed = Fixed {
+                columns: vec!["c"],
+                row: vec![CellValue::String("Grimstad".into())],
+                error: None,
+            };
+            let mut host = masking_host(fixed, vec!["id", "city", "users.email"]);
+            host.profile.database_type = *engine;
+            let out = host.run_readonly_query(sql, 5).await;
+            let out = out.unwrap_or_else(|refused| panic!("{sql}: {refused}"));
+            all.push((*sql, out.contains("Grimstad")));
+        }
+        all
+    }
+
+    fn all_are(shown: bool, queries: Vec<(&str, bool)>) {
+        let other: Vec<_> = queries.iter().filter(|(_, own)| *own != shown).collect();
+        assert!(other.is_empty(), "not shown = {shown}: {other:#?}");
+    }
+
+    #[tokio::test]
+    async fn a_model_gets_no_masked_column_behind_a_hash_comment() {
+        all_are(
+            false,
+            shown(crate::masking::trace_tests::HASH_COMMENTS).await,
+        );
+    }
+
+    #[tokio::test]
+    async fn a_model_gets_no_masked_column_from_a_comment_tidb_runs() {
+        all_are(
+            false,
+            shown(crate::masking::trace_tests::TIDB_COMMENTS).await,
+        );
+    }
+
+    #[tokio::test]
+    async fn a_model_gets_no_masked_column_from_a_comment_mysql_runs() {
+        all_are(
+            false,
+            shown(crate::masking::trace_tests::RUN_COMMENTS).await,
+        );
+    }
+
+    #[tokio::test]
+    async fn a_model_gets_no_masked_column_behind_a_comment_of_another_engine() {
+        all_are(
+            false,
+            shown(crate::masking::trace_tests::OTHER_COMMENTS).await,
+        );
+    }
+
+    #[tokio::test]
+    async fn a_model_gets_the_result_of_a_query_with_an_ordinary_comment() {
+        all_are(
+            true,
+            shown(crate::masking::trace_tests::HARMLESS_COMMENTS).await,
+        );
+    }
+
     #[tokio::test]
     async fn a_model_gets_only_columns_traced_to_unmasked_ones() {
-        use crate::masking::trace_tests::cases::{HARMLESS, LEAKS, reads_of_a_masked_column};
+        use crate::masking::trace_tests::cases::{
+            ANY_CASE, ANY_CASE_COLUMNS, HARMLESS, LEAKS, reads_of_a_masked_column,
+        };
         use crate::masking::trace_tests::{leaks_of_a_table_rule, names, table_rule};
         let text = |s: &str| CellValue::String(s.into());
         let host = |metadata: Vec<&'static str>, columns: &[&'static str]| {
@@ -936,6 +1002,12 @@ mod tests {
                 let hidden = one.hidden_columns(&sql, &names(&["x"])).await;
                 assert_eq!(hidden, [true], "{sql}");
             }
+        }
+        for (pattern, sql, column) in ANY_CASE {
+            let mut one = host(ANY_CASE_COLUMNS.to_vec(), &[*column]);
+            one.profile.masking.include[0].pattern = pattern.to_string();
+            let out = one.run_readonly_query(sql, 5).await.unwrap();
+            assert!(!out.contains("ann@x.org"), "{pattern}: {sql}: {out}");
         }
         let sql = "SELECT id, NULL AS x FROM t UNION ALL SELECT * FROM users";
         let out = host(vec!["id", "email"], &["id", "x"]);

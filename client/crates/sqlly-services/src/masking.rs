@@ -71,27 +71,56 @@ pub fn bare_column_name(column: &str) -> &str {
     }
 }
 
+/// Case does not count in a name, in any script. One character stays one, or
+/// a `?` would no longer stand for `İ`; `ς` and `σ` have the same capital.
+fn lower(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().map(|c| {
+        let mut upper = c.to_uppercase();
+        let upper = match (upper.next(), upper.next()) {
+            (Some(upper), None) => upper,
+            _ => c,
+        };
+        upper.to_lowercase().next().unwrap_or(upper)
+    })
+}
+
+/// Whether two names are one name in any case, for lists of columns to hide.
+pub fn same_name(a: &str, b: &str) -> bool {
+    lower(a).eq(lower(b))
+}
+
 fn glob_match(pattern: &str, text: &str) -> bool {
-    let pat: Vec<char> = pattern.chars().map(|c| c.to_ascii_lowercase()).collect();
-    let txt: Vec<char> = text.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let pat: Vec<char> = lower(pattern).collect();
+    let txt: Vec<char> = lower(text).collect();
     glob_match_chars(&pat, &txt)
 }
 
+/// Goes back only to the last `*`, and takes no stack for a long `txt`.
 fn glob_match_chars(pat: &[char], txt: &[char]) -> bool {
-    match pat.first() {
-        None => txt.is_empty(),
-        Some('*') => {
-            let rest = skip_stars(pat);
-            glob_match_chars(rest, txt) || (!txt.is_empty() && glob_match_chars(pat, &txt[1..]))
+    let (mut p, mut t) = (0, 0);
+    // Where to go on when the last `*` takes one character more.
+    let mut star: Option<(usize, usize)> = None;
+    while t < txt.len() {
+        match pat.get(p) {
+            Some('*') => {
+                p += 1;
+                star = Some((p, t));
+            }
+            Some(own) if *own == '?' || *own == txt[t] => {
+                p += 1;
+                t += 1;
+            }
+            _ => {
+                let Some((after, taken)) = star else {
+                    return false;
+                };
+                p = after;
+                t = taken + 1;
+                star = Some((after, t));
+            }
         }
-        Some('?') => !txt.is_empty() && glob_match_chars(&pat[1..], &txt[1..]),
-        Some(ch) => !txt.is_empty() && txt[0] == *ch && glob_match_chars(&pat[1..], &txt[1..]),
     }
-}
-
-fn skip_stars(pat: &[char]) -> &[char] {
-    let n = pat.iter().take_while(|c| **c == '*').count();
-    &pat[n..]
+    pat[p..].iter().all(|own| *own == '*')
 }
 
 fn regex_inner(pattern: &str) -> Option<&str> {
@@ -149,6 +178,19 @@ fn pattern_matches(pattern: &str, candidate: &str) -> bool {
     glob_match(pattern, candidate)
 }
 
+/// [`pattern_matches`] with only `A` to `Z` in any case, outside a regular
+/// expression.
+fn pattern_matches_ascii_case(pattern: &str, candidate: &str) -> bool {
+    if regex_inner(pattern).is_some() {
+        return pattern_matches(pattern, candidate);
+    }
+    let letters = |text: &str| -> Vec<char> {
+        let letters = text.chars().map(|c| c.to_ascii_lowercase());
+        letters.collect()
+    };
+    glob_match_chars(&letters(pattern), &letters(candidate))
+}
+
 /// The names a rule that hides a column is checked against: the whole name
 /// and what follows its last dot, whatever the rest looks like.
 fn readings(column: &str) -> [&str; 2] {
@@ -178,6 +220,8 @@ pub fn rule_matches(rule: &MaskRule, column: &str, table: Option<&str>) -> bool 
 /// Whether a rule that shows a column applies. Stricter than
 /// [`rule_matches`]: `user*` shows `user_id`, not `users.password`.
 fn exemption_matches(rule: &MaskRule, column: &str, table: Option<&str>) -> bool {
+    // Only a rule that hides a column takes letters like `Ñ` and `ñ` for one.
+    let pattern_matches = pattern_matches_ascii_case;
     let bare = bare_column_name(column);
     match rule.scope {
         RuleScope::ColumnName => {
@@ -344,7 +388,7 @@ fn mentions_masked_column(
                 full.clear();
                 full.extend([table.as_str(), ".", name]);
                 letters.clear();
-                letters.extend(full.chars().map(|c| c.to_ascii_lowercase()));
+                letters.extend(lower(&full));
                 patterns.iter().any(|pattern| match pattern {
                     Pattern::Regex(regex) => regex.is_match(&full),
                     Pattern::Glob(glob) => glob_match_chars(glob, &letters),
@@ -367,10 +411,7 @@ impl Pattern {
             Some(inner) => with_regex(inner.to_string(), true, |regex| {
                 regex.cloned().map(Self::Regex)
             }),
-            None => {
-                let glob = pattern.chars().map(|c| c.to_ascii_lowercase());
-                Some(Self::Glob(glob.collect()))
-            }
+            None => Some(Self::Glob(lower(pattern).collect())),
         }
     }
 }
@@ -486,18 +527,76 @@ impl Lexeme {
     }
 }
 
+/// How an engine tells comments and strings from code, where they differ.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Reading {
+    /// `5--1` is a sum: `--` is a comment only before a space (MySQL).
+    dash_needs_space: bool,
+    /// `#` starts a comment (MySQL, BigQuery).
+    hash_comments: bool,
+    /// `\'` and `\"` do not end a string (MySQL, ClickHouse, BigQuery).
+    backslash: bool,
+    /// `[` starts an array or an index, not a name (all but SQL Server and
+    /// SQLite). It matters for `]]`, which would stay inside the name.
+    arrays: bool,
+    /// `//` starts a comment (Snowflake). Not among [`Reading::all`].
+    slash_comments: bool,
+}
+
+impl Reading {
+    /// The ways in which engines could read `sql`, the plain one first.
+    fn all(sql: &str) -> Vec<Self> {
+        let both = |differs: bool| {
+            if differs {
+                &[false, true][..]
+            } else {
+                &[false]
+            }
+        };
+        let mut all = Vec::new();
+        for &dash_needs_space in both(sql.contains("--")) {
+            for &hash_comments in both(sql.contains('#')) {
+                for &backslash in both(sql.contains("\\'") || sql.contains("\\\"")) {
+                    for &arrays in both(sql.contains("]]")) {
+                        all.push(Self {
+                            dash_needs_space,
+                            hash_comments,
+                            backslash,
+                            arrays,
+                            slash_comments: false,
+                        });
+                    }
+                }
+            }
+        }
+        all
+    }
+}
+
 /// Identifier-shaped words in `sql`, string literals and comments left out.
+/// The engine is not known here, so where engines disagree about what is a
+/// comment or a string, the words under every reading count: a word too many
+/// can only hide more.
 pub fn identifiers(sql: &str) -> Vec<String> {
-    lexemes(sql)
-        .into_iter()
-        .filter_map(|token| match token {
-            Lexeme::Name(name, _) => Some(name),
-            Lexeme::Mark(_) => None,
-        })
-        .collect()
+    let mut words = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for reading in Reading::all(sql) {
+        for token in lexemes_as(sql, reading) {
+            if let Lexeme::Name(name, _) = token
+                && (seen.insert(name.clone()) || reading == Reading::default())
+            {
+                words.push(name);
+            }
+        }
+    }
+    words
 }
 
 fn lexemes(sql: &str) -> Vec<Lexeme> {
+    lexemes_as(sql, Reading::default())
+}
+
+fn lexemes_as(sql: &str, reading: Reading) -> Vec<Lexeme> {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -506,6 +605,10 @@ fn lexemes(sql: &str) -> Vec<Lexeme> {
         if c == '\'' {
             i += 1;
             while i < chars.len() {
+                if reading.backslash && chars[i] == '\\' {
+                    i += 2;
+                    continue;
+                }
                 if chars[i] == '\'' {
                     if chars.get(i + 1) == Some(&'\'') {
                         i += 2;
@@ -517,7 +620,13 @@ fn lexemes(sql: &str) -> Vec<Lexeme> {
             }
             i += 1;
             out.push(Lexeme::Mark('\''));
-        } else if c == '-' && chars.get(i + 1) == Some(&'-') {
+        } else if (c == '-'
+            && chars.get(i + 1) == Some(&'-')
+            && !(reading.dash_needs_space
+                && chars.get(i + 2).is_some_and(|&c| c > ' ' && c != '\x7f')))
+            || (c == '#' && reading.hash_comments)
+            || (c == '/' && chars.get(i + 1) == Some(&'/') && reading.slash_comments)
+        {
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
@@ -540,7 +649,7 @@ fn lexemes(sql: &str) -> Vec<Lexeme> {
                 i += 1;
             }
         } else if let Some(close) = match c {
-            '[' => Some(']'),
+            '[' if !reading.arrays => Some(']'),
             '"' => Some('"'),
             '`' => Some('`'),
             _ => None,
@@ -548,6 +657,12 @@ fn lexemes(sql: &str) -> Vec<Lexeme> {
             i += 1;
             let mut name = String::new();
             while i < chars.len() {
+                if reading.backslash && close == '"' && chars[i] == '\\' {
+                    i += 1;
+                    name.extend(chars.get(i));
+                    i += 1;
+                    continue;
+                }
                 if chars[i] == close {
                     // A doubled closing quote is one character of the name.
                     if chars.get(i + 1) != Some(&close) {
@@ -579,6 +694,158 @@ fn lexemes(sql: &str) -> Vec<Lexeme> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_matches_in_any_case_in_any_script() {
+        for (pattern, name) in [
+            ("contraseña", "CONTRASEÑA"),
+            ("CONTRASEÑA", "contraseña"),
+            ("*contraseña*", "HASH_CONTRASEÑA_2"),
+            ("пароль", "Пароль"),
+            ("πελάτης", "ΠΕΛΆΤΗΣ"),
+            ("ΠΕΛΆΤΗΣ", "πελάτης"),
+            ("πελάτησ", "πελάτης"),
+            ("isim", "İSİM"),
+            ("İsim", "İSIM"),
+            ("ısı", "ISI"),
+            ("straße", "STRAẞE"),
+            // One character of the name for each `?`.
+            ("?sim", "İSIM"),
+            ("stra?e", "STRAßE"),
+        ] {
+            assert!(glob_match(pattern, name), "{pattern} {name}");
+        }
+        assert!(!glob_match("contrasena", "contraseña"));
+        // Whatever matched when only `A` to `Z` counted still does.
+        let names = [
+            "İ", "ı", "ß", "ẞ", "ς", "σ", "Σ", "ŉ", "ﬁ", "K", "Å", "ſ", "ǅ", "ñ", "Я", "*", "?",
+        ];
+        for a in names {
+            for b in names {
+                for (pattern, name) in [
+                    (a.to_string(), b.to_string()),
+                    (format!("?{a}"), format!("X{b}")),
+                ] {
+                    let before = pattern_matches_ascii_case(&pattern, &name);
+                    assert!(!before || glob_match(&pattern, &name), "{pattern} {name}");
+                }
+            }
+        }
+    }
+
+    /// Whichever engine it is, a rule for a whole table sees the table.
+    #[test]
+    fn the_names_of_a_statement_do_not_depend_on_the_engine() {
+        for sql in [
+            "SELECT 5--1 AS n, email FROM users",
+            "SELECT 5 # don't\n, email FROM users",
+            r"SELECT 'it\'s' AS n, email FROM users",
+            r"SELECT 'it\'s' AS n, 5--1, email # don't
+              FROM users",
+            "SELECT 5 --don't\n, email FROM users",
+            r"SELECT 'C:\' AS n, email FROM users",
+            r#"SELECT "6\" pipe" AS n, email FROM users"#,
+            r#"SELECT "it's", "6\"", email FROM users"#,
+            "SELECT ARRAY[[1,2],[3,4]] AS n, email FROM users",
+            "SELECT m[keys[1]] AS n, email FROM users",
+            "SELECT [a]]b] AS n, email FROM [users]",
+        ] {
+            let words = identifiers(sql);
+            for word in ["SELECT", "email", "users"] {
+                assert!(words.iter().any(|w| w == word), "{word}: {sql}: {words:?}");
+            }
+            let own = MaskingOverrides {
+                include: vec![MaskRule {
+                    pattern: "users.*".into(),
+                    scope: RuleScope::TableDotColumn,
+                }],
+                exclude: vec![],
+            };
+            let rules = MaskingRules::default();
+            assert!(
+                should_mask_result(&rules, &own, "email", None, Some(&words)),
+                "{sql}"
+            );
+            let error = "Incorrect integer value: 'planted' for column 'n' at row 1";
+            let own = MaskingOverrides {
+                include: vec![col("email")],
+                exclude: vec![],
+            };
+            let shown = mask_error_values(&rules, &own, sql, error);
+            assert!(!shown.contains("planted"), "{sql}: {shown}");
+        }
+        assert_eq!(
+            identifiers("SELECT a FROM t -- b"),
+            ["SELECT", "a", "FROM", "t"]
+        );
+        // A long script with every kind of comment is still read in one pass each.
+        let long: String = (0..60_000)
+            .map(|n| format!("INSERT INTO t{n} VALUES ('it\\'s', a[b[1]]) # don't\n--x{n}\n"))
+            .collect();
+        let start = std::time::Instant::now();
+        assert!(identifiers(&long).iter().any(|word| word == "t59999"));
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    }
+
+    /// The plain definition of a glob.
+    fn glob_by_definition(pat: &[char], txt: &[char]) -> bool {
+        match (pat.first(), txt.first()) {
+            (None, first) => first.is_none(),
+            (Some('*'), first) => {
+                glob_by_definition(&pat[1..], txt)
+                    || first.is_some() && glob_by_definition(pat, &txt[1..])
+            }
+            (Some(own), Some(c)) => {
+                (*own == '?' || own == c) && glob_by_definition(&pat[1..], &txt[1..])
+            }
+            (Some(_), None) => false,
+        }
+    }
+
+    #[test]
+    fn a_glob_matches_what_it_means_and_a_long_text() {
+        let every = |letters: &[char], longest: usize| {
+            let mut all = vec![Vec::new()];
+            let mut last = all.clone();
+            for _ in 0..longest {
+                last = last
+                    .iter()
+                    .flat_map(|text: &Vec<char>| {
+                        letters.iter().map(|c| [text.as_slice(), &[*c]].concat())
+                    })
+                    .collect();
+                all.extend(last.clone());
+            }
+            all
+        };
+        let texts = every(&['a', 'b', '*'], 5);
+        for pat in every(&['a', 'b', '*', '?'], 5) {
+            for txt in &texts {
+                let expected = glob_by_definition(&pat, txt);
+                assert_eq!(glob_match_chars(&pat, txt), expected, "{pat:?} {txt:?}");
+            }
+        }
+        let long = "z".repeat(1_000_000);
+        assert!(!glob_match("*email*", &long));
+        assert!(glob_match("*z?z*", &long));
+    }
+
+    /// `Ñ` and `ñ` can be two columns, so nothing hidden is shown for it.
+    #[test]
+    fn an_exemption_does_not_match_more_than_it_did() {
+        let own = |exclude: &str| MaskingOverrides {
+            include: vec![col("*contrase*")],
+            exclude: vec![col(exclude)],
+        };
+        let masked = |exclude: &str, name: &str| {
+            should_mask(&MaskingRules::default(), &own(exclude), name, None)
+        };
+        assert!(masked("contraseña", "CONTRASEÑA"));
+        assert!(!masked("contraseña", "Contraseña"));
+        assert!(!masked("CONTRASEÑA", "CONTRASEÑA"));
+        assert!(!masked("contrasena", "CONTRASENA"));
+        assert!(!masked("/contraseña/", "CONTRASEÑA"));
+    }
 
     /// The grid asks this for every column of a result.
     #[test]

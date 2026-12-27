@@ -560,7 +560,14 @@ pub fn display_format_for_column(
         TemplateFormat,
     };
     hints.iter().find_map(|hint| {
-        if !hint.column.eq_ignore_ascii_case(&column.name) {
+        // A mask hides in any case; `Ñ` and `ñ` can be two columns to format.
+        let applies = match &hint.format {
+            QueryColumnFormat::Mask { .. } => {
+                sqlly_services::masking::same_name(&hint.column, &column.name)
+            }
+            _ => hint.column.eq_ignore_ascii_case(&column.name),
+        };
+        if !applies {
             return None;
         }
         match &hint.format {
@@ -819,6 +826,31 @@ mod tests {
         let fmt = display_format_for_column(&col, &hints).expect("mask hint");
         assert_eq!(fmt.kind, crate::preferences::ResultKind::Mask);
         assert_eq!(fmt.mask_format.keep_suffix, 4);
+    }
+
+    #[test]
+    fn a_mask_directive_covers_a_name_in_any_case() {
+        let column = |name: &str| ResultColumn {
+            name: name.into(),
+            data_type: "nvarchar".into(),
+            nullable: true,
+        };
+        let hints = parse(
+            "-- sqlly format: column=contraseña; mask=0/0\n\
+             -- sqlly format: column=Пароль; mask=0/0\nSELECT 1",
+        );
+        for name in ["contraseña", "CONTRASEÑA", "Contraseña", "пароль", "ПАРОЛЬ"] {
+            let format = display_format_for_column(&column(name), &hints).expect(name);
+            assert_eq!(format.kind, crate::preferences::ResultKind::Mask, "{name}");
+        }
+        assert!(display_format_for_column(&column("contrasena"), &hints).is_none());
+        // Another format is no reason to drop a mask, whichever comes first.
+        let hints = parse(
+            "-- sqlly format: column=ñ; json=$.a\n\
+             -- sqlly format: column=ñ; mask=0/0\nSELECT 1",
+        );
+        let format = display_format_for_column(&column("Ñ"), &hints).expect("mask");
+        assert_eq!(format.kind, crate::preferences::ResultKind::Mask);
     }
 
     #[test]

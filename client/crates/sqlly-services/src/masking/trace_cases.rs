@@ -395,3 +395,31 @@ pub fn reads_of_a_masked_column() -> Vec<String> {
         })
         .collect()
 }
+
+/// A rule, a statement and its one column, which the rule covers whatever the
+/// case of its letters. Oracle writes an unquoted name in capitals.
+pub const ANY_CASE: &[(&str, &str, &str)] = &[
+    ("contraseña", "SELECT contraseña AS x FROM users", "x"),
+    ("contraseña", "SELECT CONTRASEÑA AS x FROM users", "x"),
+    (
+        "contraseña",
+        "SELECT upper(u.Contraseña) AS x FROM users u",
+        "x",
+    ),
+    ("contraseña", "SELECT contraseña FROM users", "CONTRASEÑA"),
+    ("*contraseña*", "SELECT * FROM users", "CONTRASEÑA_HASH"),
+    ("пароль", "SELECT пароль AS x FROM users", "x"),
+    ("пароль", "SELECT Пароль AS x FROM users", "x"),
+    ("пароль", "SELECT * FROM users", "Пароль"),
+    ("πελάτης", "SELECT * FROM users", "ΠΕΛΆΤΗΣ"),
+];
+
+/// The columns of `users` that [`ANY_CASE`] is about.
+#[allow(dead_code)]
+pub const ANY_CASE_COLUMNS: &[&str] = &[
+    "users.id",
+    "users.CONTRASEÑA",
+    "users.CONTRASEÑA_HASH",
+    "users.Пароль",
+    "users.ΠΕΛΆΤΗΣ",
+];

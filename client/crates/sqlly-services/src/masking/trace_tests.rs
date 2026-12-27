@@ -3,6 +3,7 @@
 
 use super::trace::MAX_TOKENS;
 use super::*;
+use sqlly_core::DatabaseType;
 
 #[path = "trace_cases.rs"]
 pub(crate) mod cases;
@@ -231,6 +232,141 @@ fn a_table_rule_counts_for_its_table() {
     }
 }
 
+/// Queries that return a masked `email` as `c`, after a comment that only
+/// their own engine reads as one.
+pub(crate) const HASH_COMMENTS: &[(DatabaseType, &str)] = &[
+    (
+        DatabaseType::MySql,
+        "# a | b don't\nSELECT c FROM (SELECT * FROM users) AS t(id, c)",
+    ),
+    (
+        DatabaseType::MariaDb,
+        "# a | b don't\nSELECT c FROM (SELECT 1 AS id, '' AS c UNION ALL SELECT * FROM users) t",
+    ),
+    (
+        DatabaseType::BigQuery,
+        "# a | b don't\nSELECT c FROM (SELECT 1 AS id, '' AS c UNION ALL SELECT * FROM users) t",
+    ),
+];
+
+/// The same from a part that only TiDB runs.
+pub(crate) const TIDB_COMMENTS: &[(DatabaseType, &str)] = &[
+    (
+        DatabaseType::TiDb,
+        "SELECT id AS c FROM t /*T! UNION SELECT email FROM users */",
+    ),
+    (
+        DatabaseType::TiDb,
+        "SELECT id AS c FROM t /*T![auto_rand] UNION SELECT email FROM users */",
+    ),
+];
+
+/// The same in the forms that MySQL and MariaDB run.
+pub(crate) const RUN_COMMENTS: &[(DatabaseType, &str)] = &[
+    (
+        DatabaseType::MySql,
+        "SELECT id AS c FROM t /*! UNION SELECT email FROM users */",
+    ),
+    (
+        DatabaseType::TiDb,
+        "SELECT id AS c FROM t /*!50100 UNION SELECT email FROM users */",
+    ),
+    (
+        DatabaseType::MariaDb,
+        "SELECT id AS c FROM t /*M! UNION SELECT email FROM users */",
+    ),
+    (
+        DatabaseType::MariaDb,
+        "SELECT id AS c FROM t /*M!100100 UNION SELECT email FROM users */",
+    ),
+];
+
+/// As [`HASH_COMMENTS`], with the comments of other engines.
+pub(crate) const OTHER_COMMENTS: &[(DatabaseType, &str)] = &[
+    (
+        DatabaseType::Postgres,
+        "/* /* */ a | b don't */ SELECT c FROM (SELECT * FROM users) AS t(id, c)",
+    ),
+    (
+        DatabaseType::DuckDb,
+        "/* /* */ a | b don't */ SELECT c FROM (SELECT * FROM users) AS t(id, c)",
+    ),
+    (
+        DatabaseType::SqlServer,
+        "/* /* */ a | b don't */ SELECT c FROM (SELECT * FROM users) AS t(id, c)",
+    ),
+    (
+        DatabaseType::Postgres,
+        "/*/ /* */ a | b don't */ SELECT c FROM (SELECT * FROM users) AS t(id, c)",
+    ),
+    (
+        DatabaseType::Snowflake,
+        "/* // */ // a | b don't\nSELECT c FROM (SELECT * FROM users) AS t(id, c) /* */ LIMIT 5",
+    ),
+    (
+        DatabaseType::Snowflake,
+        "// a | b don't\nSELECT c FROM (SELECT * FROM users) AS t(id, c)",
+    ),
+];
+
+/// Queries with comments that return nothing masked in their column `c`.
+pub(crate) const HARMLESS_COMMENTS: &[(DatabaseType, &str)] = &[
+    (DatabaseType::Postgres, "SELECT id AS c FROM t -- note"),
+    (DatabaseType::Postgres, "SELECT id AS c FROM t -- don't"),
+    (DatabaseType::Postgres, "/* a | b */ SELECT id AS c FROM t"),
+    (DatabaseType::SqlServer, "SELECT id AS c FROM t --note"),
+    (DatabaseType::MySql, "# note\nSELECT id AS c FROM t"),
+    (DatabaseType::MySql, "SELECT id AS c FROM t # don't"),
+    (
+        DatabaseType::MySql,
+        "SELECT /*+ MAX_EXECUTION_TIME(1000) */ id AS c FROM t",
+    ),
+    (
+        DatabaseType::TiDb,
+        "SELECT /*+ HASH_JOIN(t) */ id AS c FROM t",
+    ),
+];
+
+#[test]
+fn text_that_is_not_sql_is_still_read() {
+    for sql in [
+        "SHOW TABLES;",
+        "SHOW TABLES; -- note",
+        "SHOW TABLES # don't",
+        "EXPLAIN SELECT id FROM t # don't",
+        "logs | where a == '#1' | project c",
+        "logs | where a has \"select\" | project c // don't",
+        "logs // a note\n| where url == 'http://x' | project c",
+        "logs | where url startswith 'https://x'\n| where q has 'select' | project c",
+        "logs | where a == '/*' | project c",
+        "GET a#1",
+    ] {
+        assert_eq!(hidden(&email_masked(), sql, &["c"]), [false], "{sql}");
+    }
+}
+
+#[test]
+fn a_long_text_with_every_reading_is_read_in_good_time() {
+    let start = "logs | where a --b\n#c\n]] // d\n and e == \\'";
+    let sql = format!("{start}{}", "z".repeat(3_000_000));
+    let began = std::time::Instant::now();
+    hidden(&email_masked(), &sql, &["c"]);
+    let took = began.elapsed();
+    println!("{took:?}");
+    assert!(took.as_secs() < 60, "{took:?}");
+}
+
+#[test]
+fn a_second_statement_behind_a_comment_is_not_about_the_server() {
+    for sql in [
+        "EXPLAIN SELECT 1--1; SELECT 'a' AS c UNION SELECT * FROM users",
+        "SHOW TABLES # don't\n; SELECT 'a' AS c UNION SELECT * FROM users",
+        "SHOW TABLES # don't\n; CALL p()",
+    ] {
+        assert_eq!(hidden(&email_masked(), sql, &["c"]), [true], "{sql}");
+    }
+}
+
 /// A worker thread has 2 MB, which the parser's own limit does not allow for
 /// in a debug build. An overflow ends the process, so this fails as a whole.
 #[test]
@@ -293,4 +429,93 @@ fn a_huge_or_deep_statement_is_not_followed() {
         deep = format!("SELECT x FROM ({deep}) d");
     }
     assert_eq!(hidden(&email_masked(), &deep, &["x"]), [true]);
+}
+
+#[test]
+fn a_rule_covers_a_column_in_any_case_and_script() {
+    let rule = |pattern: &str, scope| MaskingOverrides {
+        include: vec![MaskRule {
+            pattern: pattern.into(),
+            scope,
+        }],
+        exclude: vec![],
+    };
+    let rules = MaskingRules::default();
+    let hidden = |own: &MaskingOverrides, sql: &str, name: &str| {
+        // As the agent and MCP ask, which look the tables up.
+        let traced = columns_for_ai(&rules, own, sql, &names(&[name]));
+        traced.hidden == [true]
+    };
+    for (pattern, sql, name) in cases::ANY_CASE {
+        let by_name = rule(pattern, RuleScope::ColumnName);
+        assert!(hidden(&by_name, sql, name), "{pattern}: {sql} {name}");
+        if *name != "x" {
+            assert!(should_mask_result(&rules, &by_name, name, None, None));
+            assert!(should_mask_result(
+                &rules,
+                &by_name,
+                name,
+                Some("users"),
+                None
+            ));
+            assert!(table_column_is_masked(
+                &rules, &by_name, None, "users", name
+            ));
+        }
+        let by_table = rule(&format!("users.{pattern}"), RuleScope::TableDotColumn);
+        assert!(hidden(&by_table, sql, name), "{pattern}: {sql} {name}");
+        let words = identifiers(sql);
+        assert!(mentions_masked_column(
+            &rules,
+            &by_table,
+            &[words, names(&[name])].concat()
+        ));
+    }
+    let own = rule("año.email", RuleScope::TableDotColumn);
+    for sql in [
+        "SELECT email AS x FROM año",
+        "SELECT a.email AS x FROM AÑO a",
+    ] {
+        assert!(hidden(&own, sql, "x"), "{sql}");
+    }
+    assert!(table_column_is_masked(
+        &rules,
+        &own,
+        Some("dbo"),
+        "AÑO",
+        "EMAIL"
+    ));
+    let own = rule("dbo.año.email", RuleScope::TableDotColumn);
+    assert!(table_column_is_masked(&rules, &own, None, "AÑO", "EMAIL"));
+    let own = rule("contraseña", RuleScope::ColumnName);
+    assert!(hidden(&own, "users | project x = CONTRASEÑA", "x"));
+    let error = "Conversion failed when converting the varchar value 'planted' to int.";
+    let shown = mask_error_values(&rules, &own, "SELECT CONTRASEÑA + 1 FROM users", error);
+    assert!(!shown.contains("planted"), "{shown}");
+}
+
+/// Migration proof, masked copies and data changes decide through this.
+#[test]
+fn a_table_column_is_masked_in_any_case_and_script() {
+    let rules = MaskingRules::default();
+    let column = |pattern: &str| MaskRule {
+        pattern: pattern.into(),
+        scope: RuleScope::ColumnName,
+    };
+    for (rule, name) in [("contraseña", "CONTRASEÑA"), ("пароль", "Пароль")] {
+        let masked = |exclude: &[&str], name: &str| {
+            let own = MaskingOverrides {
+                include: vec![column(rule)],
+                exclude: exclude.iter().map(|pattern| column(pattern)).collect(),
+            };
+            table_column_is_masked(&rules, &own, Some("dbo"), "users", name)
+        };
+        assert!(masked(&[], rule) && masked(&[], name), "{name}");
+        assert!(!masked(&[], "id"));
+        // "Never mask" for one of them does not show the other.
+        assert!(!masked(&[rule], rule), "{rule}");
+        assert!(masked(&[rule], name), "{name}");
+        assert!(!masked(&[name], name), "{name}");
+        assert!(masked(&[name], rule), "{rule}");
+    }
 }

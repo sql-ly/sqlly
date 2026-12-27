@@ -314,7 +314,7 @@ pub fn columns_masked_by_rules(
             };
             for (index, _) in masked.iter().enumerate().filter(|(_, masked)| **masked) {
                 hidden.entry(id.clone()).or_default().insert(index);
-                names.insert(columns[index].to_lowercase());
+                names.insert(columns[index].clone());
             }
         }
         if names.len() == known {
@@ -889,6 +889,27 @@ mod tests {
         assert!(sensitive_present(&ctx));
     }
 
+    /// `İ` in lower case is two characters, which no longer match the name.
+    #[test]
+    fn a_hidden_name_keeps_its_letters_for_the_next_cell() {
+        let mut doc = NotebookDoc::new("t", &mut SeededIds(3));
+        doc.cells.clear();
+        for (id, source) in [
+            ("a", "SELECT email AS \"İSİM\" FROM users"),
+            ("b", "SELECT \"İSİM\" FROM saved_copy"),
+        ] {
+            let mut cell = Cell::new(id, CellKind::Sql, ExecutionPolicy::default());
+            cell.source = source.into();
+            doc.cells.push(cell);
+        }
+        let one = || output(&["İSİM"], vec![vec![CellValue::Null]]);
+        let outputs = BTreeMap::from([("a".to_string(), one()), ("b".to_string(), one())]);
+        let own = |_: &str, _: &CellOutput| crate::masking::trace_tests::email_masked();
+        let masked = columns_masked_by_rules(&doc, &outputs, &MaskingRules::default(), own);
+        assert!(masked["a"].contains(&0));
+        assert!(masked.get("b").is_some_and(|hidden| hidden.contains(&0)));
+    }
+
     #[test]
     fn harmless_columns_stay_when_a_cell_mentions_text_or_json() {
         let mut doc = NotebookDoc::new("t", &mut SeededIds(4));
@@ -915,8 +936,11 @@ mod tests {
 
     #[test]
     fn a_cell_gives_only_columns_traced_to_unmasked_ones() {
-        use crate::masking::trace_tests::cases::{HARMLESS, LEAKS, reads_of_a_masked_column};
+        use crate::masking::trace_tests::cases::{
+            ANY_CASE, HARMLESS, LEAKS, reads_of_a_masked_column,
+        };
         use crate::masking::trace_tests::email_masked;
+        let rule = std::cell::RefCell::new(email_masked());
         let masked = |kind: CellKind, source: &str, spec: serde_json::Value, columns: &[&str]| {
             let mut doc = NotebookDoc::new("t", &mut SeededIds(5));
             doc.cells.clear();
@@ -926,13 +950,18 @@ mod tests {
             doc.cells = vec![cell];
             let row = columns.iter().map(|_| CellValue::Null).collect();
             let outputs = BTreeMap::from([("a".to_string(), output(columns, vec![row]))]);
-            let own = |_: &str, _: &CellOutput| email_masked();
+            let own = |_: &str, _: &CellOutput| rule.borrow().clone();
             let masked = columns_masked_by_rules(&doc, &outputs, &MaskingRules::default(), own);
             masked.get("a").cloned().unwrap_or_default()
         };
         let sql = |source: &str, columns: &[&str]| {
             masked(CellKind::Sql, source, serde_json::Value::Null, columns)
         };
+        for (pattern, source, column) in ANY_CASE {
+            rule.borrow_mut().include[0].pattern = pattern.to_string();
+            assert!(!sql(source, &[column]).is_empty(), "{pattern}: {source}");
+        }
+        rule.replace(email_masked());
         for (source, columns) in LEAKS {
             assert!(
                 sql(source, columns).contains(&(columns.len() - 1)),

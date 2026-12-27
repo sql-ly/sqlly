@@ -32,9 +32,9 @@ use sqlparser::dialect::{
 use sqlparser::parser::Parser;
 
 use super::{
-    Lexeme, MaskingRules, could_apply, exemption_matches, has_table_rule, identifiers, lexemes,
-    mentions_masked_column, pattern_matches, regex_inner, rule_matches, should_mask,
-    should_mask_result, with_regex,
+    Lexeme, MaskingRules, Reading, could_apply, exemption_matches, has_table_rule, identifiers,
+    lexemes, lexemes_as, mentions_masked_column, pattern_matches, regex_inner, rule_matches,
+    should_mask, should_mask_result, with_regex,
 };
 use sqlly_core::{MaskRule, MaskingOverrides, RuleScope};
 
@@ -123,8 +123,10 @@ fn trace(
         tables: None,
     };
     let tokens = lexemes(sql);
-    // MySQL and MariaDB run what is in `/*! … */`; the parser skips it.
-    let runs_comments = ["/*!", "/*m!", "/*M!"].iter().any(|own| sql.contains(own));
+    // MySQL, MariaDB and TiDB run what is in `/*! … */`; the parser skips it.
+    let runs_comments = ["/*!", "/*m!", "/*M!", "/*t!", "/*T!"]
+        .iter()
+        .any(|own| sql.contains(own));
     if tokens.len() > MAX_TOKENS || runs_comments {
         return untraced;
     }
@@ -133,6 +135,30 @@ fn trace(
         // renames a column without naming it, apart from the calls and
         // operators refused here.
         let about_the_server = describes_the_server(&tokens);
+        // It must not be anything else to an engine that ends a comment or a
+        // string elsewhere.
+        let other = |tokens: &[Lexeme]| {
+            starts_like_sql(tokens) || about_the_server && !describes_the_server(tokens)
+        };
+        let mut readings = Reading::all(sql);
+        if sql.contains("//") {
+            let slash_comments = true;
+            let more: Vec<_> = readings
+                .iter()
+                .map(|reading| Reading {
+                    slash_comments,
+                    ..*reading
+                })
+                .collect();
+            readings.extend(more);
+        }
+        if nests_comments(sql)
+            || readings
+                .into_iter()
+                .any(|reading| other(&lexemes_as(sql, reading)))
+        {
+            return untraced;
+        }
         let kusto = (!about_the_server).then(|| Kusto::read(sql)).flatten();
         let table_rule = has_table_rule(rules, overrides);
         let mentions = |words: &[String]| mentions_masked_column(rules, overrides, words);
@@ -550,6 +576,31 @@ fn nests_statements(tokens: &[Lexeme]) -> bool {
         || starts("desc") && count(&["desc", "explain", "describe"]) > 1
         || starts("case") && count(&["case"]) > MAX_BLOCKS
         || blocks.count() > MAX_BLOCKS
+}
+
+/// Whether `sql` has a comment in a comment, which PostgreSQL and SQL Server
+/// end later than others. Strings are not told apart, so a Kusto query with
+/// two `/*` in its strings counts, too.
+fn nests_comments(sql: &str) -> bool {
+    let mut rest = sql.as_bytes();
+    let mut depth = 0;
+    while let Some((_, after)) = rest.split_first() {
+        rest = match rest {
+            [b'/', b'*', after @ ..] => {
+                depth += 1;
+                after
+            }
+            [b'*', b'/', after @ ..] if depth > 0 => {
+                depth -= 1;
+                after
+            }
+            _ => after,
+        };
+        if depth == 2 {
+            return true;
+        }
+    }
+    false
 }
 
 /// One statement whose result is about the server and not from a table.

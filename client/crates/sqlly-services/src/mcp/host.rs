@@ -5601,7 +5601,9 @@ mod imp {
 
         #[tokio::test]
         async fn only_columns_traced_to_unmasked_ones_are_returned() {
-            use crate::masking::trace_tests::cases::{HARMLESS, LEAKS, reads_of_a_masked_column};
+            use crate::masking::trace_tests::cases::{
+                ANY_CASE, ANY_CASE_COLUMNS, HARMLESS, LEAKS, reads_of_a_masked_column,
+            };
             use crate::masking::trace_tests::{
                 email_masked, leaks_of_a_table_rule, names, table_rule,
             };
@@ -5650,11 +5652,99 @@ mod imp {
                 let hidden = one.hidden_columns(&profile, sql, &names(columns)).await;
                 assert!(!hidden.contains(&true), "{sql}");
             }
+            let other = host(ANY_CASE_COLUMNS);
+            for (pattern, sql, column) in ANY_CASE {
+                let mut profile = profile.clone();
+                profile.masking.include[0].pattern = pattern.to_string();
+                let hidden = other.hidden_columns(&profile, sql, &names(&[column])).await;
+                assert_eq!(hidden, [true], "{pattern}: {sql}");
+            }
             // No table read has a masked column.
             let sql = "SELECT max(id::text) AS m, to_json(t) AS j FROM t";
             let two = host(&["id", "city"]);
             let hidden = two.hidden_columns(&profile, sql, &names(&["m", "j"])).await;
             assert_eq!(hidden, [false, false]);
+        }
+
+        /// Whether a client sees the one value of each query's column `c`,
+        /// which comes from the masked `users.email`.
+        async fn shown(queries: &[(DatabaseType, &'static str)]) -> Vec<(&'static str, bool)> {
+            let mut all = Vec::new();
+            for (engine, sql) in queries {
+                let mut profile = dev_profile();
+                profile.database_type = *engine;
+                profile.masking = crate::masking::trace_tests::email_masked();
+                let node = |name| MetadataNode::new(name, ObjectKind::Column);
+                let metadata = FakeMetadata {
+                    tables: vec![],
+                    columns: ["id", "city", "users.email"].map(node).to_vec(),
+                };
+                let executor = Arc::new(CapturingQueries {
+                    routes: vec![],
+                    executed: Mutex::new(vec![]),
+                    profiles: Mutex::new(vec![]),
+                    row_count: 1,
+                    long_cell: Some("Grimstad".into()),
+                });
+                let store = StoreView {
+                    profiles: vec![profile],
+                    ..Default::default()
+                };
+                let (host, _) =
+                    host_with(store, McpPolicy::default(), Arc::new(metadata), executor);
+                let out = host
+                    .run_readonly_query_structured("dev", Some("app"), sql, None, None)
+                    .await;
+                let out = out.unwrap_or_else(|refused| panic!("{sql}: {refused}"));
+                let value = format!("{} {}", out.text, out.structured);
+                all.push((*sql, value.contains("Grimstad")));
+            }
+            all
+        }
+
+        fn all_are(shown: bool, queries: Vec<(&str, bool)>) {
+            let other: Vec<_> = queries.iter().filter(|(_, own)| *own != shown).collect();
+            assert!(other.is_empty(), "not shown = {shown}: {other:#?}");
+        }
+
+        #[tokio::test]
+        async fn no_masked_column_is_returned_behind_a_hash_comment() {
+            all_are(
+                false,
+                shown(crate::masking::trace_tests::HASH_COMMENTS).await,
+            );
+        }
+
+        #[tokio::test]
+        async fn no_masked_column_is_returned_from_a_comment_mysql_runs() {
+            all_are(
+                false,
+                shown(crate::masking::trace_tests::RUN_COMMENTS).await,
+            );
+        }
+
+        #[tokio::test]
+        async fn no_masked_column_is_returned_behind_a_comment_of_another_engine() {
+            all_are(
+                false,
+                shown(crate::masking::trace_tests::OTHER_COMMENTS).await,
+            );
+        }
+
+        #[tokio::test]
+        async fn no_masked_column_is_returned_from_a_comment_tidb_runs() {
+            all_are(
+                false,
+                shown(crate::masking::trace_tests::TIDB_COMMENTS).await,
+            );
+        }
+
+        #[tokio::test]
+        async fn the_result_of_a_query_with_an_ordinary_comment_is_returned() {
+            all_are(
+                true,
+                shown(crate::masking::trace_tests::HARMLESS_COMMENTS).await,
+            );
         }
 
         #[tokio::test]

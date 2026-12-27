@@ -474,7 +474,7 @@ fn redact_output(
             policy
                 .sensitive_columns
                 .iter()
-                .any(|s| s.eq_ignore_ascii_case(&c.name))
+                .any(|s| crate::masking::same_name(s, &c.name))
                 || (policy.detect_sensitive_names && looks_sensitive_column(&c.name))
         })
         .collect();
@@ -824,6 +824,21 @@ mod tests {
         assert_eq!(o.rows[0][2], CellValue::String(REDACTED.into()));
         assert_eq!(o.rows[1][2], CellValue::Null);
         assert_eq!(o.rows[1][4], CellValue::String(REDACTED.into()));
+    }
+
+    #[test]
+    fn a_listed_column_is_left_out_in_any_case() {
+        let doc = NotebookDoc::new("x", &mut SeededIds(2));
+        for (listed, name) in [("contraseña", "CONTRASEÑA"), ("ПАРОЛЬ", "Пароль")] {
+            let rows = vec![vec![CellValue::I64(1), CellValue::String("planted".into())]];
+            let out = output(&["id", name], rows, Completeness::Complete);
+            let outputs: BTreeMap<String, CellOutput> = [("c1".to_string(), out)].into();
+            let mut policy = ExportPolicy::default();
+            policy.sensitive_columns.insert(listed.into());
+            let exported = redact_for_export(&doc, &outputs, &policy);
+            assert_eq!(exported.outputs["c1"].columns.len(), 1, "{listed}");
+            assert!(!format!("{:?}", exported.outputs).contains("planted"));
+        }
     }
 
     #[test]

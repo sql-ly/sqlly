@@ -877,6 +877,18 @@ mod tests {
             }
         }
 
+        for (pattern, sql, name) in trace_cases::ANY_CASE {
+            let mut outcome = InlineRunOutcome {
+                columns: vec![column(name)],
+                rows: vec![vec![text("ann@x.org")]],
+                ..failed_outcome(String::new())
+            };
+            let mut masking = masking.clone();
+            masking.include[0].pattern = pattern.to_string();
+            mask_outcome(&mut outcome, &rules, &masking, sql);
+            assert_ne!(outcome.rows[0][0], text("ann@x.org"), "{pattern}: {sql}");
+        }
+
         for sql in trace_cases::reads_of_a_masked_column() {
             let mut outcome = InlineRunOutcome {
                 columns: vec![column("x")],
