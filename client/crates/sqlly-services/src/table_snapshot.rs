@@ -19,35 +19,12 @@ use sqlly_intel::metadata::ddl::{
 use sqlly_intel::metadata::dialect::{MetadataDialect, sql_for_engine};
 use sqlly_intel::metadata::dialect_ddl::{self, GenericDdlColumn};
 
+use crate::ddl::collect_rows;
 use crate::metadata::{cell_to_bool, cell_to_i64, cell_to_string, profile_with_db};
-use crate::query::{QueryEvent, QueryExecutor};
+use crate::query::QueryExecutor;
 
 fn dialect_for(profile: &ConnectionProfile) -> MetadataDialect {
     MetadataDialect::for_database_type(profile.database_type).unwrap_or(MetadataDialect::SqlServer)
-}
-
-async fn collect_rows(
-    queries: &dyn QueryExecutor,
-    profile: ConnectionProfile,
-    sql: &str,
-) -> StudioResult<Vec<Vec<CellValue>>> {
-    // Full values: snapshot rows feed scripts, not a grid, so no preview cut.
-    let handle = queries
-        .execute_full_values(&profile, None, sql, 1000)
-        .await?;
-    let mut events = handle.events;
-    let mut all_rows = Vec::new();
-    while let Some(event) = events.recv().await {
-        match event {
-            QueryEvent::Rows { rows, .. } => all_rows.extend(rows),
-            QueryEvent::Error { message } => {
-                return Err(sqlly_core::StudioError::Connection(message));
-            }
-            QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
-            _ => {}
-        }
-    }
-    Ok(all_rows)
 }
 
 async fn run_metadata(
@@ -2265,6 +2242,7 @@ async fn load_sqlite_foreign_keys_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::query::QueryEvent;
     use async_trait::async_trait;
     use sqlly_core::{CellValue, SecretProvider, SecretRef};
     use std::sync::Mutex;

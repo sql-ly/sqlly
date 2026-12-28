@@ -66,6 +66,10 @@ use tokio::task::JoinHandle;
 #[cfg(not(target_arch = "wasm32"))]
 use spill::SpillTracker;
 
+/// Why rows that ended without [`QueryEvent::Completed`] are not the whole
+/// answer. A producer that dies ends its stream with `Cancelled`.
+pub const STOPPED_EARLY: &str = "the source stopped before it had sent every row";
+
 /// Native, zero-copy-ish streaming contract for query results. This is the
 /// canonical event type both the GPUI results grid and the LSP adapter consume;
 /// no `serde` is involved on the GPUI path.

@@ -1372,22 +1372,7 @@ impl DatabaseDumpDialog {
                                 .as_ref()
                                 .map(|p| p.display().to_string())
                                 .unwrap_or_default();
-                            let level = if report.cancelled {
-                                StatusLevel::Info
-                            } else {
-                                StatusLevel::Success
-                            };
-                            let message = if report.cancelled {
-                                crate::localization::format(
-                                    "explorer.database_dump.cancelled",
-                                    &[("path", &path)],
-                                )
-                            } else {
-                                crate::localization::format(
-                                    "explorer.database_dump.saved",
-                                    &[("count", &report.rows_written.to_string()), ("path", &path)],
-                                )
-                            };
+                            let (level, message) = dump_outcome(&report, &path);
                             cx.emit(ToolDialogEvent::DumpCompleted {
                                 message,
                                 level,
@@ -1609,6 +1594,54 @@ fn task_from_index(row: Option<usize>, native_capable: bool) -> ScheduleTask {
     row.and_then(|row| task_choices(native_capable).get(row).copied())
         .unwrap_or(ScheduleTask::BuiltinDump)
 }
+
+/// What the status bar says about a dump that returned.
+fn dump_outcome(report: &DumpReport, path: &str) -> (StatusLevel, String) {
+    if report.cancelled {
+        let message =
+            crate::localization::format("explorer.database_dump.cancelled", &[("path", path)]);
+        (StatusLevel::Info, message)
+    } else if !report.incomplete.is_empty() {
+        let message = crate::localization::format(
+            "explorer.database_dump.incomplete",
+            &[
+                ("tables", report.incomplete.join(", ").as_str()),
+                ("path", path),
+            ],
+        );
+        (StatusLevel::Error, message)
+    } else {
+        let message = crate::localization::format(
+            "explorer.database_dump.saved",
+            &[
+                ("count", report.rows_written.to_string().as_str()),
+                ("path", path),
+            ],
+        );
+        (StatusLevel::Success, message)
+    }
+}
+
+/// The warnings of a dump as the dialog lists them: the first
+/// [`SHOWN_WARNINGS`], and how many more there are.
+fn report_lines(report: &DumpReport) -> Vec<String> {
+    let mut lines: Vec<String> = report
+        .warnings
+        .iter()
+        .take(SHOWN_WARNINGS)
+        .map(|warning| crate::localization::message(warning.clone()))
+        .collect();
+    let more = report.warnings.len().saturating_sub(SHOWN_WARNINGS);
+    if more > 0 {
+        lines.push(crate::localization::format(
+            "explorer.database_dump.more_warnings",
+            &[("count", &more.to_string())],
+        ));
+    }
+    lines
+}
+
+const SHOWN_WARNINGS: usize = 12;
 
 /// The progress line once the dump has returned, from its report: a
 /// finished dump has done every object and written every row the report
@@ -2225,6 +2258,26 @@ impl Render for DatabaseDumpDialog {
             );
         }
 
+        if let Some(report) = self.last_report.as_ref().filter(|_| !self.running) {
+            let lines = report_lines(report);
+            if !lines.is_empty() {
+                let color = if report.incomplete.is_empty() {
+                    Theme::text_dim()
+                } else {
+                    Theme::error()
+                };
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(s(2.0)))
+                        .text_size(px(Theme::font_size_ratio(0.80)))
+                        .text_color(color)
+                        .children(lines.into_iter().map(|line| div().child(line))),
+                );
+            }
+        }
+
         let primary_label = crate::localization::text(if self.mode == DumpDialogMode::Schedule {
             "explorer.database_dump.save_schedule_button"
         } else {
@@ -2359,9 +2412,33 @@ mod tests {
             rows_written,
             bytes_written: 0,
             warnings: Vec::new(),
+            incomplete: Vec::new(),
             elapsed_ms: 0,
             cancelled,
         }
+    }
+
+    #[test]
+    fn an_incomplete_dump_is_not_reported_as_saved() {
+        let mut report = report(19, false);
+        assert_eq!(dump_outcome(&report, "a.sql").0, StatusLevel::Success);
+        report.incomplete = vec!["public.orders".into()];
+        let (level, message) = dump_outcome(&report, "a.sql");
+        assert_eq!(level, StatusLevel::Error);
+        assert!(message.contains("public.orders"), "{message}");
+        assert!(message.contains("a.sql"), "{message}");
+    }
+
+    #[test]
+    fn the_dialog_lists_the_warnings_of_a_dump() {
+        let mut report = report(19, false);
+        assert!(report_lines(&report).is_empty());
+        let warning = |i: usize| sqlly_core::DisplayMessage::raw(format!("warning {i}"));
+        report.warnings = (0..SHOWN_WARNINGS + 3).map(warning).collect();
+        let lines = report_lines(&report);
+        assert_eq!(lines.len(), SHOWN_WARNINGS + 1);
+        assert_eq!(lines[0], "warning 0");
+        assert!(lines[SHOWN_WARNINGS].contains('3'), "{lines:?}");
     }
 
     /// The VM run ended on "Data — public.t (11/12), 16 rows" while the

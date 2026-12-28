@@ -96,9 +96,10 @@ pub async fn run(proxy_credentials: Option<&Path>) -> Result<()> {
             // host's filesystem or network through a file engine: DuckDB may
             // neither download extensions nor touch external state (file
             // scans, COPY, ATTACH, httpfs). Both settings apply to every
-            // instance opened from now on.
+            // instance opened from now on. SQLite may not attach another file.
             sqlly_engines::duckdb::set_extension_downloads_allowed(false);
             sqlly_engines::duckdb::set_external_access_allowed(false);
+            sqlly_engines::sqlite::set_other_files_allowed(false);
             Some(Arc::new(load_proxy_catalog(path)?))
         }
         None => None,

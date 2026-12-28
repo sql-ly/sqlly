@@ -460,6 +460,7 @@ async fn postgres_dump_leaves_out_the_catalog_and_extension_objects() {
         "{:?}",
         report.warnings
     );
+    assert_eq!(report.incomplete, ["sales.ghost"], "its rows are missing");
     assert_golden(&text, "postgres_user_types");
 }
 

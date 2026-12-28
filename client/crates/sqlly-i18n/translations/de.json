@@ -22346,6 +22346,14 @@
       "wrap_transaction_per_object_hint": {
         "location": "Export Database as SQL → Options: hint shown instead of the Wrap in a transaction checkbox when One file per object is ticked. BEGIN and COMMIT are SQL keywords and stay untranslated.",
         "value": "„In eine Transaktion einschließen“ ist bei einer Datei pro Objekt nicht verfügbar: BEGIN und COMMIT stünden in getrennten Dateien und bilden nur dann eine Transaktion, wenn alle Dateien der Reihe nach in derselben Sitzung laufen."
+      },
+      "incomplete": {
+        "value": "Export unvollständig — nicht alle Zeilen von {tables} konnten gelesen werden. In {path} fehlen Zeilen",
+        "location": "Export Database as SQL → Completion: error status when the rows of some tables could not be read to the end; {tables} lists them, {path} is the file or folder."
+      },
+      "more_warnings": {
+        "value": "Nicht angezeigte Warnungen: {count}",
+        "location": "Export Database as SQL → Completion: last line of the list of warnings when there are more than fit; {count} is how many are not shown."
       }
     },
     "database_search": {
@@ -22658,6 +22666,14 @@
       "will_skip": {
         "value": "Wird {reason} überspringen",
         "location": "Deploy Cart → Target conflicts: warning identifying a group that generation will skip."
+      },
+      "export_incomplete": {
+        "value": "nicht alle Zeilen von {tables} konnten gelesen werden; die Dateien in {path} sind unvollständig",
+        "location": "Deploy Cart → Status: reason why the export to files failed when the rows of some tables could not be read to the end; {tables} lists them, {path} is the folder."
+      },
+      "data_incomplete": {
+        "value": "nicht alle Zeilen von {tables} konnten gelesen werden, daher wurde kein Skript erstellt",
+        "location": "Deploy Cart → Status: reason why no script was made for review when the rows of some tables could not be read to the end; {tables} lists them."
       }
     },
     "designer": {
@@ -44191,6 +44207,14 @@
         "names_source_database": {
           "value": "{object_name}: Die Definition nennt die Datenbank {database}; nach dem Wiederherstellen in einer anderen Datenbank wird weiterhin {database} verwendet",
           "location": "Database Dump → Warnings: MySQL and MariaDB, for a view, routine or trigger whose own text names the exported database; {object_name} is the object and {database} the database name."
+        },
+        "events_unavailable": {
+          "value": "Geplante Ereignisse und Pakete konnten nicht gelesen werden, und ein Export enthält sie nie: {detail}",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, when the list of scheduled events (CREATE EVENT) and MariaDB packages (CREATE PACKAGE) cannot be read; {detail} is the error."
+        },
+        "row_history_unavailable": {
+          "value": "Systemversionierte Tabellen konnten nicht gelesen werden. Falls die Datenbank welche hat, enthält der Export ihre aktuellen Zeilen, aber nicht ihren Zeilenverlauf: {detail}",
+          "location": "Database Dump → Warnings: MariaDB, when the list of system-versioned tables cannot be read; {detail} is the error."
         },
         "events_not_exported": {
           "value": "Geplante Ereignisse und Pakete werden nicht exportiert: {names}",
@@ -70458,6 +70482,18 @@
       "tenant_scoping_connect": {
         "value": "Mit einer Datenbank verbinden, um die Mandantenabgrenzung zu konfigurieren",
         "location": "Tools → Tenant Scoping → Status bar: info message shown when Tenant Scoping is opened with no active connection; asks the user to connect to a database first."
+      },
+      "schedule_result_incomplete": {
+        "value": "Unvollständig — nicht alle Zeilen von {tables} konnten gelesen werden; ältere Dateien wurden behalten. Ausgabe unter {path}",
+        "location": "Settings → Scheduled Dumps → Last result column: result when the rows of some tables could not be read to the end; {tables} lists them, {path} is the output file. Older files are kept."
+      },
+      "schedule_incomplete": {
+        "value": "Geplante Aufgabe ({kind}) für {database} ist unvollständig: Nicht alle Zeilen von {tables} konnten gelesen werden",
+        "location": "Workbench → Status bar: error shown when a scheduled task finished but could not read some tables to the end; {kind} is the task kind (dump, backup, or export), {database} the database, {tables} the tables."
+      },
+      "schedule_result_with_warnings": {
+        "value": "{result} · Warnungen ({count}): {warnings}",
+        "location": "Settings → Scheduled Dumps → Last result column: added when a run had warnings; {result} is the result text, {count} the number of warnings, {warnings} the first ones."
       }
     },
     "transaction_close": {

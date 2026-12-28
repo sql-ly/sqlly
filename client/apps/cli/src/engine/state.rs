@@ -397,7 +397,7 @@ impl EnginePools {
                 .find(sqlly_core::ConnectionId(id))
                 .cloned()
                 .map(|mut profile| {
-                    if profile.database.is_none() {
+                    if profile.database.is_none() && names_no_file(&profile) {
                         profile.database = connection
                             .database
                             .filter(|database| !database.trim().is_empty());
@@ -417,6 +417,18 @@ impl EnginePools {
             ));
         }
         Ok(profile)
+    }
+}
+
+/// Whether the `database` of this entry is only ever a name. SQLite takes a
+/// path there, and so does DuckDB when the entry has no file: a browser that
+/// could fill it in would choose which file on the server to open.
+fn names_no_file(profile: &ConnectionProfile) -> bool {
+    use sqlly_core::ConnectionKind;
+    match profile.database_type.connection_kind() {
+        ConnectionKind::SqliteFile => false,
+        ConnectionKind::DuckDbFile => !profile.server.trim().is_empty(),
+        _ => true,
     }
 }
 

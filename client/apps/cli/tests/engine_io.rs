@@ -3820,3 +3820,99 @@ fn cancel_after_completion_yields_request_cancelled_and_engine_survives() {
     );
     let _ = child.wait();
 }
+
+/// Only an engine that serves browsers is kept to its own SQLite file. The one
+/// on a user's own machine still opens and writes others.
+#[test]
+fn only_a_proxied_engine_refuses_other_sqlite_files() {
+    for proxied in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("own.db").to_string_lossy().into_owned();
+        let credentials = serde_json::json!({
+            "format": "sqlly-credentials",
+            "version": 1,
+            "connections": [{ "name": "Shop", "engine": "sqlite", "server": own }]
+        })
+        .to_string();
+        let file = dir.path().join("credentials.json");
+        std::fs::write(&file, &credentials).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sqlly-cli"));
+        command
+            .arg("engine")
+            .env_remove("SQLLY_ENGINE_PROXY_CREDENTIALS")
+            .env("SQLLY_CATALOG_DIR", dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let connection = if proxied {
+            command.arg("--proxy-credentials").arg(&file);
+            let catalog =
+                sqlly_core::credential_proxy::ProxyCatalog::from_credential_text(&credentials)
+                    .unwrap();
+            serde_json::json!({
+                "server": "", "username": "", "password": "",
+                "proxy_profile": catalog.profiles[0].id
+            })
+        } else {
+            serde_json::json!({
+                "server": own, "username": "", "password": "", "database_type": "Sqlite"
+            })
+        };
+        let mut child = command.spawn().expect("spawn sqlly-cli engine");
+        let mut stdin = child.stdin.take().expect("child stdin");
+        let rx = frame_value_reader(&mut child);
+        // The first start of a fresh binary can take long on a busy computer.
+        assert!(wait_for_value(&rx, "ready", Duration::from_secs(60)).is_some());
+
+        let made = |name: &str| dir.path().join(name);
+        let attached = made("attached.db");
+        let copy = made("copy.db");
+        for (id, sql) in [
+            (
+                "own",
+                "CREATE TABLE t (x); INSERT INTO t VALUES (1);".to_string(),
+            ),
+            (
+                "attach",
+                format!(
+                    "ATTACH '{}' AS o; CREATE TABLE o.t (x);",
+                    attached.display()
+                ),
+            ),
+            ("vacuum", format!("VACUUM INTO '{}';", copy.display())),
+        ] {
+            send(
+                &mut stdin,
+                &serde_json::json!({
+                    "type": "execute_query", "id": id, "connection": connection, "sql": sql
+                }),
+            );
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            loop {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                let frame = rx.recv_timeout(left).expect("the query ends");
+                if frame["id"] == id
+                    && matches!(
+                        frame["type"].as_str(),
+                        Some("request_completed" | "request_failed")
+                    )
+                {
+                    break;
+                }
+            }
+        }
+        let own_tables: i64 = rusqlite::Connection::open(&own)
+            .unwrap()
+            .query_row("SELECT count(*) FROM t", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(own_tables, 1, "proxied: {proxied}");
+        assert_eq!(attached.exists(), !proxied, "ATTACH, proxied: {proxied}");
+        assert_eq!(copy.exists(), !proxied, "VACUUM INTO, proxied: {proxied}");
+
+        send(
+            &mut stdin,
+            &serde_json::json!({"type": "shutdown", "id": "s1"}),
+        );
+        let _ = child.wait();
+    }
+}

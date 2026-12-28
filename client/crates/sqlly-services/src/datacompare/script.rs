@@ -4,6 +4,7 @@ use sqlly_core::{CellValue, ResultColumn};
 use sqlly_lang::sqlmodel::DatabaseType;
 
 use crate::datacompare::DataDiff;
+use crate::script_set::comment_safe;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncDirection {
@@ -19,6 +20,9 @@ pub struct SyncScriptRequest<'a> {
     pub diff: &'a DataDiff,
     pub direction: SyncDirection,
     pub header_note: &'a str,
+    /// Which columns are masked. The statements need every value; the
+    /// comments do not show a masked one.
+    pub masked: &'a [bool],
 }
 
 pub struct SyncScript {
@@ -195,13 +199,18 @@ fn render_cell(db: DatabaseType, cell: &CellValue) -> Result<String, String> {
     }
 }
 
+/// The key of a row for a comment, on one line whatever its values hold.
 fn key_text(req: &SyncScriptRequest<'_>, row: &[CellValue]) -> String {
-    req.key_indexes
-        .iter()
-        .filter_map(|index| row.get(*index))
-        .map(typed_cell_text)
-        .collect::<Vec<_>>()
-        .join(" | ")
+    let shown = |index: &usize| {
+        let cell = row.get(*index)?;
+        let hidden = req.masked.get(*index) == Some(&true) && !matches!(cell, CellValue::Null);
+        Some(match hidden {
+            true => "(masked)".into(),
+            false => typed_cell_text(cell),
+        })
+    };
+    let key = req.key_indexes.iter().filter_map(shown);
+    comment_safe(&key.collect::<Vec<String>>().join(" | "))
 }
 
 fn typed_cell_text(cell: &CellValue) -> String {
@@ -478,7 +487,51 @@ mod tests {
             diff,
             direction,
             header_note: "test",
+            masked: &[],
         }
+    }
+
+    /// A row whose data cannot be written is skipped with its key.
+    fn skipped_script(key: &str, masked: &[bool]) -> String {
+        let columns = fixture_columns();
+        let row = vec![
+            CellValue::String(key.into()),
+            CellValue::Bytes(vec![1]),
+            CellValue::Bool(true),
+        ];
+        let diff = DataDiff {
+            only_left: vec![row],
+            ..DataDiff::default()
+        };
+        let mut req = request(
+            DatabaseType::SqlServer,
+            "[dbo].[t]",
+            &columns,
+            &diff,
+            SyncDirection::LeftToRight,
+        );
+        req.masked = masked;
+        let script = generate_sync_script(&req);
+        assert_eq!((script.skipped, script.inserts), (1, 0), "{}", script.sql);
+        script.sql
+    }
+
+    #[test]
+    fn a_line_break_in_a_key_does_not_end_the_comment() {
+        for line_break in ["\r\n", "\r", "\n"] {
+            let sql = skipped_script(&format!("a{line_break}DROP TABLE t;"), &[]);
+            assert!(sql.contains("key = a"), "{sql:?}");
+            let mut lines = sql.split(['\r', '\n']);
+            assert!(!lines.any(|line| line.starts_with("DROP")), "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn a_comment_does_not_show_a_masked_key() {
+        assert!(skipped_script("secret", &[false]).contains("key = secret"));
+        let sql = skipped_script("secret", &[true, false, false]);
+        assert!(!sql.contains("secret"), "{sql}");
+        assert!(sql.contains("key = (masked)"), "{sql}");
     }
 
     #[test]

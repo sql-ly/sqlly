@@ -5427,6 +5427,48 @@ fn proxy_mode_takes_the_request_database_only_for_server_level_entries() {
     );
 }
 
+/// For a file engine the database can be a path, so the request's is ignored:
+/// a browser must not choose which file on the server opens.
+#[test]
+fn proxy_mode_never_takes_a_file_from_the_request() {
+    let catalog = sqlly_core::credential_proxy::ProxyCatalog::from_credential_text(
+        r##"{
+  "format": "sqlly-credentials",
+  "version": 1,
+  "connections": [
+    { "name": "Shop", "engine": "sql-server", "server": "/data/shop.db",
+      "authentication": { "type": "sql-login", "username": "ops", "password": "ops-secret" } }
+  ]
+}"##,
+    )
+    .unwrap();
+    let id = catalog.profiles[0].id;
+    for (engine, server, kept) in [
+        (sqlly_core::DatabaseType::Sqlite, "/data/shop.db", None),
+        (sqlly_core::DatabaseType::Sqlite, "", None),
+        (sqlly_core::DatabaseType::DuckDb, "", None),
+        // DuckDB opens `server`; the database is a catalog inside it.
+        (
+            sqlly_core::DatabaseType::DuckDb,
+            "/data/shop.duckdb",
+            Some("/data/other.db"),
+        ),
+    ] {
+        let mut catalog = catalog.clone();
+        catalog.profiles[0].database_type = engine;
+        catalog.profiles[0].server = server.into();
+        let pool = EnginePools::with_proxy(Some(Arc::new(catalog)));
+        let request: EngineConnection = serde_json::from_str(&format!(
+            r#"{{"server":"","username":"","password":"","database":"/data/other.db","proxy_profile":"{}"}}"#,
+            id.0
+        ))
+        .unwrap();
+        let profile = pool.resolve_profile(request).unwrap();
+        assert_eq!(profile.database.as_deref(), kept, "{engine:?} {server:?}");
+        assert_eq!(profile.server, server);
+    }
+}
+
 /// A request that names no catalog entry, or an unknown one, is refused —
 /// the browser can never make a proxy engine dial a server of its choosing.
 #[test]

@@ -66,6 +66,8 @@ enum Item {
     /// A statement that produced no result set, with its affected-row count.
     Affected(u64),
     Error(String),
+    /// The batch is over. A channel that closes without it lost its thread.
+    Done,
 }
 
 enum Request {
@@ -359,11 +361,15 @@ pub async fn execute_batch_on_client(client: &DuckDbClient, sql: &str) -> Studio
         .await
         .map_err(|_| StudioError::Connection("duckdb connection thread gone".to_string()))?;
     while let Some(item) = items_rx.recv().await {
-        if let Item::Error(message) = item {
-            return Err(StudioError::QueryExecution(message));
+        match item {
+            Item::Error(message) => return Err(StudioError::QueryExecution(message)),
+            Item::Done => return Ok(()),
+            _ => {}
         }
     }
-    Ok(())
+    Err(StudioError::Connection(
+        "duckdb connection thread gone".to_string(),
+    ))
 }
 
 async fn apply_startup_sql(client: &DuckDbClient, profile: &ConnectionProfile) -> StudioResult<()> {
@@ -402,14 +408,21 @@ pub async fn execute_on_client(
         .map_err(|_| StudioError::Connection("duckdb connection thread gone".to_string()))?;
 
     let mut streamer = QueryStreamer::begin(events, rows_tx)?;
-    let mut failure: Option<StudioError> = None;
+    let mut failure = Some(StudioError::Connection(
+        "duckdb connection thread gone".to_string(),
+    ));
     while let Some(item) = items_rx.recv().await {
         match item {
+            Item::Done => {
+                failure = None;
+                break;
+            }
             Item::ResultSet(columns) => streamer.begin_result_set(columns).await?,
             Item::Row(cells) => {
                 if !streamer.push_row(cells).await? {
                     // Consumer gone: drop the receiver so the connection
                     // thread stops producing, then stop draining.
+                    failure = None;
                     break;
                 }
             }
@@ -742,7 +755,10 @@ fn connection_thread(
 
     while let Some(request) = requests.blocking_recv() {
         match request {
-            Request::Execute { sql, items } => run_batch(&conn, &sql, &items),
+            Request::Execute { sql, items } => {
+                run_batch(&conn, &sql, &items);
+                let _ = items.blocking_send(Item::Done);
+            }
             Request::QueryRows {
                 sql,
                 params,
@@ -1518,6 +1534,35 @@ fn cell_json(cell: CellValue) -> Json {
 mod tests {
     use super::*;
     use sqlly_core::{EventPayload, SecretProvider, SecretRef, row_channel};
+
+    /// A connection whose thread sends one row count and is gone.
+    #[tokio::test]
+    async fn a_lost_connection_thread_is_an_error() {
+        for finishes in [true, false] {
+            let (requests, mut asked) = mpsc::channel(1);
+            std::thread::spawn(move || {
+                if let Some(Request::Execute { items, .. }) = asked.blocking_recv() {
+                    let _ = items.blocking_send(Item::Affected(1));
+                    if finishes {
+                        let _ = items.blocking_send(Item::Done);
+                    }
+                }
+            });
+            let conn = ::duckdb::Connection::open_in_memory().unwrap();
+            let client = DuckDbClient {
+                requests,
+                interrupt: conn.interrupt_handle(),
+            };
+            let run = execute_batch_on_client(&client, "SELECT 1").await;
+            match run {
+                Ok(()) => assert!(finishes),
+                Err(error) => {
+                    assert!(!finishes, "{error}");
+                    assert!(matches!(error, StudioError::Connection(_)), "{error}");
+                }
+            }
+        }
+    }
 
     fn memory_profile() -> ConnectionProfile {
         let mut p = ConnectionProfile::sql_login(

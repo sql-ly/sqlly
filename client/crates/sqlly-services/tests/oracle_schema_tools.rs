@@ -501,6 +501,7 @@ async fn data_compare_source_query_and_sync_script_run() {
         diff: &diff,
         direction: SyncDirection::LeftToRight,
         header_note: "live",
+        masked: &[],
     });
     assert_eq!(script.inserts, 1);
     assert_eq!(script.updates, 1);

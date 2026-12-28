@@ -2082,6 +2082,10 @@ impl ObjectEditorView {
     }
 }
 
+fn stopped_early() -> String {
+    crate::localization::message(sqlly_core::StudioError::QueryCancelled.message())
+}
+
 /// Execute the reviewed batch statement-by-statement, stopping at the first
 /// server error, which comes back with the index of the statement that
 /// failed. DDL returns no result sets; only the terminal/error frames
@@ -2098,10 +2102,12 @@ async fn run_statements(
             .await
             .map_err(|e| (index, crate::localization::message(e.message())))?;
         let mut events = handle.events;
-        while let Some(event) = events.recv().await {
-            match event {
+        loop {
+            match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
                 QueryEvent::Error { message } => return Err((index, message)),
-                QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+                QueryEvent::Completed { .. } => break,
+                // Nobody can say whether it ran, so the next one must wait.
+                QueryEvent::Cancelled => return Err((index, stopped_early())),
                 _ => {}
             }
         }
@@ -2123,15 +2129,15 @@ async fn collect_rows(
         .map_err(|e| crate::localization::message(e.message()))?;
     let mut events = handle.events;
     let mut rows = Vec::new();
-    while let Some(event) = events.recv().await {
-        match event {
+    loop {
+        match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
             QueryEvent::Rows { rows: batch, .. } => rows.extend(batch),
             QueryEvent::Error { message } => return Err(message),
-            QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+            QueryEvent::Completed { .. } => return Ok(rows),
+            QueryEvent::Cancelled => return Err(stopped_early()),
             _ => {}
         }
     }
-    Ok(rows)
 }
 
 /// The data-row index behind the grid's first selected row. `selected_rows`

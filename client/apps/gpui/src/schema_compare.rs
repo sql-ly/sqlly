@@ -348,9 +348,23 @@ fn diff_grid_set(differences: &[ComparedDifference], risks: &[Risk]) -> ToolQuer
     ToolQuerySet { columns, rows }
 }
 
+/// Enough lines to show a change at the end of a very long procedure.
+#[cfg(not(target_arch = "wasm32"))]
+const DIFF_LINES: usize = 50_000;
+
+/// The start of a definition, for a view that draws it as one text.
+#[cfg(target_arch = "wasm32")]
+fn definition_preview(definition: &str) -> String {
+    const LENGTH: usize = 8_000;
+    match definition.char_indices().nth(LENGTH) {
+        Some((end, _)) => format!("{}…", &definition[..end]),
+        None => definition.to_string(),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn diff_grid_rows(target_def: &str, source_def: &str) -> Vec<(String, String, String)> {
-    let diff = diff_lines_capped(target_def, source_def, 2_000);
+    let diff = diff_lines_capped(target_def, source_def, DIFF_LINES);
     diff.lines
         .into_iter()
         .map(|line| match line.kind {
@@ -1148,7 +1162,7 @@ impl SchemaComparePane {
                 .detach();
             }
             SideInput::Query { context, sql } => {
-                crate::tool_dialog::run_query(&context, sql, cx, move |this, outcome, cx| {
+                crate::tool_dialog::run_query_whole(&context, sql, cx, move |this, outcome, cx| {
                     if this.generation != generation {
                         return;
                     }
@@ -1631,14 +1645,14 @@ impl Render for SchemaComparePane {
                                                 .flex_1()
                                                 .text_size(px(Theme::font_size_ratio(0.8)))
                                                 .text_color(Theme::text())
-                                                .child(source_def.clone()),
+                                                .child(definition_preview(source_def)),
                                         )
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .text_size(px(Theme::font_size_ratio(0.8)))
                                                 .text_color(Theme::text_dim())
-                                                .child(target_def.to_string()),
+                                                .child(definition_preview(target_def)),
                                         ),
                                 );
                             }
@@ -2246,6 +2260,13 @@ mod tests {
             error: None,
         };
         assert!(collection_limit_reached(&outcome));
+    }
+
+    #[test]
+    fn a_change_after_thousands_of_equal_lines_is_shown() {
+        let start = "SELECT 1;\n".repeat(5_000);
+        let rows = diff_grid_rows(&format!("{start}old"), &format!("{start}new"));
+        assert_eq!(rows.iter().filter(|row| !row.2.is_empty()).count(), 2);
     }
 
     #[test]

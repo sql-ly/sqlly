@@ -2373,6 +2373,8 @@ impl AppView {
                 if let Some(id) = self.dump_task_id.take() {
                     let state = if *cancelled {
                         crate::background_tasks::TaskState::Cancelled
+                    } else if *level == StatusLevel::Error {
+                        crate::background_tasks::TaskState::Failed(message.clone())
                     } else {
                         crate::background_tasks::TaskState::Finished
                     };
@@ -3953,6 +3955,7 @@ impl AppView {
                                 .map(|meta| meta.len())
                                 .unwrap_or(0),
                             warnings: Vec::new(),
+                            incomplete: Vec::new(),
                             elapsed_ms: started.elapsed().as_millis(),
                             cancelled: false,
                         }),
@@ -3968,52 +3971,21 @@ impl AppView {
                 let now = chrono::Utc::now();
                 match result {
                     Ok(report) => {
-                        // Prune only after a complete run: a cancelled or
-                        // partial run must never cost an older good copy.
-                        if !report.cancelled {
-                            let _ = crate::dump_schedule::apply_retention(
-                                &schedule_for_retention.output_dir,
-                                &schedule_for_retention,
-                                schedule_for_retention.retention,
-                            );
-                        }
-                        let result_line = if report.cancelled {
-                            crate::localization::format(
-                                "shell.tools.schedule_result_cancelled",
-                                &[("path", &output.display().to_string())],
-                            )
-                        } else {
-                            crate::localization::format(
-                                "shell.tools.schedule_result_success",
-                                &[
-                                    ("count", &report.rows_written.to_string()),
-                                    ("path", &output.display().to_string()),
-                                ],
-                            )
-                        };
-                        app.record_schedule_result(schedule_id, result_line);
-                        let message = if report.cancelled {
-                            crate::localization::format(
-                                "shell.tools.schedule_cancelled",
-                                &[("kind", &kind_label), ("database", &database)],
-                            )
-                        } else {
-                            crate::localization::format(
-                                "shell.tools.schedule_finished",
-                                &[("kind", &kind_label), ("database", &database)],
-                            )
-                        };
-                        let level = if report.cancelled {
-                            StatusLevel::Info
-                        } else {
-                            StatusLevel::Success
-                        };
-                        app.set_status(level, message.clone());
-                        app.notifications.push(
-                            crate::notification_center::NotificationKind::ExportSaved,
-                            message,
-                            now,
+                        crate::dump_schedule::prune_after_run(&schedule_for_retention, &report);
+                        let outcome = crate::dump_schedule::run_outcome(
+                            &report,
+                            &output,
+                            &kind_label,
+                            &database,
                         );
+                        app.record_schedule_result(schedule_id, outcome.result);
+                        app.set_status(outcome.level, outcome.message.clone());
+                        let kind = if outcome.level == StatusLevel::Error {
+                            crate::notification_center::NotificationKind::QueryFailed
+                        } else {
+                            crate::notification_center::NotificationKind::ExportSaved
+                        };
+                        app.notifications.push(kind, outcome.message, now);
                     }
                     Err(err) => {
                         app.record_schedule_result(

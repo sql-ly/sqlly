@@ -154,6 +154,12 @@ impl TransferSink for NativeSink {
 
     async fn execute(&mut self, sql: &str, params: &[SqlParam]) -> StudioResult<u64> {
         match self {
+            // As a plain batch: the call for parameters has a scope of its own,
+            // and a setting such as IDENTITY_INSERT ends with that scope.
+            NativeSink::Tds(client, _) if params.is_empty() => {
+                sqlly_engines::tds::execute_batch_on_client(client, sql).await?;
+                Ok(0)
+            }
             NativeSink::Tds(client, _) => {
                 sqlly_engines::tds::execute_params_on_client(client, sql, params).await
             }

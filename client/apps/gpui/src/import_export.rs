@@ -739,6 +739,26 @@ pub struct RejectedRow {
     pub reason: String,
 }
 
+/// The comments that say which rows of a file are not in the script. The
+/// values come from the file, so each note is kept on one line.
+fn rejected_notice(rejected: &[RejectedRow]) -> String {
+    let mut notice = format!(
+        "-- NOTE: {} row(s) were rejected because a cell did not match its column type and are NOT in this script:\n",
+        rejected.len()
+    );
+    for reject in rejected.iter().take(10) {
+        let note = format!(
+            "row {}: {} = '{}' ({})",
+            reject.row_number, reject.column, reject.value, reject.reason
+        );
+        notice.push_str(&format!("--   {}\n", sqlly_services::comment_safe(&note)));
+    }
+    if rejected.len() > 10 {
+        notice.push_str(&format!("--   … and {} more\n", rejected.len() - 10));
+    }
+    notice
+}
+
 /// Convert mapped CSV rows into typed cells, rejecting whole rows whose cells
 /// fail their column type. `types` aligns with `mapping` entries (one per
 /// mapped source column).
@@ -1888,21 +1908,7 @@ impl ImportExportDialog {
                 if rejected.is_empty() {
                     return Some(script);
                 }
-                let mut notice = format!(
-                    "-- NOTE: {} row(s) were rejected because a cell did not match its column type and are NOT in this script:\n",
-                    rejected.len()
-                );
-                for reject in rejected.iter().take(10) {
-                    notice.push_str(&format!(
-                        "--   row {}: {} = '{}' ({})\n",
-                        reject.row_number, reject.column, reject.value, reject.reason
-                    ));
-                }
-                if rejected.len() > 10 {
-                    notice.push_str(&format!("--   … and {} more\n", rejected.len() - 10));
-                }
-                notice.push_str(&script);
-                Some(notice)
+                Some(rejected_notice(&rejected) + &script)
             }
             ImportScriptKind::BulkInsert => {
                 if !self.mapping_spec.trim().is_empty()
@@ -3196,6 +3202,21 @@ mod tests {
         rows.iter()
             .map(|row| row.iter().map(|cell| cell.to_string()).collect())
             .collect()
+    }
+
+    #[test]
+    fn a_line_break_in_a_rejected_value_does_not_end_the_comment() {
+        for line_break in ["\r\n", "\r", "\n"] {
+            let notice = rejected_notice(&[RejectedRow {
+                row_number: 1,
+                column: "id".into(),
+                value: format!("x{line_break}DROP TABLE t;"),
+                reason: "not a number".into(),
+            }]);
+            assert!(notice.contains("row 1: id = 'x"), "{notice:?}");
+            let mut lines = notice.split(['\r', '\n']).filter(|line| !line.is_empty());
+            assert!(lines.all(|line| line.starts_with("--")), "{notice:?}");
+        }
     }
 
     #[test]

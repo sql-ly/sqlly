@@ -633,7 +633,7 @@ fn generate_single_pass(
                     "Skipped dropping foreign key `{}` on `{}` (set include_drops=true to emit DROP statements).",
                     fk.constraint_name, tc.table
                 ));
-                blocks.push(format!("-- SKIPPED (include_drops=false): {stmt}"));
+                blocks.push(skipped_drop(&stmt));
             }
         }
     }
@@ -753,7 +753,7 @@ fn generate_single_pass(
                             "Skipped dropping primary key on `{}` (set include_drops=true to emit DROP statements).",
                             tc.table
                         ));
-                        blocks.push(format!("-- SKIPPED (include_drops=false): {drop_pk}"));
+                        blocks.push(skipped_drop(&drop_pk));
                     }
                 }
                 if !new_pk.is_empty() {
@@ -781,7 +781,7 @@ fn generate_single_pass(
                     "Skipped dropping index `{idx_name}` on `{}` (set include_drops=true to emit DROP statements).",
                     tc.table
                 ));
-                blocks.push(format!("-- SKIPPED (include_drops=false): {stmt}"));
+                blocks.push(skipped_drop(&stmt));
             }
         }
 
@@ -794,7 +794,7 @@ fn generate_single_pass(
                     "Index `{idx_name}` on `{}` changed columns; DROP INDEX was skipped because include_drops=false.",
                     tc.table
                 ));
-                blocks.push(format!("-- SKIPPED (include_drops=false): {drop_stmt}"));
+                blocks.push(skipped_drop(&drop_stmt));
             }
             if !new_cols.is_empty() {
                 push_stmt(
@@ -836,7 +836,7 @@ fn generate_single_pass(
                     "Skipped dropping column `{}.{col_name}` (set include_drops=true to emit DROP statements).",
                     tc.table
                 ));
-                blocks.push(format!("-- SKIPPED (include_drops=false): {stmt}"));
+                blocks.push(skipped_drop(&stmt));
             }
         }
 
@@ -893,7 +893,7 @@ fn generate_single_pass(
             warnings.push(format!(
                 "Skipped dropping table `{tbl}` (set include_drops=true to emit DROP statements)."
             ));
-            blocks.push(format!("-- SKIPPED (include_drops=false): {stmt}"));
+            blocks.push(skipped_drop(&stmt));
         }
     }
 
@@ -1014,6 +1014,13 @@ fn invert_diff_for_rollback(diff: &SchemaDiffReport, up_included_drops: bool) ->
         table_changes,
         identical_tables: diff.identical_tables,
     }
+}
+
+/// A statement left out of the script, as a comment. A name in it can hold a
+/// line break.
+fn skipped_drop(statement: &str) -> String {
+    let statement = crate::script_set::comment_safe(statement);
+    format!("-- SKIPPED (include_drops=false): {statement}")
 }
 
 /// Generate a dialect-aware SQL migration script that transforms `left`
@@ -1255,6 +1262,36 @@ mod tests {
                 .unwrap()
                 .contains("CREATE TABLE \"legacy_logs\"")
         );
+    }
+
+    #[test]
+    fn a_line_break_in_a_skipped_drop_does_not_end_the_comment() {
+        for line_break in ["\r\n", "\r", "\n"] {
+            let table = format!("a{line_break}DELETE FROM t;");
+            let info = TableSnapshotInfo {
+                columns: vec![col("id", "INT", false)],
+                primary_key: vec!["id".into()],
+                indexes: BTreeMap::new(),
+                foreign_keys: BTreeSet::new(),
+            };
+            let left = snap("current", vec![(table.as_str(), info)]);
+            let right = snap("target", vec![]);
+            let script = generate_migration_sql(
+                &compute_schema_diff(&left, &right),
+                &left,
+                &right,
+                DatabaseType::Postgres,
+                &MigrationOptions {
+                    include_drops: false,
+                    include_rollback: false,
+                    wrap_in_transaction: true,
+                },
+            );
+            let sql = script.up_sql;
+            assert!(sql.contains("-- SKIPPED"), "{sql:?}");
+            let mut lines = sql.split(['\r', '\n']);
+            assert!(!lines.any(|line| line.starts_with("DELETE")), "{sql:?}");
+        }
     }
 
     #[test]

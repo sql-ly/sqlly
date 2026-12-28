@@ -166,12 +166,21 @@ fn col(schema: &str, object: &str, column: &str) -> BulkColumnRow {
 
 struct FakeDumpQueries {
     executed: Mutex<Vec<String>>,
+    /// End every table's data the way a producer that died does.
+    stops_early: bool,
+    /// Catalog reads with one of these words end that way.
+    lost_reads: &'static [&'static str],
+    /// The server has no `information_schema.events`.
+    no_events_list: bool,
 }
 
 impl FakeDumpQueries {
     fn new() -> Self {
         Self {
             executed: Mutex::new(Vec::new()),
+            stops_early: false,
+            lost_reads: &[],
+            no_events_list: false,
         }
     }
 
@@ -221,7 +230,17 @@ impl QueryExecutor for FakeDumpQueries {
     ) -> StudioResult<QueryHandle> {
         self.executed.lock().unwrap().push(sql.to_string());
         let (tx, rx) = mpsc::channel(16);
-        if sql.to_ascii_uppercase().starts_with("SELECT * FROM") {
+        if self.lost_reads.iter().any(|word| sql.contains(word)) {
+            tx.send(QueryEvent::Cancelled).await.ok();
+        } else if self.no_events_list && sql.contains("information_schema.events") {
+            tx.send(QueryEvent::Error {
+                message: "Unknown table 'events' in information_schema".into(),
+            })
+            .await
+            .ok();
+        } else if self.no_events_list && sql.contains("= 'events'") {
+            // Its list of tables has no such row.
+        } else if sql.to_ascii_uppercase().starts_with("SELECT * FROM") {
             let table = sql
                 .rsplit('.')
                 .next()
@@ -252,6 +271,9 @@ impl QueryExecutor for FakeDumpQueries {
             })
             .await
             .ok();
+            if self.stops_early {
+                tx.send(QueryEvent::Cancelled).await.ok();
+            }
         } else if [
             "pg_extension",
             "pg_sequence",
@@ -310,7 +332,11 @@ fn profile(db: DatabaseType) -> ConnectionProfile {
 }
 
 fn services() -> Services {
-    let queries: Arc<dyn QueryExecutor> = Arc::new(FakeDumpQueries::new());
+    services_with(FakeDumpQueries::new())
+}
+
+fn services_with(queries: FakeDumpQueries) -> Services {
+    let queries: Arc<dyn QueryExecutor> = Arc::new(queries);
     Services::from_parts(
         Arc::new(sqlly_services::DefaultConnectionManager::new()),
         Arc::new(DefaultIntellisense),
@@ -540,6 +566,94 @@ async fn file_per_object_numbers_files_in_an_explicit_structure_order() {
         orders < customers,
         "the manifest runs the files in number order"
     );
+}
+
+#[tokio::test]
+async fn a_table_cut_off_by_a_lost_connection_is_reported() {
+    let dir = tempdir().unwrap();
+    let mut queries = FakeDumpQueries::new();
+    queries.stops_early = true;
+    let report = run_database_dump(
+        &services_with(queries),
+        &profile(DatabaseType::Postgres),
+        "appdb",
+        &dir.path().join("dump.sql"),
+        &DumpOptions {
+            content: DumpContent::DataOnly,
+            ..Default::default()
+        },
+        Arc::new(AtomicBool::new(false)),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let cut_off = report
+        .warnings
+        .iter()
+        .filter(|w| w.fallback().contains("stopped before"))
+        .count();
+    assert_eq!(cut_off, 3, "one for each table: {:?}", report.warnings);
+    assert_eq!(report.incomplete.len(), 3, "{:?}", report.incomplete);
+    let script = std::fs::read_to_string(dir.path().join("dump.sql")).unwrap();
+    for table in &report.incomplete {
+        let note = format!("-- INCOMPLETE: {table}");
+        assert!(script.lines().any(|line| line == note), "{note}: {script}");
+    }
+}
+
+#[tokio::test]
+async fn unread_events_and_row_history_are_reported() {
+    let dir = tempdir().unwrap();
+    let output = dir.path().join("dump.sql");
+    let mut queries = FakeDumpQueries::new();
+    queries.lost_reads = &["information_schema.events", "SYSTEM VERSIONED"];
+    let report = run_database_dump(
+        &services_with(queries),
+        &profile(DatabaseType::MySql),
+        "appdb",
+        &output,
+        &DumpOptions::default(),
+        Arc::new(AtomicBool::new(false)),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    for unread in [
+        "Scheduled events and packages could not be read",
+        "System-versioned tables could not be read",
+    ] {
+        let found = report
+            .warnings
+            .iter()
+            .filter(|w| w.fallback().starts_with(unread) && w.fallback().contains("stopped before"))
+            .count();
+        assert_eq!(found, 1, "{unread}: {:?}", report.warnings);
+    }
+    // Every table was read to its end, and the file holds no error text.
+    assert!(report.incomplete.is_empty(), "{:?}", report.incomplete);
+    let script = std::fs::read_to_string(&output).unwrap();
+    assert!(script.contains("-- System-versioned tables could not be read"));
+    assert!(!script.contains("stopped before"), "{script}");
+}
+
+#[tokio::test]
+async fn a_server_without_events_causes_no_warning() {
+    let dir = tempdir().unwrap();
+    let mut queries = FakeDumpQueries::new();
+    queries.no_events_list = true;
+    let report = run_database_dump(
+        &services_with(queries),
+        &profile(DatabaseType::MySql),
+        "appdb",
+        &dir.path().join("dump.sql"),
+        &DumpOptions::default(),
+        Arc::new(AtomicBool::new(false)),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let about_events = |w: &&sqlly_core::DisplayMessage| w.fallback().contains("Scheduled events");
+    assert_eq!(report.warnings.iter().filter(about_events).count(), 0);
 }
 
 #[tokio::test]

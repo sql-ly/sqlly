@@ -612,10 +612,7 @@ fn merge_insert_sql(
     } else {
         lines.push(format!("ON ({on})"));
     }
-    if non_pk.is_empty() {
-        lines.push("WHEN MATCHED THEN".into());
-        lines.push("    DELETE".into());
-    } else {
+    if !non_pk.is_empty() {
         let updates: Vec<String> = non_pk
             .iter()
             .map(|c| format!("    {target_alias}.{c} = {alias}.{c}"))
@@ -633,7 +630,10 @@ fn merge_insert_sql(
             .collect::<Vec<_>>()
             .join(", ")
     ));
-    lines.join("\n")
+    let mut sql = lines.join("\n");
+    // SQL Server refuses a MERGE without its semicolon.
+    sql.push(';');
+    sql
 }
 
 pub fn statements_for(
@@ -877,6 +877,14 @@ mod tests {
         assert!(sql.starts_with("MERGE [dbo].[items]"));
         assert!(sql.contains("WHEN MATCHED THEN"));
         assert!(sql.contains("WHEN NOT MATCHED THEN"));
+        assert!(sql.ends_with(';'), "{sql}");
+
+        let mut keys_only = sample_table();
+        keys_only.columns.truncate(1);
+        let sql = insert_sql(&plan, &keys_only, 1);
+        assert!(!sql.contains("DELETE"), "{sql}");
+        assert!(!sql.contains("WHEN MATCHED"), "{sql}");
+        assert!(sql.contains("WHEN NOT MATCHED THEN"), "{sql}");
     }
 
     fn oracle_plan(mode: TransferMode) -> TransferPlan {

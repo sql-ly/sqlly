@@ -22346,6 +22346,14 @@
       "wrap_transaction_per_object_hint": {
         "location": "Export Database as SQL → Options: hint shown instead of the Wrap in a transaction checkbox when One file per object is ticked. BEGIN and COMMIT are SQL keywords and stay untranslated.",
         "value": "«Envolver en una transacción» no está disponible con un archivo por objeto: BEGIN y COMMIT quedarían en archivos separados, que solo forman una transacción si todos se ejecutan en orden en la misma sesión."
+      },
+      "incomplete": {
+        "value": "Exportación incompleta: no se pudieron leer todas las filas de {tables}. Faltan filas en {path}",
+        "location": "Export Database as SQL → Completion: error status when the rows of some tables could not be read to the end; {tables} lists them, {path} is the file or folder."
+      },
+      "more_warnings": {
+        "value": "Advertencias no mostradas: {count}",
+        "location": "Export Database as SQL → Completion: last line of the list of warnings when there are more than fit; {count} is how many are not shown."
       }
     },
     "database_search": {
@@ -22658,6 +22666,14 @@
       "will_skip": {
         "location": "Deploy Cart → Target conflicts: warning identifying a group that generation will skip.",
         "value": "Se omitirá {reason}"
+      },
+      "export_incomplete": {
+        "value": "no se pudieron leer todas las filas de {tables}; los archivos de {path} están incompletos",
+        "location": "Deploy Cart → Status: reason why the export to files failed when the rows of some tables could not be read to the end; {tables} lists them, {path} is the folder."
+      },
+      "data_incomplete": {
+        "value": "no se pudieron leer todas las filas de {tables}, por lo que no se creó ningún script",
+        "location": "Deploy Cart → Status: reason why no script was made for review when the rows of some tables could not be read to the end; {tables} lists them."
       }
     },
     "designer": {
@@ -44191,6 +44207,14 @@
         "names_source_database": {
           "value": "{object_name}: su definición nombra la base de datos {database}, así que tras restaurarlo en otra base de datos seguirá usando {database}",
           "location": "Database Dump → Warnings: MySQL and MariaDB, for a view, routine or trigger whose own text names the exported database; {object_name} is the object and {database} the database name."
+        },
+        "events_unavailable": {
+          "value": "No se pudieron leer los eventos programados ni los paquetes, y una exportación nunca los contiene: {detail}",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, when the list of scheduled events (CREATE EVENT) and MariaDB packages (CREATE PACKAGE) cannot be read; {detail} is the error."
+        },
+        "row_history_unavailable": {
+          "value": "No se pudieron leer las tablas con versiones del sistema. Si la base de datos tiene alguna, la exportación contiene sus filas actuales, pero no su historial de filas: {detail}",
+          "location": "Database Dump → Warnings: MariaDB, when the list of system-versioned tables cannot be read; {detail} is the error."
         },
         "events_not_exported": {
           "value": "Los eventos programados y los paquetes no se exportan: {names}",
@@ -70458,6 +70482,18 @@
       "tenant_scoping_connect": {
         "location": "Tools → Tenant Scoping → Status bar: info message shown when Tenant Scoping is opened with no active connection; asks the user to connect to a database first.",
         "value": "Conéctate a una base de datos para configurar el ámbito de inquilinos"
+      },
+      "schedule_result_incomplete": {
+        "value": "Incompleta: no se pudieron leer todas las filas de {tables}; se conservaron los archivos anteriores. Salida en {path}",
+        "location": "Settings → Scheduled Dumps → Last result column: result when the rows of some tables could not be read to the end; {tables} lists them, {path} is the output file. Older files are kept."
+      },
+      "schedule_incomplete": {
+        "value": "La tarea programada ({kind}) de {database} está incompleta: no se pudieron leer todas las filas de {tables}",
+        "location": "Workbench → Status bar: error shown when a scheduled task finished but could not read some tables to the end; {kind} is the task kind (dump, backup, or export), {database} the database, {tables} the tables."
+      },
+      "schedule_result_with_warnings": {
+        "value": "{result} · Advertencias ({count}): {warnings}",
+        "location": "Settings → Scheduled Dumps → Last result column: added when a run had warnings; {result} is the result text, {count} the number of warnings, {warnings} the first ones."
       }
     },
     "transaction_close": {

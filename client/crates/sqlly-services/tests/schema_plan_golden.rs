@@ -266,6 +266,51 @@ fn golden_sqlserver_deploy_and_rollback() {
     assert_golden_ordering(&plan);
 }
 
+/// The keys and indexes of a renamed table are listed under its new name.
+#[test]
+fn golden_sqlserver_rename_of_a_table_with_a_key_and_an_index() {
+    let db = DatabaseType::SqlServer;
+    let objects = |table: &str| {
+        vec![
+            obj(
+                "dbo",
+                table,
+                "TABLE",
+                "Id int NOT NULL, Title nvarchar(100) NULL",
+            ),
+            obj(
+                "dbo",
+                &format!("{table}.PK_Product"),
+                "PRIMARY KEY",
+                "-- (Id)",
+            ),
+            obj(
+                "dbo",
+                &format!("{table}.IX_Title"),
+                "INDEX",
+                "-- nonclustered (Title)",
+            ),
+        ]
+    };
+    let mut differences = compare_objects(&objects("Products"), &objects("Product"), db, db);
+    let renames = sqlly_services::admin::schema_plan::detect_renames(&differences);
+    assert_eq!(renames.len(), 3, "{renames:?}");
+    sqlly_services::admin::schema_plan::apply_renames(&mut differences, &renames);
+    let plan = plan_deploy(&differences, db, db, DeployOptions::default());
+    let runnable: Vec<_> = plan.steps.iter().filter(|step| step.runnable).collect();
+    assert_eq!(runnable.len(), 1, "only the table is renamed: {runnable:?}");
+    let deploy = deploy_script(&plan, "-- golden deploy");
+    let rollback = rollback_script(&plan, "-- golden rollback");
+    assert!(
+        GoldenTest::compare(&deploy, golden_path("sqlserver_rename_deploy.sql")).unwrap(),
+        "deploy script diverged from golden:\n{deploy}"
+    );
+    assert!(
+        GoldenTest::compare(&rollback, golden_path("sqlserver_rename_rollback.sql")).unwrap(),
+        "rollback script diverged from golden:\n{rollback}"
+    );
+}
+
 #[test]
 fn golden_postgres_deploy_and_rollback() {
     let plan = plan_for(DatabaseType::Postgres);

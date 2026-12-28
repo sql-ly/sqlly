@@ -892,20 +892,24 @@ impl DataComparePane {
         cx.notify();
     }
 
-    fn rebuild_grid(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some(diff) = self.diff.as_ref() else {
-            self.grid = None;
-            return;
-        };
-        self.masks = crate::tool_dialog::saved_masks(self.compared.iter().map(|(side, _)| side));
-        // A column masked on either side is masked for both.
+    /// Which columns are masked. One masked on either side is masked for both.
+    fn masked_columns(&self) -> Vec<bool> {
         let mut masked = vec![false; self.columns.len()];
         for (profile, sql) in &self.compared {
             for i in crate::tool_dialog::masked_in_results_of(&self.columns, sql, profile) {
                 masked[i] = true;
             }
         }
-        let diff = diff.clone().hiding(&masked);
+        masked
+    }
+
+    fn rebuild_grid(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(diff) = self.diff.as_ref() else {
+            self.grid = None;
+            return;
+        };
+        self.masks = crate::tool_dialog::saved_masks(self.compared.iter().map(|(side, _)| side));
+        let diff = diff.clone().hiding(&self.masked_columns());
         let (columns, rows) = crate::results::detailed_diff_table(&diff, self.class_filter);
         self.grid = crate::tool_dialog::build_result_grid(&ToolQuerySet { columns, rows }, cx);
     }
@@ -998,6 +1002,7 @@ impl DataComparePane {
             diff: &data_diff,
             direction: self.direction,
             header_note: &header,
+            masked: &self.masked_columns(),
         });
         dest_profile.database = Some(dest_db);
         cx.emit(ToolDialogEvent::ScriptToEditorForProfile {

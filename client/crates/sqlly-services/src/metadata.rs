@@ -14,7 +14,7 @@ use sqlly_intel::metadata::{
 };
 
 use crate::intellisense::procedures::ProcedureParameter;
-use crate::query::{QueryEvent, QueryExecutor, take_spilled_rows};
+use crate::query::{QueryEvent, QueryExecutor, STOPPED_EARLY, take_spilled_rows};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod lance;
@@ -1247,8 +1247,8 @@ impl DefaultMetadataService {
         // withholds payloads past its row threshold or byte budget.
         let mut by_index: std::collections::BTreeMap<usize, Vec<Vec<CellValue>>> =
             std::collections::BTreeMap::new();
-        while let Some(event) = events.recv().await {
-            match event {
+        loop {
+            match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
                 QueryEvent::Rows { index, rows } => by_index.entry(index).or_default().extend(rows),
                 QueryEvent::SpillManifest { manifest } => {
                     for set in &manifest.result_sets {
@@ -1260,7 +1260,10 @@ impl DefaultMetadataService {
                 QueryEvent::Error { message } => {
                     return Err(StudioError::Connection(message));
                 }
-                QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+                QueryEvent::Completed { .. } => break,
+                QueryEvent::Cancelled => {
+                    return Err(StudioError::Connection(STOPPED_EARLY.into()));
+                }
                 _ => {}
             }
         }
@@ -1363,8 +1366,12 @@ pub(crate) fn profile_with_db(profile: &ConnectionProfile, database: &str) -> Co
     let mut p = profile.clone();
     // An empty name means "wherever the profile already points": server-scope
     // queries have no database of their own, and blanking the profile's would
-    // connect to nothing.
-    if !database.is_empty() {
+    // connect to nothing. A path would make SQLite open another file, and the
+    // name can come from a browser: the profile alone chooses the file.
+    let other_file = profile.database_type.connection_kind()
+        == sqlly_core::ConnectionKind::SqliteFile
+        && database.contains(['/', '\\', '.', ':']);
+    if !database.is_empty() && !other_file {
         p.database = Some(database.to_string());
     }
     p
@@ -1530,6 +1537,59 @@ fn materialized_view_row_to_node(row: Vec<CellValue>) -> Option<MetadataNode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    /// Sends one row and then ends as a producer that died, with or without
+    /// the closing event.
+    struct DyingQueries {
+        says_cancelled: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl QueryExecutor for DyingQueries {
+        async fn execute(
+            &self,
+            _profile: &ConnectionProfile,
+            _sql: &str,
+            _row_buffer: usize,
+        ) -> StudioResult<crate::query::QueryHandle> {
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            let rows = vec![vec![CellValue::String("orders".into())]];
+            tx.send(QueryEvent::Rows { index: 0, rows }).await.ok();
+            if self.says_cancelled {
+                tx.send(QueryEvent::Cancelled).await.ok();
+            }
+            Ok(crate::query::QueryHandle {
+                task_id: "t".into(),
+                events: rx,
+            })
+        }
+
+        async fn cancel(&self, _task_id: &str) -> StudioResult<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_catalog_read_that_stops_early_is_an_error() {
+        let profile = ConnectionProfile::sql_login(
+            "test",
+            "server",
+            "sa",
+            sqlly_core::SecretRef {
+                provider: sqlly_core::SecretProvider::InMemory,
+                key: "pw".into(),
+            },
+        );
+        for says_cancelled in [true, false] {
+            let service = DefaultMetadataService::new(Arc::new(DyingQueries { says_cancelled }));
+            let read = service.collect_rows(profile.clone(), "SELECT 1").await;
+            assert!(
+                read.unwrap_err().to_string().contains(STOPPED_EARLY),
+                "{says_cancelled}"
+            );
+        }
+    }
 
     #[test]
     fn metadata_node_qualified_name() {
@@ -1717,6 +1777,35 @@ mod tests {
         let p = profile_with_db(&profile, "master");
         assert_eq!(p.database.as_deref(), Some("master"));
         assert_eq!(p.server, "server");
+    }
+
+    #[test]
+    fn a_database_name_never_picks_another_sqlite_file() {
+        let mut profile = ConnectionProfile::sql_login(
+            "test",
+            "/data/shop.db",
+            "",
+            sqlly_core::SecretRef {
+                provider: sqlly_core::SecretProvider::InMemory,
+                key: String::new(),
+            },
+        );
+        profile.database_type = sqlly_core::DatabaseType::Sqlite;
+        for asked in ["/data/other.db", "other.db", "..\\other", ":memory:"] {
+            assert_eq!(profile_with_db(&profile, asked).database, None, "{asked}");
+        }
+        assert_eq!(
+            profile_with_db(&profile, "main").database.as_deref(),
+            Some("main")
+        );
+        profile.server.clear();
+        profile.database = Some("/data/shop.db".into());
+        assert_eq!(
+            profile_with_db(&profile, "/data/other.db")
+                .database
+                .as_deref(),
+            Some("/data/shop.db")
+        );
     }
 
     #[test]

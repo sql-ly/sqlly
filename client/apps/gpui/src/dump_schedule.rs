@@ -28,6 +28,90 @@ fn note_store_changed() {
     store_changed_sender().send_modify(|generation| *generation += 1);
 }
 
+/// Delete the older files of a task after a run, but only after a complete
+/// one: a cancelled or incomplete run must never cost an older good copy.
+pub fn prune_after_run(
+    schedule: &DumpSchedule,
+    report: &sqlly_services::DumpReport,
+) -> Vec<std::path::PathBuf> {
+    if report.cancelled || !report.incomplete.is_empty() {
+        return Vec::new();
+    }
+    apply_retention(&schedule.output_dir, schedule, schedule.retention)
+}
+
+/// How a scheduled run that returned a report ended.
+pub struct RunOutcome {
+    pub level: crate::app::StatusLevel,
+    /// Kept as the last result of the task.
+    pub result: String,
+    pub message: String,
+}
+
+pub fn run_outcome(
+    report: &sqlly_services::DumpReport,
+    output: &std::path::Path,
+    kind: &str,
+    database: &str,
+) -> RunOutcome {
+    use crate::app::StatusLevel;
+    use crate::localization::format;
+    let path = output.display().to_string();
+    let run = [("kind", kind), ("database", database)];
+    let (level, result, message) = if report.cancelled {
+        (
+            StatusLevel::Info,
+            format("shell.tools.schedule_result_cancelled", &[("path", &path)]),
+            format("shell.tools.schedule_cancelled", &run),
+        )
+    } else if !report.incomplete.is_empty() {
+        let tables = report.incomplete.join(", ");
+        (
+            StatusLevel::Error,
+            format(
+                "shell.tools.schedule_result_incomplete",
+                &[("tables", &tables), ("path", &path)],
+            ),
+            format(
+                "shell.tools.schedule_incomplete",
+                &[("kind", kind), ("database", database), ("tables", &tables)],
+            ),
+        )
+    } else {
+        (
+            StatusLevel::Success,
+            format(
+                "shell.tools.schedule_result_success",
+                &[("count", &report.rows_written.to_string()), ("path", &path)],
+            ),
+            format("shell.tools.schedule_finished", &run),
+        )
+    };
+    let result = if report.warnings.is_empty() {
+        result
+    } else {
+        let shown: Vec<String> = report
+            .warnings
+            .iter()
+            .take(3)
+            .map(|warning| crate::localization::message(warning.clone()))
+            .collect();
+        format(
+            "shell.tools.schedule_result_with_warnings",
+            &[
+                ("result", &result),
+                ("count", &report.warnings.len().to_string()),
+                ("warnings", &shown.join("; ")),
+            ],
+        )
+    };
+    RunOutcome {
+        level,
+        result,
+        message,
+    }
+}
+
 impl DumpSchedules {
     fn path() -> std::path::PathBuf {
         crate::preferences::preferences_path().join("dump-schedules.json")
@@ -182,6 +266,63 @@ mod tests {
         assert!(left.contains(&"other.sql".to_string()));
         assert!(left.contains(&run_name(&s, 4)));
         assert!(left.contains(&run_name(&s, 5)), "newest run is kept");
+    }
+
+    fn report() -> sqlly_services::DumpReport {
+        sqlly_services::DumpReport {
+            files: Vec::new(),
+            rows_written: 7,
+            bytes_written: 0,
+            warnings: Vec::new(),
+            incomplete: Vec::new(),
+            elapsed_ms: 0,
+            cancelled: false,
+        }
+    }
+
+    #[test]
+    fn an_incomplete_scheduled_dump_deletes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut s = schedule(Cadence::Daily, None);
+        s.output_dir = dir.path().to_path_buf();
+        s.retention = 1;
+        for day in 1..=2 {
+            touch(dir.path(), &run_name(&s, day));
+        }
+        let mut run = report();
+        run.incomplete = vec!["dbo.orders".into()];
+        assert!(prune_after_run(&s, &run).is_empty());
+        run.incomplete.clear();
+        run.cancelled = true;
+        assert!(prune_after_run(&s, &run).is_empty());
+        assert_eq!(names(dir.path()).len(), 2);
+        // The next complete run cleans up as before.
+        assert_eq!(prune_after_run(&s, &report()).len(), 1);
+        assert_eq!(names(dir.path()), [run_name(&s, 2)]);
+    }
+
+    #[test]
+    fn an_incomplete_scheduled_dump_is_an_error_and_warnings_are_kept() {
+        use crate::app::StatusLevel;
+        let output = std::path::Path::new("sales.sql");
+        let outcome = |report| run_outcome(&report, output, "dump", "Sales");
+        let whole = outcome(report());
+        assert_eq!(whole.level, StatusLevel::Success);
+        let mut run = report();
+        run.warnings = vec![sqlly_core::DisplayMessage::raw("no view definition")];
+        let warned = outcome(run.clone());
+        assert_eq!(warned.level, StatusLevel::Success);
+        assert!(
+            warned.result.contains("no view definition"),
+            "{}",
+            warned.result
+        );
+        run.incomplete = vec!["dbo.orders".into()];
+        let cut_off = outcome(run);
+        assert_eq!(cut_off.level, StatusLevel::Error);
+        for text in [&cut_off.result, &cut_off.message] {
+            assert!(text.contains("dbo.orders"), "{text}");
+        }
     }
 
     #[test]

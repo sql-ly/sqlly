@@ -994,7 +994,6 @@ impl DeployCartDialog {
                     // This thread cannot see the UI language (translation
                     // state is per thread): text stays keyed until the
                     // result is back on the UI thread.
-                    let mut warnings = order_warnings;
                     opts.structure_order = Some(ordered.iter().map(|o| o.label()).collect());
                     let output = claim_fresh_dir(&parent, &folder).map_err(|e| {
                         crate::localization::deferred(
@@ -1013,23 +1012,7 @@ impl DeployCartDialog {
                     )
                     .await
                     .map_err(|e| e.message())?;
-                    if report.cancelled {
-                        return Err(crate::localization::deferred(
-                            "explorer.deploy_cart.export_cancelled_partial",
-                            &[("path", &output.display().to_string())],
-                        ));
-                    }
-                    warnings.extend(report.warnings);
-                    Ok(DeferredExportSummary {
-                        text: crate::localization::deferred(
-                            "explorer.deploy_cart.export_file_summary",
-                            &[
-                                ("count", &report.files.len().to_string()),
-                                ("path", &output.display().to_string()),
-                            ],
-                        ),
-                        warnings,
-                    })
+                    export_result(order_warnings, report, &output)
                 }
                 .await;
                 let _ = tx.send(result);
@@ -1116,6 +1099,56 @@ impl DeferredExportSummary {
                 .collect(),
         }
     }
+}
+
+/// What a file export reports for `report`. Files with missing rows are not a
+/// result.
+fn export_result(
+    order_warnings: Vec<sqlly_core::DisplayMessage>,
+    report: sqlly_services::DumpReport,
+    output: &Path,
+) -> Result<DeferredExportSummary, sqlly_core::DisplayMessage> {
+    let path = output.display().to_string();
+    if report.cancelled {
+        return Err(crate::localization::deferred(
+            "explorer.deploy_cart.export_cancelled_partial",
+            &[("path", &path)],
+        ));
+    }
+    if !report.incomplete.is_empty() {
+        return Err(crate::localization::deferred(
+            "explorer.deploy_cart.export_incomplete",
+            &[("tables", &report.incomplete.join(", ")), ("path", &path)],
+        ));
+    }
+    let mut warnings = order_warnings;
+    warnings.extend(report.warnings);
+    Ok(DeferredExportSummary {
+        text: crate::localization::deferred(
+            "explorer.deploy_cart.export_file_summary",
+            &[("count", &report.files.len().to_string()), ("path", &path)],
+        ),
+        warnings,
+    })
+}
+
+/// The warnings of the data part as comments for the script. A script with
+/// missing rows is refused.
+fn data_notes(report: &sqlly_services::DumpReport) -> Result<String, String> {
+    if !report.incomplete.is_empty() {
+        return Err(crate::localization::format(
+            "explorer.deploy_cart.data_incomplete",
+            &[("tables", &report.incomplete.join(", "))],
+        ));
+    }
+    Ok(report
+        .warnings
+        .iter()
+        .map(|warning| {
+            let text = crate::localization::message(warning.clone());
+            format!("-- WARNING: {}\n", sqlly_services::comment_safe(&text))
+        })
+        .collect())
 }
 
 /// The status-line tail for an export's warnings: the one warning itself, or
@@ -1246,7 +1279,9 @@ async fn dump_data_capped(
     if report.cancelled || cancel.load(Ordering::Relaxed) {
         return Err(crate::localization::text("explorer.deploy_cart.cancelled"));
     }
-    std::fs::read_to_string(&path).map_err(|e| e.to_string())
+    let notes = data_notes(&report)?;
+    let sql = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    Ok(notes + &sql)
 }
 
 impl gpui::Focusable for DeployCartDialog {
@@ -1546,6 +1581,31 @@ mod tests {
         let many = export_warnings_suffix(&["a".into(), "b".into(), "c".into()]);
         assert!(many.starts_with(" (3 warnings"), "{many}");
         assert!(many.contains("a"), "{many}");
+    }
+
+    #[test]
+    fn files_and_scripts_with_missing_rows_are_refused() {
+        let mut report = sqlly_services::DumpReport {
+            files: Vec::new(),
+            rows_written: 1,
+            bytes_written: 0,
+            warnings: vec![sqlly_core::DisplayMessage::raw("first\nDROP TABLE t;")],
+            incomplete: Vec::new(),
+            elapsed_ms: 0,
+            cancelled: false,
+        };
+        let output = Path::new("deploy");
+        assert!(export_result(Vec::new(), report.clone(), output).is_ok());
+        assert_eq!(
+            data_notes(&report).unwrap(),
+            "-- WARNING: first DROP TABLE t;\n"
+        );
+        report.incomplete = vec!["dbo.orders".into()];
+        let refused = export_result(Vec::new(), report.clone(), output).err();
+        let refused = crate::localization::message(refused.expect("refused"));
+        assert!(refused.contains("dbo.orders"), "{refused}");
+        let refused = data_notes(&report).unwrap_err();
+        assert!(refused.contains("dbo.orders"), "{refused}");
     }
 
     #[test]

@@ -100,7 +100,7 @@ impl SaveSchemaSnapshotDialog {
         self.error = None;
         self.generation += 1;
         let generation = self.generation;
-        crate::tool_dialog::run_query(&self.context, sql, cx, move |this, outcome, cx| {
+        crate::tool_dialog::run_query_whole(&self.context, sql, cx, move |this, outcome, cx| {
             if this.generation != generation {
                 return;
             }

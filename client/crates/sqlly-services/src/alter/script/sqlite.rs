@@ -6,6 +6,7 @@
 
 use sqlly_lang::sqlmodel::DatabaseType;
 
+use crate::admin::schema_plan::comment_block;
 use crate::alter::diff::{Change, ChangeSet};
 use crate::alter::script::{
     AlterScript, RenderOptions, apply_view_wrap, header, qualified_table, render_comment_changes,
@@ -147,10 +148,16 @@ fn render_rebuild(
 
     body.push_str("-- Step 3: remember indexes/triggers:\n");
     for ddl in &snapshot.stored_index_ddl {
-        body.push_str(&format!("--   index DDL captured\n--   {ddl}\n"));
+        body.push_str(&format!(
+            "--   index DDL captured\n{}\n",
+            comment_block(ddl)
+        ));
     }
     for ddl in &snapshot.stored_trigger_ddl {
-        body.push_str(&format!("--   trigger DDL captured\n--   {ddl}\n"));
+        body.push_str(&format!(
+            "--   trigger DDL captured\n{}\n",
+            comment_block(ddl)
+        ));
     }
 
     body.push_str("-- Step 4: CREATE TABLE new_<t> (...);\n");
@@ -450,6 +457,62 @@ mod tests {
         assert!(sql.contains("-- Step 1b:"));
         assert!(sql.contains("-- Step 10:"));
         assert!(sql.contains("-- Step 12:"));
+    }
+
+    #[test]
+    fn every_line_of_a_captured_trigger_is_a_comment() {
+        for line_break in ["\r\n", "\r", "\n"] {
+            let mut snapshot = snap();
+            snapshot.stored_trigger_ddl = vec![
+                [
+                    "CREATE TRIGGER a AFTER INSERT ON t BEGIN",
+                    "DELETE FROM b;",
+                    "END",
+                ]
+                .join(line_break),
+            ];
+            snapshot.stored_index_ddl = vec![["CREATE INDEX i", "ON t (id)"].join(line_break)];
+            let draft = TableDraft {
+                schema: None,
+                table: "t".into(),
+                columns: vec![DraftColumn {
+                    origin: Some("id".into()),
+                    def: ColumnDef {
+                        name: "id".into(),
+                        data_type: "TEXT".into(),
+                        nullable: false,
+                        identity: false,
+                        default: None,
+                        default_constraint_name: None,
+                    },
+                }],
+                primary_key: vec!["id".into()],
+                pk_constraint_name: None,
+                indexes: vec![],
+                foreign_keys: vec![],
+                table_comment: None,
+                column_comments: Default::default(),
+                source_ddl: None,
+            };
+            let set = diff(&snapshot, &draft);
+            let script = render(
+                sqlly_lang::sqlmodel::DatabaseType::Sqlite,
+                &snapshot,
+                &draft,
+                &set,
+                &RenderOptions::default(),
+            )
+            .unwrap();
+            let sql = script.sql;
+            let (_, rest) = sql.split_once("-- Step 3:").expect("step 3");
+            let (captured, _) = rest.split_once("-- Step 4:").expect("step 4");
+            assert!(captured.contains("DELETE FROM b;"), "{captured:?}");
+            let mut lines = captured
+                .split(['\r', '\n'])
+                .skip(1)
+                .filter(|line| !line.is_empty());
+            assert!(lines.all(|line| line.starts_with("--")), "{captured:?}");
+        }
     }
 
     #[test]

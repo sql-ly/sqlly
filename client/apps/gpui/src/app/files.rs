@@ -475,8 +475,12 @@ async fn collect_table_rows(
     let mut events = handle.events;
     let mut columns: Vec<sqlly_core::ResultColumn> = Vec::new();
     let mut rows: Vec<Vec<sqlly_core::CellValue>> = Vec::new();
-    while let Some(event) = events.recv().await {
-        match event {
+    loop {
+        match events
+            .recv()
+            .await
+            .unwrap_or(sqlly_services::QueryEvent::Cancelled)
+        {
             sqlly_services::QueryEvent::ResultSet { columns: cols, .. } => columns = cols,
             sqlly_services::QueryEvent::Rows { rows: batch, .. } => rows.extend(batch),
             sqlly_services::QueryEvent::SpillManifest { manifest } => {
@@ -494,12 +498,15 @@ async fn collect_table_rows(
                     &[("error", &message)],
                 )));
             }
-            sqlly_services::QueryEvent::Completed { .. }
-            | sqlly_services::QueryEvent::Cancelled => break,
+            sqlly_services::QueryEvent::Completed { .. } => return Ok((columns, rows)),
+            sqlly_services::QueryEvent::Cancelled => {
+                return Err(TableWorkFailure::SaveQuery(
+                    sqlly_core::StudioError::QueryCancelled.message(),
+                ));
+            }
             _ => {}
         }
     }
-    Ok((columns, rows))
 }
 
 /// Build a script that writes rows. When the identity and computed columns
@@ -538,8 +545,12 @@ async fn collect_table_script(
     let mut rows: Vec<Vec<CellValue>> = Vec::new();
     let mut error: Option<String> = None;
 
-    while let Some(event) = events.recv().await {
-        match event {
+    loop {
+        match events
+            .recv()
+            .await
+            .unwrap_or(sqlly_services::QueryEvent::Cancelled)
+        {
             sqlly_services::QueryEvent::ResultSet { columns: cols, .. } => {
                 raw_columns = cols.clone();
                 columns = cols
@@ -568,8 +579,11 @@ async fn collect_table_script(
                 error = Some(message);
                 break;
             }
-            sqlly_services::QueryEvent::Completed { .. }
-            | sqlly_services::QueryEvent::Cancelled => break,
+            sqlly_services::QueryEvent::Completed { .. } => break,
+            sqlly_services::QueryEvent::Cancelled => {
+                error = Some(sqlly_services::query::STOPPED_EARLY.to_string());
+                break;
+            }
             _ => {}
         }
     }

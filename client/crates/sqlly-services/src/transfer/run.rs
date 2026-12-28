@@ -7,7 +7,7 @@ use std::sync::{
 
 use sqlly_core::{CellValue, ConnectionProfile, SqlParam};
 
-use crate::query::QueryEvent;
+use crate::query::{QueryEvent, STOPPED_EARLY};
 use crate::services::Services;
 use crate::transfer::plan::{TransferPlan, insert_sql, ordered_tables, select_sql, statements_for};
 use crate::transfer::sink::TransferSink;
@@ -167,10 +167,7 @@ pub async fn run_transfer(
 
         loop {
             let event = events.recv().await;
-            let Some(event) = event else {
-                break;
-            };
-            match event {
+            match event.unwrap_or(QueryEvent::Cancelled) {
                 QueryEvent::Rows { rows, .. } => {
                     if cancel.is_requested() {
                         let _ = source.queries.cancel(&handle.task_id).await;
@@ -227,7 +224,19 @@ pub async fn run_transfer(
                         .await;
                     return outcome;
                 }
-                QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+                QueryEvent::Completed { .. } => break,
+                QueryEvent::Cancelled => {
+                    let _ = sink.rollback().await;
+                    if cancel.is_requested() {
+                        outcome.cancelled = true;
+                    } else {
+                        outcome.error = Some(transfer_error(&label, STOPPED_EARLY));
+                    }
+                    let _ = progress
+                        .send(TransferProgress::Finished(outcome.clone()))
+                        .await;
+                    return outcome;
+                }
                 _ => {}
             }
         }

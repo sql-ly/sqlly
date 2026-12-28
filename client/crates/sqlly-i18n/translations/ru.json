@@ -22346,6 +22346,14 @@
       "wrap_transaction_per_object_hint": {
         "location": "Export Database as SQL → Options: hint shown instead of the Wrap in a transaction checkbox when One file per object is ticked. BEGIN and COMMIT are SQL keywords and stay untranslated.",
         "value": "«Обернуть в транзакцию» недоступно в режиме «один файл на объект»: BEGIN и COMMIT окажутся в разных файлах и образуют одну транзакцию, только если все файлы выполняются по порядку в одном сеансе."
+      },
+      "incomplete": {
+        "value": "Экспорт неполный — не удалось прочитать все строки: {tables}. В {path} не хватает строк",
+        "location": "Export Database as SQL → Completion: error status when the rows of some tables could not be read to the end; {tables} lists them, {path} is the file or folder."
+      },
+      "more_warnings": {
+        "value": "Предупреждений не показано: {count}",
+        "location": "Export Database as SQL → Completion: last line of the list of warnings when there are more than fit; {count} is how many are not shown."
       }
     },
     "database_search": {
@@ -22658,6 +22666,14 @@
       "will_skip": {
         "value": "Будет пропущено {reason}",
         "location": "Deploy Cart → Target conflicts: warning identifying a group that generation will skip."
+      },
+      "export_incomplete": {
+        "value": "не удалось прочитать все строки: {tables}; файлы в {path} неполные",
+        "location": "Deploy Cart → Status: reason why the export to files failed when the rows of some tables could not be read to the end; {tables} lists them, {path} is the folder."
+      },
+      "data_incomplete": {
+        "value": "не удалось прочитать все строки: {tables}, поэтому скрипт не создан",
+        "location": "Deploy Cart → Status: reason why no script was made for review when the rows of some tables could not be read to the end; {tables} lists them."
       }
     },
     "designer": {
@@ -44191,6 +44207,14 @@
         "names_source_database": {
           "value": "{object_name}: в определении указана база данных {database}, поэтому после восстановления в другую базу данных объект по-прежнему использует {database}",
           "location": "Database Dump → Warnings: MySQL and MariaDB, for a view, routine or trigger whose own text names the exported database; {object_name} is the object and {database} the database name."
+        },
+        "events_unavailable": {
+          "value": "Не удалось прочитать запланированные события и пакеты, а экспорт никогда их не содержит: {detail}",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, when the list of scheduled events (CREATE EVENT) and MariaDB packages (CREATE PACKAGE) cannot be read; {detail} is the error."
+        },
+        "row_history_unavailable": {
+          "value": "Не удалось прочитать таблицы с системным версионированием. Если они есть в базе данных, экспорт содержит их текущие строки, но не историю строк: {detail}",
+          "location": "Database Dump → Warnings: MariaDB, when the list of system-versioned tables cannot be read; {detail} is the error."
         },
         "events_not_exported": {
           "value": "Запланированные события и пакеты не экспортируются: {names}",
@@ -70458,6 +70482,18 @@
       "tenant_scoping_connect": {
         "value": "Подключитесь к базе данных, чтобы настроить разграничение по арендаторам",
         "location": "Tools → Tenant Scoping → Status bar: info message shown when Tenant Scoping is opened with no active connection; asks the user to connect to a database first."
+      },
+      "schedule_result_incomplete": {
+        "value": "Неполный результат — не удалось прочитать все строки: {tables}; старые файлы сохранены. Результат в {path}",
+        "location": "Settings → Scheduled Dumps → Last result column: result when the rows of some tables could not be read to the end; {tables} lists them, {path} is the output file. Older files are kept."
+      },
+      "schedule_incomplete": {
+        "value": "Запланированная задача ({kind}) для {database} выполнена не полностью: не удалось прочитать все строки: {tables}",
+        "location": "Workbench → Status bar: error shown when a scheduled task finished but could not read some tables to the end; {kind} is the task kind (dump, backup, or export), {database} the database, {tables} the tables."
+      },
+      "schedule_result_with_warnings": {
+        "value": "{result} · Предупреждения ({count}): {warnings}",
+        "location": "Settings → Scheduled Dumps → Last result column: added when a run had warnings; {result} is the result text, {count} the number of warnings, {warnings} the first ones."
       }
     },
     "transaction_close": {

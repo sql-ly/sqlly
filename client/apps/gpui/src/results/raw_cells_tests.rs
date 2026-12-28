@@ -9,7 +9,7 @@ const ALLOWED: &str = include_str!("raw_cells_allowed.txt");
 
 /// Names that hand out values: of a result on screen, of the file of a large
 /// one, or of a query's own events.
-const READERS: [&str; 43] = [
+const READERS: [&str; 45] = [
     "QueryEvent::Rows",
     "ResultCache::default_store",
     "SpillReader::open",
@@ -20,6 +20,7 @@ const READERS: [&str; 43] = [
     "display_row_source",
     "execute_collect",
     "execute_collect_cancellable",
+    "execute_collect_whole",
     "execute_collect_with_cap",
     "execute_full_values",
     "export_source",
@@ -41,6 +42,7 @@ const READERS: [&str; 43] = [
     "resolve_visible_rows",
     "result_set_at",
     "rows_from_grid_state",
+    "run_query_whole",
     "run_query_with_cap",
     "snapshot_output",
     "snapshot_sets",

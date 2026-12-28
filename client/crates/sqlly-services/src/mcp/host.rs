@@ -4146,16 +4146,17 @@ mod imp {
             sql: &str,
             message: String,
         ) -> String {
+            // Masked first: a stored value or the statement can hold the words
+            // of a refusal.
+            let message = crate::masking::mask_error_values_on(
+                profile.database_type,
+                &self.rules.masking(),
+                &profile.masking,
+                sql,
+                &message,
+            );
             sqlly_intel::query::safety::explain_read_only_refusal(profile.database_type, &message)
-                .unwrap_or_else(|| {
-                    crate::masking::mask_error_values_on(
-                        profile.database_type,
-                        &self.rules.masking(),
-                        &profile.masking,
-                        sql,
-                        &message,
-                    )
-                })
+                .unwrap_or(message)
         }
 
         /// What an agent may see of `doc`, the plan of `sql`. A plan can quote
@@ -7834,6 +7835,15 @@ mod imp {
         /// What `tool` says when the server refuses `sql`, sooner or later.
         async fn refusals(tool: &str, engine: DatabaseType, sql: &str) -> Vec<String> {
             let message = "Numeric value 'ann@x.org' is not recognized";
+            refusals_with(message, tool, engine, sql).await
+        }
+
+        async fn refusals_with(
+            message: &'static str,
+            tool: &str,
+            engine: DatabaseType,
+            sql: &str,
+        ) -> Vec<String> {
             let db = Some("main");
             let mut out = Vec::new();
             for at_once in [true, false] {
@@ -7885,6 +7895,19 @@ mod imp {
             let sql = "SELECT id FROM people WHERE city = pick_fn(1)";
             for text in refusals("explain", DatabaseType::Postgres, sql).await {
                 assert!(!text.contains("ann@x"), "{text}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_masked_value_with_the_words_of_a_refusal_stays_masked() {
+            let sql = "SELECT CAST(email AS INT) FROM people";
+            let message = "Numeric value 'ann@x.org read-only transaction' is not recognized";
+            for text in refusals_with(message, "explain", DatabaseType::Postgres, sql).await {
+                assert!(!text.contains("ann@x"), "{text}");
+            }
+            let message = "cannot execute INSERT in a read-only transaction";
+            for text in refusals_with(message, "explain", DatabaseType::Postgres, sql).await {
+                assert!(text.contains("AI queries run read-only"), "{text}");
             }
         }
 

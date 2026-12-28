@@ -399,12 +399,29 @@ fn signature_tokens(definition: &str) -> Vec<String> {
         .collect()
 }
 
-fn dice_similarity(left: &[String], right: &[String]) -> u8 {
+/// The share of `left` tokens that `right` also has, `None` below
+/// [`RENAME_SIMILARITY_THRESHOLD`]. It gives up as soon as the threshold is
+/// out of reach, since most pairs have nothing in common.
+fn rename_similarity(
+    left: &[String],
+    right: &[String],
+    right_tokens: &std::collections::HashSet<&str>,
+) -> Option<u8> {
+    let total = left.len() + right.len();
+    let needed = (usize::from(RENAME_SIMILARITY_THRESHOLD) * total).div_ceil(200);
+    let mut may_miss = left.len().checked_sub(needed)?;
     if left.is_empty() || right.is_empty() {
-        return 0;
+        return None;
     }
-    let intersection = left.iter().filter(|token| right.contains(token)).count();
-    ((2 * intersection * 100) / (left.len() + right.len())) as u8
+    let mut shared = 0;
+    for token in left {
+        if right_tokens.contains(token.as_str()) {
+            shared += 1;
+        } else {
+            may_miss = may_miss.checked_sub(1)?;
+        }
+    }
+    Some(((2 * shared * 100) / total) as u8)
 }
 
 pub fn detect_renames(differences: &[ComparedDifference]) -> Vec<RenameCandidate> {
@@ -416,22 +433,34 @@ pub fn detect_renames(differences: &[ComparedDifference]) -> Vec<RenameCandidate
         .iter()
         .filter(|d| d.status == DifferenceStatus::ExtraInTarget)
         .collect();
+    // Split each definition once: they arrive whole and can be long.
+    let extra_tokens: Vec<Vec<String>> = extra
+        .iter()
+        .map(|d| signature_tokens(&d.object.definition))
+        .collect();
+    let extra: Vec<_> = extra
+        .into_iter()
+        .zip(&extra_tokens)
+        .map(|(d, tokens)| {
+            let distinct: std::collections::HashSet<&str> =
+                tokens.iter().map(String::as_str).collect();
+            (d, tokens, distinct)
+        })
+        .collect();
     let mut candidates = Vec::new();
     for source in &missing {
         if source.object.definition.trim().is_empty() {
             continue;
         }
         let source_tokens = signature_tokens(&source.object.definition);
-        for target in &extra {
+        for (target, target_tokens, distinct) in &extra {
             if source.object.kind != target.object.kind
                 || source.object.schema != target.object.schema
                 || target.object.definition.trim().is_empty()
             {
                 continue;
             }
-            let similarity =
-                dice_similarity(&source_tokens, &signature_tokens(&target.object.definition));
-            if similarity >= RENAME_SIMILARITY_THRESHOLD {
+            if let Some(similarity) = rename_similarity(&source_tokens, target_tokens, distinct) {
                 candidates.push(RenameCandidate {
                     kind: source.object.kind.clone(),
                     schema: source.object.schema.clone(),
@@ -532,8 +561,12 @@ pub fn apply_renames(differences: &mut Vec<ComparedDifference>, accepted: &[Rena
     differences.sort_by(|left, right| object_key(&left.object).cmp(&object_key(&right.object)));
 }
 
+/// `text` as comments, one for each line. A line ends at any break that ends
+/// a comment on some engine, a lone carriage return too.
 pub fn comment_block(text: &str) -> String {
-    text.lines()
+    text.replace("\r\n", "\n")
+        .replace(['\r', '\u{2028}', '\u{2029}', '\u{85}'], "\n")
+        .lines()
         .map(|line| format!("-- {line}"))
         .collect::<Vec<_>>()
         .join("\n")
@@ -951,6 +984,15 @@ fn duckdb_create_or_replace(definition: &str) -> String {
     definition.to_string()
 }
 
+/// `schema.name`, each part quoted on its own.
+fn dotted(quote: fn(&str) -> String, schema: &str, name: &str) -> String {
+    if schema.is_empty() {
+        quote(name)
+    } else {
+        format!("{}.{}", quote(schema), quote(name))
+    }
+}
+
 fn rename_sql(
     rename_from: &str,
     object: &SchemaObject,
@@ -960,43 +1002,47 @@ fn rename_sql(
     let to_name = &object.name;
     match target_type.connection_kind() {
         ConnectionKind::Tds => {
-            let from = if schema.is_empty() {
-                bracket_quote(rename_from)
-            } else {
-                format!("{}.{}", bracket_quote(schema), bracket_quote(rename_from))
+            // The new name is taken as it is: brackets or a schema would
+            // become part of it.
+            // Keys, indexes and triggers are listed as `Table.Name`, which
+            // sp_rename would not find. They follow their table anyway.
+            let own_name = matches!(object.kind.as_str(), "TABLE" | "VIEW" | "ROUTINE");
+            let rename = |from: &str, to: &str| {
+                if !own_name {
+                    let note = format!("rename {schema}.{from} -> {to}");
+                    let note = crate::script_set::comment_safe(&note);
+                    return format!("-- Manual review: {note}");
+                }
+                format!(
+                    "EXEC sp_rename N'{}', N'{}';",
+                    dotted(bracket_quote, schema, from).replace('\'', "''"),
+                    to.replace('\'', "''")
+                )
             };
-            let to = if schema.is_empty() {
-                bracket_quote(to_name)
-            } else {
-                format!("{}.{}", bracket_quote(schema), bracket_quote(to_name))
-            };
-            (
-                format!("EXEC sp_rename N'{from}', N'{to}';"),
-                format!("EXEC sp_rename N'{to}', N'{from}';"),
-            )
+            (rename(rename_from, to_name), rename(to_name, rename_from))
         }
         ConnectionKind::PostgresWire => match object.kind.as_str() {
             "TABLE" => (
                 format!(
                     "ALTER TABLE {} RENAME TO {};",
-                    pg_quote(&format!("{schema}.{rename_from}")),
+                    dotted(pg_quote, schema, rename_from),
                     pg_quote(to_name)
                 ),
                 format!(
                     "ALTER TABLE {} RENAME TO {};",
-                    pg_quote(&format!("{schema}.{to_name}")),
+                    dotted(pg_quote, schema, to_name),
                     pg_quote(rename_from)
                 ),
             ),
             "VIEW" => (
                 format!(
                     "ALTER VIEW {} RENAME TO {};",
-                    pg_quote(&format!("{schema}.{rename_from}")),
+                    dotted(pg_quote, schema, rename_from),
                     pg_quote(to_name)
                 ),
                 format!(
                     "ALTER VIEW {} RENAME TO {};",
-                    pg_quote(&format!("{schema}.{to_name}")),
+                    dotted(pg_quote, schema, to_name),
                     pg_quote(rename_from)
                 ),
             ),
@@ -1016,13 +1062,13 @@ fn rename_sql(
                 (
                     format!(
                         "RENAME TABLE {} TO {};",
-                        mysql_quote(&format!("{schema}.{rename_from}")),
-                        mysql_quote(&format!("{schema}.{to_name}"))
+                        dotted(mysql_quote, schema, rename_from),
+                        dotted(mysql_quote, schema, to_name)
                     ),
                     format!(
                         "RENAME TABLE {} TO {};",
-                        mysql_quote(&format!("{schema}.{to_name}")),
-                        mysql_quote(&format!("{schema}.{rename_from}"))
+                        dotted(mysql_quote, schema, to_name),
+                        dotted(mysql_quote, schema, rename_from)
                     ),
                 )
             } else {
@@ -1041,8 +1087,16 @@ fn rename_sql(
         ConnectionKind::SqliteFile | ConnectionKind::HranaHttp => {
             if object.kind == "TABLE" {
                 (
-                    format!("ALTER TABLE {rename_from} RENAME TO {to_name};"),
-                    format!("ALTER TABLE {to_name} RENAME TO {rename_from};"),
+                    format!(
+                        "ALTER TABLE {} RENAME TO {};",
+                        pg_quote(rename_from),
+                        pg_quote(to_name)
+                    ),
+                    format!(
+                        "ALTER TABLE {} RENAME TO {};",
+                        pg_quote(to_name),
+                        pg_quote(rename_from)
+                    ),
                 )
             } else {
                 (
@@ -1365,6 +1419,9 @@ fn step_for_difference(
         ),
         DifferenceStatus::Renamed { from } if same_engine => {
             let (rename_forward, rename_back) = rename_sql(from, &difference.object, target_type);
+            // On SQL Server, the note for a key or an index is nothing to run.
+            let renames = target_type.connection_kind() != ConnectionKind::Tds
+                || !rename_forward.starts_with("--");
             if let Some(target_def) = difference.target_definition.as_deref()
                 && comparable_definition(target_def)
                     != comparable_definition(&difference.object.definition)
@@ -1375,7 +1432,7 @@ fn step_for_difference(
                     target_definition: Some(target_def.to_string()),
                     note: difference.note.clone(),
                 };
-                let (changed_sql, changed_rollback, _) =
+                let (changed_sql, changed_rollback, changes) =
                     changed_definition_sql(&changed, target_type, target_postgres_major, plan);
                 return Some(DeployStep {
                     identity: identity.clone(),
@@ -1384,10 +1441,10 @@ fn step_for_difference(
                     definition: difference.object.definition.clone(),
                     sql: format!("{rename_forward}\n{changed_sql}"),
                     rollback_sql: format!("{changed_rollback}\n{rename_back}"),
-                    runnable: true,
+                    runnable: renames || changes,
                 });
             }
-            (rename_forward, rename_back, true)
+            (rename_forward, rename_back, renames)
         }
         DifferenceStatus::Renamed { .. } => (
             format!("-- Manual review: rename {identity}"),
@@ -1414,54 +1471,70 @@ fn step_for_difference(
     })
 }
 
-fn view_references(definition: &str, other_name: &str) -> bool {
-    let upper = definition.to_ascii_uppercase();
-    let name_upper = other_name.to_ascii_uppercase();
-    [
-        format!("[{name_upper}]"),
-        format!("\"{name_upper}\""),
-        format!("`{name_upper}`"),
-        format!(" {name_upper} "),
-        format!(" {name_upper}."),
-        format!(".{name_upper} "),
-    ]
-    .iter()
-    .any(|needle| upper.contains(needle))
+/// Whether the upper-case `definition` mentions the upper-case `name`.
+fn view_references(definition: &str, name: &str) -> bool {
+    // Most definitions do not hold the name at all, and one search tells.
+    definition.contains(name)
+        && [
+            format!("[{name}]"),
+            format!("\"{name}\""),
+            format!("`{name}`"),
+            format!(" {name} "),
+            format!(" {name}."),
+            format!(".{name} "),
+        ]
+        .iter()
+        .any(|needle| definition.contains(needle))
 }
 
 fn order_view_steps(steps: &mut [DeployStep], warnings: &mut Vec<sqlly_core::DisplayMessage>) {
     let len = steps.len();
+    // Name and definition of each view and routine, in the first order.
+    // `order` says which of them now stands where, and each pair is searched
+    // once: definitions arrive whole and can be long.
+    let views: Vec<Option<(String, String)>> = steps
+        .iter()
+        .map(|step| {
+            matches!(step.kind.as_str(), "VIEW" | "ROUTINE").then(|| {
+                (
+                    step.object_name().to_ascii_uppercase(),
+                    step.definition.to_ascii_uppercase(),
+                )
+            })
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..len).collect();
+    let mut known = std::collections::HashMap::<(usize, usize), bool>::new();
+    let mut references = |a: usize, b: usize| {
+        *known
+            .entry((a, b))
+            .or_insert_with(|| match (&views[a], &views[b]) {
+                (Some((_, definition)), Some((name, _))) => view_references(definition, name),
+                _ => false,
+            })
+    };
+    let mut warned = std::collections::HashSet::new();
     for _ in 0..len.saturating_mul(len) {
         let mut swapped = false;
         for i in 0..len.saturating_sub(1) {
-            let (left, right) = steps.split_at_mut(i + 1);
-            let a = &left[i];
-            let b = &mut right[0];
-            let a_view = a.kind == "VIEW" || a.kind == "ROUTINE";
-            let b_view = b.kind == "VIEW" || b.kind == "ROUTINE";
-            if a_view
-                && b_view
-                && view_references(&a.definition, &b.object_name())
-                && view_references(&b.definition, &a.object_name())
-            {
+            let (a, b) = (order[i], order[i + 1]);
+            if !references(a, b) {
+                continue;
+            }
+            if !references(b, a) {
+                steps.swap(i, i + 1);
+                order.swap(i, i + 1);
+                swapped = true;
+            } else if warned.insert((a.min(b), a.max(b))) {
+                let (first, second) = (&steps[i].identity, &steps[i + 1].identity);
                 warnings.push(
                     sqlly_core::DisplayMessage::new(
                         "services.schema_compare.warnings.view_order",
-                        format!(
-                            "Could not order views {} and {}; review manually.",
-                            a.identity, b.identity
-                        ),
+                        format!("Could not order views {first} and {second}; review manually."),
                     )
-                    .with_arg("first_object", a.identity.clone())
-                    .with_arg("second_object", b.identity.clone()),
+                    .with_arg("first_object", first.clone())
+                    .with_arg("second_object", second.clone()),
                 );
-            } else if a_view
-                && b_view
-                && view_references(&a.definition, &b.object_name())
-                && !view_references(&b.definition, &a.object_name())
-            {
-                std::mem::swap(&mut left[i], &mut right[0]);
-                swapped = true;
             }
         }
         if !swapped {
@@ -2351,6 +2424,41 @@ mod tests {
     }
 
     #[test]
+    fn a_rename_quotes_each_part_of_a_name_on_its_own() {
+        for (engine, schema, forward, back) in [
+            (
+                DatabaseType::SqlServer,
+                "dbo",
+                "EXEC sp_rename N'[dbo].[old''s]', N'new [x]';",
+                "EXEC sp_rename N'[dbo].[new [x]]]', N'old''s';",
+            ),
+            (
+                DatabaseType::Postgres,
+                "public",
+                r#"ALTER TABLE "public"."old's" RENAME TO "new [x]";"#,
+                r#"ALTER TABLE "public"."new [x]" RENAME TO "old's";"#,
+            ),
+            (
+                DatabaseType::MySql,
+                "shop",
+                "RENAME TABLE `shop`.`old's` TO `shop`.`new [x]`;",
+                "RENAME TABLE `shop`.`new [x]` TO `shop`.`old's`;",
+            ),
+            (
+                DatabaseType::Sqlite,
+                "main",
+                r#"ALTER TABLE "old's" RENAME TO "new [x]";"#,
+                r#"ALTER TABLE "new [x]" RENAME TO "old's";"#,
+            ),
+        ] {
+            let table = obj(schema, "new [x]", "TABLE", "id int");
+            let (there, and_back) = rename_sql("old's", &table, engine);
+            assert_eq!(there, forward, "{engine:?}");
+            assert_eq!(and_back, back, "{engine:?}");
+        }
+    }
+
+    #[test]
     fn renamed_table_scripts_sp_rename_on_sql_server() {
         let mut diffs = vec![ComparedDifference {
             status: DifferenceStatus::Renamed {
@@ -2664,6 +2772,118 @@ mod tests {
         );
         assert!(mv.runnable);
         assert!(plan.warnings.iter().any(|w| w.contains("inner table")));
+    }
+
+    /// Comparing every new object with every old one took minutes when each
+    /// pair split both definitions again.
+    #[test]
+    fn renames_among_many_long_definitions_are_found_quickly() {
+        let body = |object: usize| {
+            (0..600)
+                .map(|column| format!("{} AS column_{object}_{column}", "x".repeat(80)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let side = |status: DifferenceStatus, prefix: &str| {
+            (0..300)
+                .map(|n| ComparedDifference {
+                    status: status.clone(),
+                    object: obj("dbo", &format!("{prefix}{n}"), "ROUTINE", &body(n)),
+                    target_definition: None,
+                    note: String::new(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut differences = side(DifferenceStatus::MissingInTarget, "new_");
+        differences.extend(side(DifferenceStatus::ExtraInTarget, "old_"));
+        let started = std::time::Instant::now();
+        let renames = detect_renames(&differences);
+        let took = started.elapsed();
+        assert_eq!(renames.len(), 300);
+        assert!(renames.iter().all(|r| r.similarity_percent == 100
+            && r.from_name.trim_start_matches("old_") == r.to_name.trim_start_matches("new_")));
+        assert!(took.as_secs() < 30, "{took:?}");
+    }
+
+    /// Every view uses all later ones, so each pair has to change places.
+    /// Each comparison used to copy both definitions in upper case.
+    #[test]
+    fn many_long_views_are_ordered_quickly() {
+        const VIEWS: usize = 300;
+        let filler = "x".repeat(10_000);
+        let mut steps: Vec<DeployStep> = (0..VIEWS)
+            .map(|n| {
+                let uses: String = (n + 1..VIEWS).map(|m| format!("[v{m}] ")).collect();
+                DeployStep {
+                    identity: format!("dbo.v{n}"),
+                    kind: "VIEW".into(),
+                    status: DifferenceStatus::MissingInTarget,
+                    definition: format!("SELECT {uses}{filler}"),
+                    sql: String::new(),
+                    rollback_sql: String::new(),
+                    runnable: true,
+                }
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        order_view_steps(&mut steps, &mut Vec::new());
+        let took = started.elapsed();
+        let names: Vec<_> = steps.iter().map(DeployStep::object_name).collect();
+        let expected: Vec<_> = (0..VIEWS).rev().map(|n| format!("v{n}")).collect();
+        assert_eq!(names, expected);
+        assert!(took.as_secs() < 30, "{took:?}");
+    }
+
+    #[test]
+    fn a_view_comes_after_the_one_it_uses() {
+        let step = |name: &str, definition: &str| DeployStep {
+            identity: format!("dbo.{name}"),
+            kind: "VIEW".into(),
+            status: DifferenceStatus::MissingInTarget,
+            definition: definition.into(),
+            sql: String::new(),
+            rollback_sql: String::new(),
+            runnable: true,
+        };
+        let mut steps = [
+            step("top", "SELECT * FROM dbo.base WHERE 1 = 1"),
+            step("base", "SELECT 1"),
+            step("left", "SELECT * FROM [right]"),
+            step("right", "SELECT * FROM [left]"),
+        ];
+        let mut warnings = Vec::new();
+        order_view_steps(&mut steps, &mut warnings);
+        let names: Vec<_> = steps.iter().map(DeployStep::object_name).collect();
+        assert_eq!(names, ["base", "top", "left", "right"]);
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn a_rename_needs_eighty_percent_of_its_columns() {
+        let side = |status, name: &str, definition: &str| ComparedDifference {
+            status,
+            object: obj("dbo", name, "TABLE", definition),
+            target_definition: None,
+            note: String::new(),
+        };
+        for (old, similarity) in [
+            ("a, b, c, d, e", Some(100)),
+            ("a, b, c, d, x", Some(80)),
+            ("a, b, c, x, y", None),
+            ("a, b, c, d", Some(88)),
+            ("a, b", None),
+            ("a", None),
+        ] {
+            let found = detect_renames(&[
+                side(DifferenceStatus::MissingInTarget, "new", "a, b, c, d, e"),
+                side(DifferenceStatus::ExtraInTarget, "old", old),
+            ]);
+            assert_eq!(
+                found.first().map(|r| r.similarity_percent),
+                similarity,
+                "{old}"
+            );
+        }
     }
 
     #[test]

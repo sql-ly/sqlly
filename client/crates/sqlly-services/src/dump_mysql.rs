@@ -9,7 +9,10 @@
 
 use std::collections::BTreeSet;
 
-use sqlly_core::{CellValue, ConnectionProfile, DatabaseType, DisplayMessage, ObjectKind};
+use sqlly_core::{
+    CellValue, ConnectionProfile, DatabaseType, DisplayMessage, ObjectKind, StudioError,
+    StudioResult,
+};
 use sqlly_lang::sqllex::{StrictLexer, Token, TokenKind};
 use sqlly_lang::sqlmodel::Dialect;
 
@@ -473,20 +476,35 @@ pub(crate) fn backslash_warning(object: &str) -> DisplayMessage {
 }
 
 /// The scheduled events and MariaDB packages of the database, which a dump
-/// does not contain.
+/// does not contain, or that they could not be read.
 pub(crate) async fn events_warning(
     queries: &dyn QueryExecutor,
     profile: &ConnectionProfile,
 ) -> Option<DisplayMessage> {
-    let rows = crate::ddl::collect_rows(
+    let read = crate::ddl::collect_rows(
         queries,
         profile.clone(),
         "SELECT event_name AS name FROM information_schema.events WHERE event_schema = DATABASE() \
          UNION SELECT routine_name FROM information_schema.routines \
          WHERE routine_schema = DATABASE() AND routine_type LIKE 'PACKAGE%' ORDER BY name",
     )
-    .await
-    .ok()?;
+    .await;
+    let rows = match read {
+        Ok(rows) => rows,
+        // Some compatible servers have no events, and no list of them.
+        Err(_) if has_no_events_list(queries, profile).await => return None,
+        Err(error) => {
+            return Some(
+                DisplayMessage::new(
+                    "services.dump.warnings.events_unavailable",
+                    format!(
+                        "Scheduled events and packages could not be read, and an export never contains them: {error}"
+                    ),
+                )
+                .with_arg("detail", error.to_string()),
+            );
+        }
+    };
     let names: Vec<String> = rows
         .iter()
         .filter_map(|row| match row.first() {
@@ -507,23 +525,46 @@ pub(crate) async fn events_warning(
     )
 }
 
+/// Whether the server says that it has no list of events. When that cannot be
+/// read either, the answer is no.
+async fn has_no_events_list(queries: &dyn QueryExecutor, profile: &ConnectionProfile) -> bool {
+    crate::ddl::collect_rows(
+        queries,
+        profile.clone(),
+        "SELECT table_name FROM information_schema.tables \
+         WHERE LOWER(table_schema) = 'information_schema' AND LOWER(table_name) = 'events'",
+    )
+    .await
+    .is_ok_and(|rows| rows.is_empty())
+}
+
 /// The system-versioned tables of a MariaDB database. An export holds their
 /// current rows only.
 pub(crate) async fn versioned_tables(
     queries: &dyn QueryExecutor,
     profile: &ConnectionProfile,
-) -> BTreeSet<String> {
-    crate::ddl::collect_rows(
+) -> StudioResult<BTreeSet<String>> {
+    let rows = crate::ddl::collect_rows(
         queries,
         profile.clone(),
         "SELECT table_name FROM information_schema.tables \
          WHERE table_schema = DATABASE() AND table_type = 'SYSTEM VERSIONED'",
     )
-    .await
-    .unwrap_or_default()
-    .iter()
-    .filter_map(|row| cell_text(row.first()))
-    .collect()
+    .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| cell_text(row.first()))
+        .collect())
+}
+
+pub(crate) const ROW_HISTORY_UNREAD: &str = "System-versioned tables could not be read. If the database has any, the export has their current rows, but not their row history";
+
+pub(crate) fn row_history_unread_warning(error: &StudioError) -> DisplayMessage {
+    DisplayMessage::new(
+        "services.dump.warnings.row_history_unavailable",
+        format!("{ROW_HISTORY_UNREAD}: {error}"),
+    )
+    .with_arg("detail", error.to_string())
 }
 
 pub(crate) fn row_history_warning(object: &str) -> DisplayMessage {

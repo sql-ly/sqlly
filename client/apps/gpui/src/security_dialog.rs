@@ -659,16 +659,19 @@ async fn execute_collect(
     profile: &ConnectionProfile,
     sql: &str,
 ) -> QueryOutcome {
+    match services.queries.execute(profile, sql, 256).await {
+        Ok(handle) => collect(handle).await,
+        Err(e) => QueryOutcome {
+            error: Some(crate::localization::message(e.message())),
+            ..Default::default()
+        },
+    }
+}
+
+async fn collect(mut handle: sqlly_services::QueryHandle) -> QueryOutcome {
     let mut outcome = QueryOutcome::default();
-    let mut handle = match services.queries.execute(profile, sql, 256).await {
-        Ok(handle) => handle,
-        Err(e) => {
-            outcome.error = Some(crate::localization::message(e.message()));
-            return outcome;
-        }
-    };
-    while let Some(event) = handle.events.recv().await {
-        match event {
+    loop {
+        match handle.events.recv().await.unwrap_or(QueryEvent::Cancelled) {
             QueryEvent::ResultSet { index, .. } => {
                 if outcome.sets.len() <= index {
                     outcome.sets.resize(index + 1, Vec::new());
@@ -683,7 +686,14 @@ async fn execute_collect(
             QueryEvent::Error { message } => {
                 outcome.error = Some(message);
             }
-            QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+            QueryEvent::Completed { .. } => break,
+            QueryEvent::Cancelled => {
+                // Nobody can say whether it ran, so the next one must wait.
+                outcome.error.get_or_insert_with(|| {
+                    crate::localization::message(sqlly_core::StudioError::QueryCancelled.message())
+                });
+                break;
+            }
             _ => {}
         }
     }
@@ -5937,6 +5947,27 @@ mod tests {
 
     fn test_admin() -> DefaultAdminToolsService {
         DefaultAdminToolsService
+    }
+
+    #[tokio::test]
+    async fn a_statement_that_stops_early_has_an_error() {
+        for (ending, succeeds) in [
+            (Some(QueryEvent::Completed { elapsed_ms: 1 }), true),
+            (Some(QueryEvent::Cancelled), false),
+            (None, false),
+        ] {
+            let (tx, events) = tokio::sync::mpsc::channel(1);
+            if let Some(ending) = ending {
+                tx.send(ending).await.unwrap();
+            }
+            drop(tx);
+            let outcome = collect(sqlly_services::QueryHandle {
+                task_id: "t".into(),
+                events,
+            })
+            .await;
+            assert_eq!(outcome.error.is_none(), succeeds);
+        }
     }
 
     #[test]

@@ -48,6 +48,18 @@ pub async fn run(args: DumpArgs, json: bool) -> ExitCode {
 
 fn finish_report(json: bool, report: DumpReport) -> ExitCode {
     let data = report_to_json(&report);
+    if !report.incomplete.is_empty() && !report.cancelled {
+        if !json {
+            for warning in &report.warnings {
+                eprintln!("warning: {warning}");
+            }
+        }
+        let error = CliError::sql(format!(
+            "the dump is incomplete: some rows of {} could not be read",
+            report.incomplete.join(", ")
+        ));
+        return crate::agent::emit_incomplete(json, &report_summary(&report), data, error);
+    }
     if !json && !report.cancelled {
         for warning in &report.warnings {
             eprintln!("warning: {warning}");
@@ -371,6 +383,7 @@ fn report_to_json(report: &DumpReport) -> Value {
         "rows_written": report.rows_written,
         "bytes_written": report.bytes_written,
         "warnings": report.warnings.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "incomplete": report.incomplete,
         "elapsed_ms": report.elapsed_ms,
         "cancelled": report.cancelled,
     })
@@ -631,12 +644,33 @@ mod tests {
     }
 
     #[test]
+    fn an_incomplete_dump_is_an_error() {
+        let report = |incomplete: Vec<String>| DumpReport {
+            files: vec![PathBuf::from("out.sql")],
+            rows_written: 1,
+            bytes_written: 9,
+            warnings: Vec::new(),
+            incomplete,
+            elapsed_ms: 5,
+            cancelled: false,
+        };
+        for json in [false, true] {
+            assert_eq!(finish_report(json, report(Vec::new())), ExitCode::Ok);
+            let cut_off = report(vec!["dbo.orders".into()]);
+            assert_eq!(finish_report(json, cut_off), ExitCode::Error);
+        }
+        let data = report_to_json(&report(vec!["dbo.orders".into()]));
+        assert_eq!(data["incomplete"], json!(["dbo.orders"]));
+    }
+
+    #[test]
     fn text_summary_names_rows_and_output() {
         let report = DumpReport {
             files: vec![PathBuf::from("out.sql")],
             rows_written: 12,
             bytes_written: 340,
             warnings: Vec::new(),
+            incomplete: Vec::new(),
             elapsed_ms: 5,
             cancelled: false,
         };

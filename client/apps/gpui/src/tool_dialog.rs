@@ -366,16 +366,38 @@ pub async fn execute_collect_with_cap(
     sql: &str,
     row_cap: usize,
 ) -> ToolQueryOutcome {
+    let started = services.queries.execute(profile, sql, 256).await;
+    collect(started, row_cap).await
+}
+
+/// [`execute_collect`] with every value whole instead of cut to the grid's
+/// preview, for a caller that compares or stores what it reads.
+async fn execute_collect_whole(
+    services: &Services,
+    profile: &ConnectionProfile,
+    sql: &str,
+) -> ToolQueryOutcome {
+    let started = services
+        .queries
+        .execute_full_values(profile, None, sql, 256)
+        .await;
+    collect(started, TOOL_QUERY_ROW_CAP).await
+}
+
+async fn collect(
+    started: sqlly_core::StudioResult<sqlly_services::QueryHandle>,
+    row_cap: usize,
+) -> ToolQueryOutcome {
     let mut outcome = ToolQueryOutcome::default();
-    let mut handle = match services.queries.execute(profile, sql, 256).await {
+    let mut handle = match started {
         Ok(handle) => handle,
         Err(e) => {
             outcome.error = Some(e.to_string());
             return outcome;
         }
     };
-    while let Some(event) = handle.events.recv().await {
-        match event {
+    loop {
+        match handle.events.recv().await.unwrap_or(QueryEvent::Cancelled) {
             QueryEvent::ResultSet { index, columns } => {
                 if outcome.sets.len() <= index {
                     outcome.sets.resize_with(index + 1, ToolQuerySet::default);
@@ -393,7 +415,14 @@ pub async fn execute_collect_with_cap(
             QueryEvent::Error { message } => {
                 outcome.error = Some(message);
             }
-            QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+            QueryEvent::Completed { .. } => break,
+            QueryEvent::Cancelled => {
+                // An error that came first says more.
+                outcome
+                    .error
+                    .get_or_insert_with(|| sqlly_services::query::STOPPED_EARLY.to_string());
+                break;
+            }
             _ => {}
         }
     }
@@ -421,6 +450,29 @@ pub fn run_query_with_cap<V: 'static>(
     cx: &mut Context<V>,
     on_done: impl FnOnce(&mut V, ToolQueryOutcome, &mut Context<V>) + 'static,
 ) {
+    run_collect(context, sql, Some(row_cap), cx, on_done)
+}
+
+/// [`run_query`] with every value whole instead of cut to the grid's preview,
+/// for a caller that compares or stores what it reads.
+pub fn run_query_whole<V: 'static>(
+    context: &ToolDialogContext,
+    sql: String,
+    cx: &mut Context<V>,
+    on_done: impl FnOnce(&mut V, ToolQueryOutcome, &mut Context<V>) + 'static,
+) {
+    run_collect(context, sql, None, cx, on_done)
+}
+
+/// `preview_cap` is the row cap of a read with preview values, `None` a read
+/// with whole ones.
+fn run_collect<V: 'static>(
+    context: &ToolDialogContext,
+    sql: String,
+    preview_cap: Option<usize>,
+    cx: &mut Context<V>,
+    on_done: impl FnOnce(&mut V, ToolQueryOutcome, &mut Context<V>) + 'static,
+) {
     let services = context.services.clone();
     let profile = context.profile.clone();
     // Run `execute_collect` off the UI thread as a gpui background `Task`, then
@@ -434,7 +486,7 @@ pub fn run_query_with_cap<V: 'static>(
     // TestScheduler pins local tasks to their spawning thread — the cross-thread
     // wake aborts the whole test binary (SIGABRT). Awaiting the gpui `Task`
     // (not a raw tokio channel) keeps the foreground wake on a gpui thread.
-    let task = cx.background_spawn(collect_on_background(services, profile, sql, row_cap));
+    let task = cx.background_spawn(collect_on_background(services, profile, sql, preview_cap));
     cx.spawn(async move |this, cx| {
         if let Some(outcome) = task.await {
             this.update(cx, |this, cx| on_done(this, outcome, cx)).ok();
@@ -621,23 +673,21 @@ async fn collect_on_background(
     services: Services,
     profile: ConnectionProfile,
     sql: String,
-    row_cap: usize,
+    preview_cap: Option<usize>,
 ) -> Option<ToolQueryOutcome> {
+    let read = async move {
+        match preview_cap {
+            Some(cap) => execute_collect_with_cap(&services, &profile, &sql, cap).await,
+            None => execute_collect_whole(&services, &profile, &sql).await,
+        }
+    };
     #[cfg(not(target_arch = "wasm32"))]
     {
-        Some(
-            crate::tokio_handle()
-                .block_on(execute_collect_with_cap(&services, &profile, &sql, row_cap)),
-        )
+        Some(crate::tokio_handle().block_on(read))
     }
     #[cfg(target_arch = "wasm32")]
     {
-        crate::tokio_handle()
-            .spawn(
-                async move { execute_collect_with_cap(&services, &profile, &sql, row_cap).await },
-            )
-            .await
-            .ok()
+        crate::tokio_handle().spawn(read).await.ok()
     }
 }
 
@@ -1089,6 +1139,67 @@ pub(crate) fn assert_card_inside_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stream that ends without `Completed` is not the whole answer: schema
+    /// compare would call every object it did not see extra, and drop it.
+    #[tokio::test]
+    async fn a_read_that_stops_early_has_an_error() {
+        for (ending, error) in [
+            (Some(QueryEvent::Completed { elapsed_ms: 1 }), None),
+            (
+                Some(QueryEvent::Cancelled),
+                Some(sqlly_services::query::STOPPED_EARLY),
+            ),
+            (None, Some(sqlly_services::query::STOPPED_EARLY)),
+            (
+                Some(QueryEvent::Error {
+                    message: "denied".into(),
+                }),
+                Some("denied"),
+            ),
+        ] {
+            let (tx, events) = tokio::sync::mpsc::channel(4);
+            let rows = vec![vec![CellValue::String("orders".into())]];
+            tx.send(QueryEvent::Rows { index: 0, rows }).await.unwrap();
+            if let Some(ending) = ending {
+                tx.send(ending).await.unwrap();
+            }
+            drop(tx);
+            let handle = sqlly_services::QueryHandle {
+                task_id: "t".into(),
+                events,
+            };
+            let outcome = collect(Ok(handle), 10).await;
+            assert_eq!(outcome.error.as_deref(), error);
+            assert_eq!(outcome.sets[0].rows.len(), 1);
+        }
+    }
+
+    /// Two procedures that differ only after the preview's 8 KiB must not
+    /// look the same.
+    #[tokio::test]
+    async fn a_whole_read_keeps_long_values() {
+        let mut profile = ConnectionProfile::sql_login(
+            "t",
+            ":memory:",
+            "",
+            sqlly_core::SecretRef {
+                provider: sqlly_core::SecretProvider::InMemory,
+                key: String::new(),
+            },
+        );
+        profile.database_type = sqlly_core::DatabaseType::Sqlite;
+        let sql = "SELECT hex(zeroblob(20000))";
+        let services = Services::new();
+        let length = |outcome: ToolQueryOutcome| match &outcome.sets[0].rows[0][0] {
+            CellValue::String(text) => text.len(),
+            other => panic!("{other:?}"),
+        };
+        let whole = execute_collect_whole(&services, &profile, sql).await;
+        assert_eq!(length(whole), 40_000);
+        let preview = execute_collect(&services, &profile, sql).await;
+        assert!(length(preview) < 40_000);
+    }
 
     /// Columns widen to fit their values, not only their header, up to the
     /// cap.

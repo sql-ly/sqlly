@@ -22346,6 +22346,14 @@
       "wrap_transaction_per_object_hint": {
         "location": "Export Database as SQL → Options: hint shown instead of the Wrap in a transaction checkbox when One file per object is ticked. BEGIN and COMMIT are SQL keywords and stay untranslated.",
         "value": "每個物件一個檔案時無法使用「包在一個交易中」：BEGIN 和 COMMIT 會位於不同的檔案中，只有所有檔案在同一個工作階段中依序執行時才構成一個交易。"
+      },
+      "incomplete": {
+        "value": "匯出不完整 — {tables} 中有部分資料列無法讀取。{path} 中缺少部分資料列",
+        "location": "Export Database as SQL → Completion: error status when the rows of some tables could not be read to the end; {tables} lists them, {path} is the file or folder."
+      },
+      "more_warnings": {
+        "value": "未顯示的警告：{count}",
+        "location": "Export Database as SQL → Completion: last line of the list of warnings when there are more than fit; {count} is how many are not shown."
       }
     },
     "database_search": {
@@ -22658,6 +22666,14 @@
       "will_skip": {
         "value": "將略過 {reason}",
         "location": "Deploy Cart → Target conflicts: warning identifying a group that generation will skip."
+      },
+      "export_incomplete": {
+        "value": "{tables} 中有部分資料列無法讀取；{path} 中的檔案不完整",
+        "location": "Deploy Cart → Status: reason why the export to files failed when the rows of some tables could not be read to the end; {tables} lists them, {path} is the folder."
+      },
+      "data_incomplete": {
+        "value": "{tables} 中有部分資料列無法讀取，因此未產生指令碼",
+        "location": "Deploy Cart → Status: reason why no script was made for review when the rows of some tables could not be read to the end; {tables} lists them."
       }
     },
     "designer": {
@@ -44191,6 +44207,14 @@
         "names_source_database": {
           "value": "{object_name}：其定義中寫明了資料庫 {database}，因此還原到其他資料庫後仍會使用 {database}",
           "location": "Database Dump → Warnings: MySQL and MariaDB, for a view, routine or trigger whose own text names the exported database; {object_name} is the object and {database} the database name."
+        },
+        "events_unavailable": {
+          "value": "無法讀取排程事件和套件，而匯出內容一律不包含它們：{detail}",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, when the list of scheduled events (CREATE EVENT) and MariaDB packages (CREATE PACKAGE) cannot be read; {detail} is the error."
+        },
+        "row_history_unavailable": {
+          "value": "無法讀取系統版本設定資料表。如果資料庫中有此類資料表，匯出內容包含其目前資料列，但不包含其資料列歷程記錄：{detail}",
+          "location": "Database Dump → Warnings: MariaDB, when the list of system-versioned tables cannot be read; {detail} is the error."
         },
         "events_not_exported": {
           "value": "排程事件和套件不會匯出：{names}",
@@ -70458,6 +70482,18 @@
       "tenant_scoping_connect": {
         "value": "連線到資料庫以設定租用戶範圍",
         "location": "Tools → Tenant Scoping → Status bar: info message shown when Tenant Scoping is opened with no active connection; asks the user to connect to a database first."
+      },
+      "schedule_result_incomplete": {
+        "value": "不完整 — {tables} 中有部分資料列無法讀取；舊檔案已保留。輸出位於 {path}",
+        "location": "Settings → Scheduled Dumps → Last result column: result when the rows of some tables could not be read to the end; {tables} lists them, {path} is the output file. Older files are kept."
+      },
+      "schedule_incomplete": {
+        "value": "{database} 的排程{kind}不完整：{tables} 中有部分資料列無法讀取",
+        "location": "Workbench → Status bar: error shown when a scheduled task finished but could not read some tables to the end; {kind} is the task kind (dump, backup, or export), {database} the database, {tables} the tables."
+      },
+      "schedule_result_with_warnings": {
+        "value": "{result} · 警告（{count}）：{warnings}",
+        "location": "Settings → Scheduled Dumps → Last result column: added when a run had warnings; {result} is the result text, {count} the number of warnings, {warnings} the first ones."
       }
     },
     "transaction_close": {

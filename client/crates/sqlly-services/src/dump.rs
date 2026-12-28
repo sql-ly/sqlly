@@ -33,7 +33,8 @@ use crate::dump_render::{
 /// `BufWriter` capacity for dump output files (128 KiB).
 const DUMP_BUF_CAPACITY: usize = 128 * 1024;
 use crate::metadata::{BulkColumnRow, profile_with_db};
-use crate::query::QueryEvent;
+use crate::query::{QueryEvent, STOPPED_EARLY};
+use crate::script_set::comment_safe;
 use crate::services::Services;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +61,9 @@ pub struct DumpReport {
     pub rows_written: u64,
     pub bytes_written: u64,
     pub warnings: Vec<sqlly_core::DisplayMessage>,
+    /// Tables whose rows could not be read, or not to the end. A report with one is
+    /// not a success, and no older copy may be deleted for it.
+    pub incomplete: Vec<String>,
     pub elapsed_ms: u128,
     pub cancelled: bool,
 }
@@ -327,6 +331,7 @@ pub async fn run_database_dump(
     let batch_size = opts.effective_batch_size(db);
     let mut warnings = Vec::new();
     let mut rows_written = 0u64;
+    let mut incomplete: Vec<String> = Vec::new();
 
     progress(DumpProgress {
         phase: DumpPhase::Enumerating,
@@ -575,9 +580,22 @@ pub async fn run_database_dump(
             &profile_with_db(profile, database),
         )
         .await;
-        for table in data_tables.iter().filter(|t| versioned.contains(&t.name)) {
-            let warning = crate::dump_mysql::row_history_warning(&table.label);
-            let line = warning.fallback().replace(['\r', '\n'], " ");
+        let notes: Vec<_> = match versioned {
+            Ok(versioned) => data_tables
+                .iter()
+                .filter(|t| versioned.contains(&t.name))
+                .map(|t| crate::dump_mysql::row_history_warning(&t.label))
+                .collect(),
+            Err(error) => {
+                // The error can name a user and a host: not for the file.
+                let note = crate::dump_mysql::ROW_HISTORY_UNREAD;
+                header.push_str(&format!("-- {note}\n"));
+                warnings.push(crate::dump_mysql::row_history_unread_warning(&error));
+                Vec::new()
+            }
+        };
+        for warning in notes {
+            let line = comment_safe(warning.fallback());
             header.push_str(&format!("-- {line}\n"));
             warnings.push(warning);
         }
@@ -602,6 +620,7 @@ pub async fn run_database_dump(
                     rows_written,
                     bytes_written: writer.bytes_written,
                     warnings,
+                    incomplete,
                     elapsed_ms: started.elapsed().as_millis(),
                     cancelled: true,
                 });
@@ -802,6 +821,7 @@ pub async fn run_database_dump(
                     rows_written,
                     bytes_written: writer.bytes_written,
                     warnings,
+                    incomplete,
                     elapsed_ms: started.elapsed().as_millis(),
                     cancelled: true,
                 });
@@ -853,6 +873,7 @@ pub async fn run_database_dump(
                     "-- SKIPPED: {} data (no columns were found)\n",
                     table.label
                 ))?;
+                incomplete.push(table.label.clone());
                 write_separator_to_writer(&mut writer)?;
                 continue;
             }
@@ -894,9 +915,10 @@ pub async fn run_database_dump(
             let mut batch: Vec<Vec<CellValue>> = Vec::with_capacity(batch_size);
             let mut batch_buf = String::new();
             let mut identity_on = false;
+            let mut whole = true;
 
-            while let Some(event) = events.recv().await {
-                match event {
+            loop {
+                match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
                     QueryEvent::Rows { rows, .. } => {
                         if cancel.load(Ordering::Relaxed) {
                             let _ = services.queries.cancel(&handle.task_id).await;
@@ -907,6 +929,7 @@ pub async fn run_database_dump(
                                 rows_written,
                                 bytes_written: writer.bytes_written,
                                 warnings,
+                                incomplete,
                                 elapsed_ms: started.elapsed().as_millis(),
                                 cancelled: true,
                             });
@@ -929,6 +952,7 @@ pub async fn run_database_dump(
                         }
                     }
                     QueryEvent::Error { message } => {
+                        whole = false;
                         warnings.push(
                             sqlly_core::DisplayMessage::new(
                                 "services.dump.warnings.table_data_failed",
@@ -939,7 +963,19 @@ pub async fn run_database_dump(
                         );
                         break;
                     }
-                    QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+                    QueryEvent::Completed { .. } => break,
+                    QueryEvent::Cancelled => {
+                        whole = false;
+                        warnings.push(
+                            sqlly_core::DisplayMessage::new(
+                                "services.dump.warnings.table_data_failed",
+                                format!("{} data: {STOPPED_EARLY}", table.label),
+                            )
+                            .with_arg("table_name", table.label.clone())
+                            .with_arg("detail", STOPPED_EARLY),
+                        );
+                        break;
+                    }
                     _ => {}
                 }
             }
@@ -956,6 +992,11 @@ pub async fn run_database_dump(
                     &qualified,
                     &mut rows_written,
                 )?;
+            }
+
+            if !whole {
+                writer.write_str(&format!("-- INCOMPLETE: {}\n", comment_safe(&table.label)))?;
+                incomplete.push(table.label.clone());
             }
 
             if identity_on && let Some(off) = identity_guard(db, &qualified, false) {
@@ -1088,6 +1129,7 @@ pub async fn run_database_dump(
         rows_written,
         bytes_written: writer.bytes_written,
         warnings,
+        incomplete,
         elapsed_ms: started.elapsed().as_millis(),
         cancelled: false,
     })
@@ -1156,7 +1198,9 @@ fn write_object(
                 }
             }
         }
-        Definition::Skipped(err) => writer.write_str(&format!("-- SKIPPED: {err}\n"))?,
+        Definition::Skipped(err) => {
+            writer.write_str(&format!("-- SKIPPED: {}\n", comment_safe(err)))?;
+        }
         Definition::Missing => {}
     }
     write_separator_to_writer(writer)?;
@@ -1700,8 +1744,11 @@ async fn load_columns(
 
 #[cfg(test)]
 mod tests {
-    use super::{DumpObject, DumpWriter, apply_structure_order, sort_triggers_by_firing_order};
-    use crate::dump_render::DumpLayout;
+    use super::{
+        Definition, DumpObject, DumpWriter, apply_structure_order, sort_triggers_by_firing_order,
+        write_object,
+    };
+    use crate::dump_render::{DumpLayout, DumpOptions};
     use sqlly_lang::sqlmodel::DatabaseType;
     use tempfile::tempdir;
 
@@ -1718,6 +1765,32 @@ mod tests {
         writer.write_str("CREATE TABLE t;\n").unwrap();
         assert!(dir.path().join("structure").exists());
         assert!(dir.path().join("data").exists());
+    }
+
+    #[test]
+    fn a_line_break_in_an_error_does_not_end_the_comment() {
+        let dir = tempdir().unwrap();
+        let output = dir.path().join("dump.sql");
+        let db = DatabaseType::Postgres;
+        let mut writer = DumpWriter::new(db, DumpLayout::SingleFile, output.clone()).unwrap();
+        write_object(
+            &mut writer,
+            db,
+            &DumpOptions::default(),
+            &dump_obj("report", sqlly_core::ObjectKind::View),
+            &Definition::Skipped("no access\r\nDROP TABLE orders;\rDROP TABLE audit;".into()),
+            false,
+            &[],
+        )
+        .unwrap();
+        writer.close_current().unwrap();
+        let script = std::fs::read_to_string(output).unwrap();
+        assert!(script.contains("-- SKIPPED: no access"), "{script}");
+        let mut lines = script.split(['\r', '\n']).map(str::trim);
+        assert!(
+            lines.all(|line| line.is_empty() || line.starts_with("--")),
+            "{script}"
+        );
     }
 
     fn dump_obj(name: &str, kind: sqlly_core::ObjectKind) -> DumpObject {

@@ -312,6 +312,36 @@ async fn sqlite_truncate_uses_delete() {
 }
 
 #[tokio::test]
+async fn a_source_that_stops_early_is_not_committed() {
+    // The flag makes the fake end its stream after the first 500 rows, which
+    // is how a producer that died looks. Nobody pressed Cancel.
+    let services = services(Arc::new(FakeQueryExecutor {
+        total_rows: 2350,
+        cancel_flag: Arc::new(AtomicBool::new(true)),
+    }));
+    let plan = append_plan(DatabaseType::SqlServer, three_col_table("t"));
+    let mut sink = RecordingSink {
+        db: DatabaseType::SqlServer,
+        ..Default::default()
+    };
+    let (tx, _rx) = mpsc::channel(64);
+    let outcome = run_transfer(
+        &services,
+        &test_profile(),
+        &mut sink,
+        &plan,
+        tx,
+        TransferCancel::default(),
+    )
+    .await;
+    assert!(outcome.error.is_some());
+    assert!(!outcome.cancelled);
+    assert!(outcome.tables.is_empty());
+    assert!(sink.tx_events.contains(&"rollback"));
+    assert!(!sink.tx_events.contains(&"commit"));
+}
+
+#[tokio::test]
 async fn cancel_before_second_batch() {
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let executor = Arc::new(FakeQueryExecutor {

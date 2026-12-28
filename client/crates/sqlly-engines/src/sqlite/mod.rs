@@ -23,6 +23,7 @@ use sqlly_core::{
     CellValue, ConnectionProfile, DatabaseSummary, EventBus, MaterializedResultSet, ResultColumn,
     RowSender, SqlParam, StudioError, StudioResult,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{mpsc, oneshot};
 
 pub use crate::driver::{ConnectionService, SqlTransport};
@@ -35,6 +36,8 @@ enum Item {
     /// A statement that produced no result set, with its affected-row count.
     Affected(u64),
     Error(String),
+    /// The batch is over. A channel that closes without it lost its thread.
+    Done,
 }
 
 enum Request {
@@ -158,11 +161,15 @@ pub async fn execute_batch_on_client(client: &SqliteClient, sql: &str) -> Studio
         .await
         .map_err(|_| StudioError::Connection("sqlite connection thread gone".to_string()))?;
     while let Some(item) = items_rx.recv().await {
-        if let Item::Error(message) = item {
-            return Err(StudioError::QueryExecution(message));
+        match item {
+            Item::Error(message) => return Err(StudioError::QueryExecution(message)),
+            Item::Done => return Ok(()),
+            _ => {}
         }
     }
-    Ok(())
+    Err(StudioError::Connection(
+        "sqlite connection thread gone".to_string(),
+    ))
 }
 
 async fn apply_startup_sql(client: &SqliteClient, profile: &ConnectionProfile) -> StudioResult<()> {
@@ -228,14 +235,21 @@ async fn stream_batch(
         .map_err(|_| StudioError::Connection("sqlite connection thread gone".to_string()))?;
 
     let mut streamer = QueryStreamer::begin(events, rows_tx)?;
-    let mut failure: Option<StudioError> = None;
+    let mut failure = Some(StudioError::Connection(
+        "sqlite connection thread gone".to_string(),
+    ));
     while let Some(item) = items_rx.recv().await {
         match item {
+            Item::Done => {
+                failure = None;
+                break;
+            }
             Item::ResultSet(columns) => streamer.begin_result_set(columns).await?,
             Item::Row(cells) => {
                 if !streamer.push_row(cells).await? {
                     // Consumer gone: drop the receiver so the connection
                     // thread stops producing, then stop draining.
+                    failure = None;
                     break;
                 }
             }
@@ -366,12 +380,46 @@ impl SqlTransport for SqliteTransport {
 
 // ── Connection thread ────────────────────────────────────────────────────
 
+/// Whether a connection may open files besides its own database. An engine
+/// that serves browsers turns this off at startup: its users must not reach
+/// other databases on the host.
+static OTHER_FILES_ALLOWED: AtomicBool = AtomicBool::new(true);
+
+/// Allow or forbid `ATTACH` and `VACUUM INTO` for every connection opened
+/// from now on.
+pub fn set_other_files_allowed(allowed: bool) {
+    OTHER_FILES_ALLOWED.store(allowed, Ordering::Relaxed);
+}
+
+/// SQLite asks before each `ATTACH`, and `VACUUM` runs one itself: with an
+/// empty name for a plain `VACUUM`, with the file for `VACUUM INTO`.
+fn refuse_other_files(conn: &mut rusqlite::Connection) -> rusqlite::Result<()> {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    conn.authorizer(Some(|context: AuthContext<'_>| match context.action {
+        AuthAction::Attach { filename: "" } => Authorization::Allow,
+        AuthAction::Attach { .. } => Authorization::Deny,
+        // The name is an expression, so SQLite cannot say which file.
+        AuthAction::Unknown {
+            code: rusqlite::ffi::SQLITE_ATTACH,
+            ..
+        } => Authorization::Deny,
+        // These move the files of every connection in this process.
+        AuthAction::Pragma { pragma_name, .. }
+            if pragma_name.eq_ignore_ascii_case("temp_store_directory")
+                || pragma_name.eq_ignore_ascii_case("data_store_directory") =>
+        {
+            Authorization::Deny
+        }
+        _ => Authorization::Allow,
+    }))
+}
+
 fn connection_thread(
     path: String,
     mut requests: mpsc::Receiver<Request>,
     ready: oneshot::Sender<Result<rusqlite::InterruptHandle, String>>,
 ) {
-    let conn = match rusqlite::Connection::open(&path) {
+    let mut conn = match rusqlite::Connection::open(&path) {
         Ok(conn) => conn,
         Err(e) => {
             let _ = ready.send(Err(format!("cannot open '{path}': {e}")));
@@ -384,11 +432,20 @@ fn connection_thread(
         let _ = ready.send(Err(format!("'{path}' is not a usable database: {e}")));
         return;
     }
+    if !OTHER_FILES_ALLOWED.load(Ordering::Relaxed)
+        && let Err(e) = refuse_other_files(&mut conn)
+    {
+        let _ = ready.send(Err(format!("cannot restrict '{path}': {e}")));
+        return;
+    }
     let _ = ready.send(Ok(conn.get_interrupt_handle()));
 
     while let Some(request) = requests.blocking_recv() {
         match request {
-            Request::Execute { sql, items } => run_batch(&conn, &sql, &items),
+            Request::Execute { sql, items } => {
+                run_batch(&conn, &sql, &items);
+                let _ = items.blocking_send(Item::Done);
+            }
             Request::QueryRows {
                 sql,
                 params,
@@ -570,6 +627,68 @@ fn value_ref_to_cell(value: Result<ValueRef<'_>, rusqlite::Error>) -> CellValue 
 mod tests {
     use super::*;
     use sqlly_core::{EventPayload, SecretProvider, SecretRef, row_channel};
+
+    #[test]
+    fn a_connection_for_browsers_opens_no_other_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other.db");
+        rusqlite::Connection::open(&other)
+            .unwrap()
+            .execute_batch("CREATE TABLE secret (x); INSERT INTO secret VALUES (1);")
+            .unwrap();
+        let copy = dir.path().join("copy.db");
+        let mut conn = rusqlite::Connection::open(dir.path().join("own.db")).unwrap();
+        refuse_other_files(&mut conn).unwrap();
+
+        conn.execute_batch(
+            "CREATE TABLE t (x); INSERT INTO t VALUES (1); VACUUM; PRAGMA user_version = 2;",
+        )
+        .unwrap();
+        let (other, copy_name) = (other.display(), copy.display());
+        for sql in [
+            format!("ATTACH DATABASE '{other}' AS o"),
+            format!("ATTACH '{other}' || '' AS o"),
+            format!("ATTACH 'file:{other}?mode=ro' AS o"),
+            format!("VACUUM INTO '{copy_name}'"),
+            format!("PRAGMA Temp_Store_Directory = '{}'", dir.path().display()),
+            format!("PRAGMA data_store_directory = '{}'", dir.path().display()),
+        ] {
+            assert!(conn.execute_batch(&sql).is_err(), "{sql}");
+        }
+        assert!(!copy.exists());
+    }
+
+    /// A connection whose thread sends one row and is gone.
+    #[tokio::test]
+    async fn a_lost_connection_thread_is_an_error() {
+        for finishes in [true, false] {
+            let (requests, mut asked) = mpsc::channel(1);
+            std::thread::spawn(move || {
+                if let Some(Request::Execute { items, .. }) = asked.blocking_recv() {
+                    let _ = items.blocking_send(Item::Affected(1));
+                    if finishes {
+                        let _ = items.blocking_send(Item::Done);
+                    }
+                }
+            });
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            let client = SqliteClient {
+                requests,
+                interrupt: std::sync::Arc::new(conn.get_interrupt_handle()),
+            };
+            let events = EventBus::default();
+            let _listener = events.subscribe();
+            let run =
+                execute_on_client(&client, &memory_profile(), "SELECT 1", &events, None).await;
+            match run {
+                Ok(()) => assert!(finishes),
+                Err(error) => {
+                    assert!(!finishes, "{error}");
+                    assert!(matches!(error, StudioError::Connection(_)), "{error}");
+                }
+            }
+        }
+    }
 
     fn memory_profile() -> ConnectionProfile {
         let mut p = ConnectionProfile::sql_login(

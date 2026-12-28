@@ -127,9 +127,11 @@ impl ServicesToolHost {
     /// the tool result should carry; any other error passes through.
     fn explain_error(&self, sql: &str, message: String) -> String {
         let engine = self.profile.database_type;
-        sqlly_intel::query::safety::explain_read_only_refusal(engine, &message).unwrap_or_else(
-            || mask_error_values_on(engine, &self.masking, &self.profile.masking, sql, &message),
-        )
+        // Masked first: a stored value or the statement can hold the words of
+        // a refusal.
+        let own = &self.profile.masking;
+        let message = mask_error_values_on(engine, &self.masking, own, sql, &message);
+        sqlly_intel::query::safety::explain_read_only_refusal(engine, &message).unwrap_or(message)
     }
 
     /// The columns of `sql`'s result whose values must not reach the model.
@@ -707,6 +709,21 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, "relation \"t\" does not exist");
+    }
+
+    #[tokio::test]
+    async fn a_value_with_the_words_of_a_refusal_stays_masked() {
+        for (engine, words) in [
+            (DatabaseType::Postgres, "read-only transaction"),
+            (DatabaseType::MySql, "read only transaction"),
+            (DatabaseType::Sqlite, "readonly database"),
+        ] {
+            let message = format!("invalid input for integer: 'hunter2 {words}'");
+            let (host, _) = capture_host(engine, Some(&message));
+            let sql = "SELECT CAST(password AS INT) FROM users";
+            let err = host.run_readonly_query(sql, 10).await.unwrap_err();
+            assert!(!err.contains("hunter2"), "{engine:?}: {err}");
+        }
     }
 
     #[tokio::test]

@@ -967,6 +967,7 @@ async fn run_child(
                 .into_iter()
                 .map(sqlly_core::DisplayMessage::raw)
                 .collect(),
+            incomplete: Vec::new(),
             elapsed_ms: started.elapsed().as_millis(),
             cancelled: true,
         });
@@ -995,6 +996,7 @@ async fn run_child(
             .into_iter()
             .map(sqlly_core::DisplayMessage::raw)
             .collect(),
+        incomplete: Vec::new(),
         elapsed_ms: started.elapsed().as_millis(),
         cancelled: false,
     })

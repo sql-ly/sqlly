@@ -22346,6 +22346,14 @@
       "wrap_transaction_per_object_hint": {
         "location": "Export Database as SQL → Options: hint shown instead of the Wrap in a transaction checkbox when One file per object is ticked. BEGIN and COMMIT are SQL keywords and stay untranslated.",
         "value": "객체당 파일 하나씩 내보낼 때는 ‘트랜잭션으로 묶기’를 사용할 수 없습니다. BEGIN과 COMMIT이 서로 다른 파일에 들어가므로 모든 파일을 같은 세션에서 순서대로 실행해야만 하나의 트랜잭션이 됩니다."
+      },
+      "incomplete": {
+        "value": "내보내기가 완전하지 않음 — {tables}의 일부 행을 읽지 못했습니다. {path}에 누락된 행이 있습니다",
+        "location": "Export Database as SQL → Completion: error status when the rows of some tables could not be read to the end; {tables} lists them, {path} is the file or folder."
+      },
+      "more_warnings": {
+        "value": "표시되지 않은 경고: {count}",
+        "location": "Export Database as SQL → Completion: last line of the list of warnings when there are more than fit; {count} is how many are not shown."
       }
     },
     "database_search": {
@@ -22658,6 +22666,14 @@
       "will_skip": {
         "value": "건너뛸 예정: {reason}",
         "location": "Deploy Cart → Target conflicts: warning identifying a group that generation will skip."
+      },
+      "export_incomplete": {
+        "value": "{tables}의 일부 행을 읽지 못했습니다. {path}의 파일이 완전하지 않습니다",
+        "location": "Deploy Cart → Status: reason why the export to files failed when the rows of some tables could not be read to the end; {tables} lists them, {path} is the folder."
+      },
+      "data_incomplete": {
+        "value": "{tables}의 일부 행을 읽지 못해 스크립트를 만들지 않았습니다",
+        "location": "Deploy Cart → Status: reason why no script was made for review when the rows of some tables could not be read to the end; {tables} lists them."
       }
     },
     "designer": {
@@ -44191,6 +44207,14 @@
         "names_source_database": {
           "value": "{object_name}: 정의에 데이터베이스 {database}이(가) 명시되어 있어 다른 데이터베이스에 복원해도 계속 {database}을(를) 사용합니다",
           "location": "Database Dump → Warnings: MySQL and MariaDB, for a view, routine or trigger whose own text names the exported database; {object_name} is the object and {database} the database name."
+        },
+        "events_unavailable": {
+          "value": "예약된 이벤트와 패키지를 읽을 수 없습니다. 내보내기에는 이 항목이 포함되지 않습니다: {detail}",
+          "location": "Database Dump → Warnings: MySQL and MariaDB, when the list of scheduled events (CREATE EVENT) and MariaDB packages (CREATE PACKAGE) cannot be read; {detail} is the error."
+        },
+        "row_history_unavailable": {
+          "value": "시스템 버전 관리 테이블을 읽을 수 없습니다. 데이터베이스에 이런 테이블이 있으면 내보내기에는 현재 행만 있고 행 기록은 없습니다: {detail}",
+          "location": "Database Dump → Warnings: MariaDB, when the list of system-versioned tables cannot be read; {detail} is the error."
         },
         "events_not_exported": {
           "value": "예약된 이벤트와 패키지는 내보내지 않습니다: {names}",
@@ -70458,6 +70482,18 @@
       "tenant_scoping_connect": {
         "value": "테넌트 범위를 구성하려면 데이터베이스에 연결하세요",
         "location": "Tools → Tenant Scoping → Status bar: info message shown when Tenant Scoping is opened with no active connection; asks the user to connect to a database first."
+      },
+      "schedule_result_incomplete": {
+        "value": "불완전 — {tables}의 일부 행을 읽지 못했습니다. 이전 파일은 유지되었습니다. 출력: {path}",
+        "location": "Settings → Scheduled Dumps → Last result column: result when the rows of some tables could not be read to the end; {tables} lists them, {path} is the output file. Older files are kept."
+      },
+      "schedule_incomplete": {
+        "value": "{database}에 대한 예약된 작업({kind})이 완전하지 않습니다: {tables}의 일부 행을 읽지 못했습니다",
+        "location": "Workbench → Status bar: error shown when a scheduled task finished but could not read some tables to the end; {kind} is the task kind (dump, backup, or export), {database} the database, {tables} the tables."
+      },
+      "schedule_result_with_warnings": {
+        "value": "{result} · 경고({count}): {warnings}",
+        "location": "Settings → Scheduled Dumps → Last result column: added when a run had warnings; {result} is the result text, {count} the number of warnings, {warnings} the first ones."
       }
     },
     "transaction_close": {

@@ -129,8 +129,11 @@ pub fn connection_lost(detail: impl std::fmt::Display) -> sqlly_core::StudioErro
 }
 
 /// Whether an `execute_on_client` error is [`connection_lost`]. The
-/// execute paths raise [`sqlly_core::StudioError::Connection`] for nothing
-/// else (connect-time errors come from `open_client`, never from a run).
+/// execute paths of the pooled drivers raise
+/// [`sqlly_core::StudioError::Connection`] for nothing else (connect-time
+/// errors come from `open_client`, never from a run). SQLite, DuckDB and
+/// Oracle also raise it when their thread ends in the middle of a batch, so
+/// their runs must never be repeated on this answer.
 pub fn is_connection_lost(error: &sqlly_core::StudioError) -> bool {
     matches!(error, sqlly_core::StudioError::Connection(_))
 }

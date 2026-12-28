@@ -34,7 +34,7 @@ use sqlly_intel::metadata::dialect::{MetadataDialect, sql_for_engine};
 use sqlly_intel::metadata::dialect_ddl::{self, GenericDdlColumn};
 
 use crate::metadata::{cell_to_bool, cell_to_i64, cell_to_string, profile_with_db};
-use crate::query::{QueryEvent, QueryExecutor};
+use crate::query::{QueryEvent, QueryExecutor, STOPPED_EARLY};
 
 /// The metadata family the profile's engine speaks; engines without a native
 /// metadata path keep the historical SQL Server behavior.
@@ -537,15 +537,16 @@ pub(crate) async fn collect_rows(
         .await?;
     let mut events = handle.events;
     let mut all_rows = Vec::new();
-    while let Some(event) = events.recv().await {
-        match event {
+    loop {
+        match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
             QueryEvent::Rows { rows, .. } => all_rows.extend(rows),
             QueryEvent::Error { message } => return Err(StudioError::Connection(message)),
-            QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
+            QueryEvent::Completed { .. } => return Ok(all_rows),
+            // Rows that are missing here would read as "there is none".
+            QueryEvent::Cancelled => return Err(StudioError::Connection(STOPPED_EARLY.into())),
             _ => {}
         }
     }
-    Ok(all_rows)
 }
 
 /// `OBJECT_DEFINITION` for one object — `Ok(None)` when NULL/absent.
@@ -1140,6 +1141,58 @@ mod tests {
     use sqlly_core::{CellValue, SecretProvider, SecretRef};
     use std::sync::Mutex;
     use tokio::sync::mpsc;
+
+    /// Sends one row and then ends as a producer that died, with or without
+    /// the closing event.
+    struct DyingQueries {
+        says_cancelled: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl QueryExecutor for DyingQueries {
+        async fn execute(
+            &self,
+            _profile: &ConnectionProfile,
+            _sql: &str,
+            _row_buffer: usize,
+        ) -> StudioResult<crate::query::QueryHandle> {
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            let rows = vec![vec![CellValue::String("orders".into())]];
+            tx.send(QueryEvent::Rows { index: 0, rows }).await.ok();
+            if self.says_cancelled {
+                tx.send(QueryEvent::Cancelled).await.ok();
+            }
+            Ok(crate::query::QueryHandle {
+                task_id: "t".into(),
+                events: rx,
+            })
+        }
+
+        async fn cancel(&self, _task_id: &str) -> StudioResult<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_catalog_read_that_stops_early_is_an_error() {
+        let profile = ConnectionProfile::sql_login(
+            "test",
+            "server",
+            "sa",
+            sqlly_core::SecretRef {
+                provider: sqlly_core::SecretProvider::InMemory,
+                key: "pw".into(),
+            },
+        );
+        for says_cancelled in [true, false] {
+            let queries = DyingQueries { says_cancelled };
+            let read = collect_rows(&queries, profile.clone(), "SELECT 1").await;
+            assert!(
+                read.unwrap_err().to_string().contains(STOPPED_EARLY),
+                "{says_cancelled}"
+            );
+        }
+    }
 
     /// Canned route: a substring to match and the rows (or error) it returns.
     type FakeRoute = (&'static str, Result<Vec<Vec<CellValue>>, String>);

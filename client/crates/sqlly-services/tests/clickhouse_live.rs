@@ -1260,6 +1260,7 @@ async fn data_compare_sync_script_executes() {
         diff: &diff,
         direction: SyncDirection::LeftToRight,
         header_note: "live",
+        masked: &[],
     });
     // Mutations are asynchronous by default; wait for them so the check
     // below sees the update.

@@ -305,7 +305,7 @@ schema_tree/redis.rs load_redis_children | reads names and settings from the ser
 schema_tree/redis.rs scan | reads the Redis server or the key it changes; Redis keys have no columns to mask
 security_dialog.rs apply | reads names and settings from the server's catalog, not from tables
 security_dialog.rs build_all_users_script | reads names and settings from the server's catalog, not from tables
-security_dialog.rs execute_collect | reads names and settings from the server's catalog, not from tables
+security_dialog.rs collect | reads names and settings from the server's catalog, not from tables
 security_dialog.rs run_query | reads names and settings from the server's catalog, not from tables
 server_dashboard.rs finish_metrics | shows what the server records about queries and sessions, not the columns of a table
 server_dashboard.rs refresh | shows what the server records about queries and sessions, not the columns of a table
@@ -320,11 +320,12 @@ sql_agent.rs check_capability | shows what the server records about queries and 
 sql_agent.rs load_tab | shows what the server records about queries and sessions, not the columns of a table
 sql_agent/query.rs collect | reads names and settings from the server's catalog, not from tables
 test_data_generator.rs load_columns | reads names and settings from the server's catalog, not from tables
+tool_dialog.rs collect | is one of the ways to the rows; its callers are listed here
 tool_dialog.rs collect_cancellable_on_background | is one of the ways to the rows; its callers are listed here
 tool_dialog.rs collect_on_background | is one of the ways to the rows; its callers are listed here
 tool_dialog.rs execute_collect | is one of the ways to the rows; its callers are listed here
 tool_dialog.rs execute_collect_cancellable | is one of the ways to the rows; its callers are listed here
-tool_dialog.rs execute_collect_with_cap | is one of the ways to the rows; its callers are listed here
+tool_dialog.rs execute_collect_whole | is one of the ways to the rows; its callers are listed here
 tool_dialog.rs run_query | is one of the ways to the rows; its callers are listed here
 top_values.rs start_spill_count | counts a masked column as one hidden value
 xevents.rs load_sessions | shows what the server records about queries and sessions, not the columns of a table

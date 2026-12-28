@@ -72,6 +72,8 @@ enum Item {
     /// One `DBMS_OUTPUT` line (or engine notice).
     Message(String),
     Error(String),
+    /// The batch is over. A channel that closes without it lost its thread.
+    Done,
 }
 
 /// What becomes of a value the client could not read.
@@ -263,11 +265,15 @@ pub async fn execute_batch_on_client(client: &OracleClient, sql: &str) -> Studio
         .await
         .map_err(|_| StudioError::Connection("oracle connection thread gone".to_string()))?;
     while let Some(item) = items_rx.recv().await {
-        if let Item::Error(message) = item {
-            return Err(StudioError::QueryExecution(message));
+        match item {
+            Item::Error(message) => return Err(StudioError::QueryExecution(message)),
+            Item::Done => return Ok(()),
+            _ => {}
         }
     }
-    Ok(())
+    Err(StudioError::Connection(
+        "oracle connection thread gone".to_string(),
+    ))
 }
 
 /// Run a script on an open session, streaming results through the shared
@@ -317,14 +323,21 @@ async fn execute_with(
         .map_err(|_| StudioError::Connection("oracle connection thread gone".to_string()))?;
 
     let mut streamer = QueryStreamer::begin(events, rows_tx)?;
-    let mut failure: Option<StudioError> = None;
+    let mut failure = Some(StudioError::Connection(
+        "oracle connection thread gone".to_string(),
+    ));
     while let Some(item) = items_rx.recv().await {
         match item {
+            Item::Done => {
+                failure = None;
+                break;
+            }
             Item::ResultSet(columns) => streamer.begin_result_set(columns).await?,
             Item::Row(cells) => {
                 if !streamer.push_row(cells).await? {
                     // Consumer gone: drop the receiver so the thread stops
                     // producing, then stop draining.
+                    failure = None;
                     break;
                 }
             }
@@ -566,7 +579,10 @@ fn connection_thread(
                 sql,
                 unreadable,
                 items,
-            } => run_batch(&mut conn, &sql, unreadable, &items),
+            } => {
+                run_batch(&mut conn, &sql, unreadable, &items);
+                let _ = items.blocking_send(Item::Done);
+            }
             Request::QueryRows {
                 sql,
                 params,
