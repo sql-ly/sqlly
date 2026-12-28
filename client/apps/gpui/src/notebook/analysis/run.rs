@@ -4,6 +4,7 @@
 //! them like any other cell.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use chrono::Utc;
 use gpui::Context;
@@ -28,7 +29,7 @@ use sqlly_services::notebook::cells::plan::{
 };
 use sqlly_services::notebook::cells::profile::WholeTable;
 use sqlly_services::notebook::output::DEFAULT_OUTPUT_ROW_CAP;
-use sqlly_services::notebook::{CellOutput, Provenance};
+use sqlly_services::notebook::{CellOutput, Origin, Provenance};
 use sqlly_services::notebook_security::{Decision, NotebookAction, Reason};
 use sqlly_services::plans::{ExecutionPlan, ExplainOptions};
 
@@ -69,6 +70,8 @@ pub(super) enum Pending {
     },
     DiffRight {
         left: Box<CellOutput>,
+        /// What the right side is made from.
+        right: Option<Box<Origin>>,
         spec: Box<DiffCellSpec>,
     },
     /// A SQL cell's cut values read again whole, for its run `run_id`.
@@ -385,6 +388,13 @@ impl NotebookView {
         None
     }
 
+    /// Keep the settings that made what `id` shows from now on.
+    fn note_ran(&mut self, id: &str) {
+        let spec = self.started_spec(id);
+        self.analysis.ran.insert(id.to_string(), spec);
+        self.note_made(id);
+    }
+
     fn profile_done(
         &mut self,
         id: &str,
@@ -393,12 +403,12 @@ impl NotebookView {
         total: u64,
         cx: &mut Context<Self>,
     ) {
+        self.note_ran(id);
         let whole = whole.filter(|w| w.rows > profile.row_count);
         let (columns, rows) = profile_rows(&profile, whole.as_ref());
-        self.analysis.outputs.insert(
-            id.to_string(),
-            inputs::derived_output(columns, rows, "", 0, Vec::new()),
-        );
+        let output = inputs::derived_output(columns, rows, "", 0, Vec::new());
+        let output = self.analysis_output(id, output);
+        self.analysis.outputs.insert(id.to_string(), output);
         if let Some(CellViewHandle::Profile(view)) = self.analysis.views.get(id).cloned() {
             let spec = sqlly_services::notebook::cells::profile::ProfileCellSpec::from_spec(
                 &self.doc.spec(id),
@@ -434,13 +444,19 @@ impl NotebookView {
         }
         let baseline = if spec.needs_baseline() {
             match &spec.baseline {
-                BaselineRef::PreviousRun => self.previous_output(&input_id),
+                BaselineRef::PreviousRun => self
+                    .previous_output(&input_id)
+                    .map(|output| (input_id.clone(), output)),
                 BaselineRef::Snapshot(name) => self.snapshot_output(name),
                 BaselineRef::None => None,
             }
         } else {
             None
         };
+        let compared = baseline
+            .as_ref()
+            .map(|(cell, output)| self.origin_of_saved(cell, output, None));
+        let baseline = baseline.map(|(_, output)| output);
         let cell = id.to_string();
         let task = cx.spawn(async move |this, cx| {
             let run = cx
@@ -469,14 +485,25 @@ impl NotebookView {
                     AssertionRun { outcomes, samples }
                 })
                 .await;
-            this.update(cx, |this, cx| this.assertion_done(&cell, run, cx))
+            this.update(cx, |this, cx| this.assertion_done(&cell, run, compared, cx))
                 .ok();
         });
         self.analysis.tasks.insert(id.to_string(), task);
         Ok(())
     }
 
-    fn assertion_done(&mut self, id: &str, run: AssertionRun, cx: &mut Context<Self>) {
+    fn assertion_done(
+        &mut self,
+        id: &str,
+        run: AssertionRun,
+        compared: Option<Arc<Origin>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_ran(id);
+        match compared.clone() {
+            Some(origin) => self.analysis.baselines.insert(id.to_string(), origin),
+            None => self.analysis.baselines.remove(id),
+        };
         self.analysis
             .tests
             .insert(id.to_string(), TestSummary::of(&run.outcomes));
@@ -484,7 +511,7 @@ impl NotebookView {
             let shown = run.clone();
             view.update(cx, |v, cx| v.set_run(shown, cx));
         }
-        self.analysis.history.note_assertions(id, run);
+        self.analysis.history.note_assertions(id, run, compared);
         self.finish_analysis(id, Ok(()), cx);
     }
 
@@ -513,6 +540,7 @@ impl NotebookView {
                 .ok_or_else(|| missing("notebook.analysis.diff.no_recorded_output")),
             SideSource::Snapshot(name) => self
                 .snapshot_output(name)
+                .map(|(_, output)| output)
                 .ok_or_else(|| missing("notebook.analysis.diff.no_snapshot")),
         }
     }
@@ -540,6 +568,11 @@ impl NotebookView {
                 .filter(|p| self.is_resolved(p))
                 .and_then(|p| uuid::Uuid::parse_str(&p).ok())
                 .ok_or_else(|| e("notebook.analysis.diff.connection_unmapped"))?;
+            let right = self.origin_now(&cell).map(|mut right| {
+                right.connection_id = Some(profile_id);
+                right.engine = Some(db);
+                Box::new(right)
+            });
             self.send_request(
                 id,
                 CellRunTarget {
@@ -554,6 +587,7 @@ impl NotebookView {
                 },
                 Pending::DiffRight {
                     left: Box::new(left),
+                    right,
                     spec: Box::new(spec),
                 },
                 cx,
@@ -579,7 +613,12 @@ impl NotebookView {
                 .background_executor()
                 .spawn(async move {
                     let diff = diff_outputs(&view_of(&left), &view_of(&right), &spec.options());
-                    (diff, left.columns, right.columns)
+                    // What is masked of each side follows from what made it.
+                    let made = |mut side: CellOutput| {
+                        side.rows = Arc::default();
+                        side
+                    };
+                    (diff, made(left), made(right))
                 })
                 .await;
             this.update(cx, |this, cx| this.diff_done(&cell, result, cx))
@@ -594,16 +633,22 @@ impl NotebookView {
         id: &str,
         result: (
             Result<OutputDiff, sqlly_services::analytics::diff::OutputDiffError>,
-            Vec<ResultColumn>,
-            Vec<ResultColumn>,
+            CellOutput,
+            CellOutput,
         ),
         cx: &mut Context<Self>,
     ) {
+        self.note_ran(id);
         let (diff, left, right) = result;
         let outcome = diff.map_err(|e| crate::notebook::cells::diff::diff_error_text(&e));
+        let (left_columns, right_columns) = (left.columns.clone(), right.columns.clone());
+        let sides = (left, right);
+        self.analysis.diff_sides.insert(id.to_string(), sides);
         if let Some(CellViewHandle::Diff(view)) = self.analysis.views.get(id).cloned() {
             let shown = outcome.clone();
-            view.update(cx, |v, cx| v.set_result(shown, left, right, cx));
+            view.update(cx, |v, cx| {
+                v.set_result(shown, left_columns, right_columns, cx)
+            });
         }
         self.finish_analysis(id, outcome.map(|_| ()).map_err(DisplayMessage::from), cx);
     }
@@ -646,35 +691,47 @@ impl NotebookView {
             return;
         }
         match (pending, reply) {
-            (Pending::DiffRight { left, spec }, AnalysisReply::Rows(mut sets)) => {
-                match sets.pop() {
-                    Some(Ok(rows)) => {
-                        let right = CellOutput::capped(
-                            rows.columns,
-                            rows.rows,
-                            None,
-                            DEFAULT_OUTPUT_ROW_CAP,
-                            rows.elapsed_ms,
-                            "",
-                            sqlly_services::notebook::Fingerprint(String::new()),
-                            Provenance::default(),
-                        );
-                        let right = if rows.truncated {
-                            CellOutput {
-                                completeness: sqlly_services::notebook::Completeness::Truncated {
-                                    cap: right.rows.len() as u64,
-                                },
-                                ..right
-                            }
-                        } else {
-                            right
-                        };
-                        self.spawn_diff(&id, *left, right, *spec, cx);
-                    }
-                    Some(Err(error)) => self.finish_analysis(&id, Err(error), cx),
-                    None => self.finish_analysis(&id, Err(e("notebook.analysis.no_rows")), cx),
+            (
+                Pending::DiffRight {
+                    left,
+                    right: origin,
+                    spec,
+                },
+                AnalysisReply::Rows(mut sets),
+            ) => match sets.pop() {
+                Some(Ok(rows)) => {
+                    let origin = origin.map(|mut origin| {
+                        origin.columns.clone_from(&rows.columns);
+                        Arc::new(*origin)
+                    });
+                    let right = CellOutput::capped(
+                        rows.columns,
+                        rows.rows,
+                        None,
+                        DEFAULT_OUTPUT_ROW_CAP,
+                        rows.elapsed_ms,
+                        "",
+                        sqlly_services::notebook::Fingerprint(String::new()),
+                        Provenance {
+                            origin,
+                            ..Provenance::default()
+                        },
+                    );
+                    let right = if rows.truncated {
+                        CellOutput {
+                            completeness: sqlly_services::notebook::Completeness::Truncated {
+                                cap: right.rows.len() as u64,
+                            },
+                            ..right
+                        }
+                    } else {
+                        right
+                    };
+                    self.spawn_diff(&id, *left, right, *spec, cx);
                 }
-            }
+                Some(Err(error)) => self.finish_analysis(&id, Err(error), cx),
+                None => self.finish_analysis(&id, Err(e("notebook.analysis.no_rows")), cx),
+            },
             (
                 Pending::Entity {
                     labels,
@@ -890,10 +947,9 @@ impl NotebookView {
             _ => Vec::new(),
         };
         let (columns, rows) = plan_table(&plans);
-        self.analysis.outputs.insert(
-            id.to_string(),
-            inputs::derived_output(columns, rows, "", 0, Vec::new()),
-        );
+        let output = inputs::derived_output(columns, rows, "", 0, Vec::new());
+        let output = self.analysis_output(id, output);
+        self.analysis.outputs.insert(id.to_string(), output);
         self.analysis.history.note_plans(id, plans.clone());
         let result = PlanResult {
             actual: spec.mode == PlanMode::Actual,
@@ -1206,6 +1262,7 @@ impl NotebookView {
             });
         }
         related.sort_by_key(|r| r.index);
+        self.note_ran(id);
         if let Some(CellViewHandle::EntityDetail(view)) = self.analysis.views.get(id).cloned() {
             view.update(cx, |v, cx| v.set_result(key, related, cx));
         }

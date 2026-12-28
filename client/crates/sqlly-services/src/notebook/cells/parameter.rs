@@ -18,6 +18,7 @@ use sqlly_core::{CellValue, ConnectionProfile};
 use sqlly_lang::DisplayMessage;
 use sqlly_lang::sqlmodel::DatabaseType;
 
+use crate::analytics::kpi::HIDDEN_CELL;
 use crate::notebook::document::{Cell, ExecClass, Extra, NotebookDoc, SourceLanguage, ser_extra};
 use crate::notebook::graph::{Graph, Node};
 use crate::notebook::params::{
@@ -396,6 +397,19 @@ pub struct OptionsPage {
     pub items: Vec<OptionItem>,
     /// More rows than the limit came back; only the first ones are kept.
     pub truncated: bool,
+    /// Options were left out because their values are masked.
+    pub masked: bool,
+}
+
+impl OptionsPage {
+    /// Leave out the options with a masked value, which can't be bound.
+    pub fn without_masked(mut self) -> Self {
+        let read = self.items.len();
+        self.items
+            .retain(|item| item.value.as_str() != Some(HIDDEN_CELL));
+        self.masked |= self.items.len() < read;
+        self
+    }
 }
 
 fn cell_json(cell: &CellValue) -> Option<Value> {
@@ -490,6 +504,19 @@ pub async fn collect_options(
     bound: &BoundOptions,
     query: &OptionsQuery,
 ) -> Result<OptionsPage, OptionsError> {
+    collect_options_masking(queries, profile, bound, query, |_| Vec::new()).await
+}
+
+/// [`collect_options`] without the values of the columns at the positions
+/// that `masked` gives: a masked label shows dots, and an option whose value
+/// is masked is left out.
+pub async fn collect_options_masking(
+    queries: &dyn QueryExecutor,
+    profile: &ConnectionProfile,
+    bound: &BoundOptions,
+    query: &OptionsQuery,
+    masked: impl Fn(&[sqlly_core::ResultColumn]) -> Vec<usize>,
+) -> Result<OptionsPage, OptionsError> {
     let profile = read_only_profile(profile);
     sqlly_intel::query::safety::check_connection_policy_for(&profile, &bound.sql)
         .map_err(|_| OptionsError::NotReadOnly)?;
@@ -504,16 +531,27 @@ pub async fn collect_options(
     let mut limited = query.clone();
     limited.limit = Some(bound.limit);
     let mut collector: Option<OptionsCollector> = None;
+    let mut hidden = Vec::new();
     while let Some(event) = events.recv().await {
         match event {
             QueryEvent::ResultSet { index: 0, columns } => {
+                hidden = masked(&columns);
                 let names: Vec<String> = columns.into_iter().map(|c| c.name).collect();
                 collector = Some(OptionsCollector::new(&names, &limited)?);
             }
-            QueryEvent::Rows { index: 0, rows } => {
+            QueryEvent::Rows { index: 0, mut rows } => {
                 let Some(c) = collector.as_mut() else {
                     continue;
                 };
+                for row in &mut rows {
+                    for &at in &hidden {
+                        if let Some(cell) = row.get_mut(at)
+                            && *cell != CellValue::Null
+                        {
+                            *cell = CellValue::String(HIDDEN_CELL.into());
+                        }
+                    }
+                }
                 if rows.iter().any(|row| c.push(row)) {
                     let _ = queries.cancel(&task_id).await;
                     break;
@@ -528,9 +566,8 @@ pub async fn collect_options(
             _ => {}
         }
     }
-    collector
-        .map(OptionsCollector::finish)
-        .ok_or(OptionsError::NoColumns)
+    let page = collector.ok_or(OptionsError::NoColumns)?.finish();
+    Ok(page.without_masked())
 }
 
 /// `profile` with the read-only mode every notebook discovery query runs
@@ -1249,7 +1286,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(page.items.len(), 1);
-        assert_eq!(page.items[0].value, Value::String(long));
+        assert_eq!(page.items[0].value, Value::String(long.clone()));
+
+        let queries = LongOption(long);
+        let hides = |columns: &[sqlly_core::ResultColumn]| (0..columns.len()).collect();
+        let page = collect_options_masking(&queries, &profile, &bound, &q, hides).await;
+        let page = page.unwrap();
+        assert!(page.items.is_empty(), "a masked value");
+        assert!(page.masked, "the empty list can say why");
     }
 
     #[tokio::test]

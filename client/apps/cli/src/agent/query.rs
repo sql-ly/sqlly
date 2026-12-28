@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sqlly_core::{
     BigQuerySettings, CellValue, ConnectionProfile, ServerStatistics, WarehouseSettings,
 };
-use sqlly_intel::query::safety::classify_select_only_for;
+use sqlly_intel::query::safety::{classify_select_only_for, is_single_statement_for};
 use sqlly_lang::sqlmodel::DatabaseType;
 use sqlly_services::mcp::host::{
     QueryEstimate, estimate_from_bigquery_dry_run, parse_snowflake_explain_json,
@@ -229,6 +229,18 @@ pub async fn run(args: QueryArgs, json: bool) -> ExitCode {
     }
 }
 
+/// `EXPLAIN` for `sql`. Snowflake compiles the statement and does not run it,
+/// so a single write is planned like a query. It covers one statement only:
+/// a second one would run.
+fn snowflake_dry_run_sql(sql: &str) -> Result<String, CliError> {
+    if !is_single_statement_for(DatabaseType::Snowflake, sql) {
+        return Err(CliError::usage(
+            "--dry-run takes a single statement on Snowflake: only the first would be planned, and the others would run",
+        ));
+    }
+    snowflake_explain_json_sql(sql).map_err(CliError::usage)
+}
+
 async fn run_dry_run(args: QueryArgs) -> Result<(String, Value), CliError> {
     let store = load_store(&store_path())?;
     let mut profile = resolve_connection(&store, &args.connection)?;
@@ -247,7 +259,7 @@ async fn run_dry_run(args: QueryArgs) -> Result<(String, Value), CliError> {
             estimate_from_bigquery_dry_run(&dry, &profile)
         }
         DatabaseType::Snowflake => {
-            let explain_sql = snowflake_explain_json_sql(&sql).map_err(CliError::usage)?;
+            let explain_sql = snowflake_dry_run_sql(&sql)?;
             let services = sqlly_services::Services::new();
             let handle = services
                 .queries
@@ -786,6 +798,32 @@ mod tests {
         (0..n)
             .map(|i| vec![sqlly_core::CellValue::I64(i)])
             .collect()
+    }
+
+    #[test]
+    fn a_snowflake_dry_run_plans_one_statement_only() {
+        for two in [
+            "SELECT 1; DELETE FROM t",
+            "SELECT 1 ->> DELETE FROM t",
+            "EXPLAIN USING JSON SELECT 1; DELETE FROM t",
+            "BEGIN DELETE FROM t; END",
+        ] {
+            let answer = snowflake_dry_run_sql(two);
+            assert!(
+                matches!(&answer, Err(error) if error.body.message.contains("single statement")),
+                "{two}: {answer:?}"
+            );
+        }
+        // Snowflake compiles a write after EXPLAIN and does not run it.
+        for (one, sent) in [
+            ("SELECT 1;", "EXPLAIN USING JSON SELECT 1"),
+            (
+                "DELETE FROM t WHERE a = ';'",
+                "EXPLAIN USING JSON DELETE FROM t WHERE a = ';'",
+            ),
+        ] {
+            assert_eq!(snowflake_dry_run_sql(one).expect(one), sent);
+        }
     }
 
     #[test]

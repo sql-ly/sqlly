@@ -9,6 +9,8 @@ pub(crate) struct LastQueryError {
     /// The tab whose run failed, so an error-fix conversation can be bound
     /// to it (and only it) when "Explain this error" starts.
     pub tab_id: String,
+    /// What the failed run was made with, whatever the tab shows now.
+    pub source: crate::results::RunSource,
 }
 
 pub(crate) use crate::ai_panel::ErrorFixContext;
@@ -273,6 +275,7 @@ impl AppView {
         let prefs = self.fim_prefs.clone();
         let weak_self = cx.weak_entity();
         let editor_entity = editor.clone();
+        let tab_editor = self.tabs.get(tab_idx).map(|tab| tab.editor.entity_id());
         let async_cx = cx.to_async();
 
         self.fim_debounce_task = Some(cx.spawn(async move |_this, _cx| {
@@ -309,11 +312,10 @@ impl AppView {
                         } else {
                             None
                         };
-                        Some((
-                            content[..cursor.min(content.len())].to_string(),
-                            content[cursor.min(content.len())..].to_string(),
-                            schema_ctx,
-                        ))
+                        let (before, after) = super::fk_follow::split_without_followed_keys(
+                            tab_editor, &content, cursor,
+                        )?;
+                        Some((before, after, schema_ctx))
                     })
                     .ok()
                     .flatten()
@@ -465,7 +467,7 @@ impl AppView {
         let token = self.ai_summary_request_token + 1;
         self.ai_summary_request_token = token;
 
-        let sql = tab.editor.read(cx).text().to_string();
+        let sql = self.sql_for_ai(tab, tab.editor.read(cx).text());
         // Size the long description to the space that will display it: the
         // budget captured on the last layout (kept fresh across resizes).
         let word_budget = self.ai_summary_word_budget(tab_idx, cx);
@@ -561,7 +563,7 @@ impl AppView {
     pub(super) fn force_ai_summary_refresh(&mut self, cx: &mut Context<Self>) {
         let tab_idx = self.active_tab;
         let sql = match self.tabs.get(tab_idx) {
-            Some(t) => t.editor.read(cx).text().to_string(),
+            Some(t) => self.sql_for_ai(t, t.editor.read(cx).text()),
             None => return,
         };
         if let Some(tab) = self.tabs.get_mut(tab_idx) {
@@ -797,11 +799,19 @@ impl AppView {
         cx.notify();
     }
 
+    /// `sql` of `tab` as the AI gets it.
+    fn sql_for_ai(&self, tab: &crate::tabs::QueryTab, sql: &str) -> String {
+        super::fk_follow::without_followed_keys(Some(tab.editor.entity_id()), sql)
+    }
+
     fn sync_ai_panel_context(&mut self, cx: &mut Context<Self>) {
         let selection = self
             .tabs
             .get(self.active_tab)
-            .and_then(|tab| tab.editor.read(cx).selected_text())
+            .and_then(|tab| {
+                let selected = tab.editor.read(cx).selected_text()?;
+                Some(self.sql_for_ai(tab, &selected))
+            })
             .filter(|text| !text.trim().is_empty());
         let root = self.project_file_picker_root.clone();
         self.sync_ai_inline_policy(cx);
@@ -889,7 +899,10 @@ impl AppView {
         let Some(sel) = self
             .tabs
             .get(self.active_tab)
-            .and_then(|tab| tab.editor.read(cx).selected_text())
+            .and_then(|tab| {
+                let selected = tab.editor.read(cx).selected_text()?;
+                Some(self.sql_for_ai(tab, &selected))
+            })
             .filter(|text| !text.trim().is_empty())
         else {
             self.set_status(
@@ -951,21 +964,20 @@ impl AppView {
         // so the conversation is explain-only.
         // The database may quote a stored value in its error; a masked one is
         // not for the AI provider.
-        let results = self
-            .tab_index_by_id(&failure.tab_id)
-            .and_then(|index| self.tabs.get(index))
-            .map(|tab| tab.results.clone());
-        let masking = match &results {
-            Some(results) => results.read(cx).masking_overrides(),
-            None => ConnectionStore::global().masking_of_any(),
-        };
-        let error =
-            crate::ai_history_prompt::MaskedText::new(&masking, &failure.sql, &failure.error);
+        let masking = failure.source.masking();
+        let tab = self.tab_index_by_id(&failure.tab_id);
+        let editor = tab.and_then(|index| Some(self.tabs.get(index)?.editor.entity_id()));
+        let followed = super::fk_follow::followed_values(editor, &failure.sql);
+        let sql = super::fk_follow::without(&followed, &failure.sql);
+        let error = super::fk_follow::without(&followed, &failure.error);
+        let error = crate::ai_history_prompt::MaskedText::new(&masking, &sql, &error);
         failure.error = error.to_string();
-        let context = self.error_fix_context_for(&failure, cx);
-        self.ai_panel.update(cx, |p, cx| {
-            p.open_explain_error(&error, &failure.sql, context, cx)
-        });
+        // The context quotes the statement as it ran, with a followed key.
+        let context = (sql == failure.sql)
+            .then(|| self.error_fix_context_for(&failure, cx))
+            .flatten();
+        self.ai_panel
+            .update(cx, |p, cx| p.open_explain_error(&error, &sql, context, cx));
         self.ai_visible = true;
         cx.notify();
     }
@@ -1120,10 +1132,15 @@ impl AppView {
     /// (findings + expensive operators) and a request to explain it. No-op when
     /// no plan has been captured for the active tab.
     pub(super) fn handle_explain_plan_with_ai(&mut self, cx: &mut Context<Self>) {
-        let prompt = self
-            .tabs
-            .get(self.active_tab)
-            .and_then(|t| t.results.read(cx).ai_plan_explain_prompt(cx));
+        let prompt = self.tabs.get(self.active_tab).and_then(|t| {
+            let results = t.results.read(cx);
+            let prompt = results.ai_plan_explain_prompt(cx)?;
+            let editor = Some(t.editor.entity_id());
+            let sql = results.plan_sql().unwrap_or_default();
+            let followed = super::fk_follow::followed_values(editor, sql);
+            let followed: Vec<&str> = followed.iter().map(String::as_str).collect();
+            Some(prompt.without_values(&followed))
+        });
         let Some(prompt) = prompt else {
             self.set_status(
                 StatusLevel::Info,
@@ -1149,7 +1166,13 @@ impl AppView {
             cx.notify();
             return;
         };
-        let Some(sql) = tab.last_run_sql.clone() else {
+        let results = tab.results.read(cx);
+        let ran = tab.last_run_sql.is_some() || results.run_generation() > 0;
+        // Everything below is about this one run, whichever is on screen.
+        let run = results.current_run_facts();
+        let sql = run.source.sql().or(tab.last_run_sql.as_deref());
+        let sql = sql.filter(|sql| ran && !sql.trim().is_empty());
+        let Some(sql) = sql.map(str::to_string) else {
             self.set_status(
                 StatusLevel::Info,
                 crate::localization::text("shell.ai.run_query_first"),
@@ -1157,11 +1180,13 @@ impl AppView {
             cx.notify();
             return;
         };
-        let results = tab.results.read(cx);
-        let masking = results.masking_overrides();
-        let error = results
-            .execution_error()
-            .map(|error| crate::ai_history_prompt::MaskedText::new(&masking, &sql, error));
+        let masking = run.source.masking();
+        let followed = super::fk_follow::followed_values(Some(tab.editor.entity_id()), &sql);
+        let error = run.error.as_deref().map(|error| {
+            let known = super::fk_follow::without(&followed, &sql);
+            let error = super::fk_follow::without(&followed, error);
+            crate::ai_history_prompt::MaskedText::new(&masking, &known, &error)
+        });
         let outcome = if error.is_some() {
             "failed"
         } else if results.is_running() {
@@ -1169,31 +1194,58 @@ impl AppView {
         } else {
             "succeeded"
         };
-        let profile = self.active_profile.as_ref();
-        let server = profile
-            .map(|p| p.name.as_str())
-            .or_else(|| profile.map(|p| p.server.as_str()))
-            .unwrap_or("unknown");
-        let database = profile.and_then(|p| p.database.as_deref());
-        let timestamp = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-        let plan_digest = results.ai_plan_explain_prompt(cx);
-        // The results may come from another connection than the active one.
-        let ran_on = results.result_connections();
-        let engine = crate::connection::ConnectionStore::global()
-            .list()
+        // The run may be of other connections than the active one.
+        let store = ConnectionStore::global();
+        let ran_on: Vec<_> = run
+            .source
+            .connections()
             .into_iter()
-            .find(|own| ran_on.first() == Some(&own.id.0))
-            .map(|own| own.database_type)
-            .or_else(|| profile.map(|own| own.database_type));
+            .filter_map(|id| {
+                let active = self.active_profile.clone().filter(|own| own.id.0 == id);
+                active.or_else(|| store.list().into_iter().find(|own| own.id.0 == id))
+            })
+            .collect();
+        let names: Vec<&str> = ran_on.iter().map(|own| own.name.as_str()).collect();
+        let server = if names.is_empty() {
+            "unknown".to_string()
+        } else {
+            names.join(", ")
+        };
+        let only = ran_on.first().filter(|_| ran_on.len() == 1);
+        let database = only.and_then(|own| own.database.as_deref());
+        let engine = run
+            .source
+            .only_engine()
+            .or(only.map(|own| own.database_type));
+        #[cfg(not(target_arch = "wasm32"))]
+        use std::time::SystemTime;
+        #[cfg(target_arch = "wasm32")]
+        use web_time::SystemTime;
+        let started = run
+            .started
+            .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .and_then(|at| chrono::DateTime::from_timestamp_millis(at.as_millis() as i64))
+            .unwrap_or_else(chrono::Utc::now);
+        let timestamp = started.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let same_statement = results
+            .plan_sql()
+            .is_some_and(|planned| planned.trim() == sql.trim());
+        let plan_digest = results
+            .ai_plan_explain_prompt(cx)
+            .filter(|_| same_statement)
+            .map(|prompt| {
+                let followed: Vec<&str> = followed.iter().map(String::as_str).collect();
+                prompt.without_values(&followed)
+            });
         let input = crate::ai_history_prompt::HistoryAnalysisInput {
             sql: &sql,
             engine,
-            server,
+            server: &server,
             database,
             timestamp: &timestamp,
-            duration_ms: results.elapsed_ms(),
+            duration_ms: run.elapsed_ms,
             outcome,
-            rows_affected: Some(results.total_rows() as u64),
+            rows_affected: Some(run.rows as u64),
             error_text: error.as_ref(),
             plan_digest: plan_digest.as_ref(),
         };

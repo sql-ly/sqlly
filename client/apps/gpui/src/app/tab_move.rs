@@ -288,7 +288,7 @@ impl AppView {
         let editor = tab.editor.read(cx);
         let (result_sets, results_truncated) =
             results.snapshot_sets_for_move(MOVED_SPILL_ROW_CAP, cx);
-        let results_engine = results.results_engine();
+        let results_engine = results.only_engine();
         let results_origin = crate::results::ResultOrigin {
             connections: results.result_connections(),
             sql: results.query_sql().map(str::to_string),

@@ -776,7 +776,7 @@ impl NotebookView {
                     self.doc.status(&id),
                     self.is_stale(&id),
                 ));
-                let body = match self.outputs.get(&id) {
+                let body = match self.shown_output(&id, cx) {
                     Some(output) => {
                         let columns: Vec<String> = output
                             .columns

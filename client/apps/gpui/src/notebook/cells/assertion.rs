@@ -24,6 +24,7 @@ use sqlly_services::notebook::cells::assertion::{
 use super::{CellRenderCx, NotebookCell};
 use crate::notebook::analysis::ui::{self, body_text, caption, chip, field, picker, t};
 use crate::notebook::history::rail::{status_color, status_key};
+use crate::notebook::masked::hide_evidence;
 use crate::notebook::view::NotebookView;
 use crate::theme::Theme;
 
@@ -311,6 +312,8 @@ pub struct AssertionView {
     inputs: HashMap<(usize, &'static str), Entity<InputState>>,
     shape: Vec<&'static str>,
     open_sample: Option<(usize, Option<Entity<SqllyDataTable>>)>,
+    /// The masks that the open sample's grid was built with.
+    sample_masks: u64,
 }
 
 impl AssertionView {
@@ -322,6 +325,59 @@ impl AssertionView {
             inputs: HashMap::new(),
             shape: Vec::new(),
             open_sample: None,
+            sample_masks: 0,
+        }
+    }
+
+    /// The outcomes, without the figures and values of masked columns.
+    pub(crate) fn shown_outcomes(&self, cx: &gpui::App) -> Vec<AssertionOutcome> {
+        let (Some(run), Some(nb)) = (&self.run, self.notebook.upgrade()) else {
+            return Vec::new();
+        };
+        let nb = nb.read(cx);
+        let masked = nb.masked_assertions(&self.cell_id, run.outcomes.len(), cx);
+        let mut outcomes = run.outcomes.clone();
+        for (outcome, masked) in outcomes.iter_mut().zip(masked) {
+            if masked {
+                hide_evidence(outcome);
+            }
+        }
+        outcomes
+    }
+
+    /// Check `i`'s failing rows, the masked values hidden.
+    pub(crate) fn shown_sample(
+        &self,
+        i: usize,
+        cx: &gpui::App,
+    ) -> Option<(
+        Vec<sqlly_core::ResultColumn>,
+        Vec<Vec<sqlly_core::CellValue>>,
+    )> {
+        let sample = self.run.as_ref()?.samples.get(&i)?;
+        let nb = self.notebook.upgrade()?;
+        let nb = nb.read(cx);
+        let rows = nb.shown_sample(&self.cell_id, sample, cx);
+        Some((sample.columns.clone(), rows))
+    }
+
+    /// Build the open sample's grid again when the masks changed.
+    fn sync_masks(&mut self, cx: &mut Context<Self>) {
+        let Some(nb) = self.notebook.upgrade() else {
+            return;
+        };
+        let masks = nb.read(cx).saved_mask_state(cx);
+        if self.sample_masks != masks {
+            self.sample_masks = masks;
+            if let Some((i, _)) = self.open_sample {
+                self.show_sample(i, cx);
+            }
+        }
+    }
+
+    fn show_sample(&mut self, i: usize, cx: &mut Context<Self>) {
+        if let Some((columns, rows)) = self.shown_sample(i, cx) {
+            self.open_sample = Some((i, ui::grid(&columns, &rows, cx)));
         }
     }
 
@@ -675,9 +731,8 @@ impl AssertionView {
     fn toggle_sample(&mut self, i: usize, cx: &mut Context<Self>) {
         if self.open_sample.as_ref().is_some_and(|(n, _)| *n == i) {
             self.open_sample = None;
-        } else if let Some(sample) = self.run.as_ref().and_then(|r| r.samples.get(&i)).cloned() {
-            let grid = ui::grid(&sample.columns, &sample.rows, cx);
-            self.open_sample = Some((i, grid));
+        } else {
+            self.show_sample(i, cx);
         }
         if let Some(nb) = self.notebook.upgrade() {
             let id = self.cell_id.clone();
@@ -706,12 +761,13 @@ impl Render for AssertionView {
             crate::notebook::present::cell_output_only(&self.notebook, &self.cell_id, cx);
         let toolbar = self.toolbar(&spec, cx);
         let summary = self.run.as_ref().map(|r| TestSummary::of(&r.outcomes));
+        self.sync_masks(cx);
+        let shown = self.shown_outcomes(cx);
         let outcomes: Vec<Option<AssertionOutcome>> = (0..spec.assertions.len())
             .map(|i| {
-                self.run
-                    .as_ref()
-                    .filter(|r| r.outcomes.len() == spec.assertions.len())
-                    .and_then(|r| r.outcomes.get(i).cloned())
+                Some(&shown)
+                    .filter(|shown| shown.len() == spec.assertions.len())
+                    .and_then(|shown| shown.get(i).cloned())
             })
             .collect();
         let rows: Vec<AnyElement> = spec

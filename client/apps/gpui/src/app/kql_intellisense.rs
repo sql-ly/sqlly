@@ -192,6 +192,13 @@ impl AppView {
             });
             return;
         };
+        let table = Some(request.table.as_str());
+        if self.values_are_masked(&profile, None, table, &request.column, cx) {
+            editor.update(cx, |e, cx| {
+                e.apply_kql_values(&catalog, &request.key, None, cx)
+            });
+            return;
+        }
         // The engine sends the statement timeout as Kusto's `servertimeout`:
         // a sample never runs longer than the sampling bound, whatever the
         // connection allows a query the user runs.

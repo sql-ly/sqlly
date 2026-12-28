@@ -35,7 +35,7 @@ pub struct FindState {
     pub current: usize,
     query_input: Option<Entity<InputState>>,
     replace_input: Option<Entity<InputState>>,
-    stamp: Option<(u64, u64, FindOptions, bool)>,
+    stamp: Option<(u64, u64, u64, FindOptions, bool)>,
     focus_pending: bool,
 }
 
@@ -88,7 +88,7 @@ impl NotebookView {
             find.current = 0;
         }
         self.editing_settle();
-        self.refresh_matches();
+        self.refresh_matches(cx);
         cx.notify();
     }
 
@@ -102,19 +102,26 @@ impl NotebookView {
             find.current = 0;
         }
         self.editing_settle();
-        self.refresh_matches();
+        self.refresh_matches(cx);
         cx.notify();
     }
 
     /// Recompute the matches when the document, the outputs or the options
     /// changed since the last search.
-    pub(crate) fn refresh_matches(&mut self) {
+    pub(crate) fn refresh_matches(&mut self, cx: &gpui::App) {
         let revision = self.editing.revision;
         let generation = self.outputs.generation();
         let Some(find) = self.editing.find.as_ref() else {
             return;
         };
-        let stamp = (revision, generation, find.opts.clone(), find.include_data);
+        let masks = self.masks(cx);
+        let stamp = (
+            revision,
+            generation,
+            masks.hash,
+            find.opts.clone(),
+            find.include_data,
+        );
         if find.stamp.as_ref() == Some(&stamp) {
             return;
         }
@@ -123,7 +130,7 @@ impl NotebookView {
         let mut matches = core_find::find(self.doc.model(), &find.opts);
         if find.include_data && !find.opts.query.is_empty() {
             for cell in &self.doc.model().cells {
-                if let Some(output) = self.outputs.get(&cell.id) {
+                if let Some(output) = self.shown_output(&cell.id, cx) {
                     core_find::find_in_rows(
                         &cell.id,
                         &output.columns,
@@ -162,7 +169,7 @@ impl NotebookView {
 
     pub(crate) fn find_step(&mut self, delta: isize, cx: &mut Context<Self>) {
         self.editing_settle();
-        self.refresh_matches();
+        self.refresh_matches(cx);
         let Some(find) = self.editing.find.as_mut() else {
             return;
         };
@@ -204,7 +211,7 @@ impl NotebookView {
 
     pub(crate) fn replace_current(&mut self, cx: &mut Context<Self>) {
         self.editing_settle();
-        self.refresh_matches();
+        self.refresh_matches(cx);
         let Some(find) = self.editing.find.as_ref() else {
             return;
         };
@@ -235,7 +242,7 @@ impl NotebookView {
         if !renamed {
             self.status(t("notebook.editing.find.not_replaced"), true, cx);
         }
-        self.refresh_matches();
+        self.refresh_matches(cx);
         if let Some(current) = self.editing.find.as_ref().map(|f| f.current) {
             self.go_to_match(current, cx);
         }
@@ -280,7 +287,7 @@ impl NotebookView {
             );
         }
         self.status(message, refused > 0, cx);
-        self.refresh_matches();
+        self.refresh_matches(cx);
     }
 
     fn ensure_find_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -343,7 +350,7 @@ impl NotebookView {
     ) -> Option<AnyElement> {
         self.editing.find.as_ref()?;
         self.ensure_find_inputs(window, cx);
-        self.refresh_matches();
+        self.refresh_matches(cx);
         let find = self.editing.find.as_ref()?;
         let s = Theme::scaled;
         let total = find.matches.len();

@@ -25,6 +25,8 @@ pub enum StaticReason {
     Setting,
     /// The spec names a column the output lacks, or lacks a measure.
     Columns,
+    /// A measure is masked; the static chart says which.
+    Masked,
 }
 
 /// What the live chart draws.
@@ -108,6 +110,10 @@ pub fn live_plan(
     columns: &[ResultColumn],
     rows: &[Vec<CellValue>],
 ) -> Result<LivePlan, StaticReason> {
+    let names = columns.iter().map(|c| c.name.as_str());
+    if spec.masked_measure(names, rows).is_some() {
+        return Err(StaticReason::Masked);
+    }
     let kind = grid_kind(spec.kind).ok_or(StaticReason::Kind)?;
     if needs_static(spec) {
         return Err(StaticReason::Setting);
@@ -505,6 +511,22 @@ mod tests {
         assert_eq!(plan.rows[0][2], CellValue::F64(5.0));
         assert_eq!(plan.rows[1][2], CellValue::Null);
         assert_eq!(plan.config.aggregate, ChartAggregate::None);
+    }
+
+    #[test]
+    fn a_masked_measure_is_not_drawn_live() {
+        let (columns, mut rows) = sales();
+        for row in &mut rows {
+            row[2] = CellValue::String(sqlly_services::analytics::kpi::HIDDEN_CELL.into());
+        }
+        let mut spec = ChartSpec::new(ChartKind::Line).x("day").y("revenue");
+        for nulls in [NullTreatment::Zero, NullTreatment::Gap, NullTreatment::Skip] {
+            spec.nulls = nulls;
+            let plan = live_plan(&spec, &columns, &rows);
+            assert_eq!(plan, Err(StaticReason::Masked), "{nulls:?}");
+        }
+        let other = ChartSpec::new(ChartKind::Line).x("day").y("orders");
+        assert!(live_plan(&other, &columns, &rows).is_ok());
     }
 
     #[test]

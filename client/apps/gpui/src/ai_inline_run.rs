@@ -253,22 +253,23 @@ pub async fn execute_inline(
         .unwrap_or_else(|| profile.masking.clone());
     let rules =
         <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load();
-    mask_outcome(&mut outcome, &rules, &masking, sql);
+    mask_outcome(&mut outcome, profile.database_type, &rules, &masking, sql);
     outcome
 }
 
 fn mask_outcome(
     outcome: &mut InlineRunOutcome,
+    engine: sqlly_core::DatabaseType,
     rules: &crate::masking_rules::MaskingRules,
     masking: &sqlly_core::MaskingOverrides,
     sql: &str,
 ) {
-    use sqlly_services::masking::{columns_for_ai, mask_error_values};
+    use sqlly_services::masking::{columns_for_ai_from, mask_error_values_on};
     if let InlineRunStatus::Failed(message) = &mut outcome.status {
-        *message = mask_error_values(rules, masking, sql, message);
+        *message = mask_error_values_on(engine, rules, masking, sql, message);
     }
     let names: Vec<String> = outcome.columns.iter().map(|c| c.name.clone()).collect();
-    let masked = columns_for_ai(rules, masking, sql, &names).hide(true);
+    let masked = columns_for_ai_from(Some(engine), rules, masking, sql, &names).hide(true);
     for row in &mut outcome.rows {
         for (cell, masked) in row.iter_mut().zip(&masked) {
             if *masked && !matches!(cell, CellValue::Null) {
@@ -815,6 +816,7 @@ mod tests {
 
     #[test]
     fn an_inline_result_keeps_masked_values_out() {
+        use sqlly_core::DatabaseType::{MySql, Postgres, SqlServer};
         let text = |s: &str| CellValue::String(s.into());
         let masking = sqlly_core::MaskingOverrides {
             include: vec![sqlly_core::MaskRule {
@@ -837,7 +839,7 @@ mod tests {
             status: InlineRunStatus::Done,
         };
         let sql = "SELECT id, email AS x FROM users";
-        mask_outcome(&mut outcome, &rules, &masking, sql);
+        mask_outcome(&mut outcome, Postgres, &rules, &masking, sql);
         assert_eq!(outcome.rows[0][0], text("7"));
         assert_eq!(outcome.rows[0][1], text(crate::tool_dialog::MASKED_CELL));
 
@@ -850,10 +852,11 @@ mod tests {
         let before = totals.rows.clone();
         let none = sqlly_core::MaskingOverrides::default();
         let sql_totals = "SELECT count(*) AS total, max(id::text) AS m FROM t";
-        mask_outcome(&mut totals, &rules, &none, sql_totals);
+        mask_outcome(&mut totals, Postgres, &rules, &none, sql_totals);
         assert_eq!(totals.rows, before);
         mask_outcome(
             &mut totals,
+            Postgres,
             &rules,
             &none,
             "SELECT 1 AS total, t::text AS m FROM t",
@@ -867,7 +870,7 @@ mod tests {
                     rows: vec![columns.iter().map(|_| text("ann@x.org")).collect()],
                     ..failed_outcome(String::new())
                 };
-                mask_outcome(&mut outcome, &rules, &masking, sql);
+                mask_outcome(&mut outcome, Postgres, &rules, &masking, sql);
                 let shown = |cell: &CellValue| *cell == text("ann@x.org");
                 if all_shown {
                     assert!(outcome.rows[0].iter().all(shown), "{sql}");
@@ -885,7 +888,7 @@ mod tests {
             };
             let mut masking = masking.clone();
             masking.include[0].pattern = pattern.to_string();
-            mask_outcome(&mut outcome, &rules, &masking, sql);
+            mask_outcome(&mut outcome, Postgres, &rules, &masking, sql);
             assert_ne!(outcome.rows[0][0], text("ann@x.org"), "{pattern}: {sql}");
         }
 
@@ -895,12 +898,50 @@ mod tests {
                 rows: vec![vec![text("ann@x.org")]],
                 ..failed_outcome(String::new())
             };
-            mask_outcome(&mut outcome, &rules, &masking, &sql);
+            mask_outcome(&mut outcome, Postgres, &rules, &masking, &sql);
             assert_ne!(outcome.rows[0][0], text("ann@x.org"), "{sql}");
         }
 
+        // To MySQL, the rest is not a comment, but the parser does not know it.
+        let commented = "SELECT id AS x FROM t WHERE 1=5--1 UNION SELECT email FROM users WHERE email SOUNDS LIKE 'x'";
+        for (engine, all_shown) in [(SqlServer, true), (MySql, false)] {
+            let mut outcome = InlineRunOutcome {
+                columns: vec![column("x")],
+                rows: vec![vec![text("Oslo")]],
+                ..failed_outcome(String::new())
+            };
+            mask_outcome(&mut outcome, engine, &rules, &masking, commented);
+            assert_eq!(outcome.rows[0][0] == text("Oslo"), all_shown, "{engine:?}");
+        }
+
         let mut failed = failed_outcome("bad value 'ann@x.org'".into());
-        mask_outcome(&mut failed, &rules, &masking, sql);
+        assert!(history_summary(&failed).contains("ann@x.org"));
+        mask_outcome(&mut failed, Postgres, &rules, &masking, sql);
         assert!(!history_summary(&failed).contains("ann@x.org"));
+    }
+
+    #[test]
+    fn an_inline_error_of_an_unknown_call_hides_its_values() {
+        let rules = crate::masking_rules::MaskingRules::default();
+        let masking = sqlly_core::MaskingOverrides {
+            include: vec![sqlly_core::MaskRule {
+                pattern: "email".into(),
+                scope: sqlly_core::RuleScope::ColumnName,
+            }],
+            exclude: vec![],
+        };
+        for (sql, hidden) in [
+            ("SELECT id FROM people WHERE city = pick_fn(1)", true),
+            ("SELECT id FROM people WHERE lower(city) = 'x'", false),
+        ] {
+            let mut failed = failed_outcome("bad value 'ann@x.org'".into());
+            let engine = sqlly_core::DatabaseType::Postgres;
+            mask_outcome(&mut failed, engine, &rules, &masking, sql);
+            assert_eq!(
+                !history_summary(&failed).contains("ann@x.org"),
+                hidden,
+                "{sql}"
+            );
+        }
     }
 }

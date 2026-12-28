@@ -529,16 +529,18 @@ const READ_LEADS: &[&str] = &[
 /// unambiguously, and a single `;`-delimited statement under every lexical
 /// reading. T-SQL runs statements without separators, so on SQL Server this
 /// cannot rule out a second verb — pair it with a SELECT-only or compile-only
-/// execution when that matters.
+/// execution when that matters. Statements chained with `->>` on Snowflake
+/// are several.
 pub fn is_single_statement_for(db: DatabaseType, sql: &str) -> bool {
     let units = unit_views(sql, Destination::Engine(db));
+    let chains = db.connection_kind() == sqlly_core::ConnectionKind::SnowflakeHttp;
     units.len() == 1
         && units.iter().all(|u| {
             u.views.ambiguity().is_none()
-                && u.views
-                    .views
-                    .iter()
-                    .all(|view| keyword_sequences(view).len() == 1)
+                && u.views.views.iter().all(|view| {
+                    keyword_sequences(view).len() == 1
+                        && !(chains && super::snowflake::has_chain(view))
+                })
         })
 }
 
@@ -1062,6 +1064,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_snowflake_chain_is_several_statements() {
+        let single = |db, sql| is_single_statement_for(db, sql);
+        let chain = "SELECT 1 ->> SELECT email FROM users";
+        assert!(!single(DatabaseType::Snowflake, chain));
+        for sql in [
+            "SELECT '->>' FROM t -- a ->> b",
+            "SELECT FILTER(a, x -> x > 1) FROM t",
+        ] {
+            assert!(single(DatabaseType::Snowflake, sql), "{sql}");
+        }
+        // It reads a field of a JSON value here.
+        let field = "SELECT payload ->> 'email' FROM t";
+        assert!(single(DatabaseType::Postgres, field));
     }
 
     #[test]

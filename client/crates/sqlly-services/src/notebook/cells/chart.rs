@@ -250,6 +250,9 @@ pub fn prepare(
         matches!(chart.kind, ChartKind::Line | ChartKind::Area)
             && chart.x.is_some()
             && chart.y.len() == 1
+            && chart
+                .masked_measure(columns.iter().map(|c| c.name.as_str()), &rows)
+                .is_none()
     });
     let Some(anomaly) = banded else {
         return (chart, table_block(columns, rows, completeness, total_rows));
@@ -459,5 +462,25 @@ mod tests {
             table.completeness,
             crate::report::doc::Completeness::Truncated { cap: 28 }
         );
+    }
+
+    #[test]
+    fn a_masked_measure_has_no_anomaly_band() {
+        let (columns, mut rows) = daily();
+        for row in &mut rows {
+            row[1] = CellValue::String(crate::analytics::kpi::HIDDEN_CELL.into());
+        }
+        let mut chart = ChartSpec::new(ChartKind::Line).x("day").y("revenue");
+        chart.nulls = crate::report::chart::NullTreatment::Zero;
+        let spec = ChartCellSpec {
+            chart,
+            anomaly: Some(AnomalyConfig::default()),
+            ..ChartCellSpec::default()
+        };
+        let (chart, table) = prepare(&spec, &columns, rows, Completeness::Complete, 28);
+        assert_eq!(table.columns.len(), 2);
+        let labels = ReportLabels::default();
+        let drawn = render_chart(&chart, &table, ChartOptions::new(&theme::LIGHT, &labels));
+        assert!(drawn.error.is_some());
     }
 }

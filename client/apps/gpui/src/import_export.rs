@@ -55,7 +55,18 @@ struct SqllyExportDocument {
     version: u32,
     source_engine: String,
     columns: Vec<SqllyExportColumn>,
+    /// Columns masked in that result only, by position.
+    #[serde(default)]
+    masked: Vec<usize>,
+    /// Whether the cells of those columns hold the masks, as they do where a
+    /// file lists columns without saying so.
+    #[serde(default = "listed_means_masked")]
+    values_masked: bool,
     rows: Vec<Vec<serde_json::Value>>,
+}
+
+fn listed_means_masked() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -69,7 +80,21 @@ struct SqllyExportColumn {
 #[derive(Debug)]
 pub struct ParsedSqllyExport {
     pub source_engine: DatabaseType,
+    pub masked: Vec<usize>,
+    /// Whether the cells of the `masked` columns hold the masks.
+    pub values_masked: bool,
     pub result_set: ToolQuerySet,
+}
+
+/// `export` with a note of the columns that are masked in that result, and
+/// whether their cells hold the masks (`applied`) or the real values.
+pub fn with_masked(export: String, masked: &[usize], applied: bool) -> String {
+    if masked.is_empty() {
+        return export;
+    }
+    let flag = "\n  \"valuesMasked\": false,";
+    let noted = format!("\n  \"masked\": {masked:?},\n  \"valuesMasked\": {applied},");
+    export.replacen(flag, &noted, 1)
 }
 
 pub fn parse_sqlly_export_snapshot(text: &str) -> Result<ParsedSqllyExport, String> {
@@ -133,6 +158,8 @@ pub fn parse_sqlly_export_snapshot(text: &str) -> Result<ParsedSqllyExport, Stri
         .collect::<Result<Vec<_>, _>>()?;
     Ok(ParsedSqllyExport {
         source_engine,
+        masked: document.masked,
+        values_masked: document.values_masked,
         result_set: ToolQuerySet {
             columns: document
                 .columns
@@ -148,8 +175,39 @@ pub fn parse_sqlly_export_snapshot(text: &str) -> Result<ParsedSqllyExport, Stri
     })
 }
 
-pub fn parse_sqlly_export(text: &str) -> Result<ToolQuerySet, String> {
-    parse_sqlly_export_snapshot(text).map(|snapshot| snapshot.result_set)
+/// A `.sqllyexport` file to import into a table, and the names of the columns
+/// left out of it: they hold masks, which are not the values to store.
+pub fn parse_sqlly_export(text: &str) -> Result<(ToolQuerySet, Vec<String>), String> {
+    let ParsedSqllyExport {
+        mut masked,
+        values_masked,
+        result_set: ToolQuerySet { columns, rows },
+        ..
+    } = parse_sqlly_export_snapshot(text)?;
+    if !values_masked {
+        masked.clear();
+    }
+    if (0..columns.len()).all(|at| masked.contains(&at)) {
+        return Err(crate::localization::text(
+            "results.import.all_columns_masked",
+        ));
+    }
+    let hidden = |at: &usize| masked.contains(at);
+    let (left_out, kept): (Vec<_>, Vec<_>) = columns
+        .into_iter()
+        .enumerate()
+        .partition(|(at, _)| hidden(at));
+    let row = |row: Vec<CellValue>| {
+        let cells = row.into_iter().enumerate();
+        let kept = cells.filter(|(at, _)| !hidden(at));
+        kept.map(|(_, cell)| cell).collect()
+    };
+    let set = ToolQuerySet {
+        columns: kept.into_iter().map(|(_, column)| column).collect(),
+        rows: rows.into_iter().map(row).collect(),
+    };
+    let left_out = left_out.into_iter().map(|(_, column)| column.name);
+    Ok((set, left_out.collect()))
 }
 
 fn json_cell_value(value: &serde_json::Value) -> Result<CellValue, String> {
@@ -1010,7 +1068,8 @@ enum LoadedImportFile {
         sheet: String,
         error_cells: usize,
     },
-    Sqlly(ToolQuerySet),
+    /// The result, and the masked columns left out of it.
+    Sqlly(ToolQuerySet, Vec<String>),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1055,7 +1114,8 @@ fn read_import_file(
         }
         "sqllyexport" => {
             let decoded = crate::import_encoding::decode_import_bytes(&bytes);
-            parse_sqlly_export(&decoded.text).map(LoadedImportFile::Sqlly)
+            parse_sqlly_export(&decoded.text)
+                .map(|(import, left_out)| LoadedImportFile::Sqlly(import, left_out))
         }
         "json" => {
             let decoded = crate::import_encoding::decode_import_bytes(&bytes);
@@ -1111,6 +1171,9 @@ pub struct ImportExportDialog {
     encoding_label: Option<&'static str>,
     #[cfg(not(target_arch = "wasm32"))]
     encoding_lossy: bool,
+    /// Masked columns of a `.sqllyexport` file that are not imported.
+    #[cfg(not(target_arch = "wasm32"))]
+    masked_left_out: Vec<String>,
     has_header: bool,
     import_target: ImportTarget,
     script_kind: ImportScriptKind,
@@ -1342,6 +1405,8 @@ impl ImportExportDialog {
             encoding_label: None,
             #[cfg(not(target_arch = "wasm32"))]
             encoding_lossy: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            masked_left_out: Vec::new(),
             has_header: true,
             import_target: ImportTarget::ExistingTable,
             script_kind: ImportScriptKind::InsertStatements,
@@ -1436,6 +1501,7 @@ impl ImportExportDialog {
         self.sheet_error_cells = 0;
         self.encoding_label = None;
         self.encoding_lossy = false;
+        self.masked_left_out.clear();
         self.pending_sheet_setup = None;
         self.delimiter = delimiter;
         self.has_header = crate::import_clipboard::looks_like_header(&rows);
@@ -1576,6 +1642,7 @@ impl ImportExportDialog {
         self.sheet_error_cells = 0;
         self.encoding_label = None;
         self.encoding_lossy = false;
+        self.masked_left_out.clear();
         self.pending_sheet_setup = None;
         match result {
             Ok(LoadedImportFile::Csv {
@@ -1613,7 +1680,8 @@ impl ImportExportDialog {
                 self.script_kind = ImportScriptKind::InsertStatements;
                 self.parse_error = None;
             }
-            Ok(LoadedImportFile::Sqlly(import)) => {
+            Ok(LoadedImportFile::Sqlly(import, left_out)) => {
+                self.masked_left_out = left_out;
                 self.typed_import = Some(import);
                 self.script_kind = ImportScriptKind::InsertStatements;
                 self.parse_error = None;
@@ -2466,7 +2534,7 @@ impl Render for ImportExportDialog {
                 let source = source.as_str();
                 let encoding = encoding.as_str();
                 let errors = errors.as_str();
-                match (
+                let label = match (
                     self.encoding_label.is_some(),
                     self.encoding_lossy,
                     self.sheet_error_cells > 0,
@@ -2511,6 +2579,15 @@ impl Render for ImportExportDialog {
                             ("error_cell_count", errors),
                         ],
                     ),
+                };
+                if self.masked_left_out.is_empty() {
+                    label
+                } else {
+                    let left_out = crate::localization::format(
+                        "results.export.masked_columns_left_out",
+                        &[("column_names", &self.masked_left_out.join(", "))],
+                    );
+                    format!("{label} · {left_out}")
                 }
             }
             #[cfg(target_arch = "wasm32")]
@@ -3444,7 +3521,7 @@ mod tests {
             ],
             "rows":[[42,true,{"$bytes":"00A1"}],[null,false,null]]
         }"#;
-        let import = parse_sqlly_export(text).unwrap();
+        let (import, _) = parse_sqlly_export(text).unwrap();
         assert_eq!(import.columns.len(), 3);
         assert_eq!(import.rows[0][0], CellValue::I64(42));
         assert_eq!(import.rows[0][1], CellValue::Bool(true));
@@ -3452,6 +3529,26 @@ mod tests {
         assert_eq!(import.rows[1][0], CellValue::Null);
         let snapshot = parse_sqlly_export_snapshot(text).unwrap();
         assert_eq!(snapshot.source_engine, DatabaseType::Postgres);
+        assert_eq!(snapshot.masked, [0; 0]);
+    }
+
+    #[test]
+    fn a_snapshot_keeps_the_masks_of_its_result() {
+        let column = ResultColumn {
+            name: "\n  \"rows\": [".into(),
+            data_type: "text".into(),
+            nullable: true,
+        };
+        let rows = vec![vec![CellValue::String("x".into()), CellValue::I64(1)]];
+        let text = crate::result_export::sqlly_export_envelope(
+            DatabaseType::Postgres,
+            &[column.clone(), column],
+            &rows,
+        );
+        let snapshot = parse_sqlly_export_snapshot(&with_masked(text, &[1], false)).unwrap();
+        assert_eq!(snapshot.masked, [1]);
+        assert!(!snapshot.values_masked);
+        assert_eq!(snapshot.result_set.rows, rows);
     }
 
     #[test]
@@ -3640,6 +3737,98 @@ mod tests {
         ]];
         let sql = typed_insert_script("dbo", "Imported", &columns, &rows);
         assert!(sql.contains("VALUES (7, 1, N'O''Brien', 0xDEAD)"), "{sql}");
+    }
+
+    /// The dialog after `text` was chosen as its `.sqllyexport` file.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_sqlly_export<'a>(
+        text: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (Entity<ImportExportDialog>, &'a mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ImportExportDialog::new_for_database(DatabaseType::Sqlite, None, window, cx)
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("people.sqllyexport");
+        std::fs::write(&path, text).unwrap();
+        view.update(cx, |dialog, cx| {
+            let loaded = read_import_file(&path, ',', None);
+            dialog.apply_loaded_file(path, dialog.load_generation, loaded, cx);
+        });
+        (view, cx)
+    }
+
+    fn masked_people(masked: &[usize]) -> String {
+        let column = |name: &str| ResultColumn {
+            name: name.into(),
+            data_type: "text".into(),
+            nullable: true,
+        };
+        let cell = |text: &str| CellValue::String(text.into());
+        let text = crate::result_export::sqlly_export_envelope(
+            DatabaseType::Sqlite,
+            &[column("id"), column("card"), column("city")],
+            &[vec![cell("7"), cell("••••1234"), cell("Oslo")]],
+        );
+        with_masked(text, masked, true)
+    }
+
+    /// The mask in the file is not a value to store in a table.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn importing_an_export_leaves_masked_columns_out(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = load_sqlly_export(&masked_people(&[1]), cx);
+        view.read_with(cx, |dialog, _| {
+            assert_eq!(dialog.parse_error, None);
+            let import = dialog.typed_import.as_ref().expect("the other columns");
+            let names: Vec<&str> = import.columns.iter().map(|c| c.name.as_str()).collect();
+            assert_eq!(names, ["id", "city"]);
+            let kept = ["7", "Oslo"].map(|text| CellValue::String(text.into()));
+            assert_eq!(import.rows, [kept.to_vec()]);
+            assert_eq!(dialog.masked_left_out, ["card"]);
+        });
+    }
+
+    /// Without the flag, the listed columns count as masked.
+    #[test]
+    fn importing_an_export_without_the_flag_goes_by_the_list() {
+        let flagged = masked_people(&[1]);
+        let text = flagged.replace("\n  \"valuesMasked\": true,", "");
+        assert_ne!(text, flagged);
+        let (import, left_out) = parse_sqlly_export(&text).unwrap();
+        assert_eq!(import.columns.len(), 2);
+        assert_eq!(left_out, ["card"]);
+        let unlisted = masked_people(&[]).replace("\n  \"valuesMasked\": false,", "");
+        let (import, left_out) = parse_sqlly_export(&unlisted).unwrap();
+        assert_eq!((import.columns.len(), left_out.len()), (3, 0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn importing_an_export_of_masked_columns_only_is_refused(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = load_sqlly_export(&masked_people(&[0, 1, 2]), cx);
+        view.read_with(cx, |dialog, _| {
+            assert!(dialog.typed_import.is_none());
+            assert!(dialog.parse_error.is_some());
+        });
+    }
+
+    /// Files saved before the list was written, or without masks.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn importing_an_export_without_a_list_of_masks_takes_every_column(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = load_sqlly_export(&masked_people(&[]), cx);
+        view.read_with(cx, |dialog, _| {
+            let import = dialog.typed_import.as_ref().expect("the file");
+            assert_eq!((import.columns.len(), import.rows[0].len()), (3, 3));
+        });
     }
 
     // https://github.com/microsoft/azuredatastudio/issues/25864

@@ -82,7 +82,8 @@ impl AppView {
                                         Some(follow_sql) => {
                                             let schema = fk.referenced.schema.clone();
                                             let table = fk.referenced.table.clone();
-                                            this.new_tab(cx, Some(follow_sql));
+                                            let key = followed_key(db, fk, &columns, &row);
+                                            this.open_followed_tab(follow_sql, key, cx);
                                             let idx = this.active_tab;
                                             this.execute_query(idx, cx);
                                             this.set_status(
@@ -136,6 +137,97 @@ impl AppView {
             .detach();
         });
     }
+
+    /// A new tab with `sql`, which looks for `key`.
+    pub(super) fn open_followed_tab(
+        &mut self,
+        sql: String,
+        key: FollowedKey,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_tab(cx, Some(sql));
+        let editor = self.tabs[self.active_tab].editor.entity_id();
+        FOLLOWED.with_borrow_mut(|followed| followed.push((editor, key)));
+    }
+}
+
+thread_local! {
+    /// The keys that were followed, with the editor of the tab each opened.
+    static FOLLOWED: std::cell::RefCell<Vec<(gpui::EntityId, FollowedKey)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A key value that the app itself wrote into a query. It comes from a cell
+/// whose column may be masked, now or later, so the AI does not get it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct FollowedKey {
+    /// `"id" = 42`, one for each column.
+    predicates: Vec<String>,
+    /// The values, as SQL and as they are.
+    values: Vec<String>,
+}
+
+pub(crate) fn followed_key(
+    db: DatabaseType,
+    fk: &ForeignKeySpec,
+    columns: &[ResultColumn],
+    row: &[CellValue],
+) -> FollowedKey {
+    let mut key = FollowedKey::default();
+    for (local, referenced) in &fk.column_pairs {
+        let mut columns = columns.iter();
+        let at = columns.position(|c| c.name.eq_ignore_ascii_case(local));
+        let Some(cell) = at.and_then(|i| row.get(i)) else {
+            continue;
+        };
+        let Some(literal) = sql_literal_cell_for(db, cell) else {
+            continue;
+        };
+        let ident = sql_identifier_for(db, referenced);
+        key.predicates.push(format!("{ident} = {literal}"));
+        if let CellValue::String(text) = cell {
+            key.values.push(text.clone());
+        }
+        key.values.push(literal);
+    }
+    key
+}
+
+/// The followed keys that `text` can say, longest first: those of the tab
+/// with `editor`, and any whose condition is in it.
+pub(super) fn followed_values(editor: Option<gpui::EntityId>, text: &str) -> Vec<String> {
+    let mut values: Vec<String> = FOLLOWED.with_borrow(|followed| {
+        let said = followed.iter().filter(|(own, key)| {
+            Some(*own) == editor || key.predicates.iter().any(|part| text.contains(part))
+        });
+        said.flat_map(|(_, key)| key.values.clone()).collect()
+    });
+    values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    values.dedup();
+    values
+}
+
+/// `text` for the AI: without the keys in it that were followed.
+pub(super) fn without_followed_keys(editor: Option<gpui::EntityId>, text: &str) -> String {
+    without(&followed_values(editor, text), text)
+}
+
+pub(super) fn without(values: &[String], text: &str) -> String {
+    let values: Vec<&str> = values.iter().map(String::as_str).collect();
+    sqlly_services::masking::without_values(text, &values)
+}
+
+/// `text` for the AI in two parts, before and after `at`. `None` when that is
+/// inside a followed key.
+pub(super) fn split_without_followed_keys(
+    editor: Option<gpui::EntityId>,
+    text: &str,
+    at: usize,
+) -> Option<(String, String)> {
+    let values = followed_values(editor, text);
+    let at = at.min(text.len());
+    let (before, after) = (without(&values, &text[..at]), without(&values, &text[at..]));
+    (format!("{before}{after}") == without(&values, text)).then_some((before, after))
 }
 
 /// The FK whose local columns include `column_name` (case-insensitive).
@@ -347,3 +439,7 @@ mod tests {
         assert_eq!(found.column_pairs.len(), 1);
     }
 }
+
+#[cfg(test)]
+#[path = "followed_key_tests.rs"]
+mod followed_key_tests;

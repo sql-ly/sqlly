@@ -13,6 +13,7 @@ use sqlly_datatable::SqllyDataTable;
 use sqlly_services::analytics::profile::{
     ColumnProfile, KeyCandidate, ResultProfile, SemanticType,
 };
+use sqlly_services::masking::same_name;
 use sqlly_services::notebook::cells::profile::{
     Coverage, ProfileCellSpec, ProfileSort, WholeColumn, WholeTable, candidate_keys,
     column_has_estimates, sorted_columns,
@@ -22,6 +23,7 @@ use super::{CellRenderCx, NotebookCell};
 use crate::notebook::analysis::ui::{
     self, body_text, caption, chip, field, grid_box, number, percent, picker, t,
 };
+use crate::notebook::masked::{HIDDEN_VALUE, hide_profile};
 use crate::notebook::view::NotebookView;
 use crate::theme::Theme;
 
@@ -282,6 +284,16 @@ pub(crate) fn histogram_bars(c: &ColumnProfile) -> Vec<(String, f64)> {
     Vec::new()
 }
 
+fn histograms_of(profile: &ResultProfile) -> Vec<Option<String>> {
+    let columns = profile.columns.iter().enumerate();
+    columns
+        .map(|(i, c)| {
+            let bars = histogram_bars(c);
+            (bars.len() > 1).then(|| ui::bar_chart_svg(&format!("h{i}"), &bars, 240.0, 72.0))
+        })
+        .collect()
+}
+
 /// The source line heading one part of a column card.
 fn section_note(text: String) -> AnyElement {
     div()
@@ -293,6 +305,11 @@ fn section_note(text: String) -> AnyElement {
 }
 
 struct Shown {
+    /// The profile as computed, and [`Self::whole`] likewise.
+    raw: (ResultProfile, Option<WholeTable>),
+    /// The masked columns that the parts below were built without; `None`
+    /// before the first draw.
+    masked: Option<Vec<String>>,
     profile: ResultProfile,
     /// Column statistics over every row of the local table the input is.
     whole: Option<WholeTable>,
@@ -356,16 +373,10 @@ impl ProfileView {
         let whole = matches!(coverage, Coverage::Mixed { .. })
             .then_some(whole)
             .flatten();
-        let histograms = profile
-            .columns
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                let bars = histogram_bars(c);
-                (bars.len() > 1).then(|| ui::bar_chart_svg(&format!("h{i}"), &bars, 240.0, 72.0))
-            })
-            .collect();
+        let histograms = histograms_of(&profile);
         self.shown = Some(Shown {
+            raw: (profile.clone(), whole.clone()),
+            masked: None,
             profile,
             whole,
             coverage,
@@ -377,6 +388,27 @@ impl ProfileView {
         });
         self.apply_sort(spec, true, cx);
         cx.notify();
+    }
+
+    /// Leave out what tells values of the columns that are masked now.
+    pub(crate) fn sync_masks(&mut self, cx: &mut Context<Self>) {
+        let Some(nb) = self.notebook.upgrade() else {
+            return;
+        };
+        let masked = nb.read(cx).masked_in_profile(&self.cell_id, cx);
+        let Some(shown) = self.shown.as_mut() else {
+            return;
+        };
+        if shown.masked.as_ref() == Some(&masked) {
+            return;
+        }
+        let (mut profile, mut whole) = shown.raw.clone();
+        hide_profile(&mut profile, &mut whole, &masked);
+        shown.histograms = histograms_of(&profile);
+        shown.profile = profile;
+        shown.whole = whole;
+        shown.masked = Some(masked);
+        self.resort(cx, true);
     }
 
     fn resort(&mut self, cx: &mut Context<Self>, force: bool) {
@@ -686,6 +718,10 @@ impl ProfileView {
                 );
             }
         }
+        let mut masked = shown.masked.iter().flatten();
+        if masked.any(|name| same_name(name, &c.name)) {
+            rows.push(caption(HIDDEN_VALUE.to_string()).into_any_element());
+        }
         if let Some(Some(svg)) = shown.histograms.get(index) {
             rows.push(ui::svg_image(svg.clone(), 240.0, 72.0));
         }
@@ -746,6 +782,7 @@ impl ProfileView {
 
 impl Render for ProfileView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_masks(cx);
         self.resort(cx, false);
         let s = Theme::scaled;
         let output_only =

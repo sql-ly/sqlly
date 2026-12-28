@@ -22,6 +22,7 @@ use super::{
 };
 use crate::editor::{SqlEditor, SqlEditorEvent};
 use crate::notebook::embedded::grid_view::{self, DrillRows, GridChrome};
+use crate::notebook::masked::hide_columns;
 use crate::results::ResultsView;
 use crate::theme::Theme;
 
@@ -50,7 +51,15 @@ pub(crate) fn evaluate(
     let (columns, rows) = super::pass_through(inputs)?;
     let cell: TableCellSpec = spec::read(&inputs.spec);
     let rows = match &cell.search {
-        Some(query) => search_rows(&rows, query),
+        Some(query) => {
+            // A match in a masked column would tell what is in it.
+            let seen = hide_columns(&rows, &inputs.masked_columns());
+            rows.into_iter()
+                .zip(&seen)
+                .filter(|(_, seen)| !search_rows(std::slice::from_ref(*seen), query).is_empty())
+                .map(|(row, _)| row)
+                .collect()
+        }
         None => rows,
     };
     Ok((columns, rows))
@@ -122,6 +131,7 @@ impl VisualCellView {
         output.rows.len().hash(&mut h);
         cell.directives.hash(&mut h);
         cell.search.hash(&mut h);
+        self.inputs.input_mask.hash(&mut h);
         format!("{:?}", self.inputs.filter).hash(&mut h);
         let key = h.finish();
         if self.table.fed == Some(key) {

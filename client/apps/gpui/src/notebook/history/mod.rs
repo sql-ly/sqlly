@@ -11,11 +11,11 @@ pub mod compare;
 pub(crate) mod rail;
 pub mod store;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use gpui::{AppContext as _, Context, Entity};
+use gpui::{App, AppContext as _, Context, Entity};
 use serde_json::Value;
 use sqlly_datatable::SqllyDataTable;
 use sqlly_services::analytics::assertions::AssertionOutcome;
@@ -27,7 +27,7 @@ use sqlly_services::notebook::run_record::{
     CellRunRecord, RunError, RunRecord, RunTrigger, doc_hash, new_run_id, redact_params, sql_hash,
 };
 use sqlly_services::notebook::{
-    CellFingerprint, CellOutput, CellStatus, ConnectionIdentity, RandomIds,
+    CellFingerprint, CellOutput, CellStatus, ConnectionIdentity, Origin, RandomIds,
 };
 use sqlly_services::plans::ExecutionPlan;
 
@@ -35,6 +35,7 @@ use self::compare::RunComparison;
 use self::store::{HistoryStores, SnapshotEntry};
 use super::analysis::inputs;
 use super::doc_adapter::RunScope;
+use super::origins::{NotTheirs, owner_of};
 use super::view::NotebookView;
 
 /// Runs the History tab keeps outputs for; older outputs age out of the
@@ -50,6 +51,18 @@ pub fn run_tests(details: &RunDetails) -> TestSummary {
         }
     }
     total
+}
+
+/// What the encrypted cache keeps the output under that the checks of `cell`
+/// compared with: no rows, only what made it. It holds SQL, so it is not in
+/// the run record.
+pub(super) fn compared_key(cell: &str) -> String {
+    format!("{cell}:compared")
+}
+
+/// As [`compared_key`], for what the checks themselves were made from.
+pub(super) fn read_key(cell: &str) -> String {
+    format!("{cell}:read")
 }
 
 fn scope_name(scope: RunScope) -> &'static str {
@@ -79,7 +92,12 @@ pub(crate) struct RunInFlight {
 /// A past run opened in the History tab: each cell's stored output.
 pub(crate) struct OpenedRun {
     pub run_id: String,
+    /// The masks the grids were built with.
+    pub masks: u64,
     pub cells: Vec<(String, Option<Entity<SqllyDataTable>>, Option<u64>)>,
+    /// Cells whose values are hidden because nothing says what they were
+    /// made from.
+    pub unknown: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -89,8 +107,9 @@ pub struct RunHistory {
     stores: std::cell::OnceCell<Arc<HistoryStores>>,
     wanted: bool,
     current: Option<RunInFlight>,
-    /// Analysis results waiting for their cell's record.
-    pending_assertions: BTreeMap<String, AssertionRun>,
+    /// Analysis results waiting for their cell's record, the checks with what
+    /// the output they compare with was made from.
+    pending_assertions: BTreeMap<String, (AssertionRun, Option<Arc<Origin>>)>,
     pending_plans: BTreeMap<String, Vec<ExecutionPlan>>,
     pub(crate) runs: Vec<RunRecord>,
     pub(crate) loaded: bool,
@@ -116,8 +135,14 @@ impl RunHistory {
         )
     }
 
-    pub(crate) fn note_assertions(&mut self, cell: &str, run: AssertionRun) {
-        self.pending_assertions.insert(cell.to_string(), run);
+    pub(crate) fn note_assertions(
+        &mut self,
+        cell: &str,
+        run: AssertionRun,
+        compared: Option<Arc<Origin>>,
+    ) {
+        self.pending_assertions
+            .insert(cell.to_string(), (run, compared));
     }
 
     pub(crate) fn note_plans(&mut self, cell: &str, plans: Vec<ExecutionPlan>) {
@@ -215,6 +240,10 @@ impl NotebookView {
         } else {
             None
         };
+        let output = output.map(|output| match output.provenance.origin {
+            Some(_) => output,
+            None => self.with_origin(id, None, output),
+        });
         let fingerprint = fingerprint
             .cloned()
             .or_else(|| self.doc.cell_fingerprint(id));
@@ -246,13 +275,25 @@ impl NotebookView {
             error
         });
         let slot = self.doc.effective_connection(id).cloned();
-        let identity = (kind == super::doc_adapter::KIND_SQL)
-            .then(|| self.doc.identity_for_cell(id))
-            .flatten();
-        let choice = slot
-            .as_ref()
-            .map(|s| self.choice_for_ref(s))
-            .or_else(|| self.tab_connection.clone());
+        let noted = self.outputs.masks.started(id);
+        // Who it ran as when it started, not who the cell runs as by now.
+        let now = match &noted {
+            Some(noted) => noted.origin.identity.clone(),
+            None => self.doc.identity_for_cell(id),
+        };
+        let now = now.filter(|_| kind == super::doc_adapter::KIND_SQL);
+        let (identity, output) = match output {
+            Some(output) => match owner_of(&output, now.clone()) {
+                Ok(owner) => (owner, Some(output)),
+                // Kept under neither connection.
+                Err(NotTheirs) => (now, None),
+            },
+            None => (now, None),
+        };
+        let choice = match noted {
+            Some(noted) => noted.choice.clone(),
+            None => self.cell_connection(id).0,
+        };
         let pending_assertions = self.analysis.history.pending_assertions.remove(id);
         let pending_plans = self.analysis.history.pending_plans.remove(id);
         let Some(run) = self.analysis.history.current.as_mut() else {
@@ -301,7 +342,17 @@ impl NotebookView {
         if let Some(identity) = identity {
             run.details.identities.insert(id.to_string(), identity);
         }
-        if let Some(a) = pending_assertions {
+        if let Some((a, compared)) = pending_assertions {
+            let made = self.analysis.made.get(id);
+            let read = made.map(|made| Arc::new(made.origin.clone()));
+            for (key, origin) in [(compared_key(id), compared), (read_key(id), read)] {
+                run.outputs.retain(|(c, _)| *c != key);
+                if let Some(origin) = origin {
+                    let mut head = super::masked::columns_only(&origin);
+                    head.provenance.origin = Some(origin);
+                    run.outputs.push((key, head));
+                }
+            }
             run.details.assertions.insert(
                 id.to_string(),
                 serde_json::to_value(&a.outcomes).unwrap_or(Value::Null),
@@ -481,7 +532,17 @@ impl NotebookView {
             .run_output(&scope, identity.as_ref(), run_id, cell)
     }
 
-    pub(crate) fn snapshot_output(&self, name: &str) -> Option<CellOutput> {
+    /// The origin that run `run_id` kept under `key`: a [`compared_key`] or a
+    /// [`read_key`].
+    pub(in crate::notebook) fn kept_origin(&self, run_id: &str, key: &str) -> Option<Arc<Origin>> {
+        let scope = self.trust.scope.as_deref()?;
+        let stores = self.analysis.history.stores()?;
+        let head = stores.run_output(scope, None, run_id, key)?;
+        head.provenance.origin
+    }
+
+    /// Snapshot `name`, with the cell it is of.
+    pub(crate) fn snapshot_output(&self, name: &str) -> Option<(String, CellOutput)> {
         let scope = self.trust.scope.as_deref()?;
         let (entry, output) = self
             .analysis
@@ -489,7 +550,7 @@ impl NotebookView {
             .stores()?
             .snapshot_output(scope, name)?;
         self.readable_as_now(&entry.cell_id, entry.identity.as_ref())
-            .then_some(output)
+            .then_some((entry.cell_id, output))
     }
 
     pub(crate) fn snapshot_names(&self) -> Vec<String> {
@@ -521,13 +582,22 @@ impl NotebookView {
             return false;
         }
         let is_sql = self.doc.cell_by_id(cell).is_some_and(|c| c.is_sql());
+        let now = is_sql.then(|| self.doc.identity_for_cell(cell)).flatten();
+        let Ok(identity) = owner_of(&input.output, now) else {
+            self.status(
+                crate::localization::text("notebook.analysis.history.pin_no_output"),
+                true,
+                cx,
+            );
+            return false;
+        };
         let entry = SnapshotEntry {
             name: name.to_string(),
             cell_id: cell.to_string(),
             run_id: input.output.run_id.clone(),
             pinned_at: Utc::now(),
             row_count: input.output.row_count,
-            identity: is_sql.then(|| self.doc.identity_for_cell(cell)).flatten(),
+            identity,
         };
         let Some(scope) = self.trust.scope.clone() else {
             return false;
@@ -584,9 +654,37 @@ impl NotebookView {
         cx.notify();
     }
 
+    /// The outputs that `run` kept, the masked values hidden.
+    pub(crate) fn shown_run_outputs(
+        &mut self,
+        run: &mut RunRecord,
+        cx: &App,
+    ) -> BTreeMap<String, CellOutput> {
+        self.shown_run(run, cx).0
+    }
+
+    /// As [`Self::shown_run_outputs`], with the cells whose values are hidden
+    /// because nothing says what they were made from.
+    fn shown_run(
+        &mut self,
+        run: &mut RunRecord,
+        cx: &App,
+    ) -> (BTreeMap<String, CellOutput>, BTreeSet<String>) {
+        let mut outputs: BTreeMap<String, CellOutput> = run
+            .cells
+            .iter()
+            .filter_map(|cell| {
+                let output = self.recorded_output(&run.run_id, &cell.cell_id)?;
+                Some((cell.cell_id.clone(), output))
+            })
+            .collect();
+        let unknown = self.hide_saved_run(run, &mut outputs, cx);
+        (outputs, unknown)
+    }
+
     /// Show a past run's stored outputs.
     pub fn open_run(&mut self, run_id: &str, cx: &mut Context<Self>) {
-        let Some(run) = self
+        let Some(mut run) = self
             .recorded_runs()
             .iter()
             .find(|r| r.run_id == run_id)
@@ -594,12 +692,13 @@ impl NotebookView {
         else {
             return;
         };
+        let (mut outputs, unknown) = self.shown_run(&mut run, cx);
         let mut cells = Vec::new();
         for cell in &run.cells {
-            let grid = self.recorded_output(run_id, &cell.cell_id).and_then(|o| {
+            let grid = outputs.remove(&cell.cell_id).and_then(|o| {
                 crate::tool_dialog::build_result_grid(
                     &crate::tool_dialog::ToolQuerySet {
-                        columns: o.columns.clone(),
+                        columns: o.columns,
                         rows: o.rows.as_ref().clone(),
                     },
                     cx,
@@ -610,7 +709,9 @@ impl NotebookView {
         self.analysis.history.comparison = None;
         self.analysis.history.opened = Some(OpenedRun {
             run_id: run_id.to_string(),
+            masks: self.saved_mask_state(cx),
             cells,
+            unknown,
         });
         cx.notify();
     }

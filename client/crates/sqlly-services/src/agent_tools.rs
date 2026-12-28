@@ -9,7 +9,7 @@ use sqlly_intel::query::safety::classify_select_only_for;
 use sqlly_lang::sqlmodel::DatabaseType;
 
 use crate::masking::{
-    MASKED, MaskingRules, columns_for_ai, mask_error_values, table_column_is_masked,
+    MASKED, MaskingRules, columns_for_ai_from, mask_error_values_on, table_column_is_masked,
 };
 use crate::metadata::{MetadataNode, MetadataService};
 use crate::query::{QueryEvent, QueryExecutor};
@@ -128,13 +128,19 @@ impl ServicesToolHost {
     fn explain_error(&self, sql: &str, message: String) -> String {
         let engine = self.profile.database_type;
         sqlly_intel::query::safety::explain_read_only_refusal(engine, &message).unwrap_or_else(
-            || mask_error_values(&self.masking, &self.profile.masking, sql, &message),
+            || mask_error_values_on(engine, &self.masking, &self.profile.masking, sql, &message),
         )
     }
 
     /// The columns of `sql`'s result whose values must not reach the model.
     async fn hidden_columns(&self, sql: &str, columns: &[String]) -> Vec<bool> {
-        let traced = columns_for_ai(&self.masking, &self.profile.masking, sql, columns);
+        let traced = columns_for_ai_from(
+            Some(self.profile.database_type),
+            &self.masking,
+            &self.profile.masking,
+            sql,
+            columns,
+        );
         let may_be_masked = match &traced.tables {
             Some(tables) if traced.hidden != traced.named => {
                 self.any_table_has_masked_columns(tables).await
@@ -907,7 +913,11 @@ mod tests {
             let mut host = masking_host(fixed, vec!["id", "city", "users.email"]);
             host.profile.database_type = *engine;
             let out = host.run_readonly_query(sql, 5).await;
-            let out = out.unwrap_or_else(|refused| panic!("{sql}: {refused}"));
+            // The policy may refuse it, which returns nothing either.
+            let out = out.unwrap_or_else(|refused| {
+                println!("refused: {sql}: {refused}");
+                String::new()
+            });
             all.push((*sql, out.contains("Grimstad")));
         }
         all
@@ -947,6 +957,22 @@ mod tests {
         all_are(
             false,
             shown(crate::masking::trace_tests::OTHER_COMMENTS).await,
+        );
+    }
+
+    #[tokio::test]
+    async fn a_model_gets_no_masked_column_in_words_the_parser_does_not_know() {
+        all_are(
+            false,
+            shown(crate::masking::trace_tests::UNKNOWN_WORDS).await,
+        );
+    }
+
+    #[tokio::test]
+    async fn a_model_gets_no_masked_column_through_tokens_the_parser_misreads() {
+        all_are(
+            false,
+            shown(crate::masking::trace_tests::UNKNOWN_TOKENS).await,
         );
     }
 
@@ -1023,6 +1049,35 @@ mod tests {
             one.hidden_columns(sql, &names(&["m", "j"])).await,
             [false, false]
         );
+    }
+
+    #[tokio::test]
+    async fn a_bracket_in_an_array_does_not_show_a_model_a_masked_table() {
+        use crate::masking::trace_tests::table_rule;
+        for (rule, masked) in [("other.*", false), ("users.*", true)] {
+            let queries = Fixed {
+                columns: vec!["a", "c"],
+                row: vec![CellValue::Null, CellValue::String("ann@x.org".into())],
+                error: None,
+            };
+            let mut host = masking_host(queries, vec!["id", "email"]);
+            host.profile.masking = table_rule(rule);
+            let sql = "SELECT ARRAY['a]', 'x'] AS a, email AS c FROM users";
+            let out = host.run_readonly_query(sql, 5).await.unwrap();
+            assert_eq!(!out.contains("ann@x.org"), masked, "{out}");
+
+            let queries = Fixed {
+                columns: vec![],
+                row: vec![],
+                error: Some("invalid input syntax for type integer: \"ann@x.org\""),
+            };
+            let mut host = masking_host(queries, vec!["id", "email"]);
+            host.profile.masking = table_rule(rule);
+            let sql = "SELECT ARRAY['a]', 'x'] AS a, email::int FROM users";
+            let error = host.run_readonly_query(sql, 5).await.unwrap_err();
+            assert_eq!(!error.contains("ann@x.org"), masked, "{error}");
+            assert!(error.contains("invalid input syntax"), "{error}");
+        }
     }
 
     #[tokio::test]

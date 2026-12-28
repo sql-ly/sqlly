@@ -121,7 +121,7 @@ pub struct EditingState {
     /// Text was typed in a cell editor since the revision last moved.
     typed: bool,
     folded_cache: RefCell<Option<(u64, Rc<Vec<bool>>)>>,
-    refs_stamp: Option<(u64, u64, usize, u64)>,
+    refs_stamp: Option<((u64, u64), u64, usize, u64)>,
     projections: HashMap<String, (u64, Option<Vec<String>>)>,
 }
 
@@ -1071,7 +1071,7 @@ impl NotebookView {
     pub(super) fn refresh_reference_contexts(&mut self, cx: &mut Context<Self>) {
         let live = self.cells.values().filter(|rt| rt.editor.is_some()).count();
         let stamp = (
-            self.outputs.generation(),
+            (self.outputs.generation(), self.masks(cx).hash),
             self.editing.revision,
             live,
             self.doc.generation(),
@@ -1080,7 +1080,7 @@ impl NotebookView {
             return;
         }
         self.editing.refs_stamp = Some(stamp);
-        let entries = self.reference_entries();
+        let entries = self.reference_entries(cx);
         let params = self.param_entries();
         let attachments = self.attachment_entries();
         let slash = ui::slash_items();
@@ -1119,7 +1119,7 @@ impl NotebookView {
         }
     }
 
-    fn reference_entries(&mut self) -> Vec<intel::ReferenceEntry> {
+    fn reference_entries(&mut self, cx: &gpui::App) -> Vec<intel::ReferenceEntry> {
         #[cfg(test)]
         super::perf_counters::bump(super::perf_counters::Pass::References);
         let mut out = Vec::with_capacity(self.doc.len());
@@ -1139,7 +1139,7 @@ impl NotebookView {
         for (id, kind, source, name) in cells {
             seen.insert(id.clone());
             let renderer = cells::renderer_for(&kind);
-            let (columns, from_output) = match self.outputs.get(&id) {
+            let (columns, from_output) = match self.shown_output(&id, cx) {
                 Some(output) => (
                     output
                         .columns

@@ -1577,6 +1577,7 @@ impl ResultsView {
                             selected,
                         )
                         .app_tooltip_text(tooltip)
+                        .disabled(self.is_running)
                         .when(pinned, |btn| btn.icon(IconName::Star))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.switch_to_run(Some(id), cx);
@@ -2046,6 +2047,7 @@ impl ResultsView {
                 name: meta.name.clone(),
                 columns: parsed.result_set.columns,
                 rows: parsed.result_set.rows,
+                masked: parsed.masked,
             })
         });
         if next.is_some() && self.diff_snapshot_baseline.is_none() {
@@ -3474,7 +3476,7 @@ fn local_run_time(at: SystemTime) -> chrono::DateTime<chrono::Local> {
 
 fn retained_run_chip_tooltip(run: &RetainedRun) -> String {
     let mut tip = run.label.clone();
-    let sql = run.sql.trim();
+    let sql = run.source.sql.as_deref().unwrap_or_default().trim();
     if !sql.is_empty() {
         let truncated: String = sql.chars().take(80).collect();
         tip.push_str(" — ");

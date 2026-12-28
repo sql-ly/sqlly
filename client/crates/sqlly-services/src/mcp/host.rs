@@ -1020,6 +1020,7 @@ mod imp {
                             .unwrap_or_else(|| "not a SELECT".into());
                         return Err(format!("refused: {reason}"));
                     }
+                    check_one_statement_to_explain(profile.database_type, sql)?;
                     let Some(dialect) = plan_dialect_for(profile.database_type) else {
                         return Err(
                             "refused: execution plans are not supported on this engine".into()
@@ -1027,19 +1028,20 @@ mod imp {
                     };
                     let capture_sql = sqlly_intel::plans::estimated_capture_sql(dialect, sql);
                     let doc = self
-                        .collect_explain_document(&profile, &capture_sql, dialect)
+                        .collect_explain_document(&profile, sql, &capture_sql, dialect)
                         .await?;
-                    if raw {
-                        let capped = cap_chars(&doc, 32_000);
-                        return Ok((capped, None));
-                    }
-                    match sqlly_intel::plans::parse_captured_plan(dialect, &doc) {
-                        Ok(plans) if !plans.is_empty() => {
-                            let formatted = format_parsed_plans(&plans);
-                            Ok((cap_chars(&formatted, 32_000), None))
+                    let session = self.session_for(&profile, false);
+                    let shown = Box::pin(self.plan_for_agent(&session, sql, dialect, doc)).await;
+                    let text = match shown {
+                        PlanForAgent::Whole { doc, plans } if raw || plans.is_empty() => doc,
+                        PlanForAgent::Whole { plans, .. } => format_parsed_plans(&plans),
+                        PlanForAgent::Masked(plans) if raw => {
+                            format!("{RAW_PLAN_LEFT_OUT}\n\n{}", format_parsed_plans(&plans))
                         }
-                        _ => Ok((cap_chars(&doc, 32_000), None)),
-                    }
+                        PlanForAgent::Masked(plans) => format_parsed_plans(&plans),
+                        PlanForAgent::LeftOut => PLAN_LEFT_OUT.to_string(),
+                    };
+                    Ok((cap_chars(&text, 32_000), None))
                 },
             )
             .await
@@ -1859,6 +1861,9 @@ mod imp {
                         candidate_sql,
                     )
                     .map_err(|e| format!("candidate query refused: {e}"))?;
+                    for sql in [baseline_sql, candidate_sql] {
+                        check_one_statement_to_explain(profile.database_type, sql)?;
+                    }
 
                     let Some(dialect) = plan_dialect_for(profile.database_type) else {
                         return Err(format!(
@@ -1871,25 +1876,29 @@ mod imp {
                     let cand_cap =
                         sqlly_intel::plans::estimated_capture_sql(dialect, candidate_sql);
                     let base_doc = self
-                        .collect_explain_document(&profile, &base_cap, dialect)
+                        .collect_explain_document(&profile, baseline_sql, &base_cap, dialect)
                         .await?;
                     let cand_doc = self
-                        .collect_explain_document(&profile, &cand_cap, dialect)
+                        .collect_explain_document(&profile, candidate_sql, &cand_cap, dialect)
                         .await?;
+                    let session = self.session_for(&profile, false);
+                    let base =
+                        Box::pin(self.plan_for_agent(&session, baseline_sql, dialect, base_doc))
+                            .await;
+                    let cand =
+                        Box::pin(self.plan_for_agent(&session, candidate_sql, dialect, cand_doc))
+                            .await;
 
-                    match (
-                        sqlly_intel::plans::parse_captured_plan(dialect, &base_doc),
-                        sqlly_intel::plans::parse_captured_plan(dialect, &cand_doc),
-                    ) {
-                        (Ok(bp), Ok(cp)) => {
+                    match (base.plans(), cand.plans()) {
+                        (Some(bp), Some(cp)) => {
                             let cmp =
-                                crate::mcp::plan_advisor::compare_parsed_plans(&bp, &cp);
+                                crate::mcp::plan_advisor::compare_parsed_plans(bp, cp);
                             let mut out =
                                 crate::mcp::plan_advisor::format_plan_comparison(&cmp);
                             out.push_str("\n## Baseline Plan\n");
-                            out.push_str(&format_parsed_plans(&bp));
+                            out.push_str(&format_parsed_plans(bp));
                             out.push_str("\n## Candidate Plan\n");
-                            out.push_str(&format_parsed_plans(&cp));
+                            out.push_str(&format_parsed_plans(cp));
                             let structured = json!({
                                 "raw": false,
                                 "verdict": cmp.verdict.as_str(),
@@ -1923,6 +1932,7 @@ mod imp {
                             ))
                         }
                         _ => {
+                            let (base_doc, cand_doc) = (base.raw(), cand.raw());
                             let text = format!(
                                 "# Query Plan A/B Comparison (raw)\n\n## Baseline\n{base_doc}\n\n## Candidate\n{cand_doc}\n"
                             );
@@ -2776,6 +2786,7 @@ mod imp {
                             Ok((estimate_from_bigquery_dry_run(&dry, &profile), None))
                         }
                         DatabaseType::Snowflake => {
+                            check_one_statement_to_explain(profile.database_type, sql)?;
                             let explain_sql = snowflake_explain_json_sql(sql)?;
                             let classification =
                                 classify_select_only_for(DatabaseType::Snowflake, &explain_sql);
@@ -2790,7 +2801,9 @@ mod imp {
                                 .queries
                                 .execute(&profile, &explain_sql, 64)
                                 .await
-                                .map_err(|error| error.to_string())?;
+                                .map_err(|error| {
+                                    self.error_for_agent(&profile, sql, error.to_string())
+                                })?;
                             let mut events = handle.events;
                             let mut payload: Option<String> = None;
                             while let Some(event) = events.recv().await {
@@ -2803,7 +2816,9 @@ mod imp {
                                             payload = Some(cell_to_string(first_cell));
                                         }
                                     }
-                                    QueryEvent::Error { message } => return Err(message),
+                                    QueryEvent::Error { message } => {
+                                        return Err(self.error_for_agent(&profile, sql, message));
+                                    }
                                     QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
                                     _ => {}
                                 }
@@ -3887,8 +3902,13 @@ mod imp {
             columns: &[String],
         ) -> Vec<bool> {
             let session = self.session_for(profile, false);
-            let traced =
-                crate::masking::columns_for_ai(&session.masking, &profile.masking, sql, columns);
+            let traced = crate::masking::columns_for_ai_from(
+                Some(profile.database_type),
+                &session.masking,
+                &profile.masking,
+                sql,
+                columns,
+            );
             Box::pin(self.hide_traced(&session, traced)).await
         }
 
@@ -4036,20 +4056,7 @@ mod imp {
             // SQL Server.
             let mut profile = profile.clone();
             profile.enforce_read_only = true;
-            let explain = |message: String| {
-                sqlly_intel::query::safety::explain_read_only_refusal(
-                    profile.database_type,
-                    &message,
-                )
-                .unwrap_or_else(|| {
-                    crate::masking::mask_error_values(
-                        &self.rules.masking(),
-                        &profile.masking,
-                        sql,
-                        &message,
-                    )
-                })
-            };
+            let explain = |message: String| self.error_for_agent(&profile, sql, message);
             // Gate here for a clear early refusal; the driver applies the
             // policy (and the read-only wrap) to the RAW SQL exactly once.
             sqlly_intel::query::safety::check_connection_policy_for(&profile, sql)
@@ -4131,9 +4138,85 @@ mod imp {
             Ok((columns, rows, more, warehouse_stats))
         }
 
+        /// What a database said about running `sql`, without the masked values
+        /// it may quote.
+        pub(in crate::mcp) fn error_for_agent(
+            &self,
+            profile: &ConnectionProfile,
+            sql: &str,
+            message: String,
+        ) -> String {
+            sqlly_intel::query::safety::explain_read_only_refusal(profile.database_type, &message)
+                .unwrap_or_else(|| {
+                    crate::masking::mask_error_values_on(
+                        profile.database_type,
+                        &self.rules.masking(),
+                        &profile.masking,
+                        sql,
+                        &message,
+                    )
+                })
+        }
+
+        /// What an agent may see of `doc`, the plan of `sql`. A plan can quote
+        /// stored values: constants the server filled in, a view's filter,
+        /// the values of parameters.
+        pub(in crate::mcp) async fn plan_for_agent(
+            &self,
+            session: &Session,
+            sql: &str,
+            dialect: sqlly_intel::plans::PlanDialect,
+            doc: String,
+        ) -> PlanForAgent {
+            use crate::masking::{plan_names_masked_column, plan_without_values};
+            let plans = sqlly_intel::plans::parse_captured_plan(dialect, &doc).unwrap_or_default();
+            let (rules, own) = (&session.masking, &session.profile.masking);
+            if !plan_names_masked_column(rules, own, &plans, &doc)
+                && !self.may_read_masked_column(session, sql).await
+            {
+                return PlanForAgent::Whole { doc, plans };
+            }
+            let masked: Option<Vec<_>> = plans
+                .iter()
+                .map(|plan| plan_without_values(sql, plan))
+                .collect();
+            match masked {
+                Some(plans) if !plans.is_empty() => PlanForAgent::Masked(plans),
+                _ => PlanForAgent::LeftOut,
+            }
+        }
+
+        /// Whether `sql` names a masked column, or reads all columns of a
+        /// table that has one. Assumes so when what it reads is not certain.
+        async fn may_read_masked_column(&self, session: &Session, sql: &str) -> bool {
+            let (rules, own) = (&session.masking, &session.profile.masking);
+            if !rules.enabled {
+                return false;
+            }
+            if crate::masking::names_masked_column(rules, own, sql) {
+                return true;
+            }
+            use crate::masking::{Reads, what_it_reads};
+            match what_it_reads(session.profile.database_type, rules, own, sql) {
+                Reads::Unknown => return true,
+                Reads::Named if !sql.contains('*') => return false,
+                Reads::Named | Reads::Rows => {}
+            }
+            let engine = Some(session.profile.database_type);
+            // Any column will do: only the tables are asked for.
+            let column = ["value".to_string()];
+            let traced = crate::masking::columns_for_ai_from(engine, rules, own, sql, &column);
+            match &traced.tables {
+                Some(tables) => self.any_table_has_masked_columns(session, tables).await,
+                None => true,
+            }
+        }
+
+        /// The plan of `sql`, captured with `capture_sql`.
         async fn collect_explain_document(
             &self,
             profile: &ConnectionProfile,
+            sql: &str,
             capture_sql: &str,
             dialect: sqlly_intel::plans::PlanDialect,
         ) -> Result<String, String> {
@@ -4151,7 +4234,7 @@ mod imp {
                 .queries
                 .execute(&explain_profile, capture_sql, 256)
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| self.error_for_agent(profile, sql, error.to_string()))?;
             let mut events = handle.events;
             let mut lines: Vec<String> = Vec::new();
             while let Some(event) = events.recv().await {
@@ -4168,7 +4251,9 @@ mod imp {
                             }
                         }
                     }
-                    QueryEvent::Error { message } => return Err(message),
+                    QueryEvent::Error { message } => {
+                        return Err(self.error_for_agent(profile, sql, message));
+                    }
                     QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
                     _ => {}
                 }
@@ -4244,20 +4329,7 @@ mod imp {
             }
             let mut profile = profile.clone();
             profile.enforce_read_only = true;
-            let explain = |message: String| {
-                sqlly_intel::query::safety::explain_read_only_refusal(
-                    profile.database_type,
-                    &message,
-                )
-                .unwrap_or_else(|| {
-                    crate::masking::mask_error_values(
-                        &self.rules.masking(),
-                        &profile.masking,
-                        sql,
-                        &message,
-                    )
-                })
-            };
+            let explain = |message: String| self.error_for_agent(&profile, sql, message);
             sqlly_intel::query::safety::check_connection_policy_for(&profile, sql)
                 .map_err(|error| error.to_string())?;
             self.run_guard(&profile, sql).await?;
@@ -4865,6 +4937,42 @@ mod imp {
         }
     }
 
+    /// A plan as an agent may see it.
+    pub(in crate::mcp) enum PlanForAgent {
+        /// It cannot hold a masked value. `plans` is empty when SQLly could
+        /// not read `doc`.
+        Whole {
+            doc: String,
+            plans: Vec<sqlly_intel::plans::ExecutionPlan>,
+        },
+        /// Without the values that `sql` does not say itself.
+        Masked(Vec<sqlly_intel::plans::ExecutionPlan>),
+        /// It may hold masked values that cannot be told from the rest.
+        LeftOut,
+    }
+
+    impl PlanForAgent {
+        /// The plans to describe, if there are any.
+        fn plans(&self) -> Option<&[sqlly_intel::plans::ExecutionPlan]> {
+            match self {
+                Self::Whole { plans, .. } | Self::Masked(plans) if !plans.is_empty() => Some(plans),
+                _ => None,
+            }
+        }
+
+        /// The document itself, or why it is not here.
+        fn raw(&self) -> &str {
+            match self {
+                Self::Whole { doc, .. } => doc,
+                Self::Masked(_) => RAW_PLAN_LEFT_OUT,
+                Self::LeftOut => PLAN_LEFT_OUT,
+            }
+        }
+    }
+
+    const RAW_PLAN_LEFT_OUT: &str = "The raw plan is left out: the statement can read a masked column, and a raw plan can quote stored values.";
+    pub(in crate::mcp) const PLAN_LEFT_OUT: &str = "The plan is left out: the statement can read a masked column, and SQLly could not tell the stored values in this plan from the rest.";
+
     fn format_parsed_plans(plans: &[sqlly_intel::plans::ExecutionPlan]) -> String {
         let mut sections = Vec::new();
         for (idx, plan) in plans.iter().enumerate() {
@@ -5060,6 +5168,16 @@ mod imp {
             partitions_total: None,
             bytes_assigned: None,
             error,
+        }
+    }
+
+    /// `EXPLAIN` covers one statement. A second one would run, and its rows would
+    /// come back in the plan without masking.
+    fn check_one_statement_to_explain(db: DatabaseType, sql: &str) -> Result<(), String> {
+        if sqlly_intel::query::safety::is_single_statement_for(db, sql) {
+            Ok(())
+        } else {
+            Err("refused: only a single statement can be explained".into())
         }
     }
 
@@ -5695,8 +5813,14 @@ mod imp {
                 let out = host
                     .run_readonly_query_structured("dev", Some("app"), sql, None, None)
                     .await;
-                let out = out.unwrap_or_else(|refused| panic!("{sql}: {refused}"));
-                let value = format!("{} {}", out.text, out.structured);
+                // The policy may refuse it, which returns nothing either.
+                let value = match out {
+                    Ok(out) => format!("{} {}", out.text, out.structured),
+                    Err(refused) => {
+                        println!("refused: {sql}: {refused}");
+                        String::new()
+                    }
+                };
                 all.push((*sql, value.contains("Grimstad")));
             }
             all
@@ -5736,6 +5860,22 @@ mod imp {
             all_are(
                 false,
                 shown(crate::masking::trace_tests::TIDB_COMMENTS).await,
+            );
+        }
+
+        #[tokio::test]
+        async fn no_masked_column_is_returned_in_words_the_parser_does_not_know() {
+            all_are(
+                false,
+                shown(crate::masking::trace_tests::UNKNOWN_WORDS).await,
+            );
+        }
+
+        #[tokio::test]
+        async fn no_masked_column_is_returned_through_tokens_the_parser_misreads() {
+            all_are(
+                false,
+                shown(crate::masking::trace_tests::UNKNOWN_TOKENS).await,
             );
         }
 
@@ -7440,6 +7580,333 @@ mod imp {
             assert_eq!(stats.slot_ms, Some(2_500));
             assert_eq!(stats.cache_hit, Some(false));
             assert!((stats.estimated_cost_usd.unwrap() - 6.25).abs() < 1e-6);
+        }
+
+        #[tokio::test]
+        async fn a_plan_request_cannot_carry_a_second_statement() {
+            const TWO: &str = "SELECT 1; SELECT password FROM people";
+            const BATCHES: &str = "SELECT 1\nGO\nSELECT password FROM people";
+            for (engine, two) in [
+                (DatabaseType::Postgres, TWO),
+                (DatabaseType::MySql, TWO),
+                (DatabaseType::Sqlite, TWO),
+                (DatabaseType::DuckDb, TWO),
+                (DatabaseType::ClickHouse, TWO),
+                (DatabaseType::Oracle, TWO),
+                (DatabaseType::SqlServer, TWO),
+                (DatabaseType::SqlServer, BATCHES),
+            ] {
+                let mut profile = dev_profile();
+                profile.name = "db".into();
+                profile.database_type = engine;
+                let queries = Arc::new(StatsQueries {
+                    executed: Mutex::new(vec![]),
+                    row_value: "hunter2".into(),
+                    stats_events: vec![],
+                });
+                let (host, _) = host_with_executor(
+                    StoreView {
+                        profiles: vec![profile],
+                        ..Default::default()
+                    },
+                    McpPolicy::default(),
+                    Arc::new(FakeMetadata {
+                        tables: vec![],
+                        columns: vec![],
+                    }),
+                    queries.clone(),
+                );
+                let db = Some("main");
+                let one = "SELECT 1";
+                for answer in [
+                    host.explain_query("db", db, two, false).await,
+                    host.explain_query("db", db, two, true).await,
+                    host.compare_query_plans("db", db, two, one).await,
+                    host.compare_query_plans("db", db, one, two).await,
+                ] {
+                    let refusal = answer.unwrap_err();
+                    assert!(
+                        refusal.contains("single statement"),
+                        "{engine:?}: {refusal}"
+                    );
+                }
+                assert!(queries.executed.lock().unwrap().is_empty(), "{engine:?}");
+                // A trailing separator is still one statement.
+                host.explain_query("db", db, "SELECT 1;", true)
+                    .await
+                    .unwrap();
+            }
+        }
+
+        /// A host for one connection `db` to `engine` that masks `email`.
+        fn host_with_email_masked(
+            engine: DatabaseType,
+            columns: &[&str],
+            queries: Arc<dyn QueryExecutor>,
+        ) -> McpHost {
+            let mut profile = dev_profile();
+            profile.name = "db".into();
+            profile.database_type = engine;
+            profile.masking = crate::masking::trace_tests::email_masked();
+            let node = |name: &&str| MetadataNode::new(*name, ObjectKind::Column);
+            let metadata = FakeMetadata {
+                tables: vec![MetadataNode::new("people", ObjectKind::Table)],
+                columns: columns.iter().map(node).collect(),
+            };
+            let store = StoreView {
+                profiles: vec![profile],
+                ..Default::default()
+            };
+            host_with_executor(store, McpPolicy::default(), Arc::new(metadata), queries).0
+        }
+
+        fn plan_server(doc: &str) -> Arc<StatsQueries> {
+            Arc::new(StatsQueries {
+                executed: Mutex::new(vec![]),
+                row_value: doc.into(),
+                stats_events: vec![],
+            })
+        }
+
+        /// Every form in which the plan tools show the plan `doc` of `sql`.
+        async fn shown_plans(host: &McpHost, sql: &str) -> Vec<String> {
+            let db = Some("main");
+            let compared = host
+                .compare_query_plans_structured("db", db, sql, sql)
+                .await
+                .unwrap();
+            vec![
+                host.explain_query("db", db, sql, false).await.unwrap(),
+                host.explain_query("db", db, sql, true).await.unwrap(),
+                compared.text,
+                compared.structured.to_string(),
+            ]
+        }
+
+        #[tokio::test]
+        async fn a_plan_hides_the_values_of_a_masked_column() {
+            for (sql, doc) in [
+                (
+                    "SELECT email FROM people",
+                    "2|0|SCAN people WHERE email = 'ann@x.org'",
+                ),
+                // The table has a masked column that the plan does not name.
+                ("SELECT * FROM people", "2|0|SCAN people 'ann@x.org'"),
+            ] {
+                let server = plan_server(doc);
+                let host = host_with_email_masked(DatabaseType::Sqlite, &["id", "email"], server);
+                let shown = shown_plans(&host, sql).await;
+                for text in &shown {
+                    assert!(!text.contains("ann@x"), "{sql}: {text}");
+                }
+                assert!(shown[0].contains("SCAN people"), "{sql}: {}", shown[0]);
+                assert!(shown[1].contains("raw plan is left out"), "{}", shown[1]);
+            }
+        }
+
+        /// Nothing in the statement says that the view reads the column.
+        #[tokio::test]
+        async fn a_plan_of_a_view_hides_the_values_of_a_masked_column() {
+            let server = plan_server("2|0|SCAN people WHERE email = 'ann@x.org'");
+            let host = host_with_email_masked(DatabaseType::Sqlite, &["id", "email"], server);
+            for text in shown_plans(&host, "SELECT id FROM recent_people").await {
+                assert!(!text.contains("ann@x"), "{text}");
+            }
+        }
+
+        /// A PostgreSQL or ClickHouse plan that quotes `value`.
+        fn plan_with(value: &str) -> String {
+            json!([{"Plan": {
+                "Node Type": "Seq Scan",
+                "Relation Name": "people",
+                "Filter": format!("(city = '{value}'::text)"),
+                "Total Cost": 1.0,
+                "Plan Rows": 1
+            }}])
+            .to_string()
+        }
+
+        #[tokio::test]
+        async fn a_plan_hides_what_an_unknown_call_can_read() {
+            for (engine, sql) in [
+                (
+                    DatabaseType::ClickHouse,
+                    "SELECT COLUMNS('^ema') FROM people",
+                ),
+                (
+                    DatabaseType::Postgres,
+                    "SELECT id FROM people WHERE city = pick_fn(1)",
+                ),
+                (
+                    DatabaseType::Postgres,
+                    "SELECT id FROM people WHERE id IN (SELECT id FROM visits ORDER BY pick_fn(2))",
+                ),
+                (
+                    DatabaseType::Postgres,
+                    "SELECT p.id FROM people p JOIN secret_rows(3) s ON s.id = p.id",
+                ),
+            ] {
+                let server = plan_server(&plan_with("ann@x.org"));
+                let host = host_with_email_masked(engine, &["id", "city", "email"], server);
+                for text in shown_plans(&host, sql).await {
+                    assert!(!text.contains("ann@x"), "{sql}: {text}");
+                }
+            }
+        }
+
+        /// The table has a masked column that these do not read.
+        #[tokio::test]
+        async fn plans_of_ordinary_queries_keep_their_values() {
+            let doc = plan_with("Oslo");
+            for sql in [
+                "SELECT upper(city) FROM people WHERE coalesce(city, '') LIKE 'O%' ORDER BY 1",
+                "SELECT id FROM people WHERE id IN (SELECT person_id FROM visits WHERE date_trunc('day', seen) = current_date)",
+                "SELECT p.city, row_number() OVER (PARTITION BY p.city ORDER BY p.id) FROM people p JOIN visits v ON v.person_id = p.id",
+                "WITH big AS (SELECT city, count(id) AS n FROM people GROUP BY city HAVING count(id) > 5) SELECT city, n FROM big",
+            ] {
+                let server = plan_server(&doc);
+                let columns = ["id", "city", "email"];
+                let host = host_with_email_masked(DatabaseType::Postgres, &columns, server);
+                assert_eq!(shown_plans(&host, sql).await[1], doc, "{sql}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_plan_that_cannot_be_read_is_left_out_for_a_masked_column() {
+            let doc = "no plan SQLly knows: email = ann@x.org";
+            let server = plan_server(doc);
+            let host = host_with_email_masked(DatabaseType::Postgres, &["email"], server);
+            let sql = "SELECT email FROM people";
+            for text in shown_plans(&host, sql).await {
+                assert!(!text.contains("ann@x"), "{text}");
+                assert!(text.contains("plan is left out"), "{text}");
+            }
+            let judged = host.preflight_query("db", Some("main"), sql).await.unwrap();
+            assert!(judged.contains("plan is left out"), "{judged}");
+        }
+
+        #[tokio::test]
+        async fn a_plan_without_a_masked_column_is_shown_as_it_is() {
+            let doc = "2|0|SCAN people WHERE city = 'Oslo'";
+            for sql in ["SELECT city FROM people", "SELECT * FROM people"] {
+                let host =
+                    host_with_email_masked(DatabaseType::Sqlite, &["city"], plan_server(doc));
+                let shown = shown_plans(&host, sql).await;
+                assert!(shown[0].contains("'Oslo'"), "{sql}: {}", shown[0]);
+                assert_eq!(shown[1], doc, "{sql}");
+            }
+        }
+
+        /// Answers every statement with the same error, before or after it
+        /// took the statement.
+        struct FailingQueries {
+            at_once: bool,
+            message: &'static str,
+        }
+
+        #[async_trait]
+        impl QueryExecutor for FailingQueries {
+            async fn execute(
+                &self,
+                _profile: &ConnectionProfile,
+                _sql: &str,
+                _row_buffer: usize,
+            ) -> sqlly_core::StudioResult<crate::query::QueryHandle> {
+                let message = self.message.to_string();
+                if self.at_once {
+                    return Err(sqlly_core::StudioError::InvalidInput(message));
+                }
+                let (tx, rx) = mpsc::channel(1);
+                tokio::spawn(async move {
+                    let _ = tx.send(QueryEvent::Error { message }).await;
+                });
+                Ok(crate::query::QueryHandle {
+                    task_id: "failing-test".into(),
+                    events: rx,
+                })
+            }
+
+            async fn cancel(&self, _task_id: &str) -> sqlly_core::StudioResult<()> {
+                Ok(())
+            }
+        }
+
+        /// What `tool` says when the server refuses `sql`, sooner or later.
+        async fn refusals(tool: &str, engine: DatabaseType, sql: &str) -> Vec<String> {
+            let message = "Numeric value 'ann@x.org' is not recognized";
+            let db = Some("main");
+            let mut out = Vec::new();
+            for at_once in [true, false] {
+                let server = Arc::new(FailingQueries { at_once, message });
+                let host = host_with_email_masked(engine, &["email", "city"], server);
+                out.push(match tool {
+                    "explain" => host.explain_query("db", db, sql, true).await.unwrap_err(),
+                    "compare" => host
+                        .compare_query_plans("db", db, sql, sql)
+                        .await
+                        .unwrap_err(),
+                    "preflight" => host.preflight_query("db", db, sql).await.unwrap(),
+                    _ => host.estimate_query("db", db, sql).await.unwrap_err(),
+                });
+            }
+            out
+        }
+
+        async fn hides_values_in_errors(tool: &str, engine: DatabaseType) {
+            for (sql, hidden) in [
+                ("SELECT CAST(email AS INT) FROM people", true),
+                ("SELECT CAST(city AS INT) FROM people", false),
+            ] {
+                for text in refusals(tool, engine, sql).await {
+                    assert!(text.contains("is not recognized"), "{tool}: {text}");
+                    assert_eq!(text.contains("ann@x"), !hidden, "{tool} {sql}: {text}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn errors_of_the_plan_tools_hide_masked_values() {
+            hides_values_in_errors("explain", DatabaseType::Postgres).await;
+            hides_values_in_errors("compare", DatabaseType::Postgres).await;
+        }
+
+        #[tokio::test]
+        async fn errors_of_a_preflight_hide_masked_values() {
+            hides_values_in_errors("preflight", DatabaseType::Postgres).await;
+        }
+
+        #[tokio::test]
+        async fn errors_of_an_estimate_hide_masked_values() {
+            hides_values_in_errors("estimate", DatabaseType::Snowflake).await;
+        }
+
+        #[tokio::test]
+        async fn errors_of_an_unknown_call_hide_values() {
+            let sql = "SELECT id FROM people WHERE city = pick_fn(1)";
+            for text in refusals("explain", DatabaseType::Postgres, sql).await {
+                assert!(!text.contains("ann@x"), "{text}");
+            }
+        }
+
+        #[tokio::test]
+        async fn an_estimate_cannot_carry_a_second_statement() {
+            for two in [
+                "SELECT 1; SELECT city FROM people",
+                "SELECT 1 ->> SELECT city FROM people",
+                "EXPLAIN USING JSON SELECT 1; SELECT city FROM people",
+            ] {
+                let queries = plan_server("{}");
+                let host =
+                    host_with_email_masked(DatabaseType::Snowflake, &["city"], queries.clone());
+                let answer = host.estimate_query("db", None, two).await;
+                assert!(
+                    matches!(&answer, Err(refusal) if refusal.contains("single statement")),
+                    "{two}: {answer:?}"
+                );
+                assert!(queries.executed.lock().unwrap().is_empty(), "{two}");
+                let one = "EXPLAIN USING JSON SELECT city FROM people;";
+                host.estimate_query("db", None, one).await.unwrap();
+            }
         }
 
         #[tokio::test]

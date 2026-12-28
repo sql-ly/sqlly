@@ -23,8 +23,8 @@ use sqlly_lang::sqlmodel::Dialect;
 use uuid::Uuid;
 
 use super::host::{
-    Access, McpHost, Purpose, Session, Table as Rows, check_read_only, default_schema,
-    resolve_connection,
+    Access, McpHost, PLAN_LEFT_OUT, PlanForAgent, Purpose, Session, Table as Rows, check_read_only,
+    default_schema, resolve_connection,
 };
 use super::memory;
 use super::proposals::{Proposal, ProposalKind, new_proposal, write_proposal};
@@ -1057,10 +1057,10 @@ impl McpHost {
                 .queries
                 .execute_full_values(&profile, None, &explain, 64)
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| self.error_for_agent(&profile, sql, error.to_string()))?;
             match crate::plan_capture::collect_plan_documents(handle, dialect).await {
                 (documents, _) if !documents.is_empty() => Ok(documents),
-                (_, Some(message)) => Err(message),
+                (_, Some(message)) => Err(self.error_for_agent(&profile, sql, message)),
                 _ => Err("the database returned no plan".to_string()),
             }
         };
@@ -1068,11 +1068,17 @@ impl McpHost {
             .await
             .map_err(|_| "the database did not answer in time".to_string())??;
         let mut plans = Vec::new();
-        for document in &documents {
-            plans.extend(
-                sqlly_intel::plans::parse_captured_plan(dialect, document)
-                    .map_err(|error| format!("the plan could not be read ({error})"))?,
-            );
+        for document in documents {
+            match Box::pin(self.plan_for_agent(session, sql, dialect, document)).await {
+                PlanForAgent::Whole { doc, plans: none } if none.is_empty() => {
+                    sqlly_intel::plans::parse_captured_plan(dialect, &doc)
+                        .map_err(|error| format!("the plan could not be read ({error})"))?;
+                }
+                PlanForAgent::Whole { plans: own, .. } | PlanForAgent::Masked(own) => {
+                    plans.extend(own);
+                }
+                PlanForAgent::LeftOut => return Err(PLAN_LEFT_OUT.into()),
+            }
         }
         let mut out = Vec::new();
         for plan in &plans {

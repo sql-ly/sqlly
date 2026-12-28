@@ -1361,6 +1361,10 @@
         "untrusted": {
           "value": "Options load once you trust this notebook.",
           "location": "SQL notebook → Parameter input (cell or Parameters rail) → options: note when options are held back because the notebook is not trusted yet."
+        },
+        "values_masked": {
+          "value": "The column these options come from is masked, so none are listed.",
+          "location": "SQL notebook → Parameter input (cell or Parameters rail) → options: note under an empty list when the column that gives the options is masked."
         }
       },
       "presets": {
@@ -4738,6 +4742,10 @@
           "value": "This result was not kept (it is too old, or results could not be stored).",
           "location": "SQL notebook → past run panel: note when a cell's saved result is gone."
         },
+        "hidden_unknown": {
+          "value": "Hidden because masking is on and this run doesn't say which columns the values came from. The cell, or one it reads, may have changed since.",
+          "location": "SQL notebook → past run panel, above one cell's saved result, and compare cell, above the differences: note when values are hidden."
+        },
         "close": {
           "value": "Close",
           "location": "SQL notebook → past run and Compare runs panels: button that closes the panel."
@@ -6893,6 +6901,10 @@
         "failing_rows_one": {
           "value": "{count} failing row",
           "location": "Notebook → Export → Exported report: message next to a failed check; {count} is how many rows failed it. This form is shown when the count is exactly 1."
+        },
+        "chart_masked": {
+          "value": "{column} is masked",
+          "location": "SQL notebook → Chart cell, and Notebook → Export → Exported report: text in place of a chart when a column it measures is masked; {column} is that column."
         }
       },
       "chart_errors": {
@@ -37561,6 +37573,10 @@
       }
     },
     "export": {
+      "all_columns_masked": {
+        "location": "Results → Copy as INSERT, Copy SQL IN list, Export to a SQL format or Save Results as .sql: message when nothing was written because every column of the result or selection is masked.",
+        "value": "Every column here is masked. SQL scripts leave masked columns out, so nothing was exported."
+      },
       "copied_multiple_rows": {
         "location": "Results → Export: success toast shown after a text format is copied to the clipboard from the Export menu or Export Results dialog; plural form, {row_count} is the number of rows copied (with thousands separators), {format_name} is the format name such as CSV.",
         "value": "Copied {row_count} rows as {format_name}"
@@ -37568,6 +37584,10 @@
       "copied_one_row": {
         "location": "Results → Export: success toast shown after a text format is copied to the clipboard from the Export menu or Export Results dialog when exactly one row was copied; singular form, {row_count} is 1 and {format_name} is the format name such as JSON.",
         "value": "Copied {row_count} row as {format_name}"
+      },
+      "masked_columns_left_out": {
+        "location": "Results → Copy as INSERT, Export to a SQL format or Save Results as .sql: status text and Messages line after the script was written, also after a tab name and a colon; {column_names} is a comma-separated list of the masked columns that the script does not have. Also Tools → Import / Export dialog → Source line beside the file chooser, after the file path and “ · ”, naming the masked columns of a .sqllyexport file that are not imported.",
+        "value": "Masked columns left out: {column_names}"
       },
       "model_copied": {
         "location": "Results → Export menu → model entries: success toast after a type definition (class/struct) built from the result's columns is copied; {language_name} is the programming language, e.g. C# or TypeScript.",
@@ -39000,10 +39020,6 @@
           "location": "Results → Grid → Cell context menu: menu item shown when the clicked cell holds image data; opens a viewer that displays the picture.",
           "value": "View Image…"
         },
-        "masked_binary_as_hex": {
-          "location": "Results → Grid → Cell context menu: menu item shown when the clicked cell is a masked binary value; opens the hexadecimal viewer for its bytes (same wording as the unmasked binary item).",
-          "value": "View as Hex…"
-        },
         "plain_value": {
           "location": "Results → Grid → Cell context menu: menu item shown for plain non-empty text cells; opens the value viewer, where the text can be re-read as UTF-8, JSON, hex and other formats.",
           "value": "Open in Value Viewer…"
@@ -39115,6 +39131,10 @@
       }
     },
     "import": {
+      "all_columns_masked": {
+        "location": "Tools → Import / Export dialog → Preview area: red error when every column of the chosen .sqllyexport file is listed as masked, so no column is left to import.",
+        "value": "Every column in this file is masked, so there is nothing to import."
+      },
       "browser_local_files_unavailable": {
         "location": "Results → Import / Export dialog → browser preview: feature description inserted into the browser-unavailable message when local file import cannot be used.",
         "value": "Importing local files is not available"
@@ -69595,6 +69615,14 @@
         "location": "Workbench → Status bar: confirmation after Results grid → Copy As → SQL UPDATE copied one row to the clipboard; singular form, {count} is 1.",
         "value": "Copied {count} UPDATE statement"
       },
+      "copy_update_key_masked": {
+        "location": "Workbench → Status bar: message after Results grid → Copy As → SQL UPDATE when nothing was copied because a key column is masked; {column_name} is that column.",
+        "value": "Nothing copied: the key column {column_name} is masked. Reveal it first."
+      },
+      "copied_update_without_masked": {
+        "location": "Workbench → Status bar: confirmation after Results grid → Copy As → SQL UPDATE when masked columns were left out; {count} is the number of UPDATE statements, {column_names} a comma-separated list of the masked columns.",
+        "value": "Copied UPDATE statements: {count}. Masked columns left out: {column_names}"
+      },
       "saved_refresh_hint": {
         "location": "Workbench → Status bar: success message after a row edit is saved when the original query is not a plain SELECT, so SQLLY does not re-run it automatically to refresh the grid.",
         "value": "Row saved. Re-run the query to refresh the grid."
@@ -70644,6 +70672,10 @@
       "values_found": {
         "location": "Workbench → Status bar → Value completion lookup: success message after the editor's value-completion popup was filled from the server; {count} is the number of values fetched, {label} the column (or foreign-key) description.",
         "value": "Found {count} values for {label}"
+      },
+      "values_masked": {
+        "location": "Workbench → Status bar: message when the editor is asked for the values of a column (value completions, Look Up Distinct Values) and the column is masked, so they are not fetched; {column} is the column.",
+        "value": "{column} is masked, so its values are not listed."
       }
     },
     "local_stores": {

@@ -44,6 +44,8 @@ pub struct OutputRegistry {
     /// The row selected in a table cell's grid, as an index into that
     /// cell's output rows.
     selected_rows: HashMap<String, usize>,
+    /// Which of the values may not be shown ([`super::masked`]).
+    pub(super) masks: super::masked::MaskCache,
 }
 
 impl OutputRegistry {
@@ -182,6 +184,7 @@ pub fn read_results(results: &ResultsView, cap: usize) -> Option<ResultSnapshot>
 pub struct ResultSource {
     pub connection_label: String,
     pub connection_id: Option<uuid::Uuid>,
+    pub engine: Option<sqlly_core::DatabaseType>,
     pub database: Option<String>,
     pub environment: Option<ConnectionEnvironment>,
     pub sql: Option<String>,
@@ -202,6 +205,7 @@ pub fn provenance(source: &ResultSource, now: chrono::DateTime<chrono::Utc>) -> 
     Provenance {
         connection_label: source.connection_label.clone(),
         connection_id: source.connection_id,
+        engine: source.engine,
         database: source.database.clone(),
         environment: source.environment.map(|e| environment_name(e).to_string()),
         extracted_at: Some(now),
@@ -209,7 +213,7 @@ pub fn provenance(source: &ResultSource, now: chrono::DateTime<chrono::Utc>) -> 
             .sql
             .as_deref()
             .map(sqlly_services::local_analytics::source_sql_hash),
-        sources: Vec::new(),
+        ..Provenance::default()
     }
 }
 
@@ -258,13 +262,16 @@ pub fn derived_output(
         .find(|c| !c.supports_summaries())
         .unwrap_or(Completeness::Complete);
     let provenance = Provenance {
-        connection_label: String::new(),
-        connection_id: None,
-        database: None,
-        environment: None,
         extracted_at: Some(chrono::Utc::now()),
-        sql_hash: None,
-        sources: inputs.iter().map(|o| o.provenance.clone()).collect(),
+        sources: inputs
+            .iter()
+            .map(|o| Provenance {
+                // The origin of this output will hold it.
+                origin: None,
+                ..o.provenance.clone()
+            })
+            .collect(),
+        ..Provenance::default()
     };
     CellOutput {
         row_count: rows.len() as u64,
@@ -396,12 +403,14 @@ mod tests {
         let source = ResultSource {
             connection_label: "Sales".into(),
             connection_id: None,
+            engine: Some(sqlly_core::DatabaseType::DuckDb),
             database: Some("Northwind".into()),
             environment: Some(ConnectionEnvironment::Production),
             sql: Some("SELECT 1".into()),
         };
         let p = provenance(&source, chrono::Utc::now());
         assert_eq!(p.environment.as_deref(), Some("production"));
+        assert_eq!(p.engine, source.engine);
         assert!(p.sql_hash.unwrap().starts_with("sha256:"));
     }
 }

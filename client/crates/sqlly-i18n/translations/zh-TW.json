@@ -1361,6 +1361,10 @@
         "untrusted": {
           "value": "信任此筆記本後才會載入選項。",
           "location": "SQL notebook → Parameter input (cell or Parameters rail) → options: note when options are held back because the notebook is not trusted yet."
+        },
+        "values_masked": {
+          "value": "這些選項來自已遮罩的欄位，因此不會列出任何選項。",
+          "location": "SQL notebook → Parameter input (cell or Parameters rail) → options: note under an empty list when the column that gives the options is masked."
         }
       },
       "presets": {
@@ -4738,6 +4742,10 @@
           "value": "此結果未保留（時間太久，或無法儲存結果）。",
           "location": "SQL notebook → past run panel: note when a cell's saved result is gone."
         },
+        "hidden_unknown": {
+          "value": "已隱藏，因為遮罩已開啟，而此次執行沒有記錄這些值來自哪些欄。該儲存格或它讀取的儲存格之後可能已變更。",
+          "location": "SQL notebook → past run panel, above one cell's saved result, and compare cell, above the differences: note when values are hidden."
+        },
         "close": {
           "value": "關閉",
           "location": "SQL notebook → past run and Compare runs panels: button that closes the panel."
@@ -6893,6 +6901,10 @@
         "failing_rows_one": {
           "value": "{count} 列未通過",
           "location": "Notebook → Export → Exported report: message next to a failed check; {count} is how many rows failed it. This form is shown when the count is exactly 1."
+        },
+        "chart_masked": {
+          "value": "{column} 已遮罩",
+          "location": "SQL notebook → Chart cell, and Notebook → Export → Exported report: text in place of a chart when a column it measures is masked; {column} is that column."
         }
       },
       "chart_errors": {
@@ -37561,6 +37573,10 @@
       }
     },
     "export": {
+      "all_columns_masked": {
+        "value": "此處的所有欄位都已遮罩。SQL 指令碼會略過遮罩欄位，因此未匯出任何內容。",
+        "location": "Results → Copy as INSERT, Copy SQL IN list, Export to a SQL format or Save Results as .sql: message when nothing was written because every column of the result or selection is masked."
+      },
       "copied_multiple_rows": {
         "value": "已將 {row_count} 列複製為 {format_name}",
         "location": "Results → Export: success toast shown after a text format is copied to the clipboard from the Export menu or Export Results dialog; plural form, {row_count} is the number of rows copied (with thousands separators), {format_name} is the format name such as CSV."
@@ -37568,6 +37584,10 @@
       "copied_one_row": {
         "value": "已將 {row_count} 列複製為 {format_name}",
         "location": "Results → Export: success toast shown after a text format is copied to the clipboard from the Export menu or Export Results dialog when exactly one row was copied; singular form, {row_count} is 1 and {format_name} is the format name such as JSON."
+      },
+      "masked_columns_left_out": {
+        "value": "已略過的遮罩欄位：{column_names}",
+        "location": "Results → Copy as INSERT, Export to a SQL format or Save Results as .sql: status text and Messages line after the script was written, also after a tab name and a colon; {column_names} is a comma-separated list of the masked columns that the script does not have. Also Tools → Import / Export dialog → Source line beside the file chooser, after the file path and “ · ”, naming the masked columns of a .sqllyexport file that are not imported."
       },
       "model_copied": {
         "value": "{language_name} 已複製到剪貼簿",
@@ -39000,10 +39020,6 @@
           "value": "檢視影像…",
           "location": "Results → Grid → Cell context menu: menu item shown when the clicked cell holds image data; opens a viewer that displays the picture."
         },
-        "masked_binary_as_hex": {
-          "value": "以十六進位檢視…",
-          "location": "Results → Grid → Cell context menu: menu item shown when the clicked cell is a masked binary value; opens the hexadecimal viewer for its bytes (same wording as the unmasked binary item)."
-        },
         "plain_value": {
           "value": "在值檢視器中開啟…",
           "location": "Results → Grid → Cell context menu: menu item shown for plain non-empty text cells; opens the value viewer, where the text can be re-read as UTF-8, JSON, hex and other formats."
@@ -39115,6 +39131,10 @@
       }
     },
     "import": {
+      "all_columns_masked": {
+        "value": "此檔案中的所有欄位都已遮罩，因此沒有可匯入的內容。",
+        "location": "Tools → Import / Export dialog → Preview area: red error when every column of the chosen .sqllyexport file is listed as masked, so no column is left to import."
+      },
       "browser_local_files_unavailable": {
         "value": "無法匯入本機檔案",
         "location": "Results → Import / Export dialog → browser preview: feature description inserted into the browser-unavailable message when local file import cannot be used."
@@ -69595,6 +69615,14 @@
         "value": "已複製 {count} 個 UPDATE 陳述式",
         "location": "Workbench → Status bar: confirmation after Results grid → Copy As → SQL UPDATE copied one row to the clipboard; singular form, {count} is 1."
       },
+      "copy_update_key_masked": {
+        "location": "Workbench → Status bar: message after Results grid → Copy As → SQL UPDATE when nothing was copied because a key column is masked; {column_name} is that column.",
+        "value": "未複製任何內容：索引鍵欄位 {column_name} 已遮罩。請先顯示該欄位。"
+      },
+      "copied_update_without_masked": {
+        "location": "Workbench → Status bar: confirmation after Results grid → Copy As → SQL UPDATE when masked columns were left out; {count} is the number of UPDATE statements, {column_names} a comma-separated list of the masked columns.",
+        "value": "已複製 UPDATE 陳述式：{count}。已略過的遮罩欄位：{column_names}"
+      },
       "saved_refresh_hint": {
         "value": "已儲存資料列。重新執行查詢即可重新整理結果。",
         "location": "Workbench → Status bar: success message after a row edit is saved when the original query is not a plain SELECT, so SQLLY does not re-run it automatically to refresh the grid."
@@ -70644,6 +70672,10 @@
       "values_found": {
         "value": "找到 {label} 的 {count} 個值",
         "location": "Workbench → Status bar → Value completion lookup: success message after the editor's value-completion popup was filled from the server; {count} is the number of values fetched, {label} the column (or foreign-key) description."
+      },
+      "values_masked": {
+        "location": "Workbench → Status bar: message when the editor is asked for the values of a column (value completions, Look Up Distinct Values) and the column is masked, so they are not fetched; {column} is the column.",
+        "value": "{column} 已遮罩，因此不會列出其值。"
       }
     },
     "local_stores": {

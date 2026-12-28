@@ -791,6 +791,7 @@ fn linked_parameters_reload_their_options_and_drop_stale_picks(cx: &mut TestAppC
             })
             .collect(),
         truncated: false,
+        masked: false,
     };
     view.update(cx, |v, cx| {
         v.param_options_loaded(
@@ -939,6 +940,7 @@ fn options_queries_run_read_only_limited_and_only_once_trusted(cx: &mut TestAppC
                     label: "Europe".into(),
                 }],
                 truncated: true,
+                masked: false,
             }),
             cx,
         )

@@ -16,12 +16,15 @@ pub(super) struct RetainedDiffSet {
     pub(super) rows: Option<Vec<Vec<CellValue>>>,
     pub(super) row_count: usize,
     pub(super) unavailable_reason: Option<String>,
+    /// As [`RetainedRunSet::masked`].
+    pub(super) masked: Vec<usize>,
 }
 
 #[derive(Clone)]
 pub(super) struct RetainedDiffRun {
     pub(super) id: u64,
     pub(super) label: String,
+    pub(super) source: RunSource,
     pub(super) sets: Vec<RetainedDiffSet>,
 }
 
@@ -30,6 +33,7 @@ pub(super) struct DiffSnapshotBaseline {
     pub(super) name: String,
     pub(super) columns: Vec<ResultColumn>,
     pub(super) rows: Vec<Vec<CellValue>>,
+    pub(super) masked: Vec<usize>,
 }
 
 /// The classification table the diff view shows and exports: one row per

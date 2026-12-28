@@ -395,8 +395,8 @@ fn explain_changes_compares_recorded_runs(cx: &mut TestAppContext) {
     });
 
     // Nothing chosen: the last AI read stays the baseline.
-    assert!(view.update(cx, |nb, _| {
-        nb.ai_compare_runs(&Default::default()).is_none()
+    assert!(view.update(cx, |nb, cx| {
+        nb.ai_compare_runs(&Default::default(), cx).is_none()
     }));
     view.update(cx, |nb, cx| {
         nb.ai_set_compare(&why, runs[0].clone(), runs[1].clone(), cx)
@@ -411,7 +411,7 @@ fn explain_changes_compares_recorded_runs(cx: &mut TestAppContext) {
         (runs[0].as_str(), runs[1].as_str())
     );
     let (before, after) = view
-        .update(cx, |nb, _| nb.ai_compare_runs(&compare))
+        .update(cx, |nb, cx| nb.ai_compare_runs(&compare, cx))
         .expect("both runs are recorded");
     assert_eq!(before.outputs["orders"].rows.len(), 6);
     let after = after.expect("a second run");
@@ -442,7 +442,7 @@ fn explain_changes_compares_recorded_runs(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert!(
-        view.update(cx, |nb, _| nb.ai_compare_runs(&now))
+        view.update(cx, |nb, cx| nb.ai_compare_runs(&now, cx))
             .unwrap()
             .1
             .is_none()

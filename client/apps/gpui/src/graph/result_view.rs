@@ -49,6 +49,7 @@ use sqlly_services::Services;
 
 use super::layout::{MAX_NODES, step_frame, warmup_ticks};
 use super::linked_selection::{select_grid_row, selected_result_rows};
+use super::masked::{GraphMasks, GraphNames, without_hidden};
 use super::style::{icon_asset, icon_label, load_rules, on_slot_color, save_rules, slot_color};
 use crate::localization::{format as tr_format, text as tr};
 use crate::results::ResultsView;
@@ -84,13 +85,15 @@ pub struct GraphSource {
     pub db: DatabaseType,
     pub profile: Option<ConnectionProfile>,
     pub services: Option<Services>,
+    signature: u64,
+    masks: GraphMasks,
 }
 
 impl GraphSource {
     /// Cheap identity of the source: re-running the query or switching
     /// result tabs changes it.
     pub fn signature(&self) -> u64 {
-        signature(self.slot, &self.columns, &self.rows, &self.sql)
+        self.signature
     }
 }
 
@@ -300,6 +303,7 @@ impl GraphResultView {
         let mut graph = self
             .engine_graph(rows)
             .unwrap_or_else(|| extract_graph(&self.source.columns, rows, &bindings));
+        self.hide_masked(&mut graph, false);
         self.dropped_nodes = cap_nodes(&mut graph, MAX_NODES);
         self.graph = graph;
         self.next_row = self.source.rows.len();
@@ -307,6 +311,23 @@ impl GraphResultView {
         self.layout.run(warmup_ticks(self.layout.len()));
         self.auto_fit = true;
         self.refresh_visuals();
+    }
+
+    /// Take the values of masked columns out of `graph`; `fetched` as in
+    /// [`GraphMasks::hide`]. Everything the view writes comes from here.
+    fn hide_masked(&self, graph: &mut GraphResult, fetched: bool) {
+        self.with_names(|names| self.source.masks.hide(graph, names, fetched));
+    }
+
+    fn with_names<R>(&self, f: impl FnOnce(&GraphNames<'_>) -> R) -> R {
+        let pattern = self.ctx.pattern.as_ref();
+        let variables = pattern.map_or(Vec::new(), |pattern| pattern.variables());
+        let variables: Vec<String> = variables.into_iter().map(|own| own.name).collect();
+        f(&GraphNames {
+            model: self.model(),
+            labels_are_tables: !needs_catalog(self.ctx.target),
+            variables: &variables,
+        })
     }
 
     /// Engines whose results need their own reader: SQL Server (duplicate
@@ -669,6 +690,12 @@ impl GraphResultView {
             }
             _ => None,
         };
+        if self.with_names(|names| self.source.masks.key_is_masked(&node, names)) {
+            self.set_status(blocker_text(&ExpandBlocker::NoKey), true);
+            cx.notify();
+            return;
+        }
+        let node = without_hidden(node);
         let req = match expand_request_for_node(
             &node,
             target,
@@ -703,6 +730,10 @@ impl GraphResultView {
                 if this.source_signature != signature {
                     return;
                 }
+                // A mask may have been set while the rows were on their way.
+                if let Some(results) = this.results.upgrade() {
+                    this.source.masks = results.read(cx).graph_masks(this.source.slot);
+                }
                 match result {
                     Ok(Ok(parts)) => this.apply_expansion(&id, parts),
                     Ok(Err(e)) => this.set_status(
@@ -723,7 +754,10 @@ impl GraphResultView {
         .detach();
     }
 
-    fn apply_expansion(&mut self, anchor: &str, parts: Vec<(GraphResult, usize)>) {
+    fn apply_expansion(&mut self, anchor: &str, mut parts: Vec<(GraphResult, usize)>) {
+        for (part, _) in &mut parts {
+            self.hide_masked(part, true);
+        }
         let room = MAX_NODES.saturating_sub(self.graph.nodes.len());
         let outcome = merge_expansion(&mut self.graph, parts, &mut self.next_row);
         if outcome.new_nodes.len() > room {
@@ -1812,15 +1846,20 @@ impl ResultsView {
     fn graph_source(&self, slot: usize) -> Option<GraphSource> {
         let rs = self.result_set_at(slot)?;
         let rows: Vec<Vec<CellValue>> = rs.rows.iter().take(MAX_ROWS + 1).cloned().collect();
+        let sql = self.query_sql().unwrap_or_default().to_string();
+        let signature = signature(slot, &rs.columns, &rows, &sql) ^ self.mask_revision;
+        let rows = self.hide_masked(slot, rows);
         let (profile, services) = self.graph_connection();
         Some(GraphSource {
             slot,
             columns: rs.columns.clone(),
             rows: Arc::new(rows),
-            sql: self.query_sql().unwrap_or_default().to_string(),
+            sql,
+            signature,
             db: self.source_db_type(),
             profile,
             services,
+            masks: self.graph_masks(slot),
         })
     }
 
@@ -1961,7 +2000,7 @@ impl ResultsView {
                 &rs.columns,
                 &rs.rows,
                 self.query_sql().unwrap_or_default(),
-            );
+            ) ^ self.mask_revision;
             if sig != panel.view.read(cx).source_signature()
                 && let Some(source) = self.graph_source(slot)
             {
@@ -2066,6 +2105,35 @@ mod tests {
         assert_ne!(a, signature(0, &cols, &rows2, "q"));
     }
 
+    #[gpui::test]
+    fn a_graph_leaves_the_values_of_masked_columns_out(cx: &mut gpui::TestAppContext) {
+        use sqlly_services::QueryEvent;
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+        view.update(cx, |view, cx| {
+            let columns = vec![col("source"), col("target"), col("label")];
+            view.handle_event(QueryEvent::ResultSet { index: 0, columns }, cx);
+            let text = |value: &str| CellValue::String(value.into());
+            let rows = vec![vec![text("a"), text("b"), text("SECRETNAME")]];
+            view.handle_event(QueryEvent::Rows { index: 0, rows }, cx);
+            view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+            let before = view.graph_source(0).expect("a source");
+            assert!(format!("{:?}", before.rows).contains("SECRETNAME"));
+            view.mask_column_here("label", cx);
+            let after = view.graph_source(0).expect("a source");
+            assert!(!format!("{:?}", after.rows).contains("SECRETNAME"));
+            assert_ne!(
+                before.signature(),
+                after.signature(),
+                "an open graph reloads"
+            );
+        });
+    }
+
     /// The panel compares the full result's signature with the capped copy
     /// it was built from; a result past the cap must not read as changed,
     /// or every render reloads the graph and resets its layout.
@@ -2131,3 +2199,7 @@ mod tests {
         assert_eq!(size_by_label(Some("age")), "age");
     }
 }
+
+#[cfg(test)]
+#[path = "masked_tests.rs"]
+mod masked_tests;

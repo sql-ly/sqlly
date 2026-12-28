@@ -508,7 +508,10 @@ impl ConnectionStore {
     }
 
     fn load_default() -> Self {
+        #[cfg(not(test))]
         let path = Self::default_path();
+        #[cfg(test)]
+        let path = crate::test_home().join("SQLLY").join("connections.json");
         let store = Self::from_loaded(path.clone(), Self::load(&path));
         #[cfg(not(target_arch = "wasm32"))]
         {

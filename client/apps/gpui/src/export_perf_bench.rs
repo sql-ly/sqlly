@@ -582,6 +582,7 @@ fn run_b4() -> Vec<BenchResult> {
                     ExportSource::Spill {
                         path: spill_path_str.clone(),
                         total: ROW_COUNT,
+                        masking: None,
                     },
                     &progress,
                     &opts,

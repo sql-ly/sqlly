@@ -729,6 +729,14 @@ impl AppView {
             cx.notify();
             return;
         };
+        let left_out = match source.masks().left_out(format, &columns) {
+            Ok(note) => note.map(crate::localization::message),
+            Err(refused) => {
+                self.set_status(StatusLevel::Error, crate::localization::message(refused));
+                cx.notify();
+                return;
+            }
+        };
         let export_label = format.label();
         let opts = ExportOptionsPreferences::load().to_options(format);
         let display_path = gz_path(&path, opts.gzip);
@@ -763,7 +771,7 @@ impl AppView {
                 app_recv.update(&mut cx, |this, cx| {
                     // Worded here: the export ran off the UI thread.
                     let outcome = outcome.map_err(crate::localization::message);
-                    this.finish_export_task(id, outcome, cx);
+                    this.finish_export_task(id, outcome, left_out, cx);
                 });
             }
         })
@@ -809,6 +817,7 @@ impl AppView {
         &mut self,
         id: crate::background_tasks::TaskId,
         outcome: Result<u64, String>,
+        left_out: Option<String>,
         cx: &mut Context<Self>,
     ) {
         use crate::background_tasks::TaskState;
@@ -822,10 +831,13 @@ impl AppView {
                     .map(|t| (t.label.clone(), t.output_path.clone()))
                     .unwrap_or((String::new(), None));
                 self.background_tasks.finish(id, TaskState::Finished);
-                let message = crate::localization::format(
+                let mut message = crate::localization::format(
                     "shell.files.export_saved_status",
                     &[("label", &label), ("count", &rows.to_string())],
                 );
+                if let Some(left_out) = left_out {
+                    message = format!("{message} · {left_out}");
+                }
                 self.set_status(StatusLevel::Success, message.clone());
                 if let Some(path) = path {
                     self.record_export_saved_with_path(message, path, cx);
@@ -1961,7 +1973,7 @@ impl AppView {
                     columns: result_set.columns,
                     rows: result_set.rows,
                     rows_affected: None,
-                    masked: Vec::new(),
+                    masked: snapshot.masked,
                 }],
                 // Nothing in the file says which connection it was.
                 crate::results::ResultOrigin::default(),

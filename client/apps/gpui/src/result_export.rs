@@ -1736,7 +1736,7 @@ pub(crate) fn write_sqlly_export_header(
         out.push_str(if col.nullable { "true" } else { "false" });
         out.push_str(if i == last_col { "}\n" } else { "},\n" });
     }
-    out.push_str("  ],\n  \"rows\": [\n");
+    out.push_str("  ],\n  \"valuesMasked\": false,\n  \"rows\": [\n");
     names.len()
 }
 
@@ -2610,6 +2610,7 @@ mod tests {
         ];
         let out = sqlly_export_envelope(DatabaseType::Postgres, &two_cols(), &rows);
         assert!(out.contains("\"format\": \"sqlly-export\""), "{out}");
+        assert!(out.contains("\"valuesMasked\": false,"), "{out}");
         assert!(out.contains("\"version\": 1"), "{out}");
         assert!(out.contains("\"sourceEngine\": \"PostgreSQL\""), "{out}");
         assert!(

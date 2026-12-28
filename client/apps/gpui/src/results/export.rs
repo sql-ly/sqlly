@@ -330,6 +330,8 @@ pub(crate) enum ExportSnapshotJob {
         rows: Vec<Vec<CellValue>>,
         opts: ExportOptions,
         mask_prefs: Option<crate::preferences::ResultFormattingPreferences>,
+        /// What is masked, also in rows that hold the masks already.
+        masks: ExportMasks,
     },
 }
 
@@ -371,6 +373,7 @@ impl ExportSnapshotJob {
                 rows,
                 opts,
                 mask_prefs,
+                masks,
             } => {
                 let rows = match &mask_prefs {
                     Some(prefs) => {
@@ -378,9 +381,25 @@ impl ExportSnapshotJob {
                     }
                     None => rows,
                 };
-                export_text_for_format_with(format, db, &columns, &rows, &opts)
+                export_masked_text(format, db, &columns, &rows, &masks, &opts)
+                    .ok()?
                     .map(String::into_bytes)
             }
+        }
+    }
+
+    /// The masked columns a script leaves out; an error when it has no others.
+    pub(crate) fn left_out(
+        &self,
+    ) -> Result<Option<sqlly_core::DisplayMessage>, sqlly_core::DisplayMessage> {
+        match self {
+            Self::Text {
+                format,
+                columns,
+                masks,
+                ..
+            } => masks.left_out(*format, columns),
+            _ => Ok(None),
         }
     }
 
@@ -393,6 +412,7 @@ impl ExportSnapshotJob {
         path: &std::path::Path,
         gzip: bool,
     ) -> Result<(), sqlly_core::DisplayMessage> {
+        self.left_out()?;
         if !gzip && let Self::Excel { snapshot } = self {
             use std::io::Write as _;
             let write_res = (|| -> std::io::Result<()> {

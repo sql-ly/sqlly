@@ -157,7 +157,11 @@ impl HistoryOutcome {
 /// writes to).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn data_file(name: &str) -> PathBuf {
-    if let Some(app_support) = dirs::data_dir() {
+    #[cfg(not(test))]
+    let folder = dirs::data_dir();
+    #[cfg(test)]
+    let folder = Some(crate::test_home());
+    if let Some(app_support) = folder {
         let dir = app_support.join("SQLLY");
         let _ = std::fs::create_dir_all(&dir);
         return dir.join(name);

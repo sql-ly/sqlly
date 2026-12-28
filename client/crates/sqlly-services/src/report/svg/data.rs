@@ -29,6 +29,8 @@ pub enum ChartError {
     Invalid(Vec<ChartSpecError>),
     NoData,
     Withheld,
+    /// The values of this column, which the chart measures, are masked.
+    Masked(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -147,6 +149,10 @@ impl<'a> Ctx<'a> {
     pub fn check(&self) -> Result<(), ChartError> {
         if self.table.data_withheld {
             return Err(ChartError::Withheld);
+        }
+        let columns = self.table.columns.iter().map(|c| c.name.as_str());
+        if let Some(column) = self.spec.masked_measure(columns, &self.table.rows) {
+            return Err(ChartError::Masked(column));
         }
         self.spec
             .validate(&self.table.columns)

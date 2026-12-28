@@ -22,6 +22,7 @@ use sqlly_services::report::format::{NumberStyle, ValueFormat};
 use super::{
     VisualCellView, VisualInputs, choice_button, dim, editor_panel, editor_row, t, text_field,
 };
+use crate::notebook::masked::HIDDEN_VALUE;
 use crate::theme::Theme;
 
 /// `doc` with every SQL cell's `{{scalar}}` reference replaced by the
@@ -208,7 +209,12 @@ impl VisualCellView {
                 )));
         }
         root = root.child(editor);
+        let masked = self.inputs.own_mask.as_ref().is_some_and(|m| m.any());
         let shown = match evaluation_of(&self.inputs) {
+            _ if masked => div()
+                .text_size(px(Theme::font_size_ratio(2.2)))
+                .text_color(Theme::text())
+                .child(HIDDEN_VALUE),
             Ok(evaluation) => {
                 let mut shown = div().flex().flex_col().child(
                     div()

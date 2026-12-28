@@ -17,11 +17,11 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 
 use sqlparser::ast::{
-    AccessExpr, Cte, Expr, ForClause, FromTable, Function, FunctionArg, FunctionArgExpr,
-    FunctionArgumentClause, FunctionArguments, Ident, InTarget, JoinConstraint, JoinOperator,
-    JsonPathElem, ObjectName, OutputClause, Query, Select, SelectItem,
+    AccessExpr, BinaryOperator, Cte, Expr, ForClause, FromTable, Function, FunctionArg,
+    FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Ident, InTarget, JoinConstraint,
+    JoinOperator, JsonPathElem, ObjectName, OutputClause, Query, Select, SelectItem,
     SelectItemQualifiedWildcardKind, SetExpr, SetQuantifier, Statement, Subscript, TableAlias,
-    TableFactor, TableObject, TableWithJoins, UpdateTableFromKind, Value,
+    TableFactor, TableObject, TableWithJoins, UpdateTableFromKind, Value, Visit, Visitor,
     WildcardAdditionalOptions, visit_relations,
 };
 use sqlparser::dialect::{
@@ -30,13 +30,14 @@ use sqlparser::dialect::{
     SparkSqlDialect,
 };
 use sqlparser::parser::Parser;
+use sqlparser::tokenizer::{Token, Tokenizer};
 
 use super::{
-    Lexeme, MaskingRules, Reading, could_apply, exemption_matches, has_table_rule, identifiers,
-    lexemes, lexemes_as, mentions_masked_column, pattern_matches, regex_inner, rule_matches,
-    should_mask, should_mask_result, with_regex,
+    Lexeme, MaskingRules, Reading, brackets_differ, could_apply, exemption_matches, has_table_rule,
+    identifiers, lexemes, lexemes_as, mentions_masked_column, pattern_matches, regex_inner,
+    rule_matches, should_mask, should_mask_result, with_regex,
 };
-use sqlly_core::{MaskRule, MaskingOverrides, RuleScope};
+use sqlly_core::{ConnectionKind, DatabaseType, MaskRule, MaskingOverrides, RuleScope};
 
 /// What [`columns_for_ai`] found out about a statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +65,8 @@ impl Traced {
 
 /// Statements larger than this are not followed.
 pub(super) const MAX_TOKENS: usize = 5_000;
+/// Nor is a longer text: a window asks while it is drawn.
+pub(super) const MAX_BYTES: usize = 1_000_000;
 const MAX_STEPS: usize = 200_000;
 const MAX_DEPTH: usize = 100;
 
@@ -75,21 +78,109 @@ pub fn columns_for_ai(
     sql: &str,
     columns: &[String],
 ) -> Traced {
-    trace(rules, overrides, sql, columns, false)
+    columns_for_ai_from(None, rules, overrides, sql, columns)
 }
 
-/// [`columns_for_ai`] where `columns` are not in the order of the select list
-/// (the keys of JSON rows), so that only their names can tell.
-pub fn columns_for_ai_by_name(
+/// [`columns_for_ai`] where the `engine` that ran `sql` may be known. Without
+/// it, a statement that engines read differently is held back as a whole.
+pub fn columns_for_ai_from(
+    engine: Option<DatabaseType>,
     rules: &MaskingRules,
     overrides: &MaskingOverrides,
     sql: &str,
     columns: &[String],
 ) -> Traced {
-    trace(rules, overrides, sql, columns, true)
+    trace(engine, rules, overrides, sql, columns, false)
+}
+
+/// [`columns_for_ai`] where `columns` are not in the order of the select list
+/// (the keys of JSON rows), so that only their names can tell.
+pub fn columns_for_ai_by_name(
+    engine: DatabaseType,
+    rules: &MaskingRules,
+    overrides: &MaskingOverrides,
+    sql: &str,
+    columns: &[String],
+) -> Traced {
+    trace(Some(engine), rules, overrides, sql, columns, true)
+}
+
+/// How `engine` itself reads a statement, or `None` when no dialect is its own.
+fn own_dialect(engine: DatabaseType) -> Option<&'static dyn Dialect> {
+    Some(match engine.connection_kind() {
+        ConnectionKind::Tds => &MsSqlDialect {},
+        ConnectionKind::PostgresWire => &PostgreSqlDialect {},
+        ConnectionKind::MySqlWire => &MySqlDialect {},
+        ConnectionKind::SqliteFile | ConnectionKind::HranaHttp => &SQLiteDialect {},
+        ConnectionKind::DuckDbFile => &DuckDbDialect,
+        ConnectionKind::OracleNet => &OracleDialect,
+        ConnectionKind::SnowflakeHttp => &SnowflakeDialect,
+        ConnectionKind::BigQueryHttp => &BigQueryDialect,
+        ConnectionKind::DatabricksHttp => &DatabricksDialect,
+        ConnectionKind::RedshiftWire => &sqlparser::dialect::RedshiftSqlDialect {},
+        ConnectionKind::ClickHouseHttp => &ClickHouseDialect {},
+        // DataFusion parses with it.
+        ConnectionKind::LanceLocal => &GenericDialect,
+        _ => return None,
+    })
+}
+
+/// The different token lists of [`every_reading`], or `None` when one is too
+/// long to follow.
+fn tokens_of_every_reading(sql: &str) -> Option<Vec<Vec<Lexeme>>> {
+    let mut readings = Vec::new();
+    for reading in every_reading(sql) {
+        let tokens = lexemes_as(sql, reading);
+        if tokens.len() > MAX_TOKENS {
+            return None;
+        }
+        if !readings.contains(&tokens) {
+            readings.push(tokens);
+        }
+    }
+    Some(readings)
+}
+
+/// Every way in which engines could read `sql`, the plain one first.
+fn every_reading(sql: &str) -> Vec<Reading> {
+    let mut all = Reading::all(sql, brackets_differ(sql));
+    let mut also = |other: fn(&mut Reading)| {
+        let mut more = all.clone();
+        more.iter_mut().for_each(other);
+        all.extend(more);
+    };
+    if sql.contains("//") {
+        also(|reading| reading.slash_comments = true);
+    }
+    if sql.matches("/*").nth(1).is_some() {
+        also(|reading| reading.nested_comments = true);
+    }
+    all
+}
+
+/// Whether PostgreSQL's parser takes the start of a comment for a part of an
+/// operator (`>--`), which the engine itself does not.
+fn hides_a_comment_in_an_operator(sql: &str) -> bool {
+    let tokens = Tokenizer::new(&PostgreSqlDialect {}, sql).tokenize();
+    tokens.is_ok_and(|tokens| {
+        tokens.iter().any(|token| match token {
+            Token::CustomBinaryOperator(own) => own.contains("--") || own.contains("/*"),
+            _ => false,
+        })
+    })
+}
+
+/// Whether `sql` may have a string of a form that only some engines know and
+/// no [`Reading`] does: `$q$…$q$`, `'''…'''`, `"""…"""` or `q'[…]'`.
+fn has_other_strings(sql: &str) -> bool {
+    static OPENS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"\$(?:[^\W\d]\w*)?\$|'''|"""|(?i:\bn?q)'"#).expect("a valid pattern")
+    });
+    OPENS.is_match(sql)
 }
 
 fn trace(
+    engine: Option<DatabaseType>,
     rules: &MaskingRules,
     overrides: &MaskingOverrides,
     sql: &str,
@@ -112,7 +203,6 @@ fn trace(
             tables: Some(Vec::new()),
         };
     }
-    let words = identifiers(sql);
     let named: Vec<bool> = columns
         .iter()
         .map(|name| should_mask(rules, overrides, name, None))
@@ -122,41 +212,46 @@ fn trace(
         named: named.clone(),
         tables: None,
     };
-    let tokens = lexemes(sql);
+    if sql.len() > MAX_BYTES {
+        return untraced;
+    }
+    let words = identifiers(sql);
+    // An engine that reads a comment or a string differently runs another
+    // statement, so what is asked here is asked about each of them.
+    let Some(readings) = tokens_of_every_reading(sql) else {
+        return untraced;
+    };
+    let tokens = &readings[0];
+    let nests = nests_comments(sql)
+        || sql.matches("/*").nth(1).is_some()
+            && Reading::all(sql, brackets_differ(sql))
+                .into_iter()
+                .any(|reading| {
+                    let nested_comments = true;
+                    let nested = Reading {
+                        nested_comments,
+                        ..reading
+                    };
+                    lexemes_as(sql, reading) != lexemes_as(sql, nested)
+                });
     // MySQL, MariaDB and TiDB run what is in `/*! … */`; the parser skips it.
     let runs_comments = ["/*!", "/*m!", "/*M!", "/*t!", "/*T!"]
         .iter()
         .any(|own| sql.contains(own));
-    if tokens.len() > MAX_TOKENS || runs_comments {
+    if runs_comments {
         return untraced;
     }
-    if !starts_like_sql(&tokens) {
+    if !starts_like_sql(tokens) {
         // KQL, a Redis command or a statement about the server. None of them
         // renames a column without naming it, apart from the calls and
         // operators refused here.
-        let about_the_server = describes_the_server(&tokens);
+        let about_the_server = describes_the_server(tokens);
         // It must not be anything else to an engine that ends a comment or a
         // string elsewhere.
         let other = |tokens: &[Lexeme]| {
             starts_like_sql(tokens) || about_the_server && !describes_the_server(tokens)
         };
-        let mut readings = Reading::all(sql);
-        if sql.contains("//") {
-            let slash_comments = true;
-            let more: Vec<_> = readings
-                .iter()
-                .map(|reading| Reading {
-                    slash_comments,
-                    ..*reading
-                })
-                .collect();
-            readings.extend(more);
-        }
-        if nests_comments(sql)
-            || readings
-                .into_iter()
-                .any(|reading| other(&lexemes_as(sql, reading)))
-        {
+        if nests || readings.iter().any(|own| other(own)) {
             return untraced;
         }
         let kusto = (!about_the_server).then(|| Kusto::read(sql)).flatten();
@@ -178,7 +273,7 @@ fn trace(
         };
         if named_there
             || kusto.is_some_and(|kusto| !calls_are_known(&kusto.tokens))
-            || !about_the_server && !(is_kql_or_redis(&tokens) && calls_are_known(&tokens))
+            || !about_the_server && !(is_kql_or_redis(tokens) && calls_are_known(tokens))
         {
             return untraced;
         }
@@ -197,7 +292,25 @@ fn trace(
         };
     }
 
-    if nests_statements(&tokens) {
+    if readings.iter().any(|own| nests_statements(own)) {
+        return untraced;
+    }
+    // A dialect that does not know a statement is left out below. When it is
+    // the engine's own, the others may have read another statement.
+    let read_by_its_engine = || {
+        let own = engine.and_then(own_dialect);
+        own.is_some_and(|dialect| Parser::parse_sql(dialect, sql).is_ok())
+    };
+    let odd_operator = hides_a_comment_in_an_operator(sql);
+    // These dialects read the operator or the comment in another way than
+    // their engines do.
+    let misread = match engine.map(DatabaseType::connection_kind) {
+        Some(ConnectionKind::PostgresWire) => odd_operator,
+        Some(ConnectionKind::RedshiftWire) => odd_operator || nests,
+        _ => false,
+    };
+    let differs = readings.len() > 1 || nests || odd_operator || has_other_strings(sql);
+    if misread || differs && !read_by_its_engine() {
         return untraced;
     }
     let dialects: [&dyn Dialect; 13] = [
@@ -267,6 +380,180 @@ fn trace(
     result.unwrap_or(untraced)
 }
 
+/// What a statement can read, next to the columns it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reads {
+    /// Nothing else, apart from what a `*` stands for.
+    Named,
+    /// All columns of a table, through its row (`SELECT u FROM users u`).
+    Rows,
+    /// Not known: it calls something not listed here (a function of the
+    /// user's own, `COLUMNS('^pass')`), or SQLly could not follow it.
+    Unknown,
+}
+
+/// What `sql` can read. Looks at every part of it, also those that only pick
+/// or sort rows, which [`columns_for_ai`] leaves out.
+pub fn what_it_reads(
+    engine: DatabaseType,
+    rules: &MaskingRules,
+    overrides: &MaskingOverrides,
+    sql: &str,
+) -> Reads {
+    let no_rules = rules.patterns.is_empty() && overrides.include.is_empty();
+    if !rules.enabled || no_rules || engine.is_command_engine() || engine.is_kql() {
+        return Reads::Named;
+    }
+    if sql.len() > MAX_BYTES {
+        return Reads::Unknown;
+    }
+    // Parsing one of these, or freeing its tree, could use up the stack.
+    let Some(all_tokens) = tokens_of_every_reading(sql) else {
+        return Reads::Unknown;
+    };
+    if all_tokens.iter().any(|own| nests_statements(own)) {
+        return Reads::Unknown;
+    }
+    // MySQL runs what is in `/*! … */`, and Redshift nests comments.
+    let comments = ["/*!", "/*m!", "/*M!", "/*t!", "/*T!"];
+    let misread = comments.iter().any(|own| sql.contains(own))
+        || hides_a_comment_in_an_operator(sql)
+        || engine.connection_kind() == ConnectionKind::RedshiftWire && nests_comments(sql);
+    if misread {
+        return Reads::Unknown;
+    }
+    let dialects: Vec<&dyn Dialect> = match own_dialect(engine) {
+        Some(own) => vec![own],
+        None => vec![
+            &GenericDialect,
+            &PostgreSqlDialect {},
+            &MsSqlDialect {},
+            &MySqlDialect {},
+            &OracleDialect,
+        ],
+    };
+    let mut found = None;
+    for dialect in dialects {
+        let Ok(statements) = Parser::parse_sql(dialect, sql) else {
+            continue;
+        };
+        let mut parts = Parts::default();
+        if statements.visit(&mut parts).is_break() {
+            return Reads::Unknown;
+        }
+        let rows = parts.rows || !parts.sources.is_disjoint(&parts.names);
+        if rows || found.is_none() {
+            found = Some(if rows { Reads::Rows } else { Reads::Named });
+        }
+    }
+    found.unwrap_or(Reads::Unknown)
+}
+
+/// The parts of a statement that can read more than they name. Breaks at one
+/// that is not known.
+#[derive(Default)]
+struct Parts {
+    /// Names and aliases of the tables, in lower case.
+    sources: HashSet<String>,
+    /// Names that stand alone, in lower case.
+    names: HashSet<String>,
+    rows: bool,
+}
+
+impl Parts {
+    /// `users u(a, b)` reads columns under names of its own.
+    fn renames_columns(&mut self, alias: Option<&TableAlias>) {
+        self.rows |= alias.is_some_and(|alias| !alias.columns.is_empty());
+    }
+}
+
+/// Whether `name` is a catalog column that quotes values of other tables.
+fn is_statistics(name: &Ident) -> bool {
+    in_list(STATISTICS, &name.value.to_ascii_lowercase())
+}
+
+impl Visitor for Parts {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        // `TABLE users`, also as a part of a UNION
+        let mut bodies = vec![query.body.as_ref()];
+        while let Some(body) = bodies.pop() {
+            match body {
+                SetExpr::Table(_) => self.rows = true,
+                SetExpr::SetOperation { left, right, .. } => bodies.extend([&**left, &**right]),
+                _ => {}
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_select(&mut self, select: &Select) -> ControlFlow<()> {
+        // DuckDB's `FROM users`
+        self.rows |= select.projection.is_empty();
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
+        let known = |name: &ObjectName| {
+            function_name(name).is_some_and(|name| is_known_table_function(&name))
+        };
+        match factor {
+            TableFactor::Table {
+                name, alias, args, ..
+            } => {
+                if args.is_some() && !known(name) {
+                    return ControlFlow::Break(());
+                }
+                self.renames_columns(alias.as_ref());
+                self.sources
+                    .insert(table_name(alias.as_ref(), name).to_lowercase());
+            }
+            // `(users u JOIN logs l ON …) AS j(a, b)`
+            TableFactor::NestedJoin { alias, .. } => {
+                self.renames_columns(alias.as_ref());
+                if let Some(alias) = alias {
+                    self.sources.insert(alias.name.value.to_lowercase());
+                }
+            }
+            TableFactor::Function { name, .. } if !known(name) => return ControlFlow::Break(()),
+            TableFactor::TableFunction { .. } => return ControlFlow::Break(()),
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+        let known = match expr {
+            Expr::Function(function) => function_name(&function.name)
+                .is_some_and(|name| is_count(&name) || is_known_function(&name)),
+            Expr::Identifier(name) => {
+                self.names.insert(name.value.to_lowercase());
+                !name.value.starts_with(['@', '#', '$']) && !is_statistics(name)
+            }
+            Expr::CompoundIdentifier(path) => {
+                // PostgreSQL reads `u.row_to_json` as `row_to_json(u)`.
+                self.rows |= path
+                    .last()
+                    .is_some_and(|last| takes_a_row(&last.value.to_ascii_lowercase()));
+                !path.iter().any(is_statistics)
+            }
+            Expr::Value(value) => !matches!(value.value, Value::Placeholder(_)),
+            // An operator of the user's own calls a function.
+            Expr::BinaryOp { op, .. } => !matches!(
+                op,
+                BinaryOperator::Custom(_) | BinaryOperator::PGCustomBinaryOperator(_)
+            ),
+            _ => true,
+        };
+        if known {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    }
+}
+
 /// Which columns of a chart or transform to hold back. Its `settings` name
 /// the columns it reads, and may hold statements. `expressions` are computed
 /// over tables called `tables`.
@@ -288,6 +575,10 @@ pub fn settings_columns(
         .collect();
     if !rules.enabled {
         return hidden;
+    }
+    let mut texts = settings.iter().chain(expressions);
+    if texts.any(|text| text.len() > MAX_BYTES) {
+        return vec![true; columns.len()];
     }
     for text in settings {
         let words = identifiers(text);

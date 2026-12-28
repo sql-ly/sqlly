@@ -204,6 +204,7 @@ impl VisualCellView {
             output.run_id.as_str(),
             rows.len(),
             self.inputs.filter.as_ref().map(|f| f.value.clone()),
+            &self.inputs.input_mask,
         ));
         if let Some((k, list)) = &self.chart.suggestions
             && *k == key
@@ -421,6 +422,7 @@ impl VisualCellView {
             output.rows.len(),
             spec_text.as_str(),
             filter_key.as_str(),
+            &self.inputs.input_mask,
             crate::notebook::visual::image::is_dark(),
         ));
         let body = if self.chart.mode_cache == Some((input_key, true))
@@ -495,6 +497,7 @@ impl VisualCellView {
             rows.len(),
             format!("{:?}", plan.config),
             format!("{:?}", plan.columns),
+            &self.inputs.input_mask,
             crate::notebook::visual::image::is_dark(),
         ));
         if self.chart.live_key != Some(key) || self.chart.state.is_none() {
@@ -691,6 +694,7 @@ impl VisualCellView {
             bucket as u32,
             height as u32,
             filter_key.to_string(),
+            self.inputs.input_mask.clone(),
             crate::notebook::visual::image::is_dark(),
         );
         let scene_key = hash_of(&key);

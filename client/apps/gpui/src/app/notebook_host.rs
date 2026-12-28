@@ -691,11 +691,13 @@ impl AppView {
         cx.spawn(async move |_this, cx| {
             let (tx, rx) = tokio::sync::oneshot::channel();
             crate::tokio_handle().spawn(async move {
-                let result = sqlly_services::notebook::cells::parameter::collect_options(
+                let sql = request.bound.sql.as_str();
+                let result = sqlly_services::notebook::cells::parameter::collect_options_masking(
                     services.queries.as_ref(),
                     &profile,
                     &request.bound,
                     &request.query,
+                    |columns| crate::tool_dialog::masked_in_results_of(columns, sql, &profile),
                 )
                 .await;
                 let _ = tx.send(result);

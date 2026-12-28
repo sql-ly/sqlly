@@ -98,7 +98,7 @@ pub fn open_for_result(results: &Entity<ResultsView>, slot: usize, cx: &mut App)
         };
         (
             rs.columns.clone(),
-            rs.rows.clone(),
+            rv.hide_masked(slot, rs.rows.clone()),
             rv.query_sql().unwrap_or_default().to_string(),
         )
     };
@@ -126,6 +126,21 @@ pub fn open_for_result(results: &Entity<ResultsView>, slot: usize, cx: &mut App)
             maps.retain(|_, w| w.upgrade().is_some());
             maps.insert(key, map.downgrade());
         });
+    }
+}
+
+/// Mask the open maps of `results` again.
+pub(crate) fn refresh_open(results: &Entity<ResultsView>, cx: &mut App) {
+    let id = results.entity_id();
+    let open: Vec<usize> = OPEN_MAPS.with(|maps| {
+        let maps = maps.borrow();
+        let own = maps
+            .iter()
+            .filter(|((of, _), map)| *of == id && map.upgrade().is_some());
+        own.map(|((_, slot), _)| *slot).collect()
+    });
+    for slot in open {
+        open_for_result(results, slot, cx);
     }
 }
 
@@ -264,6 +279,52 @@ pub fn open_rows_map(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_map_leaves_the_values_of_masked_columns_out(cx: &mut gpui::TestAppContext) {
+        use sqlly_services::QueryEvent;
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let (results, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+        results.update(cx, |view, cx| {
+            let column = |name: &str, data_type: &str| ResultColumn {
+                name: name.into(),
+                data_type: data_type.into(),
+                nullable: true,
+            };
+            let columns = vec![
+                column("lat", "float"),
+                column("lon", "float"),
+                column("label", "text"),
+            ];
+            view.handle_event(QueryEvent::ResultSet { index: 0, columns }, cx);
+            let rows = vec![vec![
+                CellValue::F64(1.5),
+                CellValue::F64(2.5),
+                CellValue::String("SECRETNAME".into()),
+            ]];
+            view.handle_event(QueryEvent::Rows { index: 0, rows }, cx);
+            view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+        });
+        cx.update(|_, cx| open_for_result(&results, 0, cx));
+        let key = (results.entity_id(), 0);
+        let map = OPEN_MAPS.with(|maps| maps.borrow()[&key].upgrade().expect("a map"));
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            map.read_with(cx, |map, _| match &map.content {
+                MapContent::Rows { rows, .. } => format!("{rows:?}"),
+                MapContent::Value(_) => String::new(),
+            })
+        };
+        assert!(shown(cx).contains("SECRETNAME"));
+        results.update(cx, |view, cx| view.mask_column_here("label", cx));
+        cx.run_until_parked();
+        let after = shown(cx);
+        assert!(!after.contains("SECRETNAME"), "in the open map: {after}");
+        assert!(after.contains("1.5"), "{after}");
+    }
 
     #[test]
     fn view_map_opens_the_first_result_automatically() {

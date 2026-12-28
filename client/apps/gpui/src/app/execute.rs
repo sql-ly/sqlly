@@ -1679,19 +1679,13 @@ impl AppView {
                             if seal_results.read(cx).run_generation() == run
                                 && let Some(version_id) = sealed
                             {
-                                if seal_results.read(cx).completed_successfully() {
+                                if seal_results.read(cx).current_run_facts().succeeded {
                                     if this.query_history_prefs.enabled
                                         && this.query_history_prefs.store_results
+                                        && let Some(done) = seal_results.read(cx).completed_run(cx)
                                     {
-                                        let sets = std::sync::Arc::new(
-                                            seal_results.read(cx).snapshot_sets(cx),
-                                        );
                                         this.attach_run_results_snapshot(
-                                            tab_idx,
-                                            version_id,
-                                            &seal_results,
-                                            sets,
-                                            cx,
+                                            tab_idx, version_id, &done, cx,
                                         );
                                     }
                                 } else if let Some(tab) = this.tabs.get_mut(tab_idx) {
@@ -2277,6 +2271,7 @@ impl AppView {
                                 error: message.clone(),
                                 sql: history_sql.clone(),
                                 tab_id: tab_id_for_pump.clone(),
+                                source: results_entity.read(cx).current_run_facts().source,
                             });
                             // The flat "Query complete" used to overwrite the
                             // Busy status even after a failed run, masking the
@@ -2637,10 +2632,6 @@ impl AppView {
             });
         }
 
-        let first_db_type = specs
-            .first()
-            .map(|s| s.profile.database_type)
-            .unwrap_or_default();
         let first_services = specs.first().map(|s| self.services_for_profile(&s.profile));
         let row_edit_block = self.row_edit_connection_block();
         let formula_variables = self
@@ -2657,7 +2648,7 @@ impl AppView {
             r.set_formula_variables(formula_variables);
             r.set_query_sql(&sql, cx);
             r.set_row_edit_connection_block(row_edit_block);
-            r.set_source_db_type(first_db_type);
+            r.set_source_db_types(specs.iter().map(|spec| spec.profile.database_type));
             if let Some(spec) = specs.first() {
                 r.set_layout_scope(Some(crate::column_layout::LayoutScope::from_profile(
                     &spec.profile,
@@ -3020,6 +3011,7 @@ impl AppView {
                         error: err.clone(),
                         sql: history_sql.clone(),
                         tab_id: tab_id_for_pump.clone(),
+                        source: results_entity.read(cx).current_run_facts().source,
                     });
                 }
                 this.set_status(status, message);
@@ -5046,6 +5038,7 @@ impl AppView {
         generation: u64,
         cx: &mut Context<Self>,
     ) {
+        let sql = super::fk_follow::without_followed_keys(None, &sql);
         let model = self.ai_summary_model.clone();
         let (tx, rx) = tokio::sync::oneshot::channel::<Result<String, String>>();
         cx.background_spawn(async move {

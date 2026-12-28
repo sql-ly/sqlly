@@ -418,6 +418,9 @@ pub struct ShellDoc {
     shown_graph: RefCell<Option<Graph>>,
     /// Current values of scalar cells, bound into SQL that references them.
     scalar_values: BTreeMap<String, ScalarValue>,
+    /// Scalar cells made from a masked column: their values run, but are
+    /// not written to query history.
+    masked_scalars: BTreeSet<String>,
     edits: SourceEdits,
     outline_cache: RefCell<Option<(EditMark, Rc<Vec<OutlineEntry>>)>>,
     search_cache: RefCell<Option<FoundText>>,
@@ -438,6 +441,7 @@ impl ShellDoc {
             shown_fingerprints: RefCell::new(BTreeMap::new()),
             shown_graph: RefCell::new(None),
             scalar_values: BTreeMap::new(),
+            masked_scalars: BTreeSet::new(),
             edits: SourceEdits::default(),
             outline_cache: RefCell::new(None),
             search_cache: RefCell::new(None),
@@ -834,6 +838,29 @@ impl ShellDoc {
             self.scalar_values = values;
             *self.fingerprints.borrow_mut() = None;
         }
+    }
+
+    pub(super) fn set_masked_scalars(&mut self, cells: BTreeSet<String>) {
+        self.masked_scalars = cells;
+    }
+
+    /// Whether the SQL that `id` runs holds the value of a masked scalar,
+    /// its own or that of a cell it reads.
+    pub(super) fn binds_masked_scalar(&self, id: &str) -> bool {
+        if self.masked_scalars.is_empty() {
+            return false;
+        }
+        let mut seen = BTreeSet::new();
+        let mut next = self.dependencies(id);
+        while let Some(up) = next.pop() {
+            if self.masked_scalars.contains(&up) {
+                return true;
+            }
+            if seen.insert(up.clone()) {
+                next.extend(self.dependencies(&up));
+            }
+        }
+        false
     }
 
     pub fn notebook_connection(&self) -> Option<&ConnectionRef> {
@@ -1275,8 +1302,12 @@ impl ShellDoc {
 
     /// What query history keeps for a run of `id` when it uses a sensitive
     /// parameter: the run's SQL with those parameters left as written, or a
-    /// placeholder when that can't be built. `None`: nothing to hide.
+    /// placeholder when that can't be built. With the value of a masked
+    /// scalar in it, the cell's text as written. `None`: nothing to hide.
     pub fn history_sql_for_run(&self, id: &str) -> Option<String> {
+        if self.binds_masked_scalar(id) {
+            return self.doc.cell(id).map(|cell| cell.source.clone());
+        }
         let full = self.bound_run_sql(id, &self.doc.parameters).ok()?;
         let uses_redacted = full.used.iter().any(|name| {
             self.doc
@@ -1748,6 +1779,7 @@ impl ShellDoc {
             shown_fingerprints: RefCell::new(BTreeMap::new()),
             shown_graph: RefCell::new(None),
             scalar_values: self.scalar_values.clone(),
+            masked_scalars: self.masked_scalars.clone(),
             edits: SourceEdits::default(),
             outline_cache: RefCell::new(None),
             search_cache: RefCell::new(None),

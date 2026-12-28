@@ -47,6 +47,7 @@ use super::params::widget::{ParamWidget, Surface as WidgetSurface};
 use super::rails::{action_button, icon_button, text_button};
 use super::view::{CellStatus, NotebookView};
 use crate::icon_catalog::AppIcon;
+use crate::notebook::masked::HIDDEN_VALUE;
 use crate::theme::Theme;
 
 /// Cells a starter dashboard places.
@@ -150,7 +151,7 @@ pub struct DashboardState {
     pub resize: Option<TileResize>,
     width: Rc<StdCell<f32>>,
     /// Result grids of SQL tiles, with the output version they show.
-    grids: HashMap<String, (u64, Entity<SqllyDataTable>)>,
+    grids: HashMap<String, ((u64, u64), Entity<SqllyDataTable>)>,
     /// Set after a filter or drill-through makes shown tiles out of date.
     pub refresh_offer: bool,
 }
@@ -529,10 +530,16 @@ impl NotebookView {
         let Some(column) = tile.drill.as_ref().and_then(|d| d.column.clone()) else {
             return Vec::new();
         };
+        // A masked value is not one to choose.
+        let masks = self.outputs.masks.last();
         self.outputs
             .get(&tile.cell)
+            .map(|o| self.shown_copy(&tile.cell, o, &masks))
             .map(|o| column_values(&o, &column, DRILL_CHOICES))
             .unwrap_or_default()
+            .into_iter()
+            .filter(|value| value != HIDDEN_VALUE)
+            .collect()
     }
 
     // ── Refresh ───────────────────────────────────────────────────────────
@@ -1903,14 +1910,18 @@ impl NotebookView {
 
     /// A read-only grid of a SQL cell's last result, rebuilt when the cell
     /// produces a new result.
-    fn tile_grid(&mut self, cell: &str, cx: &mut Context<Self>) -> Option<Entity<SqllyDataTable>> {
-        let version = self.outputs.version(cell);
+    pub(super) fn tile_grid(
+        &mut self,
+        cell: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<SqllyDataTable>> {
+        let version = (self.outputs.version(cell), self.masks(cx).hash);
         if let Some((seen, grid)) = self.dashboard().and_then(|d| d.grids.get(cell))
             && *seen == version
         {
             return Some(grid.clone());
         }
-        let output = self.outputs.get(cell)?;
+        let output = self.shown_output(cell, cx)?;
         let set = crate::tool_dialog::ToolQuerySet {
             columns: output.columns.clone(),
             rows: output.rows.as_ref().clone(),
@@ -2195,11 +2206,12 @@ impl NotebookView {
                 }
             }
         };
-        let columns: Vec<String> = self
-            .outputs
-            .get(&tile.cell)
+        // A pivot names columns after values, which can be masked.
+        let mut columns: Vec<String> = self
+            .shown_output(&tile.cell, cx)
             .map(|o| o.columns.iter().map(|c| c.name.clone()).collect())
             .unwrap_or_default();
+        columns.retain(|name| !name.starts_with(HIDDEN_VALUE));
         let targets: Vec<(String, String)> = spec
             .sections
             .iter()

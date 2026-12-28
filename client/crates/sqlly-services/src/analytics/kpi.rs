@@ -166,10 +166,28 @@ impl ValueSource {
         }
     }
 
+    /// The column the value is read from; `None` when it only counts rows.
+    pub fn column_read(&self) -> Option<ColumnRead> {
+        match self {
+            ValueSource::Cell { column: None, .. } => Some(ColumnRead::First),
+            _ => self
+                .column()
+                .map(|name| ColumnRead::Named(name.to_string())),
+        }
+    }
+
     /// Whether a truncated or sampled input changes the value.
     pub fn depends_on_every_row(&self) -> bool {
         !matches!(self, ValueSource::Cell { .. })
     }
+}
+
+/// A column that a KPI reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ColumnRead {
+    /// The output's first column, whatever its name.
+    First,
+    Named(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +213,9 @@ pub enum KpiError {
     TimeSeries(TimeSeriesError),
 }
 
+/// What stands in an output shown to someone for a value of a masked column.
+pub const HIDDEN_CELL: &str = "••••••";
+
 impl From<TimeSeriesError> for KpiError {
     fn from(error: TimeSeriesError) -> Self {
         KpiError::TimeSeries(error)
@@ -206,6 +227,43 @@ fn require_column(view: &OutputView<'_>, name: &str) -> Result<usize, KpiError> 
         .ok_or_else(|| KpiError::MissingColumn {
             column: name.to_string(),
         })
+}
+
+/// Whether `column` was masked before the view was handed over.
+fn is_masked(view: &OutputView<'_>, column: usize) -> bool {
+    let mut masked = false;
+    view.for_each_row(|_, row| {
+        masked = matches!(row.get(column), Some(CellValue::String(text)) if text == HIDDEN_CELL);
+        if masked {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    masked
+}
+
+fn reads_masked(view: &OutputView<'_>, reads: impl IntoIterator<Item = ColumnRead>) -> bool {
+    reads.into_iter().any(|read| {
+        let index = match read {
+            ColumnRead::First => (!view.columns.is_empty()).then_some(0),
+            ColumnRead::Named(name) => view.column_index(&name),
+        };
+        index.is_some_and(|index| is_masked(view, index))
+    })
+}
+
+/// Whether a column that the KPI reads holds [`HIDDEN_CELL`] for its values.
+/// [`evaluate_kpi`] has no value for it then: a figure made from what is left
+/// would be wrong, and could still tell something about the column.
+pub fn reads_masked_column(
+    view: &OutputView<'_>,
+    spec: &KpiSpec,
+    baseline: Option<&OutputView<'_>>,
+) -> bool {
+    let baseline = baseline.filter(|_| matches!(spec.comparison, Some(Comparison::Baseline)));
+    reads_masked(view, spec.columns_read())
+        || baseline.is_some_and(|view| reads_masked(view, spec.value.column_read()))
 }
 
 /// Aggregate one column of a view.
@@ -220,6 +278,9 @@ pub fn aggregate_column(view: &OutputView<'_>, column: usize, aggregate: Aggrega
 
 /// Read a value source from a view.
 pub fn evaluate_value(view: &OutputView<'_>, source: &ValueSource) -> Result<f64, KpiError> {
+    if reads_masked(view, source.column_read()) {
+        return Err(KpiError::NoValue);
+    }
     match source {
         ValueSource::RowCount => Ok(view.row_count() as f64),
         ValueSource::Aggregate { column, aggregate } => {
@@ -341,6 +402,31 @@ pub struct KpiSpec {
     pub allow_incomplete: bool,
 }
 
+impl KpiSpec {
+    /// Every column of the input that the KPI reads: for its value, its
+    /// periods and its sparkline.
+    pub fn columns_read(&self) -> Vec<ColumnRead> {
+        let mut reads: Vec<ColumnRead> = self.value.column_read().into_iter().collect();
+        if let Some(Comparison::PreviousPeriod { time_column, .. }) = &self.comparison {
+            reads.push(ColumnRead::Named(time_column.clone()));
+        }
+        if let Some(sparkline) = &self.sparkline {
+            let columns = [
+                Some(&sparkline.time_column),
+                sparkline.value_column.as_ref(),
+            ];
+            reads.extend(
+                columns
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .map(ColumnRead::Named),
+            );
+        }
+        reads
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Trend {
@@ -410,6 +496,9 @@ pub fn evaluate_kpi(
     spec: &KpiSpec,
     baseline: Option<&OutputView<'_>>,
 ) -> Result<KpiResult, KpiError> {
+    if reads_masked_column(view, spec, baseline) {
+        return Err(KpiError::NoValue);
+    }
     let mut completeness = view.completeness;
     let (value, comparison_value) = match &spec.comparison {
         Some(Comparison::PreviousPeriod { time_column, grain }) => {
@@ -1168,5 +1257,60 @@ mod tests {
         assert_eq!(serde_json::from_str::<KpiSpec>(&text).unwrap(), spec);
         let minimal: KpiSpec = serde_json::from_str(r#"{"value":{"kind":"row_count"}}"#).unwrap();
         assert_eq!(minimal.direction, Direction::HigherIsBetter);
+    }
+
+    #[test]
+    fn masked_notebook_kpis_refuse_a_masked_column() {
+        let (columns, mut rows) = sales();
+        let index = columns.iter().position(|c| c.name == "revenue").unwrap();
+        for row in &mut rows {
+            if row[index] != CellValue::Null {
+                row[index] = s(HIDDEN_CELL);
+            }
+        }
+        let view = OutputView::complete(&columns, &rows);
+        let revenue = |aggregate| ValueSource::Aggregate {
+            column: "revenue".into(),
+            aggregate,
+        };
+        for aggregate in [Aggregate::Sum, Aggregate::Count, Aggregate::CountDistinct] {
+            assert_eq!(
+                evaluate_value(&view, &revenue(aggregate)),
+                Err(KpiError::NoValue),
+                "{aggregate:?}"
+            );
+        }
+        assert_eq!(evaluate_value(&view, &ValueSource::RowCount), Ok(5.0));
+        let mut spec = KpiSpec {
+            value: ValueSource::RowCount,
+            comparison: None,
+            direction: Direction::HigherIsBetter,
+            thresholds: None,
+            sparkline: None,
+            format: None,
+            allow_incomplete: false,
+        };
+        assert!(evaluate_kpi(&view, &spec, None).is_ok());
+        assert!(!reads_masked_column(&view, &spec, None));
+        spec.sparkline = Some(SparklineSpec {
+            time_column: columns[0].name.clone(),
+            value_column: Some("revenue".into()),
+            aggregate: Aggregate::Sum,
+            grain: None,
+            max_points: 10,
+        });
+        assert_eq!(evaluate_kpi(&view, &spec, None), Err(KpiError::NoValue));
+        // Only the baseline is masked.
+        let (plain_columns, plain_rows) = sales();
+        let plain = OutputView::complete(&plain_columns, &plain_rows);
+        spec.sparkline = None;
+        spec.value = revenue(Aggregate::Sum);
+        assert!(evaluate_kpi(&plain, &spec, Some(&view)).is_ok());
+        spec.comparison = Some(Comparison::Baseline);
+        assert!(reads_masked_column(&plain, &spec, Some(&view)));
+        assert_eq!(
+            evaluate_kpi(&plain, &spec, Some(&view)),
+            Err(KpiError::NoValue)
+        );
     }
 }

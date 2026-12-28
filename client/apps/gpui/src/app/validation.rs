@@ -783,6 +783,13 @@ impl AppView {
             return;
         };
 
+        let mut names = table.rsplit('.');
+        let (table_name, schema) = (names.next(), names.next());
+        let column = word.rsplit('.').next().unwrap_or(&word);
+        if self.values_are_masked(&profile, schema, table_name, column, cx) {
+            return;
+        }
+
         let query = distinct_word_lookup_sql(profile.database_type, &word, &table, 20);
         let list_db = profile.database_type;
         self.set_status(
@@ -864,6 +871,30 @@ impl AppView {
         .detach();
     }
 
+    /// Whether a list of the values of `column` would show masked ones; says so.
+    pub(super) fn values_are_masked(
+        &mut self,
+        profile: &sqlly_core::ConnectionProfile,
+        schema: Option<&str>,
+        table: Option<&str>,
+        column: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let column = column.trim_matches(['"', '`', '[', ']']);
+        let masked = crate::tool_dialog::table_column_is_masked(profile, schema, table, column);
+        if masked {
+            self.set_status(
+                StatusLevel::Info,
+                crate::localization::format(
+                    "shell.validation.values_masked",
+                    &[("column", column)],
+                ),
+            );
+            cx.notify();
+        }
+        masked
+    }
+
     /// Async fetch of column values for the value-lookup completion popup.
     /// Checks the in-memory cache first; on miss, queries the database and
     /// caches non-empty results. A foreign-key id column (`fk`) fetches the
@@ -888,6 +919,28 @@ impl AppView {
             cx.notify();
             return;
         };
+
+        if let Some(column) = &context.column
+            && self.values_are_masked(
+                &profile,
+                context.schema.as_deref(),
+                context.table.as_deref(),
+                column,
+                cx,
+            )
+        {
+            return;
+        }
+        // The ids alone, when their labels are masked.
+        let fk = fk.filter(|pivot| {
+            let schema = pivot.target.namespace.as_ref().map(|n| n.spelling());
+            !crate::tool_dialog::table_column_is_masked(
+                &profile,
+                schema,
+                Some(pivot.target.name.spelling()),
+                &pivot.display_column,
+            )
+        });
 
         let Some(plain_query) = sqlly_services::distinct_values_sql_matching(
             profile.database_type,

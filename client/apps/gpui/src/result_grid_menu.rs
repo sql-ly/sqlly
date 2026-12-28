@@ -746,6 +746,7 @@ fn cell_generator_items(
     text: &str,
     via_relay: bool,
     bytes_column: Option<bool>,
+    masked: bool,
 ) -> Vec<ContextMenuItem> {
     use sqlly_datatable::ColumnKind;
     let kind = request.clicked_row().and_then(|row| {
@@ -757,7 +758,7 @@ fn cell_generator_items(
     let dateish = matches!(kind, None | Some(ColumnKind::Date) | Some(ColumnKind::None));
     let mut items = Vec::new();
     let has_text = matches!(&clicked.value, sqlly_datatable::CellValue::Text(t) if !t.is_empty());
-    if textish && has_text && !cell_holds_bytes(bytes_column, text) && !looks_masked(text) {
+    if textish && has_text && !cell_holds_bytes(bytes_column, text) && !masked {
         items.push(ContextMenuItem::separator());
         for transform in crate::cell_transform::CellTransform::all() {
             items.push(ContextMenuItem::action(
@@ -955,6 +956,12 @@ pub struct ResultGridMenuProvider {
     /// Names of this grid's `-- sqlly column:` computed columns, so their
     /// header menu offers Edit Formula….
     computed_columns: Vec<String>,
+    /// The result columns the grid masks, whatever character it uses.
+    masked_columns: Vec<usize>,
+    /// The cells revealed in those columns: the column and what the cell
+    /// shows. The menu knows no row number of a large result, and a masked
+    /// cell that shows the same text hides nothing.
+    revealed_cells: Vec<(usize, sqlly_datatable::CellValue)>,
     /// The engine the results came from, snapshotted with `column_types`:
     /// the WHERE menu classifies cells by engine and type name so it offers
     /// exactly the operators the executed action can build. `None` for a
@@ -1002,6 +1009,8 @@ impl ResultGridMenuProvider {
             columns: Vec::new(),
             marker: 0,
             computed_columns: Vec::new(),
+            masked_columns: Vec::new(),
+            revealed_cells: Vec::new(),
             source_db: None,
             via_relay: false,
             enum_menu: None,
@@ -1012,6 +1021,32 @@ impl ResultGridMenuProvider {
     pub fn with_computed_columns(mut self, names: Vec<String>) -> Self {
         self.computed_columns = names;
         self
+    }
+
+    pub fn with_masked_columns(mut self, columns: Vec<usize>) -> Self {
+        self.masked_columns = columns;
+        self
+    }
+
+    pub fn with_revealed_cells(mut self, cells: Vec<(usize, sqlly_datatable::CellValue)>) -> Self {
+        self.revealed_cells = cells;
+        self
+    }
+
+    /// Whether the clicked cell shows a mask.
+    fn clicked_is_masked(&self, clicked: &SelectedCellContext) -> bool {
+        let revealed = |(column, value): &(usize, sqlly_datatable::CellValue)| {
+            column + self.marker == clicked.column_index && *value == clicked.value
+        };
+        self.clicked_column_is_masked(clicked) && !self.revealed_cells.iter().any(revealed)
+    }
+
+    /// Whether the clicked cell is in a masked column, revealed or not. A
+    /// column with a mask character of its own is known only by its place.
+    fn clicked_column_is_masked(&self, clicked: &SelectedCellContext) -> bool {
+        let column = clicked.column_index.checked_sub(self.marker);
+        column.is_some_and(|column| self.masked_columns.contains(&column))
+            || looks_masked(&clicked_text(&clicked.value))
     }
 
     pub fn with_column_types(mut self, types: Vec<String>) -> Self {
@@ -1100,6 +1135,8 @@ impl ResultGridMenuProvider {
             columns: Vec::new(),
             marker: 0,
             computed_columns: Vec::new(),
+            masked_columns: Vec::new(),
+            revealed_cells: Vec::new(),
             source_db: None,
             via_relay: false,
             enum_menu: None,
@@ -1282,21 +1319,15 @@ impl ResultGridMenuProvider {
         })
     }
 
-    fn map_row(&self, row: usize, cx: &App) -> usize {
-        self.results
-            .upgrade()
-            .map(|rv| rv.read(cx).source_index(self.slot_index, row))
-            .unwrap_or(row)
-    }
-
-    /// Look up the raw core cell value behind a clicked grid cell, so a binary
+    /// Look up the raw core cell value behind a clicked grid cell (a stand-in
+    /// for one the grid masks: what is done with it shows it), so a binary
     /// value can be hex-dumped from its actual bytes rather than the `<N bytes>`
     /// placeholder the grid shows. Resident rows come from the result set;
     /// spill-backed sets (whose `rs.rows` stays empty by design) page the one
     /// clicked row from the spill file instead. `row` is already a backing row
     /// ([`crate::results::backing_row_for_grid_row`]); `windowed` says it is
     /// an absolute spill row rather than a grid source index.
-    fn raw_cell(
+    pub(crate) fn raw_cell(
         &self,
         row: usize,
         col: usize,
@@ -1314,10 +1345,19 @@ impl ResultGridMenuProvider {
             rv.marker_offset(self.slot_index)
         };
         let col = col.checked_sub(marker)?;
+        let row = if windowed {
+            row
+        } else {
+            rv.source_index(self.slot_index, row)
+        };
+        if !self.pivot && rv.source_cell_is_hidden(self.slot_index, row, col) {
+            return Some(CellValue::String(
+                crate::result_set_difference::HIDDEN_VALUE.into(),
+            ));
+        }
         if windowed {
             return rv.spill_cell_for_slot(self.slot_index, row, col);
         }
-        let row = rv.source_index(self.slot_index, row);
         if let Some(cell) = rv
             .result_set_at(self.slot_index)
             .and_then(|rs| rs.rows.get(row))
@@ -1442,7 +1482,7 @@ impl ResultGridMenuProvider {
         cx: &App,
     ) -> crate::cell_compare::ComparedCell {
         let shown = format_grid_cell_text(&cell.value);
-        let text = if looks_masked(&shown) {
+        let text = if self.clicked_is_masked(cell) {
             shown
         } else {
             let row =
@@ -1462,9 +1502,10 @@ impl ResultGridMenuProvider {
 
     /// Build structured-data / image / geometry items from the clicked cell's
     /// displayed text. `menu_items` has no `&App`, so this cannot look up
-    /// `raw_cell`; handlers re-classify from the raw core value (unmasked,
-    /// unformatted) when the action runs.
+    /// `raw_cell`; handlers re-classify from the raw core value (unformatted)
+    /// when the action runs. A masked cell has none of these items.
     fn structured_data_items(
+        &self,
         request: &ContextMenuRequest,
         bytes_column: Option<bool>,
     ) -> Vec<ContextMenuItem> {
@@ -1472,6 +1513,10 @@ impl ResultGridMenuProvider {
         let Some(clicked) = request.clicked_cell() else {
             return items;
         };
+        // Every viewer below shows the value itself.
+        if self.clicked_is_masked(&clicked) {
+            return items;
+        }
         let text = match &clicked.value {
             sqlly_datatable::CellValue::Text(s) => s.as_str(),
             _ => return items,
@@ -1482,16 +1527,6 @@ impl ResultGridMenuProvider {
                 action_id::VIEW_FULL_VALUE,
                 crate::localization::text("results.grid_menu.view.full_value"),
             ));
-            return items;
-        }
-        if looks_masked(text) {
-            if cell_holds_bytes(bytes_column, text) {
-                items.push(ContextMenuItem::separator());
-                items.push(ContextMenuItem::action(
-                    action_id::VIEW_AS_HEX,
-                    crate::localization::text("results.grid_menu.view.masked_binary_as_hex"),
-                ));
-            }
             return items;
         }
         if structured_data::detect(text).is_some() {
@@ -1543,6 +1578,7 @@ impl ResultGridMenuProvider {
     }
 
     fn cell_action_items(
+        &self,
         request: &ContextMenuRequest,
         via_relay: bool,
         bytes_column: Option<bool>,
@@ -1552,6 +1588,7 @@ impl ResultGridMenuProvider {
         let Some(clicked) = request.clicked_cell() else {
             return items;
         };
+        let masked = self.clicked_is_masked(&clicked);
         // The panel edits (and shows) the cell in full; it leads the submenu
         // because the top level is at its 12-entry budget.
         items.push(ContextMenuItem::action(
@@ -1594,12 +1631,15 @@ impl ResultGridMenuProvider {
             &text,
             via_relay,
             bytes_column,
+            masked,
         ));
         if cell_holds_bytes(bytes_column, &text) {
-            items.push(ContextMenuItem::action(
-                action_id::CELL_SAVE_FILE,
-                crate::localization::text("results.grid_menu.edit_cell.save_binary_file"),
-            ));
+            if !masked {
+                items.push(ContextMenuItem::action(
+                    action_id::CELL_SAVE_FILE,
+                    crate::localization::text("results.grid_menu.edit_cell.save_binary_file"),
+                ));
+            }
             items.push(ContextMenuItem::action(
                 action_id::CELL_LOAD_FILE,
                 crate::localization::text("results.grid_menu.edit_cell.load_binary_file"),
@@ -2087,17 +2127,16 @@ impl ResultGridMenuProvider {
         ]
     }
 
-    /// Reveal / remask / per-connection override actions. Gated by displayed
-    /// mask-character runs (or a column header) because `menu_items` has no
-    /// `App` to read `ResultsView`.
-    fn masking_items(request: &ContextMenuRequest) -> Vec<ContextMenuItem> {
+    /// Reveal / remask / per-connection override actions, for a column header
+    /// or a cell that shows a mask.
+    fn masking_items(&self, request: &ContextMenuRequest) -> Vec<ContextMenuItem> {
         let is_header = matches!(
             request.target,
             ContextMenuTarget::ColumnHeader { .. } | ContextMenuTarget::SortButton { .. }
         );
         let cell_masked = request
             .clicked_cell()
-            .is_some_and(|cell| looks_masked(&clicked_text(&cell.value)));
+            .is_some_and(|cell| self.clicked_column_is_masked(&cell));
         // Any column-targeted click gets a masking section: masked columns
         // offer reveal/re-mask, unmasked ones offer masking the column, and
         // everything links to the global rules in Settings.
@@ -2280,6 +2319,9 @@ impl ResultGridMenuProvider {
             sqlly_datatable::Selection::None | sqlly_datatable::Selection::Cell(_, _)
         );
         let formatting = rv.read(cx).effective_formatting_for_slot(self.slot_index);
+        let masks = rv
+            .read(cx)
+            .export_masks(self.slot_index, self.pivot, &all_columns);
         // The whole visible set, masks applied — the "export all" scope.
         let all_rows =
             crate::result_cell_format::apply_export_masks(&all_columns, all_rows, &formatting);
@@ -2303,6 +2345,7 @@ impl ResultGridMenuProvider {
             spill_truncated,
             whole_set,
             slot: self.slot_index,
+            masks,
         })
     }
 
@@ -2316,14 +2359,24 @@ impl ResultGridMenuProvider {
         let prefs = self
             .export_prefs_override
             .unwrap_or_else(ExportPreferences::load);
-        if let Some(text) = crate::results::export_text_for_format_with(
+        let text = crate::results::export_masked_text(
             format,
             self.render_db(cx),
             &payload.columns,
             &payload.rows,
+            &payload.masks,
             &crate::results::adhoc_export_options(format, &prefs),
-        ) {
+        );
+        if let Ok(Some(text)) = text {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        if let (Ok(Some(note)) | Err(note), Some(results)) = (
+            payload.masks.left_out(format, &payload.columns),
+            self.results.upgrade(),
+        ) {
+            results.update(cx, |view, cx| {
+                view.note_copy_notice(crate::localization::message(note), cx)
+            });
         }
     }
 
@@ -2337,13 +2390,20 @@ impl ResultGridMenuProvider {
         else {
             return;
         };
+        let masks = rv
+            .read(cx)
+            .export_masks(self.slot_index, self.pivot, &columns);
         let selection = self.result_selection(state, cx);
         let (columns, rows) = selection_export_data(&columns, rows, &selection);
         if columns.len() != 1 {
             return;
         }
-        let formatting = rv.read(cx).effective_formatting_for_slot(self.slot_index);
-        let rows = crate::result_cell_format::apply_export_masks(&columns, rows, &formatting);
+        if let Err(refused) = masks.left_out(ExportFormat::SqlValues, &columns) {
+            rv.update(cx, |view, cx| {
+                view.note_copy_notice(crate::localization::message(refused), cx)
+            });
+            return;
+        }
         let column = &columns[0];
         let values: Vec<CellValue> = rows
             .iter()
@@ -2487,6 +2547,10 @@ impl ResultGridMenuProvider {
                     path,
                     column: result_column,
                     count: SCAN_CAP.min(total),
+                    masked: rv
+                        .read(cx)
+                        .masked_columns(self.slot_index)
+                        .contains(&result_column),
                 },
                 total,
             ),
@@ -2513,6 +2577,8 @@ impl ResultGridMenuProvider {
                 slot: self.slot_index,
                 epoch,
                 column: result_column,
+                columns: self.columns.clone(),
+                shown: rv.read(cx).shown_result(self.slot_index),
                 kind,
                 column_name,
                 fmt,
@@ -2607,7 +2673,13 @@ impl ResultGridMenuProvider {
         };
         let mut profiler = ResultProfiler::new(&[column]);
         profiler.push_rows(&rows);
-        cx.write_to_clipboard(ClipboardItem::new_string(profiler.finish().to_markdown()));
+        let mut profile = profiler.finish();
+        let masked = !self.pivot
+            && results
+                .masked_columns(self.slot_index)
+                .contains(&column_index);
+        profile.hide_values(&[masked]);
+        cx.write_to_clipboard(ClipboardItem::new_string(profile.to_markdown()));
     }
 
     /// Convert the grid's active column filters into WHERE predicates and
@@ -2780,6 +2852,9 @@ impl ResultGridMenuProvider {
             // Only a byte cell is copied out: the grid text is exact for
             // everything else, and a row's big text cells stay put.
             let raw = |row: usize, col: usize| {
+                if results?.source_cell_is_hidden(slot, abs_row(row)?, col) {
+                    return None;
+                }
                 rows.cell(row, |raw| {
                     raw.cells
                         .get(col)
@@ -3071,7 +3146,7 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                 }
                 format.push(sub(
                     crate::localization::text("results.grid_menu.format.masking_submenu"),
-                    Self::masking_items(request),
+                    self.masking_items(request),
                 ));
 
                 items.extend(top_copy);
@@ -3253,7 +3328,7 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                     .target
                     .column_index()
                     .and_then(|grid_col| self.bytes_column_at(grid_col));
-                for item in Self::structured_data_items(request, clicked_bytes_column) {
+                for item in self.structured_data_items(request, clicked_bytes_column) {
                     match &item {
                         ContextMenuItem::Separator => {}
                         ContextMenuItem::Action { id, .. }
@@ -3362,7 +3437,7 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                 if !kusto && matches!(request.target, ContextMenuTarget::Cell { .. }) {
                     items.push(sub(
                         crate::localization::text("results.grid_menu.edit_cell.submenu"),
-                        Self::cell_action_items(
+                        self.cell_action_items(
                             request,
                             self.via_relay,
                             clicked_bytes_column,
@@ -3381,7 +3456,7 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                             crate::localization::text(
                                 "results.grid_menu.format.cell_masking_submenu",
                             ),
-                            Self::masking_items(request),
+                            self.masking_items(request),
                         ),
                     ],
                 ));
@@ -4187,6 +4262,15 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                         self.result_set(cx)
                             .and_then(|result_set| result_set.rows.first().cloned())
                             .and_then(|row| row.get(column_index).cloned())
+                    })
+                    .filter(|_| {
+                        // The picker shows the sample as it is.
+                        let results = self.results.upgrade();
+                        self.pivot
+                            || results.is_some_and(|rv| {
+                                let masked = rv.read(cx).masked_columns(self.slot_index);
+                                !masked.contains(&column_index)
+                            })
                     });
                 let column_name = column.name;
                 let data_type = column.data_type;
@@ -4228,11 +4312,12 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                     return;
                 };
                 let slot = self.slot_index;
-                let row = self.map_row(clicked.source_row_index, cx);
                 let Some(col) = self.result_column(clicked.column_index, state, cx) else {
                     return;
                 };
+                let row = clicked.source_row_index;
                 self.defer_host(cx, move |view, cx| {
+                    let row = view.truncation_row_for_grid(slot, row, window_offset);
                     if view.masked_columns(slot).contains(&col) {
                         view.reveal_cell(slot, row, col, cx);
                     }
@@ -6839,6 +6924,48 @@ mod tests {
         assert!(!looks_masked(""));
     }
 
+    fn bare_provider() -> ResultGridMenuProvider {
+        ResultGridMenuProvider::new(WeakEntity::new_invalid(), None, 0)
+            .with_export_prefs(ExportPreferences::default())
+    }
+
+    /// Masked by its own character, `X`, so only the column tells.
+    #[test]
+    fn a_masked_cell_offers_nothing_made_from_its_value() {
+        let link = "https://x.example/XXXX";
+        let request = cell_request(
+            sqlly_datatable::CellValue::Text(link.into()),
+            sqlly_datatable::ColumnKind::Text,
+        );
+        let clicked = request.clicked_cell().expect("a cell");
+        let open = bare_provider();
+        assert!(!open.clicked_is_masked(&clicked));
+        assert!(!open.structured_data_items(&request, None).is_empty());
+        let masked = bare_provider().with_masked_columns(vec![0]);
+        assert!(masked.clicked_is_masked(&clicked));
+        assert!(masked.structured_data_items(&request, None).is_empty());
+        assert!(
+            masked
+                .structured_data_items(&request, Some(true))
+                .is_empty()
+        );
+        let offered = |masked: bool| {
+            cell_generator_items(&request, &clicked, link, false, None, masked).len()
+        };
+        assert!(offered(true) < offered(false));
+
+        let shown = sqlly_datatable::CellValue::Text(link.into());
+        let revealed = bare_provider()
+            .with_masked_columns(vec![0])
+            .with_revealed_cells(vec![(0, shown.clone())]);
+        assert!(!revealed.clicked_is_masked(&clicked));
+        assert!(!revealed.structured_data_items(&request, None).is_empty());
+        let other = bare_provider()
+            .with_masked_columns(vec![0])
+            .with_revealed_cells(vec![(1, shown), (0, sqlly_datatable::CellValue::None)]);
+        assert!(other.clicked_is_masked(&clicked), "another cell");
+    }
+
     fn item_labels(items: &[ContextMenuItem]) -> Vec<String> {
         items
             .iter()
@@ -6858,9 +6985,7 @@ mod tests {
             sqlly_datatable::CellValue::Text(data_url),
             sqlly_datatable::ColumnKind::Text,
         );
-        let labels = item_labels(&ResultGridMenuProvider::structured_data_items(
-            &image_req, None,
-        ));
+        let labels = item_labels(&bare_provider().structured_data_items(&image_req, None));
         assert!(
             labels.iter().any(|l| l == "View Image…"),
             "expected View Image…, got {labels:?}"
@@ -6870,9 +6995,7 @@ mod tests {
             sqlly_datatable::CellValue::Text("SRID=4326;POINT(1 2)".into()),
             sqlly_datatable::ColumnKind::Text,
         );
-        let labels = item_labels(&ResultGridMenuProvider::structured_data_items(
-            &geo_req, None,
-        ));
+        let labels = item_labels(&bare_provider().structured_data_items(&geo_req, None));
         assert!(
             labels.iter().any(|l| l == "View Geometry…"),
             "expected View Geometry…, got {labels:?}"
@@ -6882,9 +7005,7 @@ mod tests {
             sqlly_datatable::CellValue::Text("<128 bytes>".into()),
             sqlly_datatable::ColumnKind::Text,
         );
-        let labels = item_labels(&ResultGridMenuProvider::structured_data_items(
-            &hex_req, None,
-        ));
+        let labels = item_labels(&bare_provider().structured_data_items(&hex_req, None));
         assert!(
             labels.iter().any(|l| l == "View as Hex…"),
             "expected View as Hex…, got {labels:?}"
@@ -6897,9 +7018,7 @@ mod tests {
             sqlly_datatable::CellValue::Text("hello world".into()),
             sqlly_datatable::ColumnKind::Text,
         );
-        let labels = item_labels(&ResultGridMenuProvider::structured_data_items(
-            &text_req, None,
-        ));
+        let labels = item_labels(&bare_provider().structured_data_items(&text_req, None));
         assert!(
             labels.iter().any(|l| l == "Open in Value Viewer…"),
             "expected Open in Value Viewer…, got {labels:?}"
@@ -6908,9 +7027,7 @@ mod tests {
             sqlly_datatable::CellValue::Text(String::new()),
             sqlly_datatable::ColumnKind::Text,
         );
-        let labels = item_labels(&ResultGridMenuProvider::structured_data_items(
-            &empty_req, None,
-        ));
+        let labels = item_labels(&bare_provider().structured_data_items(&empty_req, None));
         assert!(
             !labels.iter().any(|l| l == "Open in Value Viewer…"),
             "{labels:?}"
@@ -7001,13 +7118,20 @@ mod cell_generator_tests {
         let request = request(value, kind);
         let clicked = request.clicked_cell().expect("cell");
         let text = clicked_text(&clicked.value);
-        cell_generator_items(&request, &clicked, &text, via_relay, None)
-            .into_iter()
-            .filter_map(|item| match item {
-                ContextMenuItem::Action { id, .. } => Some(id),
-                _ => None,
-            })
-            .collect()
+        cell_generator_items(
+            &request,
+            &clicked,
+            &text,
+            via_relay,
+            None,
+            looks_masked(&text),
+        )
+        .into_iter()
+        .filter_map(|item| match item {
+            ContextMenuItem::Action { id, .. } => Some(id),
+            _ => None,
+        })
+        .collect()
     }
 
     #[test]

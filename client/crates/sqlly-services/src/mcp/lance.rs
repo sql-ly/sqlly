@@ -292,7 +292,13 @@ impl McpHost {
         let renamed = match sql {
             Some(sql) => {
                 let own = &session.profile.masking;
-                let traced = columns_for_ai_by_name(&session.masking, own, sql, &columns);
+                let traced = columns_for_ai_by_name(
+                    session.profile.database_type,
+                    &session.masking,
+                    own,
+                    sql,
+                    &columns,
+                );
                 self.hide_traced(session, traced).await
             }
             None => vec![false; columns.len()],

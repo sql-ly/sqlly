@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use sqlly_core::{CellValue, ResultColumn};
+use sqlly_core::{CellValue, DatabaseType, ResultColumn};
 
 use super::fingerprint::Fingerprint;
+use super::origin::Origin;
 
 /// Rows kept in an output snapshot when the cell's policy sets no
 /// `max_rows`.
@@ -69,6 +70,9 @@ pub struct Provenance {
     /// The connection itself: its name can change or be used again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_id: Option<uuid::Uuid>,
+    /// The engine that ran the cell. `None` in outputs saved without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<DatabaseType>,
     pub database: Option<String>,
     /// `production`, `staging`, `development` or `unknown`.
     pub environment: Option<String>,
@@ -78,6 +82,10 @@ pub struct Provenance {
     /// Upstream provenance for outputs derived from other cells.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<Provenance>,
+    /// The text that made the output. Left out wherever the output is
+    /// written: only the encrypted cache keeps it, on its own.
+    #[serde(skip)]
+    pub origin: Option<Arc<Origin>>,
 }
 
 fn ser_rows<S: Serializer>(rows: &Arc<Vec<Vec<CellValue>>>, s: S) -> Result<S::Ok, S::Error> {

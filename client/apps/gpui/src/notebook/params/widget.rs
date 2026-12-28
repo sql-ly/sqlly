@@ -23,7 +23,9 @@ use gpui_component::switch::Switch;
 use gpui_component::time_field::TimePrecision;
 use gpui_component::{Icon, IndexPath, Sizable as _};
 use serde_json::Value;
-use sqlly_services::notebook::cells::parameter::{MASK, OptionItem, display_value, value_text};
+use sqlly_services::notebook::cells::parameter::{
+    MASK, OptionItem, OptionsPage, display_value, value_text,
+};
 use sqlly_services::notebook::params::{DatePreset, ParamType, ParamValue, ParameterDef};
 
 use crate::icon_catalog::AppIcon;
@@ -105,6 +107,17 @@ pub enum OptionsState {
         truncated: bool,
     },
     Failed(String),
+}
+
+impl OptionsState {
+    pub(crate) fn of(page: &OptionsPage) -> Self {
+        if page.masked && page.items.is_empty() {
+            return Self::Failed(t("notebook.params.options.values_masked"));
+        }
+        Self::Loaded {
+            truncated: page.truncated,
+        }
+    }
 }
 
 /// A preset or set the menu offers, with its display label.

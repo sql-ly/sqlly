@@ -193,6 +193,114 @@ pub(crate) fn masked_column_indices(
         .collect()
 }
 
+/// The columns masked for the results of `sql` on `profile`, by the rules and
+/// the connection's masks as saved now and by the statement's own `mask=`.
+pub(crate) fn masked_in_results_of(
+    columns: &[ResultColumn],
+    sql: &str,
+    profile: &sqlly_core::ConnectionProfile,
+) -> Vec<usize> {
+    let rules =
+        <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load();
+    let saved = crate::connection::ConnectionStore::global().last_masking(profile.id.0);
+    let overrides = saved.unwrap_or_else(|| profile.masking.clone());
+    let words = sqlly_services::masking::identifiers(sql);
+    let mut masked = masked_column_indices(columns, &rules, &overrides, &words);
+    // The formats chosen per column in Settings: a mask among them counts too.
+    let mut own = saved_formats();
+    if own.column_overrides.keys().any(|key| key.contains('.')) {
+        let sources = crate::grid_bridge::column_sources(columns, Some(sql));
+        crate::result_cell_format::resolve_qualified_overrides(&mut own, columns, &sources);
+    }
+    let hints = crate::query_format::parse(sql);
+    crate::result_cell_format::inject_directive_masks(&mut own, columns, &hints);
+    let asked = columns.iter().enumerate();
+    let asked = asked.filter(|(_, column)| {
+        let own = own.column_overrides.get(&column.name);
+        own.is_some_and(|own| own.kind == crate::preferences::ResultKind::Mask)
+    });
+    masked.extend(asked.map(|(i, _)| i));
+    masked
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The formats a test goes by, instead of the file of whoever runs it.
+    pub(crate) static TEST_FORMATS: std::cell::RefCell<
+        Option<crate::preferences::ResultFormattingPreferences>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+/// The formats of a test with a Mask for `column`.
+#[cfg(test)]
+pub(crate) fn mask_by_format_for_test(column: &str) {
+    let mut formats = crate::preferences::ResultFormattingPreferences::default();
+    let mask =
+        crate::preferences::ColumnFormat::default_for_kind(crate::preferences::ResultKind::Mask);
+    formats.column_overrides.insert(column.into(), mask);
+    TEST_FORMATS.with(|own| own.replace(Some(formats)));
+}
+
+fn saved_formats() -> crate::preferences::ResultFormattingPreferences {
+    #[cfg(test)]
+    return TEST_FORMATS
+        .with(|own| own.borrow().clone())
+        .unwrap_or_default();
+    #[cfg(not(test))]
+    crate::preferences::ResultFormattingPreferences::load()
+}
+
+/// Whether a Mask is among the formats chosen in Settings.
+pub(crate) fn any_mask_format() -> bool {
+    let mut formats = saved_formats().column_overrides.into_values();
+    formats.any(|format| format.kind == crate::preferences::ResultKind::Mask)
+}
+
+/// Whether the rules, the connection's masks or a Mask format from Settings
+/// cover `column` of a table. Without a table, a rule for one counts.
+pub(crate) fn table_column_is_masked(
+    profile: &sqlly_core::ConnectionProfile,
+    schema: Option<&str>,
+    table: Option<&str>,
+    column: &str,
+) -> bool {
+    let rules =
+        <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load();
+    let saved = crate::connection::ConnectionStore::global().last_masking(profile.id.0);
+    let overrides = saved.unwrap_or_else(|| profile.masking.clone());
+    let by_rule = match table {
+        Some(table) => sqlly_services::masking::table_column_is_masked(
+            &rules, &overrides, schema, table, column,
+        ),
+        None => crate::masking_rules::should_mask_result(&rules, &overrides, column, None, None),
+    };
+    let formats = saved_formats();
+    let mut formats = formats.column_overrides.iter();
+    by_rule
+        || formats.any(|(name, format)| {
+            let name = name.rsplit('.').next().unwrap_or(name);
+            format.kind == crate::preferences::ResultKind::Mask && name.eq_ignore_ascii_case(column)
+        })
+}
+
+/// The saved masks that [`masked_in_results_of`] goes by, to tell when a view
+/// must be masked again.
+pub(crate) type SavedMasks = ([usize; 2], Vec<Option<sqlly_core::MaskingOverrides>>);
+
+pub(crate) fn saved_masks<'a>(
+    profiles: impl IntoIterator<Item = &'a sqlly_core::ConnectionProfile>,
+) -> SavedMasks {
+    let store = crate::connection::ConnectionStore::global();
+    let of = |profile: &sqlly_core::ConnectionProfile| store.last_masking(profile.id.0);
+    (
+        [
+            crate::preferences::masking_rules_revision(),
+            crate::preferences::result_formatting_revision(),
+        ],
+        profiles.into_iter().map(of).collect(),
+    )
+}
+
 impl ToolQuerySet {
     /// A copy for display with every non-null cell of `masked` columns
     /// replaced by [`MASKED_CELL`]. Grids that show data outside the results

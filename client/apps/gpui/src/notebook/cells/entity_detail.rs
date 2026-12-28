@@ -12,12 +12,16 @@ use gpui_component::Sizable as _;
 use gpui_component::input::{Input, InputState};
 use sqlly_core::{CellValue, ResultColumn};
 use sqlly_datatable::SqllyDataTable;
+use sqlly_services::notebook::RandomIds;
 use sqlly_services::notebook::cells::entity_detail::{
     Direction, EntityDetailSpec, EntitySource, Relationship, TableName, catalog_relationships,
 };
+use sqlly_services::notebook::run_record::new_run_id;
 
 use super::{CellRenderCx, NotebookCell};
+use crate::notebook::analysis::inputs::derived_output;
 use crate::notebook::analysis::ui::{self, body_text, caption, field, picker, t};
+use crate::notebook::masked::hide_columns;
 use crate::notebook::view::NotebookView;
 use crate::theme::Theme;
 
@@ -91,6 +95,9 @@ pub(crate) fn parse_table(text: &str) -> TableName {
 }
 
 struct Shown {
+    key: (Vec<ResultColumn>, Vec<CellValue>),
+    /// The masks that the grids were built with; `None` before that.
+    masks: Option<u64>,
     key_grid: Option<Entity<SqllyDataTable>>,
     related: Vec<(RelatedRows, Option<Entity<SqllyDataTable>>)>,
 }
@@ -126,19 +133,61 @@ impl EntityDetailView {
         related: Vec<RelatedRows>,
         cx: &mut Context<Self>,
     ) {
-        let key_grid = ui::grid(&key.0, &[key.1], cx);
-        let related = related
-            .into_iter()
-            .map(|r| {
-                let grid = match &r.result {
-                    Ok((cols, rows)) if !rows.is_empty() => ui::grid(cols, rows, cx),
-                    _ => None,
-                };
-                (r, grid)
-            })
-            .collect();
-        self.shown = Some(Shown { key_grid, related });
+        self.shown = Some(Shown {
+            key,
+            masks: None,
+            key_grid: None,
+            related: related.into_iter().map(|r| (r, None)).collect(),
+        });
         cx.notify();
+    }
+
+    /// The selected row (`None`) or the rows of relationship `index`, with
+    /// the masked values hidden.
+    pub(crate) fn shown_rows(
+        &self,
+        index: Option<usize>,
+        cx: &gpui::App,
+    ) -> Option<(Vec<ResultColumn>, Vec<Vec<CellValue>>)> {
+        let shown = self.shown.as_ref()?;
+        let (columns, rows) = match index {
+            None => (&shown.key.0, vec![shown.key.1.clone()]),
+            Some(index) => {
+                let (related, _) = shown.related.iter().find(|(r, _)| r.index == index)?;
+                let (columns, rows) = related.result.as_ref().ok()?;
+                (columns, rows.clone())
+            }
+        };
+        let nb = self.notebook.upgrade()?;
+        let masked = nb
+            .read(cx)
+            .masked_in_entity(&self.cell_id, index, columns, cx);
+        Some((columns.clone(), hide_columns(&rows, &masked)))
+    }
+
+    /// Build the grids when the rows or what is masked of them changed.
+    fn ensure_grids(&mut self, cx: &mut Context<Self>) {
+        let Some(nb) = self.notebook.upgrade() else {
+            return;
+        };
+        let masks = nb.read(cx).saved_mask_state(cx);
+        let Some(shown) = self.shown.as_ref().filter(|s| s.masks != Some(masks)) else {
+            return;
+        };
+        let indices: Vec<usize> = shown.related.iter().map(|(r, _)| r.index).collect();
+        let mut grid = |this: &Self, index: Option<usize>| {
+            let (columns, rows) = this.shown_rows(index, cx)?;
+            (!rows.is_empty()).then(|| ui::grid(&columns, &rows, cx))?
+        };
+        let key_grid = grid(self, None);
+        let grids: Vec<_> = indices.iter().map(|i| grid(self, Some(*i))).collect();
+        if let Some(shown) = self.shown.as_mut() {
+            shown.key_grid = key_grid;
+            for ((_, slot), grid) in shown.related.iter_mut().zip(grids) {
+                *slot = grid;
+            }
+            shown.masks = Some(masks);
+        }
     }
 
     fn spec(&self, cx: &gpui::App) -> EntityDetailSpec {
@@ -199,7 +248,7 @@ impl EntityDetailView {
 
     /// Make relationship `index`'s rows the master of a new detail cell
     /// below this one.
-    fn drill(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(crate) fn drill(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(shown) = &self.shown else {
             return;
         };
@@ -218,10 +267,11 @@ impl EntityDetailView {
         };
         let id = self.cell_id.clone();
         nb.update(cx, |nb, cx| {
-            nb.analysis.outputs.insert(
-                id.clone(),
-                crate::notebook::analysis::inputs::derived_output(columns, data, "", 0, Vec::new()),
-            );
+            // An ID of its own, to tell it from the rows of an earlier click.
+            let run_id = new_run_id(&mut RandomIds);
+            let output = derived_output(columns, data, &run_id, 0, Vec::new());
+            let output = nb.with_origin_of_shown(&id, output);
+            nb.analysis.outputs.insert(id.clone(), output);
             let at = nb.doc.index_of(&id).map_or(nb.doc.len(), |i| i + 1);
             let new_id = nb.insert_cell(crate::notebook::analysis::KIND_ENTITY_DETAIL, at, cx);
             let next = EntityDetailSpec {
@@ -434,6 +484,7 @@ impl Render for EntityDetailView {
                     })
                     .child(div().flex().flex_col().children(rel_rows))
             });
+        self.ensure_grids(cx);
         let Some(shown) = &self.shown else {
             return root;
         };

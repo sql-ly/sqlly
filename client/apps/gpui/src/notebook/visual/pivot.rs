@@ -152,6 +152,7 @@ impl VisualCellView {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         output.run_id.hash(&mut h);
         output.rows.len().hash(&mut h);
+        self.inputs.input_mask.hash(&mut h);
         format!("{:?}{:?}", cell.pivot, self.inputs.filter).hash(&mut h);
         crate::notebook::visual::image::is_dark().hash(&mut h);
         let key = h.finish();

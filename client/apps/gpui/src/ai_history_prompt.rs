@@ -25,6 +25,11 @@ impl AiPrompt {
         let digest = sqlly_services::masking::without_values(digest, values);
         Self(MaskedText::new(masking, sql, &digest).0)
     }
+
+    /// The same prompt without `values`.
+    pub fn without_values(self, values: &[&str]) -> Self {
+        Self(sqlly_services::masking::without_values(&self.0, values))
+    }
 }
 
 impl std::fmt::Display for AiPrompt {

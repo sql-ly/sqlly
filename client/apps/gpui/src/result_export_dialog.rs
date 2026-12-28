@@ -25,7 +25,7 @@ use sqlly_core::{CellValue, ResultColumn};
 use sqlly_lang::sqlmodel::DatabaseType;
 
 use crate::preferences::ExportPreferences;
-use crate::results::{ExportFormat, ResultsView};
+use crate::results::{ExportFormat, ExportMasks, ResultsView};
 use crate::theme::Theme;
 
 /// Result-grid data resolved at menu-action time, ready to render through
@@ -47,6 +47,8 @@ pub struct ExportPayload {
     pub(crate) spill_truncated: bool,
     pub(crate) whole_set: bool,
     pub(crate) slot: usize,
+    /// The masked columns; the rows hold the masks already.
+    pub(crate) masks: ExportMasks,
 }
 
 impl ExportPayload {
@@ -320,14 +322,39 @@ impl ResultExportDialog {
         self.note_preview_cells(cx);
         if self.destination() == Some(Destination::File) {
             self.save_export(format, cx);
-        } else if let Some(text) = crate::results::export_text_for_format_with(
+        } else {
+            if let Ok(Some(text)) = self.export_text(format) {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            self.note_left_out(self.left_out(format), cx);
+        }
+    }
+
+    fn export_text(
+        &self,
+        format: ExportFormat,
+    ) -> Result<Option<String>, sqlly_core::DisplayMessage> {
+        crate::results::export_masked_text(
             format,
             self.db,
             self.active_columns(),
             self.active_rows(),
+            &self.payload.masks,
             &self.options_for(format),
-        ) {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        )
+    }
+
+    /// What to say of the masked columns when `format` leaves them out.
+    fn left_out(&self, format: ExportFormat) -> Option<String> {
+        match self.payload.masks.left_out(format, self.active_columns()) {
+            Ok(note) => note.map(crate::localization::message),
+            Err(refused) => Some(crate::localization::message(refused)),
+        }
+    }
+
+    fn note_left_out(&self, note: Option<String>, cx: &mut App) {
+        if let (Some(note), Some(results)) = (note, self.results.upgrade()) {
+            results.update(cx, |view, cx| view.note_copy_notice(note, cx));
         }
     }
 
@@ -463,14 +490,8 @@ impl ResultExportDialog {
                 self.active_rows(),
             )
         } else {
-            crate::results::export_text_for_format_with(
-                format,
-                self.db,
-                self.active_columns(),
-                self.active_rows(),
-                &self.options_for(format),
-            )
-            .map(String::into_bytes)
+            let text = self.export_text(format).ok().flatten();
+            text.map(String::into_bytes)
         }
     }
 
@@ -483,6 +504,8 @@ impl ResultExportDialog {
         let filename = format!("results.{ext}");
         let default_dir = crate::results::default_export_directory();
         let rx = cx.prompt_for_new_path(&default_dir, Some(&filename));
+        let left_out = self.left_out(format);
+        let masks = self.payload.masks.clone();
         let (columns, rows) = self.take_active_data();
         let opts = self.options_for(format);
         let db = self.db;
@@ -534,6 +557,7 @@ impl ResultExportDialog {
                         rows,
                         opts,
                         mask_prefs: None,
+                        masks,
                     }
                 }
             };
@@ -541,12 +565,14 @@ impl ResultExportDialog {
                 .background_executor()
                 .spawn(async move { job.write_to_path_deferred(&path, false) })
                 .await;
-            if let Err(message) = outcome {
-                let text = crate::localization::message(message);
-                let _ = results.update(cx, |view, cx| {
+            let _ = results.update(cx, |view, cx| match (outcome, left_out) {
+                (Err(message), _) => {
+                    let text = crate::localization::message(message);
                     view.note_export_write_failed_messages(text, cx);
-                });
-            }
+                }
+                (Ok(()), Some(note)) => view.note_copy_notice(note, cx),
+                (Ok(()), None) => {}
+            });
         })
         .detach();
     }
@@ -557,6 +583,7 @@ impl ResultExportDialog {
         if format == ExportFormat::Xlsx {
             self.prepare_workbook(cx);
         }
+        self.note_left_out(self.left_out(format), cx);
         let Some(bytes) = self.export_file_bytes(format, cx) else {
             return;
         };
@@ -1034,6 +1061,7 @@ mod tests {
             spill_truncated: false,
             whole_set: true,
             slot: 0,
+            masks: ExportMasks::default(),
         };
         assert_eq!(payload.shape_label(true), "2 rows × 3 columns");
     }
@@ -1049,6 +1077,7 @@ mod tests {
             spill_truncated: false,
             whole_set: true,
             slot: 0,
+            masks: ExportMasks::default(),
         };
         assert_eq!(payload.shape_label(true), "1 row × 1 column");
     }
@@ -1065,6 +1094,7 @@ mod tests {
             spill_truncated: false,
             whole_set: false,
             slot: 0,
+            masks: ExportMasks::default(),
         };
         // Selected mode reports the narrowed dims…
         assert_eq!(payload.shape_label(true), "2 rows × 2 columns");

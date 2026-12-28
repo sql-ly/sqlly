@@ -1651,6 +1651,7 @@ impl NotebookView {
         rt.started = None;
         rt.message = None;
         rt.stopped = false;
+        self.note_run(id);
         self.local.truncated.remove(id);
         self.remeasure_cell(id);
         if self.awaiting_review() {
@@ -1672,6 +1673,7 @@ impl NotebookView {
             self.dispatch_result(id, DispatchOutcome::NotStarted(message), cx);
             return;
         }
+        self.note_run_now(id);
         if self.start_analysis_cell(id, cx) {
             cx.notify();
             return;
@@ -1695,6 +1697,7 @@ impl NotebookView {
             return;
         };
         run.dispatching.insert(id.to_string());
+        self.note_run_now(id);
         cx.emit(NotebookEvent::RunCell {
             cell_id: id.to_string(),
         });
@@ -1862,6 +1865,7 @@ impl NotebookView {
             rt.run_fingerprint = self.doc.cell_fingerprint(id);
         }
         rt.started.get_or_insert_with(Instant::now);
+        self.note_run(id);
         self.doc.apply(id, CellEvent::Started { run_id });
         self.log(
             Some(id),
@@ -2676,6 +2680,7 @@ pub enum NotebookCommand {
 
 impl Render for NotebookView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_masks(cx);
         self.ensure_inputs(window, cx);
         self.ensure_local_inputs(window, cx);
         // A focused editor makes its cell active; a pending focus lands once

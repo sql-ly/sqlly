@@ -208,14 +208,7 @@ impl AppView {
             return;
         };
         let (param_envelope, sql_body) = split_clickhouse_param_envelope(&raw_sql);
-        if !matches!(plan_dialect, sqlly_services::plans::PlanDialect::SqlServer)
-            && !sqlly_intel::query::safety::is_single_statement_for(profile.database_type, sql_body)
-        {
-            self.set_status(
-                StatusLevel::Error,
-                crate::localization::text("shell.plans.explain_single_statement_only"),
-            );
-            cx.notify();
+        if self.refuse_several_statements(&profile, plan_dialect, sql_body, cx) {
             return;
         }
         let sql = sql_body.to_string();
@@ -247,6 +240,27 @@ impl AppView {
             },
             cx,
         );
+    }
+
+    /// `EXPLAIN` covers the first statement and the server runs the others, so
+    /// more than one is refused. SQL Server plans the whole batch.
+    fn refuse_several_statements(
+        &mut self,
+        profile: &sqlly_core::ConnectionProfile,
+        plan_dialect: sqlly_services::plans::PlanDialect,
+        sql: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let refused = !matches!(plan_dialect, sqlly_services::plans::PlanDialect::SqlServer)
+            && !sqlly_intel::query::safety::is_single_statement_for(profile.database_type, sql);
+        if refused {
+            self.set_status(
+                StatusLevel::Error,
+                crate::localization::text("shell.plans.explain_single_statement_only"),
+            );
+            cx.notify();
+        }
+        refused
     }
 
     pub(crate) fn explain_with_preset(
@@ -311,6 +325,9 @@ impl AppView {
                     self.report_missing_plan_dialect(profile.database_type, cx);
                     return;
                 };
+                if self.refuse_several_statements(&profile, plan_dialect, &sql, cx) {
+                    return;
+                }
                 let version = self
                     .pending
                     .server_versions
@@ -369,6 +386,7 @@ impl AppView {
         } = request;
         let kind_is_actual = kind == PlanKind::Actual;
         results.update(cx, |results, cx| {
+            results.set_plan_connection(&profile);
             results.begin_execution_plan_capture(kind, cx);
         });
         self.show_results();

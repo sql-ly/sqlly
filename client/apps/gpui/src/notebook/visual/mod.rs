@@ -45,6 +45,7 @@ use sqlly_services::analytics::scalar::ScalarValue;
 use sqlly_services::notebook::cells::spec::CrossFilter;
 use sqlly_services::notebook::{CellOutput, CellStatus, Completeness};
 
+use crate::notebook::masked::CellMask;
 use crate::theme::Theme;
 
 pub(crate) fn t(key: &str) -> String {
@@ -159,6 +160,10 @@ pub struct VisualInputs {
     pub own_output: Option<Arc<CellOutput>>,
     pub own_status: CellStatus,
     pub message: Option<String>,
+    /// What is masked of the input's columns. The values themselves are
+    /// hidden already, except in the inputs that a cell computes from.
+    pub(crate) input_mask: Option<Arc<CellMask>>,
+    pub(crate) own_mask: Option<Arc<CellMask>>,
     pub key: u64,
 }
 
@@ -179,6 +184,15 @@ impl VisualInputs {
             .and_then(|i| i.output.as_ref())
             .map(|o| o.columns.clone())
             .unwrap_or_default()
+    }
+
+    /// Which of the input's columns are masked.
+    pub(crate) fn masked_columns(&self) -> Vec<bool> {
+        let columns = self.input_columns();
+        match &self.input_mask {
+            Some(mask) => mask.flags_for(&columns),
+            None => vec![false; columns.len()],
+        }
     }
 
     /// A hash of everything drawn from, so unchanged inputs are not pushed.
@@ -218,6 +232,8 @@ impl VisualInputs {
             .hash(&mut h);
         format!("{:?}", self.own_status).hash(&mut h);
         self.message.hash(&mut h);
+        self.input_mask.hash(&mut h);
+        self.own_mask.hash(&mut h);
         self.key = h.finish();
     }
 }

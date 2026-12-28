@@ -348,6 +348,13 @@ mod multi_target_dialog;
 mod mutation_review;
 mod notebook;
 
+/// The folder of this test run. Settings and connections are looked for here
+/// on every platform: Windows does not find its data folder from `HOME`.
+#[cfg(test)]
+pub(crate) fn test_home() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("sqlly-gpui-tests-{}", std::process::id()))
+}
+
 /// A test binary keeps everything it writes (preferences, query history,
 /// notebooks, recovery copies) in a home folder of its own, never the real
 /// one: CI runs these tests under a real user account. macOS and Linux find
@@ -356,7 +363,7 @@ mod notebook;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[ctor::ctor(unsafe)]
 fn isolate_test_data() {
-    let home = std::env::temp_dir().join(format!("sqlly-gpui-tests-{}", std::process::id()));
+    let home = test_home();
     let data = home.join(".local").join("share");
     let _ = std::fs::create_dir_all(&data);
     // SAFETY: runs before main, before any test thread exists.

@@ -15,7 +15,7 @@ pub(super) struct SpillBacking {
     pub(super) path: String,
     /// The whole file as the pivot and chart read it, built on first use
     /// and kept while `total` is unchanged (see [`Self::row_source`]).
-    pub(super) row_source: std::cell::RefCell<Option<(usize, Arc<dyn sqlly_datatable::RowSource>)>>,
+    pub(super) row_source: std::cell::RefCell<Option<Arc<SpillRowSource>>>,
     /// A drill's filtered file, deleted with this backing. Declared after
     /// `pager` so the file is closed before it is removed.
     pub(super) _owned_file: Option<super::spill_drill::SpillFileGuard>,
@@ -43,6 +43,17 @@ pub(super) struct SpillRowSource {
 }
 
 impl SpillRowSource {
+    /// Whether a scan of `other` hands out the same rows as one of this, which
+    /// also takes the same formats and masks.
+    fn reads_as(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.total == other.total
+            && self.columns == other.columns
+            && self.format_hints == other.format_hints
+            && self.formatting == other.formatting
+            && self.db == other.db
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn scan_rows(
         &self,
@@ -280,22 +291,15 @@ impl Drop for SpillManifestGuard {
 }
 
 impl SpillBacking {
-    /// The row source over this backing's first `total` rows, reusing the
-    /// one built for the same `total` so the pivot and chart only rescan
-    /// when the set actually grew. `build` makes a new one.
-    pub(super) fn row_source(
-        &self,
-        build: impl FnOnce() -> SpillRowSource,
-    ) -> Arc<dyn sqlly_datatable::RowSource> {
+    /// `next`, or the row source handed out before when it reads the same, so
+    /// the pivot and chart only rescan when the set grew or its formats or
+    /// masks changed.
+    pub(super) fn row_source(&self, next: SpillRowSource) -> Arc<dyn sqlly_datatable::RowSource> {
         let mut cached = self.row_source.borrow_mut();
-        if let Some((total, source)) = cached.as_ref()
-            && *total == self.total
-        {
-            return Arc::clone(source);
+        match cached.as_ref() {
+            Some(source) if source.reads_as(&next) => source.clone(),
+            _ => cached.insert(Arc::new(next)).clone(),
         }
-        let source: Arc<dyn sqlly_datatable::RowSource> = Arc::new(build());
-        *cached = Some((self.total, Arc::clone(&source)));
-        source
     }
 
     /// Reads the full backing set, paged. Interactive UI uses windows;
@@ -396,7 +400,7 @@ impl ResultsView {
         if columns.len() != grid_columns {
             return None;
         }
-        Some(backing.row_source(|| SpillRowSource {
+        Some(backing.row_source(SpillRowSource {
             path: backing.path.clone(),
             total: backing.total,
             columns: columns.clone(),

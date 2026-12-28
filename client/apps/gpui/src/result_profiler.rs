@@ -234,6 +234,24 @@ impl ProfileFilter {
 }
 
 impl ResultProfile {
+    /// Take the values of the `masked` columns out, by position. How many
+    /// there are of each stays. Returns whether anything was taken out.
+    pub fn hide_values(&mut self, masked: &[bool]) -> bool {
+        let before = self.clone();
+        let columns = self.columns.iter_mut().zip(masked);
+        for (column, _) in columns.filter(|(_, masked)| **masked) {
+            column.numeric_min = None;
+            column.numeric_max = None;
+            column.numeric_mean = None;
+            column.min_length = None;
+            column.max_length = None;
+            for (value, _) in &mut column.frequent_values {
+                *value = crate::result_set_difference::HIDDEN_VALUE.into();
+            }
+        }
+        *self != before
+    }
+
     /// The profile as a result set — one row per profiled column — so it can
     /// render in a real grid (sortable, filterable, copyable) instead of only
     /// as clipboard Markdown.

@@ -82,6 +82,10 @@ pub struct DataComparePane {
     error: Option<String>,
     diff: Option<DetailedDiff>,
     columns: Vec<ResultColumn>,
+    /// The two sides of the comparison shown, whose masks hide its columns.
+    compared: Vec<(ConnectionProfile, String)>,
+    /// The masks that the grid was built with.
+    masks: crate::tool_dialog::SavedMasks,
     key_indexes: Vec<usize>,
     truncated: Option<String>,
     class_filter: Option<&'static str>,
@@ -414,6 +418,8 @@ impl DataComparePane {
             error: None,
             diff: None,
             columns: Vec::new(),
+            compared: Vec::new(),
+            masks: Default::default(),
             key_indexes: Vec::new(),
             truncated: None,
             class_filter: None,
@@ -788,6 +794,11 @@ impl DataComparePane {
             source_sql_for_table(right_profile.database_type, &right_text, &key_names)
         };
 
+        self.compared = vec![
+            (left_profile.clone(), left_sql.clone()),
+            (right_profile.clone(), right_sql.clone()),
+        ];
+
         // The streaming compare is driven by `run_streaming_compare`, which is
         // native only (see its `tokio::select!`). The browser preview cannot
         // execute a compare, so report it rather than silently stalling.
@@ -886,8 +897,27 @@ impl DataComparePane {
             self.grid = None;
             return;
         };
-        let (columns, rows) = crate::results::detailed_diff_table(diff, self.class_filter);
+        self.masks = crate::tool_dialog::saved_masks(self.compared.iter().map(|(side, _)| side));
+        // A column masked on either side is masked for both.
+        let mut masked = vec![false; self.columns.len()];
+        for (profile, sql) in &self.compared {
+            for i in crate::tool_dialog::masked_in_results_of(&self.columns, sql, profile) {
+                masked[i] = true;
+            }
+        }
+        let diff = diff.clone().hiding(&masked);
+        let (columns, rows) = crate::results::detailed_diff_table(&diff, self.class_filter);
         self.grid = crate::tool_dialog::build_result_grid(&ToolQuerySet { columns, rows }, cx);
+    }
+
+    /// Build the grid again when a mask was added or taken away since.
+    fn sync_masks(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.grid.is_some() {
+            let now = crate::tool_dialog::saved_masks(self.compared.iter().map(|(side, _)| side));
+            if now != self.masks {
+                self.rebuild_grid(cx);
+            }
+        }
     }
 
     fn script_to_editor(&mut self, cx: &mut gpui::Context<Self>) {
@@ -1212,6 +1242,7 @@ impl gpui::Focusable for DataComparePane {
 
 impl Render for DataComparePane {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        self.sync_masks(cx);
         let s = Theme::scaled;
         if self.selects_dirty {
             self.selects_dirty = false;
@@ -1663,12 +1694,39 @@ mod tests {
         cx: &mut gpui::TestAppContext,
         keys: &str,
     ) -> (ComparePhase, Option<String>, Option<DetailedDiff>) {
+        let (phase, error, diff, _) = run_compare_masking(cx, keys, &[]);
+        (phase, error, diff)
+    }
+
+    /// With `masked` columns on the right; also what the grid shows.
+    fn run_compare_masking(
+        cx: &mut gpui::TestAppContext,
+        keys: &str,
+        masked: &[&str],
+    ) -> (ComparePhase, Option<String>, Option<DetailedDiff>, String) {
+        run_compare_then(cx, keys, masked, || {})
+    }
+
+    /// With `later` between the outcome and what is shown at the end.
+    fn run_compare_then(
+        cx: &mut gpui::TestAppContext,
+        keys: &str,
+        masked: &[&str],
+        later: impl FnOnce(),
+    ) -> (ComparePhase, Option<String>, Option<DetailedDiff>, String) {
         crate::ensure_test_tokio_runtime();
         ensure_components_initialized(cx);
         cx.dispatcher.allow_parking();
         let dir = tempfile::tempdir().expect("tempdir");
         let left = sqlite_side(dir.path(), "left.db", &[(1, "a"), (2, "b"), (3, "c")]);
-        let right = sqlite_side(dir.path(), "right.db", &[(1, "a"), (2, "B"), (4, "d")]);
+        let mut right = sqlite_side(dir.path(), "right.db", &[(1, "a"), (2, "B"), (4, "d")]);
+        right.masking.include = masked
+            .iter()
+            .map(|name| sqlly_core::MaskRule {
+                pattern: name.to_string(),
+                scope: sqlly_core::RuleScope::ColumnName,
+            })
+            .collect();
         let services = sqlly_services::Services::new();
         let context = ToolDialogContext::new(left.clone(), services.clone());
         let router = ServiceRouter::new(services);
@@ -1701,9 +1759,56 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        view.read_with(cx, |pane, _| {
-            (pane.phase, pane.error.clone(), pane.diff.clone())
+        later();
+        view.update(cx, |pane, cx| {
+            pane.sync_masks(cx);
+            let grid = pane.grid.as_ref();
+            let shown = grid.map(|grid| format!("{:?}", grid.read(cx).state.read(cx).data.rows));
+            let shown = shown.unwrap_or_default();
+            (pane.phase, pane.error.clone(), pane.diff.clone(), shown)
         })
+    }
+
+    /// Whether the comparison shows the names that differ, or none of them.
+    fn assert_names(shown: &str, visible: bool) {
+        assert!(!shown.is_empty());
+        for value in ["string:b", "string:B", "string:c", "string:d"] {
+            assert_eq!(shown.contains(value), visible, "{value} in {shown}");
+        }
+    }
+
+    /// The script needs the values, so only what is shown is masked.
+    #[gpui::test]
+    fn a_column_masked_on_one_side_is_masked_for_both(cx: &mut gpui::TestAppContext) {
+        crate::tool_dialog::mask_by_format_for_test("unrelated");
+        let (_, _, _, shown) = run_compare_masking(cx, "id", &[]);
+        assert_names(&shown, true);
+        let (phase, error, diff, shown) = run_compare_masking(cx, "id", &["name"]);
+        assert_expected_diff((phase, error, diff));
+        assert_names(&shown, false);
+    }
+
+    #[gpui::test]
+    fn a_column_with_a_mask_format_is_masked_in_the_comparison(cx: &mut gpui::TestAppContext) {
+        crate::tool_dialog::mask_by_format_for_test("unrelated");
+        let (_, _, _, shown) = run_compare_masking(cx, "id", &[]);
+        assert_names(&shown, true);
+        crate::tool_dialog::mask_by_format_for_test("name");
+        let (phase, error, diff, shown) = run_compare_masking(cx, "id", &[]);
+        assert_expected_diff((phase, error, diff));
+        assert_names(&shown, false);
+    }
+
+    #[gpui::test]
+    fn an_open_comparison_hides_what_is_masked_since(cx: &mut gpui::TestAppContext) {
+        crate::tool_dialog::mask_by_format_for_test("unrelated");
+        let (_, _, _, shown) = run_compare_masking(cx, "id", &[]);
+        assert_names(&shown, true);
+        let (_, _, _, shown) = run_compare_then(cx, "id", &[], || {
+            crate::tool_dialog::mask_by_format_for_test("name");
+            crate::preferences::result_formats_changed_for_test();
+        });
+        assert_names(&shown, false);
     }
 
     /// Two values that agree for their first 20 KB: a compare that read the

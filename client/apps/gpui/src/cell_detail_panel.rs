@@ -400,6 +400,12 @@ impl CellDetailPanel {
     }
 
     /// The focused cell's raw value, for the byte-exact format picker.
+    #[cfg(test)]
+    pub fn field_values_for_test(&self) -> Vec<String> {
+        let fields = self.detail.iter().flat_map(|detail| &detail.fields);
+        fields.map(|field| field.value.clone()).collect()
+    }
+
     pub fn value_for_open(&self) -> Option<CellValue> {
         self.detail.as_ref().map(|detail| detail.value.clone())
     }

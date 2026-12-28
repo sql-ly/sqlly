@@ -17,6 +17,7 @@ pub mod highlight;
 pub mod index_advisor_view;
 pub mod layout;
 pub mod linked_selection;
+mod masked;
 pub mod path_view;
 pub mod plan_overlay;
 pub mod result_view;

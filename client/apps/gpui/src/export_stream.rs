@@ -9,6 +9,7 @@ use sqlly_services::query::QueryEvent;
 
 use crate::background_tasks::TaskProgress;
 use crate::export_options::{self, ExportOptions};
+use crate::preferences::ResultFormattingPreferences;
 use crate::result_export::{
     JsonRowPlan, XmlRowPlan, escape_identifier_for, escape_multipart_identifier_for,
     precompute_column_float, precompute_column_numeric, sql_values_empty_rows_sql,
@@ -17,7 +18,7 @@ use crate::result_export::{
     write_sqlly_export_header, write_sqlly_export_row, write_temp_table_ddl, write_tsv_field,
     write_tsv_str, write_xml_row,
 };
-use crate::results::ExportFormat;
+use crate::results::{ExportFormat, ExportMasks, MaskedExport};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::table_export::TableExportTarget;
 
@@ -883,8 +884,58 @@ impl RowWriter for SqllyExportWriter {
 pub enum ExportSource {
     /// Already-resident rows (non-spill sets, filtered/sorted order).
     Rows(Vec<Vec<CellValue>>),
-    /// Spill file: the worker opens its own `SpillReader` and streams `total` rows.
-    Spill { path: String, total: usize },
+    /// As `Rows`, with columns that `masking` masks while they are written.
+    MaskedRows {
+        rows: Vec<Vec<CellValue>>,
+        masking: Box<ResultFormattingPreferences>,
+    },
+    /// Spill file: the worker opens its own `SpillReader` and streams `total`
+    /// rows, masked by the formats in `masking`.
+    Spill {
+        path: String,
+        total: usize,
+        masking: Option<Box<ResultFormattingPreferences>>,
+    },
+}
+
+impl ExportSource {
+    fn masking(&self) -> Option<&ResultFormattingPreferences> {
+        match self {
+            Self::Rows(_) => None,
+            Self::MaskedRows { masking, .. } => Some(masking),
+            Self::Spill { masking, .. } => masking.as_deref(),
+        }
+    }
+
+    pub fn masks(&self) -> ExportMasks {
+        self.masking().map(ExportMasks::of).unwrap_or_default()
+    }
+}
+
+/// `row` as it is written: masked, without the columns left out.
+fn written_row(
+    row: &[CellValue],
+    columns: &[ResultColumn],
+    masking: Option<&ResultFormattingPreferences>,
+    export: &MaskedExport,
+) -> Vec<CellValue> {
+    let mut rows = vec![row.to_vec()];
+    if let Some(prefs) = masking {
+        rows = crate::result_cell_format::apply_export_masks(columns, rows, prefs);
+    }
+    export.row(&rows.pop().unwrap_or_default()).into_owned()
+}
+
+/// Write what comes before the rows, with the masked columns named.
+fn begin_export(
+    writer: &mut dyn RowWriter,
+    out: &mut dyn Write,
+    export: &MaskedExport,
+) -> std::io::Result<()> {
+    let mut head = Vec::new();
+    writer.begin(&mut head, &export.columns)?;
+    let head = String::from_utf8(head).map_err(std::io::Error::other)?;
+    out.write_all(export.noted(head).as_bytes())
 }
 
 struct CountingWriter<W: Write> {
@@ -1004,6 +1055,8 @@ pub fn run_export(
         return Err(DisplayMessage::raw(CANCELLED));
     }
 
+    let masks = source.masks();
+    let export = MaskedExport::new(format, columns, &masks)?;
     let final_path = gz_path(path, opts.gzip);
     let mut writer = writer_for(format, db, opts.clone()).expect("streamable format has a writer");
 
@@ -1011,9 +1064,19 @@ pub fn run_export(
 
     let mut rows_written = 0u64;
 
-    match source {
-        ExportSource::Rows(rows) => {
-            writer.begin(&mut out, columns).map_err(raw_error)?;
+    let (rows, masking) = match source {
+        ExportSource::Rows(rows) => (Ok(rows), None),
+        ExportSource::MaskedRows { rows, masking } => (Ok(rows), Some(masking)),
+        ExportSource::Spill {
+            path,
+            total,
+            masking,
+        } => (Err((path, total)), masking),
+    };
+    let masking = masking.as_deref();
+    match rows {
+        Ok(rows) => {
+            begin_export(writer.as_mut(), &mut out, &export).map_err(raw_error)?;
             let mut batch = 0u64;
             for row in &rows {
                 if batch >= PROGRESS_BATCH {
@@ -1025,7 +1088,11 @@ pub fn run_export(
                         return Err(DisplayMessage::raw(CANCELLED));
                     }
                 }
-                writer.row(&mut out, columns, row).map_err(raw_error)?;
+                let masked = masking.map(|_| written_row(row, columns, masking, &export));
+                let row = masked.as_deref().unwrap_or(row);
+                writer
+                    .row(&mut out, &export.columns, row)
+                    .map_err(raw_error)?;
                 rows_written += 1;
                 batch += 1;
             }
@@ -1039,10 +1106,7 @@ pub fn run_export(
             }
             writer.end(&mut out).map_err(raw_error)?;
         }
-        ExportSource::Spill {
-            path: spill_path,
-            total,
-        } => {
+        Err((spill_path, total)) => {
             let Ok(mut reader) = SpillReader::open(&spill_path) else {
                 drop(out);
                 remove_partial(&final_path);
@@ -1050,7 +1114,7 @@ pub fn run_export(
                     "results.export_stream.spill_open_failed",
                 ));
             };
-            writer.begin(&mut out, columns).map_err(raw_error)?;
+            begin_export(writer.as_mut(), &mut out, &export).map_err(raw_error)?;
             let mut offset = 0;
             while offset < total {
                 if progress.is_cancelled() {
@@ -1066,7 +1130,9 @@ pub fn run_export(
                         if write_err.is_some() {
                             return;
                         }
-                        if let Err(e) = writer.row(&mut out, columns, row) {
+                        let masked = masking.map(|_| written_row(row, columns, masking, &export));
+                        let row = masked.as_deref().unwrap_or(row);
+                        if let Err(e) = writer.row(&mut out, &export.columns, row) {
                             write_err = Some(e);
                             return;
                         }
@@ -1744,6 +1810,7 @@ mod tests {
             ExportSource::Spill {
                 path: spill_path.display().to_string(),
                 total: 5000,
+                masking: None,
             },
             &progress,
             &opts,

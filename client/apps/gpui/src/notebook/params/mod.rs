@@ -109,8 +109,8 @@ pub struct ParamsState {
     editor_for_cell: Option<String>,
     pub(in crate::notebook) secrets: Rc<dyn SecretCatalog>,
     clock: Rc<dyn Clock>,
-    /// The output registry generation the widgets last saw.
-    outputs_seen: u64,
+    /// The output registry generation and masks the widgets last saw.
+    outputs_seen: (u64, u64),
 }
 
 impl ParamsState {
@@ -141,7 +141,7 @@ impl Default for ParamsState {
             editor_for_cell: None,
             secrets: Rc::new(KeyringSecrets),
             clock: Rc::new(SystemClock),
-            outputs_seen: 0,
+            outputs_seen: (0, 0),
         }
     }
 }
@@ -373,9 +373,9 @@ impl NotebookView {
             }
             self.sync_param_widgets(&name, None, cx);
         }
-        let generation = self.outputs.generation();
-        if generation != self.param_ui.outputs_seen {
-            self.param_ui.outputs_seen = generation;
+        let seen = (self.outputs.generation(), self.masks(cx).hash);
+        if seen != self.param_ui.outputs_seen {
+            self.param_ui.outputs_seen = seen;
             for def in defs.iter().filter(|d| from_cell(d).is_some()) {
                 self.sync_param_widgets(&def.name, None, cx);
             }
@@ -430,7 +430,7 @@ impl NotebookView {
         }
     }
 
-    fn param_options(&self, def: &ParameterDef) -> (Vec<OptionItem>, OptionsState) {
+    fn param_options(&self, def: &ParameterDef, cx: &gpui::App) -> (Vec<OptionItem>, OptionsState) {
         if def.ty == ParamType::SecretRef {
             let names = self.param_ui.secrets.names();
             return (
@@ -445,7 +445,7 @@ impl NotebookView {
             );
         }
         if let Some((cell, query)) = from_cell(def) {
-            return self.cell_options(&cell, &query);
+            return self.cell_options(&cell, &query, cx);
         }
         match self.param_ui.options.get(&def.name) {
             Some(slot) if OptionsQuery::of(def).is_some() => {
@@ -455,13 +455,19 @@ impl NotebookView {
         }
     }
 
-    /// Options read from another cell's current output.
-    fn cell_options(&self, cell: &str, query: &OptionsQuery) -> (Vec<OptionItem>, OptionsState) {
+    /// Options read from another cell's current output. A masked value is not
+    /// one to choose.
+    fn cell_options(
+        &self,
+        cell: &str,
+        query: &OptionsQuery,
+        cx: &gpui::App,
+    ) -> (Vec<OptionItem>, OptionsState) {
         let model = self.doc.model();
         let Some(output) = model
             .cell(cell)
             .or_else(|| model.resolve(cell))
-            .and_then(|c| self.outputs.get(&c.id))
+            .and_then(|c| self.shown_output(&c.id, cx))
         else {
             return (Vec::new(), OptionsState::Static);
         };
@@ -473,9 +479,9 @@ impl NotebookView {
                         break;
                     }
                 }
-                let page = collector.finish();
-                let truncated = page.truncated;
-                (page.items, OptionsState::Loaded { truncated })
+                let page = collector.finish().without_masked();
+                let state = OptionsState::of(&page);
+                (page.items, state)
             }
             Err(error) => (
                 Vec::new(),
@@ -541,7 +547,7 @@ impl NotebookView {
             .collect()
     }
 
-    fn widget_status(&self, def: &ParameterDef) -> WidgetStatus {
+    fn widget_status(&self, def: &ParameterDef, cx: &gpui::App) -> WidgetStatus {
         let resolved = self.doc.resolved_params();
         let error = self
             .param_ui
@@ -554,7 +560,7 @@ impl NotebookView {
                     .filter(|e| **e != ParamError::Missing || def.validation.required)
                     .map(message)
             });
-        let (options, options_state) = self.param_options(def);
+        let (options, options_state) = self.param_options(def, cx);
         let (presets, sets) = self.menu_entries(def);
         let query = OptionsQuery::of(def);
         WidgetStatus {
@@ -576,7 +582,7 @@ impl NotebookView {
         let Some(def) = self.param_def(name) else {
             return;
         };
-        let status = self.widget_status(&def);
+        let status = self.widget_status(&def, cx);
         let widgets: Vec<(Surface, Entity<ParamWidget>)> = self
             .param_ui
             .widgets
@@ -1360,9 +1366,7 @@ impl NotebookView {
         let reset = std::mem::take(&mut slot.reset_invalid);
         match result {
             Ok(page) => {
-                slot.state = OptionsState::Loaded {
-                    truncated: page.truncated,
-                };
+                slot.state = OptionsState::of(&page);
                 slot.page = page.clone();
                 self.param_ui.cache_put(fingerprint.to_string(), page);
                 self.revalidate_param_options(param, reset, cx);

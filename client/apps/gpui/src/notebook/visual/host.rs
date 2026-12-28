@@ -23,6 +23,7 @@ use super::{
 };
 use crate::notebook::cells;
 use crate::notebook::doc_adapter::KIND_SQL;
+use crate::notebook::masked::{HIDDEN_VALUE, Masks};
 use crate::notebook::outputs::{
     DEFAULT_SNAPSHOT_ROW_CAP, ResultSource, derived_output, output_from_snapshot, provenance,
     read_results,
@@ -149,9 +150,11 @@ impl NotebookView {
             return false;
         };
         let cap = self.output_cap(id);
-        let (snapshot, sql) = {
+        let (snapshot, sql, engine, connections) = {
             let r = results.read(cx);
-            (read_results(r, cap), r.query_sql().map(str::to_string))
+            let sql = r.query_sql().map(str::to_string);
+            let connections = r.result_connections();
+            (read_results(r, cap), sql, r.only_engine(), connections)
         };
         let Some(mut snapshot) = snapshot else {
             self.outputs.remove(id);
@@ -161,24 +164,30 @@ impl NotebookView {
             snapshot.rows = (*rows).clone();
             snapshot.spilled = false;
         }
-        let (choice, _) = self.cell_connection(id);
-        let slot_database = self
-            .doc
-            .effective_connection(id)
-            .and_then(|slot| slot.database.clone());
+        let run_id = self.cells.get(id).and_then(|rt| rt.run_id.clone());
+        // The connection the rows came from: the cell may have been switched
+        // to another one since. With none known, or several, the masks of
+        // every connection apply.
+        let connection_id = match connections[..] {
+            [one] => Some(one),
+            _ => None,
+        };
+        let started = self.outputs.masks.started(id);
+        let started = started.filter(|s| Some(&s.run_id) == run_id.as_ref());
+        let choice = match started {
+            Some(started) => started.choice.clone(),
+            None => self.cell_connection(id).0,
+        };
         let source = ResultSource {
-            connection_id: choice
-                .as_ref()
-                .and_then(|c| uuid::Uuid::parse_str(&c.profile_id).ok()),
+            connection_id,
+            engine,
             connection_label: choice.as_ref().map(|c| c.label.clone()).unwrap_or_default(),
-            database: slot_database.or_else(|| choice.as_ref().and_then(|c| c.database.clone())),
+            database: choice.as_ref().and_then(|c| c.database.clone()),
             environment: choice.as_ref().map(|c| c.environment),
             sql: sql.map(|ran| self.doc.history_sql_for_run(id).unwrap_or(ran)),
         };
         let rt = self.cells.get(id);
-        let run_id = rt
-            .and_then(|rt| rt.run_id.clone())
-            .unwrap_or_else(|| new_run_id(&mut RandomIds));
+        let run_id = run_id.unwrap_or_else(|| new_run_id(&mut RandomIds));
         let fingerprint = rt
             .and_then(|rt| rt.run_fingerprint.as_ref().map(|f| f.value.clone()))
             .or_else(|| self.doc.cell_fingerprint(id).map(|f| f.value))
@@ -194,6 +203,8 @@ impl NotebookView {
         if output.completeness.supports_summaries() && self.binds_partial_scalar(id) {
             output.completeness = sqlly_services::notebook::Completeness::DerivedFromPartial;
         }
+        let run_id = output.run_id.clone();
+        let output = self.with_origin(id, Some(&run_id), output);
         self.outputs.publish(id, output);
         true
     }
@@ -269,7 +280,7 @@ impl NotebookView {
         kind: VisualKind,
         cx: &gpui::App,
     ) -> Result<CellOutput, DisplayMessage> {
-        let inputs = self.visual_inputs(id, kind, false, cx);
+        let inputs = self.inputs_with(id, kind, false, false, cx);
         let (columns, rows) = super::evaluate(kind, &inputs)?;
         let used: Vec<&CellOutput> = inputs
             .input
@@ -287,11 +298,12 @@ impl NotebookView {
             .cell_fingerprint(id)
             .map(|f| f.value)
             .unwrap_or_else(|| Fingerprint(String::new()));
-        Ok(derived_output(columns, rows, &used, run_id, fingerprint))
+        let output = derived_output(columns, rows, &used, run_id.clone(), fingerprint);
+        Ok(self.with_origin(id, Some(&run_id), output))
     }
 
     fn run_transform(&mut self, id: &str, cx: &mut Context<Self>) {
-        let inputs = self.visual_inputs(id, VisualKind::Transform, false, cx);
+        let inputs = self.inputs_with(id, VisualKind::Transform, false, false, cx);
         let job = match super::transform::prepare_job(&inputs) {
             Ok(job) => job,
             Err(message) => {
@@ -362,7 +374,8 @@ impl NotebookView {
                     .map(|f| f.value)
                     .unwrap_or_else(|| Fingerprint(String::new()));
                 let mut output =
-                    derived_output(done.columns, done.rows, &refs, run_id, fingerprint);
+                    derived_output(done.columns, done.rows, &refs, run_id.clone(), fingerprint);
+                output = self.with_origin(id, Some(&run_id), output);
                 if done.truncated {
                     output.completeness = sqlly_services::notebook::Completeness::Truncated {
                         cap: output.rows.len() as u64,
@@ -376,7 +389,10 @@ impl NotebookView {
                 self.mark_if_built_on_stale(id);
                 self.output_published(id, cx);
             }
-            Err(message) => self.local_failed(id, message, cx),
+            Err(message) => {
+                let message = self.hide_values_in_error(id, message, cx);
+                self.local_failed(id, message, cx)
+            }
         }
     }
 
@@ -386,6 +402,7 @@ impl NotebookView {
         let mut seen = HashSet::new();
         self.refresh_dependents(id, &mut seen, 0, cx);
         self.refresh_scalar_values();
+        self.sync_masks(cx);
         cx.notify();
     }
 
@@ -485,7 +502,8 @@ impl NotebookView {
     }
 
     /// A formula cell's current value as text, formatted as the cell shows
-    /// it; `None` for other kinds or before it has a value.
+    /// it, hidden when it is made from a masked column; `None` for other
+    /// kinds or before it has a value.
     pub(crate) fn scalar_display(&self, id: &str) -> Option<String> {
         let c = self
             .doc
@@ -494,6 +512,9 @@ impl NotebookView {
             .filter(|c| c.kind == CellKind::Scalar)?;
         let output = self.outputs.get(&c.id)?;
         let value = scalar_of(&output)?;
+        if self.outputs.masks.last().any(id) {
+            return Some(HIDDEN_VALUE.to_string());
+        }
         let spec: sqlly_services::notebook::cells::scalar::ScalarCellSpec =
             sqlly_services::notebook::cells::spec::read(&c.spec);
         Some(sqlly_services::notebook::cells::scalar::display(
@@ -560,6 +581,7 @@ impl NotebookView {
         self.doc.len().hash(&mut h);
         self.outputs.generation().hash(&mut h);
         self.outputs.filter_generation().hash(&mut h);
+        self.outputs.masks.last().hash.hash(&mut h);
         format!("{:?}", self.doc.resolved().values).hash(&mut h);
         let Some(cell) = self.doc.model().cell(id) else {
             return h.finish();
@@ -589,7 +611,14 @@ impl NotebookView {
         h.finish()
     }
 
-    fn input_info(&self, id: &str, cx: &gpui::App) -> Option<InputInfo> {
+    /// `shown`: with the masked values hidden.
+    fn input_info(
+        &self,
+        id: &str,
+        masks: &Masks,
+        shown: bool,
+        cx: &gpui::App,
+    ) -> Option<InputInfo> {
         let cell = self.doc.cell_by_id(id)?;
         let state = self.doc.cell_state(id);
         let output = self.outputs.get(id).or_else(|| {
@@ -598,7 +627,13 @@ impl NotebookView {
                 .flatten()
                 .map(|data| std::sync::Arc::new(data.output))
         });
-        let sql = if cell.kind == KIND_SQL {
+        let output = match output {
+            Some(output) if shown => Some(self.shown_copy(id, output, masks)),
+            output => output,
+        };
+        let sql = if cell.kind == KIND_SQL && self.doc.binds_masked_scalar(id) {
+            Some(cell.source.to_string())
+        } else if cell.kind == KIND_SQL {
             self.doc
                 .sql_for_run(id)
                 .ok()
@@ -617,7 +652,7 @@ impl NotebookView {
         })
     }
 
-    /// Everything `id`'s view draws from.
+    /// Everything `id`'s view draws from, the masked values hidden.
     pub(crate) fn visual_inputs(
         &self,
         id: &str,
@@ -625,6 +660,20 @@ impl NotebookView {
         with_columns: bool,
         cx: &gpui::App,
     ) -> VisualInputs {
+        self.inputs_with(id, kind, with_columns, true, cx)
+    }
+
+    /// [`Self::visual_inputs`], or with `shown` false the real values, for
+    /// computing the cell's output. Both pick the same rows.
+    fn inputs_with(
+        &self,
+        id: &str,
+        kind: VisualKind,
+        with_columns: bool,
+        shown: bool,
+        cx: &gpui::App,
+    ) -> VisualInputs {
+        let masks = self.masks(cx);
         let Some(cell) = self.doc.model().cell(id) else {
             return VisualInputs::default();
         };
@@ -634,12 +683,14 @@ impl NotebookView {
             .get("input")
             .and_then(|v| v.as_str())
             .map(str::to_string);
-        let input = input_id.as_deref().and_then(|i| self.input_info(i, cx));
+        let input = input_id
+            .as_deref()
+            .and_then(|i| self.input_info(i, &masks, shown, cx));
         let others: Vec<InputInfo> = cell
             .spec_inputs()
             .into_iter()
             .filter(|o| Some(o) != input_id.as_ref())
-            .filter_map(|o| self.input_info(&o, cx))
+            .filter_map(|o| self.input_info(&o, &masks, shown, cx))
             .collect();
         let candidates = self
             .doc
@@ -665,14 +716,24 @@ impl NotebookView {
             .and_then(|v| v.as_str())
             .and_then(|source| self.outputs.filter(source))
             .cloned();
+        let filter = self.unless_masked(filter, cell, &masks);
         let own_filter = self.outputs.filter(id).cloned();
+        let own_filter = self.unless_masked(own_filter, cell, &masks);
+        let output_of = |id: &str| {
+            let output = self.outputs.get(id)?;
+            Some(if shown {
+                self.shown_copy(id, output, &masks)
+            } else {
+                output
+            })
+        };
         let named_outputs = self
             .doc
             .model()
             .cells
             .iter()
             .filter(|c| c.id != id)
-            .filter_map(|c| Some((c.relation_name().to_string(), self.outputs.get(&c.id)?)))
+            .filter_map(|c| Some((c.relation_name().to_string(), output_of(&c.id)?)))
             .collect();
         let mut values = BTreeMap::new();
         // Sensitive and secret parameters stay out of formulas: a scalar cell
@@ -695,6 +756,10 @@ impl NotebookView {
                 && let Some(output) = self.outputs.get(&c.id)
                 && let Some(value) = scalar_of(&output)
             {
+                let value = match shown && masks.any(&c.id) {
+                    true => ScalarValue::Text(HIDDEN_VALUE.to_string()),
+                    false => value,
+                };
                 values.insert(c.relation_name().to_string(), value);
             }
         }
@@ -749,9 +814,11 @@ impl NotebookView {
             values,
             lineage,
             columns,
-            own_output: self.outputs.get(id),
+            own_output: output_of(id),
             own_status: self.doc.status(id),
             message: self.cells.get(id).and_then(|rt| rt.message_text()),
+            input_mask: input_id.and_then(|i| masks.get(&i).cloned()),
+            own_mask: masks.get(id).cloned(),
             key: 0,
         };
         inputs.compute_key();
@@ -777,6 +844,7 @@ impl NotebookView {
             .get(id)
             .filter(|slot| slot.kind == kind)
             .is_some_and(|slot| slot.view.read(cx).panel == Some(super::InfoPanel::Lineage));
+        self.masks(cx);
         let key = self.visual_key(id, kind, with_columns);
         if let Some(slot) = self.visual.slots.get(id).filter(|s| s.kind == kind) {
             if slot.key == key {
@@ -952,6 +1020,31 @@ impl NotebookView {
                 }
             }
         }
+    }
+
+    /// Recompute, locally, the cells that pick rows by a filter or a search.
+    pub(crate) fn recompute_filtered(&mut self, cx: &mut Context<Self>) {
+        let picky: Vec<(String, VisualKind)> = self
+            .doc
+            .model()
+            .cells
+            .iter()
+            .filter(|c| {
+                ["follows", "search"]
+                    .iter()
+                    .any(|k| c.spec.get(k).is_some())
+            })
+            .filter_map(|c| Some((c.id.clone(), VisualKind::from_kind(c.kind.as_str())?)))
+            .collect();
+        for (id, kind) in picky {
+            if kind.is_instant()
+                && !self.doc.status(&id).is_active()
+                && self.outputs.get(&id).is_some()
+            {
+                self.recompute_local(&id, kind, cx);
+            }
+        }
+        cx.notify();
     }
 
     /// Recompute, locally, the cells following chart `source`. Never runs a

@@ -9,7 +9,10 @@ use crate::masking_rules::MaskingRules;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn preferences_path() -> PathBuf {
+    #[cfg(not(test))]
     let mut p = dirs::data_dir().unwrap_or_else(std::env::temp_dir);
+    #[cfg(test)]
+    let mut p = crate::test_home();
     p.push("SQLLY");
     if !p.exists() {
         let _ = std::fs::create_dir_all(&p);
@@ -2810,6 +2813,7 @@ impl ResultFormattingPreferences {
     }
 
     pub fn save(&self) {
+        RESULT_FORMATTING_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         #[cfg(target_arch = "wasm32")]
         return wasm_save_json("result-formatting.json", self);
         #[cfg(not(target_arch = "wasm32"))]
@@ -4705,6 +4709,20 @@ pub(crate) fn masking_rules_revision() -> usize {
     MASKING_RULES_REVISION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+static RESULT_FORMATTING_REVISION: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Changes whenever the result formats are saved; a Mask may be among them.
+pub(crate) fn result_formatting_revision() -> usize {
+    RESULT_FORMATTING_REVISION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// As after a save, without writing the file of whoever runs the test.
+#[cfg(test)]
+pub(crate) fn result_formats_changed_for_test() {
+    RESULT_FORMATTING_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Loading and saving [`MaskingRules`] with the app's other settings files.
 pub(crate) trait MaskingRulesFile {
     fn load() -> Self;
@@ -4715,7 +4733,10 @@ impl MaskingRulesFile for MaskingRules {
     fn load() -> Self {
         #[cfg(target_arch = "wasm32")]
         return wasm_load_json("masking-rules.json");
-        #[cfg(not(target_arch = "wasm32"))]
+        // Tests go by the built-in rules, not by the file of whoever runs them.
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        return Self::default();
+        #[cfg(not(any(test, target_arch = "wasm32")))]
         {
             let path = masking_rules_path();
             match std::fs::read(&path) {

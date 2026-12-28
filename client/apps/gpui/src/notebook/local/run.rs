@@ -14,6 +14,7 @@ use sqlly_services::notebook::cells::local::CacheStorage;
 use super::{LocalPrompt, PendingAction, Truncation};
 use crate::notebook::connection::CellRunTarget;
 use crate::notebook::doc_adapter::{InputSource, KIND_ATTACHMENT, LocalInput};
+use crate::notebook::origins::owner_of;
 use crate::notebook::view::{CellStatus, NotebookView};
 use crate::results::ResultsView;
 
@@ -804,8 +805,9 @@ impl NotebookView {
         self.local.restored.remove(id);
         let settings = self.doc.cache_settings(id);
         if settings.storage == CacheStorage::EncryptedDisk
-            && let Some(identity) = self.doc.connection_identity(id)
+            && let Some(now) = self.doc.connection_identity(id)
             && let Some(published) = self.outputs.get(id)
+            && let Ok(Some(identity)) = owner_of(&published, Some(now))
         {
             let mut output = (*published).clone();
             if let Some(truncation) = self.truncation(id) {
@@ -970,6 +972,10 @@ impl NotebookView {
             // and only as complete as the copy that was kept.
             let mut output = cached.output;
             output.freshness = sqlly_services::notebook::Freshness::TtlCached;
+            // It was found by what the cell and its inputs are now.
+            if output.provenance.origin.is_none() {
+                output = self.with_origin_now(id, output);
+            }
             self.outputs.publish(id, output);
             self.local.restored.insert(id.to_string());
             self.local

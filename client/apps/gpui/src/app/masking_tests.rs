@@ -254,3 +254,441 @@ fn a_prompt_about_a_failed_run_leaves_the_masked_value_out(cx: &mut TestAppConte
     assert!(prompt.contains("Conversion failed"), "{prompt}");
     assert!(!prompt.contains("ann@"), "{prompt}");
 }
+
+/// The digest names the table, so a quoted value in its name is in it.
+const PLAN: &str = r#"<ShowPlanXML><StmtSimple StatementText="SELECT id FROM users WHERE email = @who" StatementType="SELECT" StatementSubTreeCost="2000"><RelOp NodeId="1" LogicalOp="Table Scan" PhysicalOp="Table Scan" EstimateRows="4000" EstimatedRowsRead="4000000" EstimatedTotalSubtreeCost="2000"><TableScan><Object Database="[db]" Schema="[dbo]" Table="[old 'ann@x.example']" /></TableScan></RelOp></StmtSimple></ShowPlanXML>"#;
+
+/// Starts `sql` on `profiles` as the app does, over what is shown.
+fn start(
+    r: &mut ResultsView,
+    sql: &str,
+    profiles: &[&ConnectionProfile],
+    cx: &mut gpui::Context<ResultsView>,
+) {
+    r.keep_results_on_next_run();
+    r.set_query_sql(sql, cx);
+    r.set_source_db_types(profiles.iter().map(|own| own.database_type));
+    r.set_masking_sources(profiles.iter().copied());
+    r.start_query(cx);
+}
+
+fn finish(r: &mut ResultsView, value: &str, cx: &mut gpui::Context<ResultsView>) {
+    use sqlly_services::QueryEvent;
+    let mut sets = people();
+    let columns = std::mem::take(&mut sets[0].columns);
+    r.handle_event(QueryEvent::ResultSet { index: 0, columns }, cx);
+    let rows = vec![vec![
+        CellValue::String(value.into()),
+        CellValue::String("555".into()),
+    ]];
+    r.handle_event(QueryEvent::Rows { index: 0, rows }, cx);
+    r.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+}
+
+fn new_tab(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Entity<ResultsView> {
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.query_history_prefs.enabled = false;
+            app.result_cache_prefs = Default::default();
+            app.new_tab(cx, Some("SELECT 1".into()));
+            app.tabs[app.active_tab].results.clone()
+        })
+    })
+}
+
+/// The run that failed or was planned decides, not the earlier one on screen,
+/// whose connection masks nothing.
+#[gpui::test]
+fn a_prompt_goes_by_the_run_it_is_about(cx: &mut TestAppContext) {
+    use crate::execution_plan_view::PlanKind;
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, x, y) = two_connections(&dir);
+    let _session = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    let results = new_tab(&app, cx);
+    let sql = "SELECT id FROM users WHERE email = @who";
+    let error = "Conversion failed when converting the varchar value 'ann@x.example' to int.";
+    results.update(cx, |r, cx| {
+        start(r, "SELECT email, phone FROM t", &[&x], cx);
+        finish(r, "a", cx);
+        start(r, sql, &[&y], cx);
+        let message = error.into();
+        r.handle_event(sqlly_services::QueryEvent::Error { message }, cx);
+        let plan = sqlly_services::plans::parser::PlanParser::new()
+            .parse_xml(PLAN)
+            .unwrap();
+        r.set_execution_plan_with_schema(PlanKind::Estimated, sql.into(), vec![plan], None, cx);
+        let before = r.ai_plan_explain_prompt(cx).expect("a plan").to_string();
+        assert!(before.contains("ann@"), "nothing is masked yet: {before}");
+    });
+    ConnectionStore::global()
+        .override_masking(y.id.0, "email", true)
+        .unwrap();
+    results.update(cx, |r, cx| r.open_earlier_run_for_test(0, cx));
+    results.read_with(cx, |r, cx| {
+        assert_eq!(r.result_connections(), [x.id.0]);
+        let plan = r.ai_plan_explain_prompt(cx).expect("a plan").to_string();
+        assert!(!plan.contains("ann@"), "{plan}");
+    });
+    let prompt = cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let index = app.active_tab;
+            app.tabs[index].last_run_sql = Some(sql.into());
+            app.handle_analyze_last_run_with_ai(cx);
+            app.ai_panel.read(cx).prompt_for_test().to_string()
+        })
+    });
+    assert!(!prompt.contains("ann@"), "{prompt}");
+    assert!(
+        prompt.contains("Conversion failed"),
+        "its own error: {prompt}"
+    );
+    assert!(prompt.contains("Server: Y"), "its own connection: {prompt}");
+}
+
+/// `users.*` on X, for the tests of saved results.
+fn mask_users(x: &ConnectionProfile) {
+    let mut masked = x.clone();
+    masked.masking.include.push(sqlly_core::MaskRule {
+        pattern: "users.*".into(),
+        scope: sqlly_core::RuleScope::TableDotColumn,
+    });
+    ConnectionStore::global().update(x.id.0, masked);
+}
+
+fn restored(app: &Entity<AppView>, cx: &mut VisualTestContext) -> Entity<ResultsView> {
+    cx.run_until_parked();
+    app.update(cx, |app, cx| app.restore_cached_result_sets(cx));
+    cx.run_until_parked();
+    let results = app.read_with(cx, |app, _| app.tabs[app.active_tab].results.clone());
+    results.read_with(cx, |r, _| assert!(r.historical_banner().is_some()));
+    results
+}
+
+/// Only single runs set the tab's `last_run_sql`.
+#[gpui::test]
+fn a_cached_result_is_masked_by_the_query_that_made_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, x, y) = two_connections(&dir);
+    mask_users(&x);
+    let _session = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    let results = new_tab(&app, cx);
+    app.update(cx, |app, _| {
+        let index = app.active_tab;
+        app.tabs[index].last_run_sql = Some("SELECT email, phone FROM t".into());
+    });
+    results.update(cx, |r, cx| {
+        start(r, "SELECT email, phone FROM t", &[&x], cx);
+        finish(r, "a", cx);
+        start(r, "SELECT u.email, u.phone FROM users u, t", &[&x, &y], cx);
+        finish(r, "ann@x.example", cx);
+    });
+    let results = restored(&app, cx);
+    assert_eq!(masked(&results, cx), [0, 1]);
+}
+
+/// An entry of an earlier version may hold another run's query.
+#[gpui::test]
+fn the_query_of_an_old_cache_entry_is_not_trusted(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, x, _) = two_connections(&dir);
+    mask_users(&x);
+    let _session = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    let results = new_tab(&app, cx);
+    results.update(cx, |r, cx| {
+        start(r, "SELECT email, phone FROM t", &[&x], cx);
+        finish(r, "a", cx);
+    });
+    let results = restored(&app, cx);
+    assert_eq!(masked(&results, cx), [0; 0], "a new entry is trusted");
+    let index = crate::result_cache::base_dir().join("index.json");
+    let mut old: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&index).unwrap()).unwrap();
+    for entry in old["entries"].as_array_mut().unwrap() {
+        entry.as_object_mut().unwrap().remove("queryKnown");
+    }
+    std::fs::write(&index, old.to_string()).unwrap();
+    let results = restored(&app, cx);
+    assert_eq!(masked(&results, cx), [0, 1]);
+    results.read_with(cx, |r, _| {
+        assert!(r.result_set_at(0).is_some(), "it is kept")
+    });
+}
+
+/// The table is named past the part of the query that is saved.
+#[gpui::test]
+fn a_query_that_was_cut_short_is_not_trusted(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, x, _) = two_connections(&dir);
+    mask_users(&x);
+    let _session = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    let results = new_tab(&app, cx);
+    let long = format!(
+        "SELECT email, phone, {} AS n FROM users u, t",
+        "1 + ".repeat(900) + "1"
+    );
+    results.update(cx, |r, cx| {
+        start(r, &long, &[&x], cx);
+        finish(r, "ann@x.example", cx);
+    });
+    let results = restored(&app, cx);
+    assert_eq!(masked(&results, cx), [0, 1]);
+}
+
+#[gpui::test]
+fn a_completed_run_is_saved_even_when_an_earlier_one_was_opened(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, x, y) = two_connections(&dir);
+    let _session = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    let results = new_tab(&app, cx);
+    results.update(cx, |r, cx| {
+        start(r, "SELECT email, phone FROM t", &[&x], cx);
+        finish(r, "first", cx);
+        start(r, "SELECT email, phone FROM users", &[&y], cx);
+        finish(r, "second", cx);
+    });
+    results.update(cx, |r, cx| r.open_earlier_run_for_test(0, cx));
+    cx.run_until_parked();
+    // As after the short wait that follows a run.
+    app.update(cx, |app, cx| {
+        app.persist_completed_run_results(&results, cx)
+    });
+    let results = restored(&app, cx);
+    results.read_with(cx, |r, _| {
+        assert_eq!(
+            r.result_set_at(0).unwrap().rows[0][0],
+            CellValue::String("second".into())
+        );
+        assert_eq!(r.result_connections(), [y.id.0]);
+        assert_eq!(r.query_sql(), Some("SELECT email, phone FROM users"));
+    });
+}
+
+#[gpui::test]
+fn explain_error_goes_by_the_run_that_failed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, x, y) = two_connections(&dir);
+    let _session = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    let results = new_tab(&app, cx);
+    let sql = "SELECT CAST(email AS int) FROM users";
+    let error = "Conversion failed when converting the varchar value 'ann@x.example' to int.";
+    results.update(cx, |r, cx| {
+        start(r, "SELECT email, phone FROM t", &[&x], cx);
+        finish(r, "a", cx);
+        start(r, sql, &[&y], cx);
+        let message = error.into();
+        r.handle_event(sqlly_services::QueryEvent::Error { message }, cx);
+    });
+    let source = results.read_with(cx, |r, _| r.current_run_facts().source);
+    results.update(cx, |r, cx| r.open_earlier_run_for_test(0, cx));
+    let ask = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.last_query_error = Some(super::ai::LastQueryError {
+                    error: error.into(),
+                    sql: sql.into(),
+                    tab_id: app.tabs[app.active_tab].id.clone(),
+                    source: source.clone(),
+                });
+                app.handle_explain_last_error(cx);
+                app.ai_panel.read(cx).prompt_for_test().to_string()
+            })
+        })
+    };
+    let before = ask(cx);
+    assert!(before.contains("ann@"), "nothing is masked yet: {before}");
+    // Set after the failure: the masks as saved now count.
+    ConnectionStore::global()
+        .override_masking(y.id.0, "email", true)
+        .unwrap();
+    let prompt = ask(cx);
+    assert!(prompt.contains("Conversion failed"), "{prompt}");
+    assert!(!prompt.contains("ann@"), "{prompt}");
+}
+
+/// What Follow foreign key writes for the key `ann@x.example`.
+const FOLLOWED: &str =
+    "SELECT *\nFROM \"public\".\"users\"\nWHERE \"email\" = 'ann@x.example'\nLIMIT 1";
+
+#[gpui::test]
+fn followed_key_opens_a_result_masked_like_any_other(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, x, y) = two_connections(&dir);
+    let _session = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    mask_users(&x);
+    for (profile, expected) in [(&x, vec![0, 1]), (&y, Vec::new())] {
+        let results = new_tab(&app, cx);
+        results.update(cx, |r, cx| {
+            start(r, FOLLOWED, &[profile], cx);
+            finish(r, "ann@x.example", cx);
+        });
+        assert_eq!(masked(&results, cx), expected, "{}", profile.name);
+    }
+}
+
+/// Through the real lookup of the row in a SQLite file.
+#[gpui::test]
+fn copy_as_update_skips_masked_columns_and_refuses_a_masked_key(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let _store = TestStoreGuard::with(ConnectionStore::from_path(
+        dir.path().join("connections.json"),
+    ));
+    let _session = SessionFileGuard::with(&WorkspaceSession::new());
+    let path = dir.path().join("people.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE people (id INTEGER PRIMARY KEY, email TEXT, city TEXT);
+         INSERT INTO people VALUES (7, 'ann@x.example', 'Oslo');",
+    )
+    .unwrap();
+    drop(db);
+    let mut profile = ConnectionProfile::sql_login(
+        "people",
+        path.to_string_lossy().to_string(),
+        "",
+        sqlly_core::SecretRef {
+            provider: sqlly_core::SecretProvider::InMemory,
+            key: String::new(),
+        },
+    );
+    profile.database_type = sqlly_core::DatabaseType::Sqlite;
+    let (app, cx) = open_app(cx);
+    let results = new_tab(&app, cx);
+    let row = vec![
+        CellValue::I64(7),
+        CellValue::String("ann@x.example".into()),
+        CellValue::String("Oslo".into()),
+    ];
+    results.update(cx, |r, cx| {
+        use sqlly_services::QueryEvent;
+        start(r, "SELECT id, email, city FROM people", &[&profile], cx);
+        let column = |name: &str, data_type: &str| ResultColumn {
+            name: name.into(),
+            data_type: data_type.into(),
+            nullable: true,
+        };
+        let columns = vec![
+            column("id", "INTEGER"),
+            column("email", "TEXT"),
+            column("city", "TEXT"),
+        ];
+        r.handle_event(QueryEvent::ResultSet { index: 0, columns }, cx);
+        let rows = vec![row.clone()];
+        r.handle_event(QueryEvent::Rows { index: 0, rows }, cx);
+        r.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+    });
+    let copy = |cx: &mut VisualTestContext| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.active_profile = Some(profile.clone());
+                app.status_message = String::new();
+                results.update(cx, |r, cx| r.request_copy_update(0, vec![row.clone()], cx));
+            })
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            cx.run_until_parked();
+            let status = app.read_with(cx, |app, _| app.status_message.clone());
+            if !status.is_empty() || std::time::Instant::now() > deadline {
+                let text = cx.read_from_clipboard().and_then(|item| item.text());
+                return (status, text.unwrap_or_default());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let (status, text) = copy(cx);
+    assert!(
+        text.contains("ann@") && text.contains("email"),
+        "{status}: {text}"
+    );
+
+    results.update(cx, |r, cx| r.mask_column_here("email", cx));
+    let (status, text) = copy(cx);
+    assert!(text.starts_with("UPDATE "), "{status}: {text}");
+    assert!(text.contains("Oslo") && text.contains('7'), "{text}");
+    assert!(
+        !text.contains("ann@") && !text.contains('•') && !text.contains("email"),
+        "{text}"
+    );
+    assert!(status.contains("email"), "names what is missing: {status}");
+
+    results.update(cx, |r, cx| r.mask_column_here("id", cx));
+    let (status, text) = copy(cx);
+    assert_eq!(text, "before", "{status}");
+    assert!(status.contains("id"), "{status}");
+}
+
+/// The values of a column are listed while typing and by Look Up.
+#[gpui::test]
+fn the_values_of_a_masked_column_are_not_listed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let _store = TestStoreGuard::with(ConnectionStore::from_path(
+        dir.path().join("connections.json"),
+    ));
+    let _session = SessionFileGuard::with(&WorkspaceSession::new());
+    let mut profile = ConnectionStore::create_sql_login("X", "db", 1, None, "u", "", true, false);
+    profile.masking.include = vec![
+        sqlly_core::MaskRule {
+            pattern: "ref_code".into(),
+            scope: sqlly_core::RuleScope::ColumnName,
+        },
+        sqlly_core::MaskRule {
+            pattern: "users.title".into(),
+            scope: sqlly_core::RuleScope::TableDotColumn,
+        },
+    ];
+    let (app, cx) = open_app(cx);
+    crate::tool_dialog::mask_by_format_for_test("color");
+    app.update(cx, |app, cx| {
+        let mut masked = |table: Option<&str>, column: &str| {
+            app.status_message = String::new();
+            let masked = app.values_are_masked(&profile, None, table, column, cx);
+            assert_eq!(
+                masked,
+                app.status_message.contains(column.trim_matches('"'))
+            );
+            masked
+        };
+        assert!(masked(Some("t"), "ref_code"));
+        assert!(masked(None, "\"REF_CODE\""));
+        assert!(masked(Some("users"), "title"));
+        assert!(!masked(Some("books"), "title"));
+        assert!(masked(None, "title"), "of a table that is not known");
+        assert!(masked(Some("t"), "color"), "a Mask format of the Settings");
+        assert!(!masked(Some("t"), "city"));
+    });
+}
+
+/// The server would run the second statement, and show its rows as a plan.
+#[gpui::test]
+fn every_plan_preset_refuses_a_second_statement(cx: &mut TestAppContext) {
+    use sqlly_services::plans::ExplainPreset;
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, x, _) = two_connections(&dir);
+    let _session = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    for preset in [ExplainPreset::Estimated, ExplainPreset::Profile] {
+        let (status, capturing) = cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.query_history_prefs.enabled = false;
+                app.new_tab(cx, Some("SELECT 1; SELECT email FROM people".into()));
+                app.active_profile = Some(x.clone());
+                app.status_message.clear();
+                app.explain_with_preset(preset, cx);
+                let results = app.tabs[app.active_tab].results.clone();
+                let capturing = results.read(cx).is_capturing_execution_plan(cx);
+                (app.status_message.clone(), capturing)
+            })
+        });
+        let refusal = crate::localization::text("shell.plans.explain_single_statement_only");
+        assert_eq!(status, refusal, "{preset:?}");
+        assert!(!capturing, "{preset:?}");
+    }
+}

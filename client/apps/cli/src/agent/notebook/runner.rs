@@ -456,14 +456,19 @@ impl<'a> Exec<'a> {
             ),
             SlotTarget::Local => (None, None, None),
         };
+        let engine = match target {
+            SlotTarget::Remote { profile, .. } => profile.database_type,
+            SlotTarget::Local => sqlly_core::DatabaseType::DuckDb,
+        };
         Provenance {
             connection_label: target.label(),
             connection_id,
+            engine: Some(engine),
             database,
             environment,
             extracted_at: Some(Utc::now()),
             sql_hash: Some(sql_hash(sql)),
-            sources: Vec::new(),
+            ..Provenance::default()
         }
     }
 

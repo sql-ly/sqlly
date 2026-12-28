@@ -100,6 +100,7 @@ labels! {
     image_unavailable => "Image not available in this format",
     chart_unavailable => "Chart not available: {reason}",
     chart_no_data => "No data to chart",
+    chart_masked => "{column} is masked",
     export_notes => "Export notes",
     kpi_target => "Target",
     kpi_baseline => "Baseline",

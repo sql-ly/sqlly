@@ -425,7 +425,19 @@ fn feed(
     rows: Vec<Vec<CellValue>>,
     cx: &mut VisualTestContext,
 ) {
+    feed_from(DatabaseType::SqlServer, results, cols, rows, cx);
+}
+
+/// The app sets the engine of the connection that it runs a cell on.
+fn feed_from(
+    engine: DatabaseType,
+    results: &Entity<ResultsView>,
+    cols: Vec<ResultColumn>,
+    rows: Vec<Vec<CellValue>>,
+    cx: &mut VisualTestContext,
+) {
     results.update(cx, |rv, cx| {
+        rv.set_source_db_type(engine);
         rv.handle_event(
             QueryEvent::ResultSet {
                 index: 0,
@@ -522,7 +534,8 @@ fn a_cross_connection_join_copies_both_inputs_with_provenance_then_runs_locally(
         ],
         cx,
     );
-    feed(
+    feed_from(
+        DatabaseType::Postgres,
         &results[1],
         columns(&[("id", "int4"), ("name", "text")]),
         vec![
@@ -565,6 +578,27 @@ fn a_cross_connection_join_copies_both_inputs_with_provenance_then_runs_locally(
     assert_eq!(profile.database_type, DatabaseType::DuckDb);
     assert!(profile.block_all_but_select && profile.enforce_read_only);
     assert!(!profile.server.contains("hunter2"));
+
+    // Each result says which engine ran it, whatever connection the tab has.
+    feed_from(
+        DatabaseType::DuckDb,
+        &results[2],
+        columns(&[("name", "text"), ("total", "text")]),
+        vec![vec![
+            CellValue::String("Ada".into()),
+            CellValue::String("10.50".into()),
+        ]],
+        cx,
+    );
+    wait_until(cx, |cx| {
+        view.read_with(cx, |nb, _| nb.outputs.get("revenue").is_some())
+    });
+    view.read_with(cx, |nb, _| {
+        let engine = |id| nb.outputs.get(id).and_then(|o| o.provenance.engine);
+        assert_eq!(engine("orders"), Some(DatabaseType::SqlServer));
+        assert_eq!(engine("customers"), Some(DatabaseType::Postgres));
+        assert_eq!(engine("revenue"), Some(DatabaseType::DuckDb));
+    });
 
     // Editing an input's SQL makes its copy out of date.
     view.update(cx, |nb, _| {

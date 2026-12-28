@@ -12,6 +12,9 @@ pub use sqlly_services::analytics::resultset::{
     ChangedRow, ColumnChange, DIFF_MAX_ROWS, DIFF_MAX_RUNS,
 };
 
+/// Stands for the value of a masked column where only that there is one shows.
+pub(crate) const HIDDEN_VALUE: &str = "••••••";
+
 /// A typed comparison suitable for both the UI and exports. With no key the
 /// added/removed vectors use multiset semantics; with keys, updates are kept
 /// as one row with per-column details instead of being disguised as a delete
@@ -26,6 +29,41 @@ pub struct DetailedDiff {
 }
 
 impl DetailedDiff {
+    /// This comparison without the values of the `masked` columns. That one
+    /// of them changed still shows.
+    pub fn hiding(mut self, masked: &[bool]) -> Self {
+        let is_masked = |index: usize| masked.get(index).copied().unwrap_or(false);
+        let hide = |value: &mut CellValue| {
+            if !matches!(value, CellValue::Null) {
+                *value = CellValue::String(HIDDEN_VALUE.into());
+            }
+        };
+        let hide_row = |row: &mut Vec<CellValue>| {
+            let values = row.iter_mut().enumerate();
+            values
+                .filter(|(index, _)| is_masked(*index))
+                .for_each(|(_, value)| hide(value));
+        };
+        self.added.iter_mut().for_each(hide_row);
+        self.removed.iter_mut().for_each(hide_row);
+        for row in &mut self.changed {
+            hide_row(&mut row.before);
+            hide_row(&mut row.after);
+            for (value, index) in row.key.iter_mut().zip(&self.key_columns) {
+                if is_masked(*index) {
+                    hide(value);
+                }
+            }
+            for change in &mut row.changes {
+                if is_masked(change.column_index) {
+                    hide(&mut change.before);
+                    hide(&mut change.after);
+                }
+            }
+        }
+        self
+    }
+
     pub fn is_identical(&self) -> bool {
         self.added.is_empty() && self.removed.is_empty() && self.changed.is_empty()
     }

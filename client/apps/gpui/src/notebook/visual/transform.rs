@@ -9,6 +9,8 @@
 //! `sqlly_services::local_analytics` and queries them there; the local
 //! data lane can replace it with its own routing without touching the rest.
 
+use std::sync::Arc;
+
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Styled as _,
     Window, div, prelude::FluentBuilder as _, px,
@@ -20,13 +22,14 @@ use sqlly_datatable::{GridConfig, SqllyDataTable};
 use sqlly_services::notebook::cells::spec;
 use sqlly_services::notebook::cells::transform::{
     AggFunction, AggregateColumn, CompiledTransform, FilterTest, JoinKind, JoinOn, SortKey,
-    TransformCellSpec, TransformStep, compile,
+    TransformCellSpec, TransformError, TransformStep, compile,
 };
 
 use super::{
     InputInfo, VisualCellView, VisualEvent, VisualInputs, choice_button, code_block, dim,
     editor_panel, heading, small_button, t, text_field,
 };
+use crate::notebook::masked::CellMask;
 use crate::theme::Theme;
 
 /// Most rows a transform keeps.
@@ -38,13 +41,13 @@ const MAX_UNDO: usize = 50;
 pub struct TransformPart {
     undo: Vec<Vec<TransformStep>>,
     preview: Option<Entity<SqllyDataTable>>,
-    preview_run: Option<String>,
+    /// The output the preview is of, and what was masked of it.
+    preview_run: Option<(String, Option<Arc<CellMask>>)>,
 }
 
 /// The relation an input cell is materialized as.
-fn relation_of(info: &InputInfo) -> String {
-    let name: String = info
-        .name
+fn relation_of(name: &str) -> String {
+    let name: String = name
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' {
@@ -61,9 +64,23 @@ fn compiled(inputs: &VisualInputs) -> Result<CompiledTransform, sqlly_core::Disp
     let cell: TransformCellSpec = spec::read(&inputs.spec);
     let infos: Vec<&InputInfo> = inputs.input.iter().chain(&inputs.others).collect();
     compile(&cell, &|id| {
-        infos.iter().find(|i| i.id == id).map(|i| relation_of(i))
+        infos
+            .iter()
+            .find(|i| i.id == id)
+            .map(|i| relation_of(&i.name))
     })
     .map_err(|e| e.message())
+}
+
+/// The transform as it runs over inputs given as `(id, name)`.
+pub(crate) fn compile_named(
+    cell: &TransformCellSpec,
+    inputs: &[(String, String)],
+) -> Result<CompiledTransform, TransformError> {
+    compile(cell, &|id| {
+        let input = inputs.iter().find(|(input, _)| input == id);
+        input.map(|(_, name)| relation_of(name))
+    })
 }
 
 /// Everything a transform run needs, gathered on the UI thread.
@@ -447,8 +464,9 @@ impl VisualCellView {
         });
 
         if let Some(output) = self.inputs.own_output.clone() {
-            if self.transform.preview_run.as_deref() != Some(output.run_id.as_str()) {
-                self.transform.preview_run = Some(output.run_id.clone());
+            let shown = (output.run_id.clone(), self.inputs.own_mask.clone());
+            if self.transform.preview_run.as_ref() != Some(&shown) {
+                self.transform.preview_run = Some(shown);
                 self.transform.preview =
                     crate::grid_bridge::build_grid_data(None, &output.columns, &output.rows)
                         .ok()

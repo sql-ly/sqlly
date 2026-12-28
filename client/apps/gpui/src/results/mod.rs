@@ -72,6 +72,8 @@ mod formula_bar;
 mod kusto_stats;
 mod kusto_stats_pane;
 mod lock;
+mod masked_export;
+mod notebook_masks;
 mod redis_ttl;
 mod render;
 mod result_settings;
@@ -82,6 +84,7 @@ pub(crate) mod warehouse_stats_pane;
 pub(crate) use clickhouse_telemetry::format_compact_bytes;
 pub(crate) use fk_labels::FkLabelHeaderMenuInfo;
 pub use lock::LockSnapshot;
+pub use masked_export::{ExportMasks, MaskedExport, export_masked_text};
 pub(crate) use spill::read_spill_column;
 
 /// The row index a slot's backing store uses for a row the grid reports.
@@ -448,6 +451,8 @@ fn replace_all_coverage_note(
 }
 
 #[cfg(test)]
+mod raw_cells_tests;
+#[cfg(test)]
 mod tests;
 
 pub use chrome::*;
@@ -515,9 +520,43 @@ fn row_form_comment_line(comment: Option<&String>) -> Option<gpui::Div> {
 struct PoppedOutRowForm {
     source: Entity<ResultsView>,
     form: RowFormState,
+    shown: ShownResult,
+    mask_revision: u64,
+    _watch: gpui::Subscription,
 }
 
 impl PoppedOutRowForm {
+    fn new(source: Entity<ResultsView>, form: RowFormState, cx: &mut Context<Self>) -> Self {
+        let view = source.read(cx);
+        Self {
+            shown: view.shown_result(form.slot),
+            mask_revision: view.mask_revision,
+            _watch: cx.observe(&source, |_, _, cx| cx.notify()),
+            source,
+            form,
+        }
+    }
+
+    /// Hide what was masked since the record was read.
+    fn sync_masks(&mut self, cx: &mut Context<Self>) {
+        let revision = self
+            .source
+            .update(cx, |view, cx| view.synced_mask_revision(cx));
+        if revision == self.mask_revision {
+            return;
+        }
+        self.mask_revision = revision;
+        let masked = self
+            .source
+            .read(cx)
+            .masked_now(&self.shown, &self.form.columns);
+        for (cell, _) in self.form.cells.iter_mut().zip(masked).filter(|(_, m)| *m) {
+            if *cell != CellValue::Null {
+                *cell = CellValue::String(result_set_difference::HIDDEN_VALUE.into());
+            }
+        }
+    }
+
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
         let Some(next) = self.form.row_index.checked_add_signed(delta) else {
             return;
@@ -536,6 +575,7 @@ impl PoppedOutRowForm {
 
 impl Render for PoppedOutRowForm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_masks(cx);
         let s = Theme::scaled;
         let title = crate::localization::format(
             "results.row_form.detached_row_position",
@@ -770,8 +810,11 @@ impl ColumnScanPurpose {
                 let mut profiler =
                     crate::result_profiler::ResultProfiler::new(std::slice::from_ref(column));
                 profiler.push_rows(&rows);
+                let own = formatting.column_overrides.get(&column.name);
+                let mut profile = profiler.finish();
+                profile.hide_values(&[own.is_some_and(|own| own.kind == ResultKind::Mask)]);
                 ColumnScanOutcome {
-                    text: Some(profiler.finish().to_markdown()),
+                    text: Some(profile.to_markdown()),
                     read_rows,
                     report_unread: false,
                 }
@@ -1013,6 +1056,8 @@ pub struct ResultsView {
     masking_applied: (MaskingOverrides, usize),
     revealed: Vec<HashSet<usize>>,
     revealed_cells: Vec<HashSet<(usize, usize)>>,
+    /// Counts the times the masks changed, for views that keep a copy.
+    pub(crate) mask_revision: u64,
     /// Per-slot semantic column profile from the optional decision model
     /// (plan 294): `None` until the background profile lands. Parallel to
     /// `result_sets`; dropped by [`Self::clear`] with the rows.
@@ -1185,6 +1230,8 @@ pub struct ResultsView {
     /// path, so the grid, the WHERE menu and the executed action never
     /// disagree about the engine.
     source_db_type: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    /// The results come from several engines, of which `source_db_type` is one.
+    several_engines: bool,
     /// Server/database/default-schema scope for persisted column layouts.
     layout_scope: Option<crate::column_layout::LayoutScope>,
     /// Test-only replacement for the saved-filter store source, so default-
@@ -1291,6 +1338,19 @@ pub struct ResultsView {
     /// `None` means the live / current run is on screen.
     viewing_run: Option<u64>,
     current_run_snapshot: Option<RetainedRun>,
+    /// The current run while an earlier one is on screen.
+    current_run: Option<RunFacts>,
+    /// What the execution plan was captured with; `None` for an imported one.
+    plan_source: Option<RunSource>,
+    /// The connection of the plan that is being captured.
+    plan_connection: Option<RunSource>,
+    /// The masks that [`Self::detailed_diff`] was built with, of each side.
+    diff_masking: Vec<MaskingOverrides>,
+    /// The result set that [`Self::result_profile`] describes, and its column
+    /// when it is the only one.
+    result_profile_of: Option<(usize, Option<usize>)>,
+    /// The source of the results on screen once the next run's is being set.
+    replaced_source: Option<RunSource>,
     run_history_limit: usize,
     run_history_budget_bytes: usize,
     run_history_enabled: bool,
@@ -1680,10 +1740,16 @@ pub enum ResultsViewEvent {
     CopyUpdateRequested {
         result_set_index: usize,
         columns: Vec<ResultColumn>,
+        /// The columns to leave out of the statements. The rows still hold
+        /// them: they are found again by the whole row.
+        masked: Vec<usize>,
         rows: Vec<Vec<CellValue>>,
         sample_row: Vec<CellValue>,
         sql: String,
     },
+    /// A column was masked in the current result only: what was saved of it
+    /// must list that too.
+    MaskedHere,
     /// Multi-select Stage Delete: skip the row-editor modal and stage every
     /// selected row as a delete after the host opens one edit session.
     StageDeleteManyRequested {
@@ -1847,6 +1913,97 @@ pub(crate) struct RetainedRunSet {
     pub row_count: usize,
     pub rows_affected: Option<u64>,
     pub unavailable_reason: Option<String>,
+    /// The columns masked in this result only; the other masks follow from
+    /// the run's [`RunSource`].
+    pub masked: Vec<usize>,
+}
+
+/// What a run was made with, which decides what is masked in its results.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RunSource {
+    /// [`ResultsView::run_generation`] of the run.
+    generation: u64,
+    /// `None` when unknown.
+    sql: Option<String>,
+    engine: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    several_engines: bool,
+    /// The computed columns the results have.
+    computed: Vec<crate::computed_columns::ComputedColumn>,
+    /// As [`ResultsView::masking_sources`].
+    connections: Vec<(uuid::Uuid, Option<MaskingOverrides>)>,
+}
+
+/// A result as a window opened from it knows it, for when the results pane
+/// has gone on to another.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ShownResult {
+    /// [`ResultsView::result_epoch`].
+    epoch: u64,
+    slot: usize,
+    source: RunSource,
+    masked: Vec<usize>,
+}
+
+impl RetainedRunSet {
+    fn accepted(&self) -> HashSet<usize> {
+        self.masked.iter().copied().collect()
+    }
+}
+
+impl RunSource {
+    pub(crate) fn only_engine(&self) -> Option<sqlly_lang::sqlmodel::DatabaseType> {
+        self.engine.filter(|_| !self.several_engines)
+    }
+
+    pub(crate) fn sql(&self) -> Option<&str> {
+        self.sql.as_deref()
+    }
+
+    pub(crate) fn connections(&self) -> Vec<uuid::Uuid> {
+        self.connections.iter().map(|(id, _)| *id).collect()
+    }
+
+    /// See [`ResultsView::masking_overrides`].
+    pub(crate) fn masking(&self) -> MaskingOverrides {
+        masking_of(&self.connections)
+    }
+}
+
+/// The masks of `sources` as saved now, or of every connection when none is
+/// known. A column is exempt only when every source exempts it.
+fn masking_of(sources: &[(uuid::Uuid, Option<MaskingOverrides>)]) -> MaskingOverrides {
+    let store = crate::connection::ConnectionStore::global();
+    let sources: Option<Vec<MaskingOverrides>> = sources
+        .iter()
+        .map(|(id, last_known)| store.last_masking(*id).or_else(|| last_known.clone()))
+        .collect();
+    let mut sources = sources.unwrap_or_default().into_iter();
+    let Some(mut merged) = sources.next() else {
+        return store.masking_of_any();
+    };
+    for source in sources {
+        merged.include.extend(source.include);
+        merged.exclude.retain(|rule| source.exclude.contains(rule));
+    }
+    merged
+}
+
+/// What the view knows of the current run besides its rows.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RunFacts {
+    pub source: RunSource,
+    pub error: Option<String>,
+    pub elapsed_ms: Option<u64>,
+    pub rows: usize,
+    pub started: Option<SystemTime>,
+    pub succeeded: bool,
+}
+
+/// A completed run's results, to be saved.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct CompletedRun {
+    pub source: RunSource,
+    pub sets: std::sync::Arc<Vec<crate::query_version_history::SnapshotSet>>,
 }
 
 /// Frozen, read-only snapshot of a completed query run for the run strip.
@@ -1856,7 +2013,7 @@ pub(crate) struct RetainedRun {
     pub label: String,
     pub completed_at: SystemTime,
     pub elapsed_ms: Option<u64>,
-    pub sql: String,
+    pub source: RunSource,
     pub pinned: bool,
     pub sets: Vec<RetainedRunSet>,
     /// Server output for this run (PRINT / rows-affected / DB-context /
@@ -1958,7 +2115,12 @@ fn estimate_retained_set_bytes(set: &RetainedRunSet) -> usize {
 }
 
 fn estimate_run_bytes(run: &RetainedRun) -> usize {
-    run.sets.iter().map(estimate_retained_set_bytes).sum()
+    let sql = run.source.sql().map_or(0, str::len);
+    sql + run
+        .sets
+        .iter()
+        .map(estimate_retained_set_bytes)
+        .sum::<usize>()
 }
 
 /// Structural equality of two runs' snapshotted result sets — used by the
@@ -2152,6 +2314,7 @@ impl ResultsView {
             masking_applied: Default::default(),
             revealed: Vec::new(),
             revealed_cells: Vec::new(),
+            mask_revision: 0,
             column_profiles: Vec::new(),
             column_profile_requested: Vec::new(),
             suggested_mask_accepted: Vec::new(),
@@ -2210,6 +2373,7 @@ impl ResultsView {
             command_clock: None,
             collapsed_cards: Vec::new(),
             source_db_type: None,
+            several_engines: false,
             layout_scope: None,
             saved_filter_store_for_test: None,
             // Tests never touch the real column-layouts.json: a width one test
@@ -2270,6 +2434,12 @@ impl ResultsView {
             next_run_id: 1,
             viewing_run: None,
             current_run_snapshot: None,
+            current_run: None,
+            plan_source: None,
+            plan_connection: None,
+            diff_masking: Vec::new(),
+            result_profile_of: None,
+            replaced_source: None,
             run_history_limit,
             run_history_budget_bytes,
             run_history_enabled,
@@ -2437,6 +2607,7 @@ impl ResultsView {
     ) {
         let cells: Vec<Option<String>> = self
             .result_set_at(slot)
+            .filter(|_| !self.masked_columns(slot).contains(&column))
             .map(|rs| crate::json_explorer::census_cells(&rs.rows, column))
             .unwrap_or_default();
         cx.spawn(async move |this, cx| {
@@ -2473,6 +2644,8 @@ impl ResultsView {
             .active_grid_state(cx)
             .and_then(|state| state.read(cx).window.map(|w| w.offset));
         if let Some((_, focus)) = self.last_focus
+            && let grid_row = backing_row_for_grid_row(window_offset, focus.source_row)
+            && !self.cell_is_hidden(self.active_tab, grid_row, focus.column)
             && let trunc_row =
                 self.truncation_row_for_grid(self.active_tab, focus.source_row, window_offset)
             && self
@@ -2630,11 +2803,13 @@ impl ResultsView {
             return;
         };
         let total_rows = self.row_count_for_slot(slot);
-        let detail = crate::cell_detail_model::build_detail(&rs.columns, &row, focus, total_rows);
+        let hidden = self.cell_is_hidden(slot, source_row, focus.column);
+        let shown = self.row_as_shown(slot, source_row, row.clone());
+        let detail = crate::cell_detail_model::build_detail(&rs.columns, &shown, focus, total_rows);
         let trunc_row = self.source_index(slot, source_row);
         // A staged value is complete; hydrating would replace it with the
         // committed one.
-        let truncated = if staged_focus {
+        let truncated = if staged_focus || hidden {
             None
         } else {
             self.truncated_cell(slot, trunc_row, focus.column)
@@ -2820,6 +2995,7 @@ impl ResultsView {
     /// names from `-- sqlly name n: text` comments so the tab/card labels can show
     /// them. Called before `start_query`.
     pub fn set_query_sql(&mut self, sql: &str, cx: &mut Context<Self>) {
+        self.keep_source_of_shown_run();
         let assignments = crate::result_set_names::parse(sql);
         self.result_set_names = crate::result_set_names::resolved_names(&assignments);
         self.index_labels.clear();
@@ -2866,6 +3042,13 @@ impl ResultsView {
     /// execution (or when the run carried no SQL text).
     pub(crate) fn cli_source(&self) -> Option<(sqlly_core::ConnectionProfile, String)> {
         match (&self.fk_label_profile, &self.query_sql) {
+            // An earlier run may be of another connection.
+            (Some(profile), Some(_))
+                if self.viewing_run.is_some()
+                    && !self.result_connections().contains(&profile.id.0) =>
+            {
+                None
+            }
             (Some(profile), Some(sql)) if !sql.trim().is_empty() => {
                 Some((profile.clone(), sql.clone()))
             }
@@ -3448,9 +3631,31 @@ impl ResultsView {
             .pivot
             .as_ref()
             .filter(|spec| spec.result_set_index == slot)?;
-        let rows = self.resident_source_rows_for_slot(slot, cx);
+        let rows = self.hide_masked(slot, self.resident_source_rows_for_slot(slot, cx));
         let built = crate::result_pivot::build(&rs.columns, &rows, spec).ok()?;
         Some((built.table.columns, built.table.rows))
+    }
+
+    /// The masks in what is exported of `slot`, `columns` being all its
+    /// columns, or all those of its pivot table. A pivot is made from masked
+    /// values whether or not exports are masked, and names its columns after
+    /// values.
+    pub(crate) fn export_masks(
+        &self,
+        slot: usize,
+        pivot: bool,
+        columns: &[ResultColumn],
+    ) -> ExportMasks {
+        let formatting = self.effective_formatting_for_slot(slot);
+        let masks = ExportMasks::of(&formatting);
+        let spec = self.view_hints.as_ref().and_then(|h| h.pivot.as_ref());
+        let (true, Some(spec), Some(rs)) = (pivot, spec, self.result_sets.get(slot)) else {
+            return masks;
+        };
+        let masked = masked_by(&formatting, &rs.columns);
+        let held = spec.columns_with_masks(&rs.columns, &masked, columns.len());
+        let held = columns.iter().zip(held).filter(|(_, held)| *held);
+        masks.holding(held.map(|(column, _)| column.name.clone()))
     }
 
     /// Enable or disable difference tracking. When enabled, the next
@@ -3517,11 +3722,13 @@ impl ResultsView {
                         .then(|| self.resident_source_rows_for_slot(slot, cx)),
                     row_count,
                     unavailable_reason,
+                    masked: self.accepted_masks(slot),
                 }
             })
             .collect();
         self.retained_diff_runs.push(RetainedDiffRun {
             id,
+            source: self.run_source(),
             label: crate::localization::format(
                 "results.diff.run_label",
                 &[("run_id", &id.to_string())],
@@ -3577,9 +3784,94 @@ impl ResultsView {
                     row_count,
                     rows_affected: rs.rows_affected,
                     unavailable_reason,
+                    masked: self.accepted_masks(slot),
                 }
             })
             .collect()
+    }
+
+    fn run_source(&self) -> RunSource {
+        RunSource {
+            generation: self.run_generation,
+            sql: self.query_sql.clone(),
+            engine: self.source_db_type,
+            several_engines: self.several_engines,
+            computed: self.computed_specs.clone(),
+            connections: self.masking_sources.clone(),
+        }
+    }
+
+    /// Called before a part of the source changes: the results on screen are
+    /// kept in the run history only once the next run starts, after that.
+    fn keep_source_of_shown_run(&mut self) {
+        let shown = !self.result_sets.is_empty() || !self.messages.is_empty();
+        if shown && self.replaced_source.is_none() {
+            self.replaced_source = Some(self.run_source());
+        }
+    }
+
+    /// Judge the results installed next by `source`.
+    fn apply_run_source(&mut self, source: RunSource) {
+        self.format_hints = source
+            .sql
+            .as_deref()
+            .map(crate::query_format::parse)
+            .unwrap_or_default();
+        self.query_sql = source.sql;
+        self.source_db_type = source.engine;
+        self.several_engines = source.several_engines;
+        self.computed_specs = source.computed;
+        self.masking_sources = source.connections;
+        self.invalidate_query_meta_cache();
+        self.note_masking();
+    }
+
+    /// The statement of the current run, also while an earlier one is shown.
+    pub fn current_run_sql(&self) -> Option<&str> {
+        match &self.current_run {
+            Some(run) => run.source.sql(),
+            None => self.query_sql(),
+        }
+    }
+
+    /// The current run, also while an earlier one is shown.
+    pub(crate) fn current_run_facts(&self) -> RunFacts {
+        self.current_run.clone().unwrap_or_else(|| RunFacts {
+            source: self.run_source(),
+            error: self.error.clone(),
+            elapsed_ms: self.elapsed_ms,
+            rows: self.total_rows(),
+            started: self.run_started_wall,
+            succeeded: self.completed_successfully(),
+        })
+    }
+
+    /// The results of the current run, also while an earlier one is shown.
+    /// `None` when they are gone, as after opening a saved result.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn completed_run(&self, cx: &gpui::App) -> Option<CompletedRun> {
+        if let Some(run) = &self.current_run {
+            let sets = self.current_run_snapshot.as_ref().map(|run| &run.sets);
+            let whole = sets.into_iter().flatten().filter_map(|set| {
+                Some(crate::query_version_history::SnapshotSet {
+                    columns: set.columns.clone(),
+                    rows: set.rows.clone()?,
+                    rows_affected: set.rows_affected,
+                    masked: self.masked_in_copy(&run.source, &set.columns, &set.masked),
+                })
+            });
+            return Some(CompletedRun {
+                sets: std::sync::Arc::new(whole.collect()),
+                source: run.source.clone(),
+            });
+        }
+        if self.historical_banner.is_some() {
+            return None;
+        }
+        Some(CompletedRun {
+            sets: std::sync::Arc::new(self.snapshot_sets(cx)),
+            source: self.run_source(),
+        })
     }
 
     fn build_live_snapshot(
@@ -3609,7 +3901,10 @@ impl ResultsView {
             completed_at: self.completed_wall.unwrap_or_else(SystemTime::now),
             // Kusto runs show the same client duration as the Stats tab.
             elapsed_ms: self.kusto_client_duration_ms().or(self.elapsed_ms),
-            sql: self.query_sql.clone().unwrap_or_default(),
+            source: self
+                .replaced_source
+                .clone()
+                .unwrap_or_else(|| self.run_source()),
             pinned: false,
             sets: self.snapshot_live_sets(cx),
             messages: self.messages.clone(),
@@ -3632,7 +3927,7 @@ impl ResultsView {
         let Some(prev) = self.retained_runs.last() else {
             return true;
         };
-        let query_changed = prev.sql != run.sql;
+        let query_changed = prev.source.sql != run.source.sql;
         // Messages are part of "results" for change detection: a message-only
         // run (no grids) still differs from its predecessor when its row counts
         // or PRINT output differ.
@@ -3780,6 +4075,8 @@ impl ResultsView {
                 ..Default::default()
             })
             .collect();
+        self.pad_profile_slots();
+        self.suggested_mask_accepted = sets.iter().map(RetainedRunSet::accepted).collect();
         self.messages = messages.to_vec();
         // A restored run that produced only messages has no grid to fall back
         // to; open the Messages pane so its content is visible instead of a
@@ -3797,6 +4094,10 @@ impl ResultsView {
                 if self.viewing_run.is_none() {
                     return;
                 }
+                let current = self.current_run.take();
+                if let Some(run) = &current {
+                    self.apply_run_source(run.source.clone());
+                }
                 if let Some(snap) = self.current_run_snapshot.clone() {
                     self.install_retained_sets(
                         None,
@@ -3805,15 +4106,19 @@ impl ResultsView {
                         snap.elapsed_ms,
                         cx,
                     );
+                } else {
+                    // The current run returned nothing. The earlier one's rows
+                    // must not stay and be masked as its.
+                    self.clear(cx);
+                    self.historical_banner = None;
                 }
+                self.error = current.and_then(|run| run.error);
                 self.viewing_run = None;
             }
             Some(run_id) => {
-                if self.viewing_run == Some(run_id) {
+                // Rows that still arrive would join the earlier run's.
+                if self.viewing_run == Some(run_id) || self.is_running {
                     return;
-                }
-                if self.viewing_run.is_none() && self.current_run_snapshot.is_none() {
-                    self.current_run_snapshot = self.build_live_snapshot(false, cx);
                 }
                 let Some(run) = self
                     .retained_runs
@@ -3823,7 +4128,14 @@ impl ResultsView {
                 else {
                     return;
                 };
+                if self.viewing_run.is_none() && self.current_run_snapshot.is_none() {
+                    self.current_run_snapshot = self.build_live_snapshot(false, cx);
+                }
+                if self.current_run.is_none() {
+                    self.current_run = Some(self.current_run_facts());
+                }
                 let banner = Self::retained_run_banner(&run);
+                self.apply_run_source(run.source);
                 self.install_retained_sets(
                     Some(banner),
                     &run.sets,
@@ -3923,6 +4235,7 @@ impl ResultsView {
         self.detailed_diff = None;
         self.diff_unavailable_reason = None;
         self.detailed_diff_grid = None;
+        self.diff_masking = self.diff_sides_masking();
         // A loaded snapshot baseline outranks the retained-run picker.
         if let Some(snapshot) = &self.diff_snapshot_baseline {
             let Some(comparison_id) = self.diff_comparison_run else {
@@ -3933,20 +4246,15 @@ impl ResultsView {
                 return;
             };
             let slot = self.active_tab;
-            let comparison = self
-                .retained_diff_runs
-                .iter()
-                .find(|run| run.id == comparison_id)
-                .and_then(|run| run.sets.get(slot))
-                .cloned();
-            let Some(comparison) = comparison else {
+            let comparison = self.diff_set(comparison_id, slot);
+            let Some((comparison_source, comparison)) = comparison else {
                 self.diff_unavailable_reason = Some(crate::localization::text(
                     "results.diff.snapshot_comparison_incompatible",
                 ));
                 cx.notify();
                 return;
             };
-            if let Some(reason) = comparison.unavailable_reason {
+            if let Some(reason) = comparison.unavailable_reason.clone() {
                 self.diff_unavailable_reason = Some(reason);
                 cx.notify();
                 return;
@@ -3958,8 +4266,12 @@ impl ResultsView {
                 comparison.rows.as_deref().unwrap_or_default(),
                 &self.diff_key_columns,
             );
+            let unknown = RunSource::default();
+            let of_snapshot = self.mask_flags(&unknown, &snapshot.columns, &snapshot.masked);
+            let masked = self.masked_in_diff(&comparison_source, &comparison, &of_snapshot);
             match result {
                 Ok(diff) => {
+                    let diff = diff.hiding(&masked);
                     self.detailed_diff_grid = self.build_detailed_diff_grid(&diff, cx);
                     self.detailed_diff = Some(diff);
                 }
@@ -3990,31 +4302,22 @@ impl ResultsView {
             return;
         }
         let slot = self.active_tab;
-        let selected = |id| {
-            self.retained_diff_runs
-                .iter()
-                .find(|run| run.id == id)
-                .and_then(|run| run.sets.get(slot))
-                .cloned()
-        };
-        let Some(baseline) = selected(baseline_id) else {
+        let Some((baseline_source, baseline)) = self.diff_set(baseline_id, slot) else {
             self.diff_unavailable_reason = Some(crate::localization::text(
                 "results.diff.baseline_incompatible",
             ));
             cx.notify();
             return;
         };
-        let Some(comparison) = selected(comparison_id) else {
+        let Some((comparison_source, comparison)) = self.diff_set(comparison_id, slot) else {
             self.diff_unavailable_reason = Some(crate::localization::text(
                 "results.diff.retained_comparison_incompatible",
             ));
             cx.notify();
             return;
         };
-        if let Some(reason) = baseline
-            .unavailable_reason
-            .or(comparison.unavailable_reason)
-        {
+        let reason = baseline.unavailable_reason.as_ref();
+        if let Some(reason) = reason.or(comparison.unavailable_reason.as_ref()).cloned() {
             self.diff_unavailable_reason = Some(reason);
             cx.notify();
             return;
@@ -4026,14 +4329,53 @@ impl ResultsView {
             comparison.rows.as_deref().unwrap_or_default(),
             &self.diff_key_columns,
         );
+        let of_baseline = self.mask_flags(&baseline_source, &baseline.columns, &baseline.masked);
+        let masked = self.masked_in_diff(&comparison_source, &comparison, &of_baseline);
         match result {
             Ok(diff) => {
+                let diff = diff.hiding(&masked);
                 self.detailed_diff_grid = self.build_detailed_diff_grid(&diff, cx);
                 self.detailed_diff = Some(diff);
             }
             Err(reason) => self.diff_unavailable_reason = Some(reason),
         }
         cx.notify();
+    }
+
+    fn diff_set(&self, id: u64, slot: usize) -> Option<(RunSource, RetainedDiffSet)> {
+        let run = self.retained_diff_runs.iter().find(|run| run.id == id)?;
+        Some((run.source.clone(), run.sets.get(slot)?.clone()))
+    }
+
+    /// Which columns of a comparison to hide: those masked on either side.
+    fn masked_in_diff(
+        &self,
+        source: &RunSource,
+        set: &RetainedDiffSet,
+        other_side: &[bool],
+    ) -> Vec<bool> {
+        let own = self.mask_flags(source, &set.columns, &set.masked);
+        let either = own.iter().zip(other_side);
+        either.map(|(own, other)| *own || *other).collect()
+    }
+
+    /// The connections' masks for each side of the comparison.
+    fn diff_sides_masking(&self) -> Vec<MaskingOverrides> {
+        let snapshot = self.diff_snapshot_baseline.is_some();
+        let baseline = self.diff_baseline_run.filter(|_| !snapshot);
+        let sides = [baseline, self.diff_comparison_run];
+        let source = |id| {
+            let run = self
+                .retained_diff_runs
+                .iter()
+                .find(|run| Some(run.id) == id);
+            run.map(|run| run.source.masking())
+        };
+        let mut masking: Vec<_> = sides.into_iter().filter_map(source).collect();
+        if snapshot {
+            masking.push(RunSource::default().masking());
+        }
+        masking
     }
 
     fn build_detailed_diff_grid(
@@ -4187,7 +4529,22 @@ impl ResultsView {
     /// Plan (AI)" command.
     pub fn ai_plan_explain_prompt(&self, cx: &App) -> Option<crate::ai_history_prompt::AiPrompt> {
         let view = self.execution_plan_view.as_ref()?;
-        view.read(cx).ai_explain_prompt(&self.masking_overrides())
+        let masking = self.plan_source.clone().unwrap_or_default().masking();
+        view.read(cx).ai_explain_prompt(&masking)
+    }
+
+    /// The statement that the plan is of, when it was captured here.
+    pub(crate) fn plan_sql(&self) -> Option<&str> {
+        self.plan_source.as_ref()?.sql()
+    }
+
+    /// The connection that the plan set next is captured on.
+    pub fn set_plan_connection(&mut self, profile: &sqlly_core::ConnectionProfile) {
+        self.plan_connection = Some(RunSource {
+            engine: Some(profile.database_type),
+            connections: vec![(profile.id.0, Some(profile.masking.clone()))],
+            ..RunSource::default()
+        });
     }
 
     /// Record which plan kinds the active engine can capture and pass it to
@@ -4275,6 +4632,10 @@ impl ResultsView {
         cx: &mut Context<Self>,
     ) {
         let view = self.execution_plan_view(cx);
+        let planned = self.plan_connection.take();
+        let mut source = planned.unwrap_or_else(|| self.current_run_facts().source);
+        source.sql = Some(query_context.clone());
+        self.plan_source = Some(source);
         view.update(cx, |view, cx| {
             view.set_plans_with_schema(kind, query_context, plans, schema, cx)
         });
@@ -4292,6 +4653,7 @@ impl ResultsView {
         cx: &mut Context<Self>,
     ) {
         let view = self.execution_plan_view(cx);
+        self.plan_source = None;
         view.update(cx, |view, cx| {
             view.set_imported_plans(kind, source, plans, cx)
         });
@@ -4442,6 +4804,8 @@ impl ResultsView {
             ],
         );
         self.result_profile = Some(profile);
+        self.result_profile_of = Some((slot, None));
+        self.hide_masked_profiles();
         self.result_profile_sql = self.query_sql.clone();
         self.result_profile_filter = crate::result_profiler::ProfileFilter::default();
         self.rebuild_result_profile_grid(cx);
@@ -4525,6 +4889,8 @@ impl ResultsView {
             ],
         );
         self.result_profile = Some(profile);
+        self.result_profile_of = Some((slot, Some(column_index)));
+        self.hide_masked_profiles();
         self.result_profile_sql = self.query_sql.clone();
         self.result_profile_filter = crate::result_profiler::ProfileFilter::default();
         self.rebuild_result_profile_grid(cx);
@@ -5387,6 +5753,7 @@ impl ResultsView {
         &mut self,
         profiles: impl IntoIterator<Item = &'a sqlly_core::ConnectionProfile>,
     ) {
+        self.keep_source_of_shown_run();
         self.masking_sources.clear();
         for profile in profiles {
             if !self
@@ -5410,21 +5777,7 @@ impl ResultsView {
     /// may have changed in another tab or window since the run. A column is
     /// exempt only when every source exempts it.
     pub(crate) fn masking_overrides(&self) -> MaskingOverrides {
-        let store = crate::connection::ConnectionStore::global();
-        let sources: Option<Vec<MaskingOverrides>> = self
-            .masking_sources
-            .iter()
-            .map(|(id, last_known)| store.last_masking(*id).or_else(|| last_known.clone()))
-            .collect();
-        let mut sources = sources.unwrap_or_default().into_iter();
-        let Some(mut merged) = sources.next() else {
-            return store.masking_of_any();
-        };
-        for source in sources {
-            merged.include.extend(source.include);
-            merged.exclude.retain(|rule| source.exclude.contains(rule));
-        }
-        merged
+        masking_of(&self.masking_sources)
     }
 
     /// Take the rules and masks as they are now for the next grids built.
@@ -5451,12 +5804,14 @@ impl ResultsView {
     fn sync_masking(&mut self, cx: &mut Context<Self>) {
         let revision = crate::preferences::masking_rules_revision();
         if self.masking_applied == (self.masking_overrides(), revision) {
+            // The other side of a comparison may be of another connection.
+            if self.detailed_diff.is_some() && self.diff_masking != self.diff_sides_masking() {
+                self.recompute_detailed_diff(cx);
+            }
             return;
         }
         self.note_masking();
-        // A transposed copy was made from the old values.
-        self.transposed.iter_mut().for_each(|grid| *grid = None);
-        self.transpose_active.iter_mut().for_each(|on| *on = false);
+        self.mask_other_views(cx);
         self.rebuild_all_grids_from_source(cx);
     }
 
@@ -5471,6 +5826,7 @@ impl ResultsView {
             let named = set.columns.iter().enumerate();
             accepted.extend(named.filter(|(_, c)| c.name == column).map(|(i, _)| i));
         }
+        self.keep_accepted_masks(cx);
         self.rebuild_all_grids_from_source(cx);
     }
 
@@ -5481,19 +5837,216 @@ impl ResultsView {
         let Some(rs) = self.result_sets.get(slot) else {
             return Vec::new();
         };
-        let mut prefs = ResultFormattingPreferences::default();
-        crate::result_cell_format::inject_directive_masks(
-            &mut prefs,
-            &rs.columns,
-            &self.format_hints,
-        );
+        self.masked_in_copy(&self.run_source(), &rs.columns, &self.accepted_masks(slot))
+    }
+
+    /// The columns that a saved copy of a result of `source` lists as masked.
+    /// The computed ones among them are listed too: the query is not always
+    /// saved with the copy.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn masked_in_copy(
+        &self,
+        source: &RunSource,
+        columns: &[ResultColumn],
+        accepted: &[usize],
+    ) -> Vec<usize> {
+        let hints = crate::query_format::parse(source.sql().unwrap_or_default());
+        let own = accepted.iter().copied().collect();
+        let mut masked = masked_here_in(columns, &hints, Some(&own));
+        let flags = self.mask_flags(source, columns, accepted);
+        masked.extend(crate::computed_columns::computed_from(
+            &source.computed,
+            columns,
+            &flags,
+        ));
+        masked.sort_unstable();
+        masked.dedup();
+        masked
+    }
+
+    /// The columns of each result shown, with those masked in it only.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn masks_of_shown_results(&self) -> Vec<(Vec<ResultColumn>, Vec<usize>)> {
+        let sets = self.result_sets.iter().enumerate();
+        sets.map(|(slot, set)| (set.columns.clone(), self.masked_here(slot)))
+            .collect()
+    }
+
+    /// The columns of `slot` that "mask here" or a suggestion masked.
+    fn accepted_masks(&self, slot: usize) -> Vec<usize> {
         let accepted = self.suggested_mask_accepted.get(slot);
-        let here = |(i, column): &(usize, &ResultColumn)| {
-            accepted.is_some_and(|set| set.contains(i))
-                || prefs.column_overrides.contains_key(&column.name)
+        let mut accepted: Vec<usize> = accepted.into_iter().flatten().copied().collect();
+        accepted.sort_unstable();
+        accepted
+    }
+
+    /// Keep the masks of the results on screen with their run, wherever it is
+    /// held, and hide the columns in what else shows its values.
+    fn keep_accepted_masks(&mut self, cx: &mut Context<Self>) {
+        let accepted: Vec<Vec<usize>> = (0..self.result_sets.len())
+            .map(|slot| self.accepted_masks(slot))
+            .collect();
+        let mut generation = self
+            .historical_banner
+            .is_none()
+            .then_some(self.run_generation);
+        if let Some(id) = self.viewing_run
+            && let Some(run) = self.retained_runs.iter_mut().find(|run| run.id == id)
+        {
+            generation = Some(run.source.generation);
+            for (set, accepted) in run.sets.iter_mut().zip(&accepted) {
+                set.masked.clone_from(accepted);
+            }
+        }
+        // The current run, once it was left for an earlier one.
+        if self.viewing_run.is_none()
+            && let Some(run) = &mut self.current_run_snapshot
+        {
+            for (set, accepted) in run.sets.iter_mut().zip(&accepted) {
+                set.masked.clone_from(accepted);
+            }
+        }
+        let same_run = |run: &&mut RetainedDiffRun| Some(run.source.generation) == generation;
+        for run in self.retained_diff_runs.iter_mut().filter(same_run) {
+            for (set, accepted) in run.sets.iter_mut().zip(&accepted) {
+                set.masked.clone_from(accepted);
+            }
+        }
+        self.mask_other_views(cx);
+        if self.viewing_run.is_none() {
+            cx.emit(ResultsViewEvent::MaskedHere);
+        }
+    }
+
+    /// Mask again what shows one row: the cell details and the record form.
+    fn mask_open_row(&mut self, cx: &mut Context<Self>) {
+        if self.cell_detail.is_some() {
+            self.refresh_cell_detail(cx);
+        }
+        if let Some((slot, row)) = self
+            .row_form
+            .as_ref()
+            .map(|form| (form.slot, form.row_index))
+            && let Some(cells) = self.form_row(slot, row, cx)
+            && let Some(form) = &mut self.row_form
+        {
+            form.cells = cells;
+        }
+    }
+
+    /// Mask again everything that shows values of these results, but the grid.
+    fn mask_other_views(&mut self, cx: &mut Context<Self>) {
+        self.mask_revision = self.mask_revision.wrapping_add(1);
+        self.mask_open_row(cx);
+        // A transposed copy was made from the old values.
+        self.transposed.iter_mut().for_each(|grid| *grid = None);
+        self.transpose_active.iter_mut().for_each(|on| *on = false);
+        let results = cx.entity();
+        cx.defer(move |cx| {
+            crate::map_view::refresh_open(&results, cx);
+            // Windows opened from this result watch it.
+            results.update(cx, |_, cx| cx.notify());
+        });
+        if self.detailed_diff.is_some() {
+            self.recompute_detailed_diff(cx);
+        }
+        if self.hide_masked_profiles() {
+            self.rebuild_result_profile_grid(cx);
+        }
+    }
+
+    /// Take the values of masked columns out of the profile.
+    fn hide_masked_profiles(&mut self) -> bool {
+        let Some((slot, only)) = self.result_profile_of else {
+            return false;
         };
-        let columns = rs.columns.iter().enumerate();
-        columns.filter(here).map(|(i, _)| i).collect()
+        let Some(columns) = self.result_sets.get(slot).map(|set| &set.columns) else {
+            return false;
+        };
+        let flags = self.mask_flags(&self.run_source(), columns, &self.accepted_masks(slot));
+        let flags = match only {
+            Some(column) => flags.get(column).copied().into_iter().collect(),
+            None => flags,
+        };
+        match &mut self.result_profile {
+            Some(profile) => profile.hide_values(&flags),
+            None => false,
+        }
+    }
+
+    /// Which of `columns`, of a run of `source`, are masked in the grid while
+    /// nothing is revealed; `accepted` are masked in that result only.
+    fn mask_flags(
+        &self,
+        source: &RunSource,
+        columns: &[ResultColumn],
+        accepted: &[usize],
+    ) -> Vec<bool> {
+        let rules = self.masking_rules_or_load();
+        let overrides = source.masking();
+        let sql = source.sql();
+        let table = sql.and_then(crate::column_layout::single_table_target);
+        let words = sql.map(sqlly_services::masking::identifiers);
+        let masked: Vec<bool> = columns
+            .iter()
+            .map(|column| {
+                crate::masking_rules::should_mask_result(
+                    &rules,
+                    &overrides,
+                    &column.name,
+                    table.as_ref().map(|(_, table)| table.as_str()),
+                    words.as_deref(),
+                )
+            })
+            .collect();
+        let none = HashSet::new();
+        let base = self.formatting_for_columns_of(columns, sql);
+        let mut fmt = effective_formatting(&base, &masked, columns, &none);
+        let accepted = accepted.iter().copied().collect();
+        inject_suggested_masks(&mut fmt, columns, &accepted, &none);
+        let hints = sql.map(crate::query_format::parse).unwrap_or_default();
+        crate::result_cell_format::inject_directive_masks(&mut fmt, columns, &hints);
+        let mut flags = masked_by(&fmt, columns);
+        for at in crate::computed_columns::computed_from(&source.computed, columns, &flags) {
+            flags[at] = true;
+        }
+        flags
+    }
+
+    /// Which of `columns` are masked now in the result that `shown` names,
+    /// also when this view has moved on to another one.
+    pub(crate) fn masked_now(&self, shown: &ShownResult, columns: &[ResultColumn]) -> Vec<bool> {
+        let mut flags = self.mask_flags(&shown.source, columns, &shown.masked);
+        if shown.epoch == self.result_epoch {
+            let masked = self.masked_columns(shown.slot);
+            for (at, flag) in flags.iter_mut().enumerate() {
+                *flag = masked.contains(&at);
+            }
+        }
+        flags
+    }
+
+    pub(crate) fn shown_result(&self, slot: usize) -> ShownResult {
+        ShownResult {
+            epoch: self.result_epoch,
+            slot,
+            source: self.run_source(),
+            masked: self.accepted_masks(slot),
+        }
+    }
+
+    /// Changes with the masks of the results shown, once those saved
+    /// elsewhere are taken over.
+    pub(crate) fn synced_mask_revision(&mut self, cx: &mut Context<Self>) -> u64 {
+        self.sync_masking(cx);
+        self.mask_revision
+    }
+
+    /// Opens the earlier run at `index`, whatever its number is.
+    #[cfg(test)]
+    pub(crate) fn open_earlier_run_for_test(&mut self, index: usize, cx: &mut Context<Self>) {
+        let id = self.retained_runs[index].id;
+        self.switch_to_run(Some(id), cx);
     }
 
     /// What the first grid shows in its first cell.
@@ -5565,6 +6118,14 @@ impl ResultsView {
     /// column's source table is known (from the executed statement) and wins
     /// over a bare-name key.
     fn formatting_for_columns(&self, columns: &[ResultColumn]) -> ResultFormattingPreferences {
+        self.formatting_for_columns_of(columns, self.query_sql.as_deref())
+    }
+
+    fn formatting_for_columns_of(
+        &self,
+        columns: &[ResultColumn],
+        sql: Option<&str>,
+    ) -> ResultFormattingPreferences {
         let mut base = self.formatting_or_load();
         // The connection's own display time zone replaces the global one.
         crate::result_cell_format::apply_connection_display_zone(
@@ -5574,7 +6135,7 @@ impl ResultsView {
                 .and_then(|p| p.display_time_zone.as_ref()),
         );
         if base.column_overrides.keys().any(|key| key.contains('.')) {
-            let sources = crate::grid_bridge::column_sources(columns, self.query_sql.as_deref());
+            let sources = crate::grid_bridge::column_sources(columns, sql);
             crate::result_cell_format::resolve_qualified_overrides(&mut base, columns, &sources);
         }
         base
@@ -5598,7 +6159,81 @@ impl ResultsView {
         }
         // `mask=` directives mask copies and exports like override masks.
         crate::result_cell_format::inject_directive_masks(&mut fmt, columns, &self.format_hints);
+        let computed = self.computed_from_masked(slot, &fmt);
+        inject_suggested_masks(&mut fmt, columns, &computed, &revealed);
         fmt
+    }
+
+    /// The computed columns of `slot` whose formula reads one masked by `fmt`.
+    fn computed_from_masked(
+        &self,
+        slot: usize,
+        fmt: &ResultFormattingPreferences,
+    ) -> HashSet<usize> {
+        let Some(rs) = self.result_sets.get(slot) else {
+            return HashSet::new();
+        };
+        if self.computed_specs.is_empty() {
+            return HashSet::new();
+        }
+        let masked = masked_by(fmt, &rs.columns);
+        crate::computed_columns::computed_from(&self.computed_specs, &rs.columns, &masked)
+    }
+
+    /// `rows` of `slot` as its grid shows them, with the values of masked
+    /// columns hidden whatever the export settings are.
+    pub(crate) fn hide_masked(
+        &self,
+        slot: usize,
+        rows: Vec<Vec<CellValue>>,
+    ) -> Vec<Vec<CellValue>> {
+        let Some(rs) = self.result_sets.get(slot) else {
+            return Vec::new();
+        };
+        let mut fmt = self.effective_formatting_for_slot(slot);
+        fmt.exports_masked = true;
+        crate::result_cell_format::apply_export_masks(&rs.columns, rows, &fmt)
+    }
+
+    /// Whether the grid masks the cell at `grid_row` and `column`.
+    fn cell_is_hidden(&self, slot: usize, grid_row: usize, column: usize) -> bool {
+        self.source_cell_is_hidden(slot, self.source_index(slot, grid_row), column)
+    }
+
+    /// [`Self::cell_is_hidden`] for a row of the result itself.
+    pub(crate) fn source_cell_is_hidden(&self, slot: usize, row: usize, column: usize) -> bool {
+        let revealed = self.revealed_cells.get(slot);
+        self.masked_columns(slot).contains(&column)
+            && !revealed.is_some_and(|cells| cells.contains(&(row, column)))
+    }
+
+    /// The column and the value of each cell of `slot` revealed on its own.
+    fn revealed_values(&self, slot: usize) -> Vec<(usize, sqlly_datatable::CellValue)> {
+        let rows = self.result_sets.get(slot).map(|rs| &rs.rows);
+        let cells = self.revealed_cells.get(slot).into_iter().flatten();
+        cells
+            .filter_map(|&(row, column)| {
+                let cell = rows.and_then(|rows| rows.get(row)?.get(column).cloned());
+                let cell = cell.or_else(|| self.spill_cell_for_slot(slot, row, column))?;
+                Some((column, convert_cell(&cell)))
+            })
+            .collect()
+    }
+
+    /// `row`, the one at `grid_row`, as the grid shows it.
+    fn row_as_shown(&self, slot: usize, grid_row: usize, row: Vec<CellValue>) -> Vec<CellValue> {
+        let mut shown = self
+            .hide_masked(slot, vec![row.clone()])
+            .pop()
+            .unwrap_or_default();
+        let source_row = self.source_index(slot, grid_row);
+        let revealed = self.revealed_cells.get(slot).into_iter().flatten();
+        for (_, column) in revealed.filter(|(at, _)| *at == source_row) {
+            if let (Some(cell), Some(own)) = (shown.get_mut(*column), row.get(*column)) {
+                cell.clone_from(own);
+            }
+        }
+        shown
     }
 
     fn pad_reveal_slots(&mut self) {
@@ -5635,6 +6270,8 @@ impl ResultsView {
             &rs.columns,
             &self.format_hints,
         );
+        let computed = self.computed_from_masked(slot, &fmt);
+        inject_suggested_masks(&mut fmt, &rs.columns, &computed, &HashSet::new());
         rs.columns
             .iter()
             .enumerate()
@@ -5656,7 +6293,13 @@ impl ResultsView {
         };
         let names: Vec<String> = rs.columns.iter().map(|c| c.name.clone()).collect();
         let sql = self.query_sql.as_deref().unwrap_or_default();
-        let masked = sqlly_services::masking::columns_for_ai(
+        let known = !sql.trim().is_empty() && self.only_engine().is_some();
+        let earlier = self.viewing_run.is_some() || self.historical_banner.is_some();
+        if earlier && !known {
+            return (0..names.len()).collect();
+        }
+        let masked = sqlly_services::masking::columns_for_ai_from(
+            self.only_engine(),
             &self.masking_rules_or_load(),
             &self.masking_overrides(),
             sql,
@@ -5668,6 +6311,23 @@ impl ResultsView {
             .filter(|(_, masked)| *masked)
             .map(|(i, _)| i)
             .collect()
+    }
+
+    /// Every column of `slot` that something masks, whatever is revealed, and
+    /// those made from a masked one under another name.
+    fn never_sampled_columns(&self, slot: usize) -> HashSet<usize> {
+        let Some(rs) = self.result_sets.get(slot) else {
+            return HashSet::new();
+        };
+        let accepted = self.accepted_masks(slot);
+        let flags = self.mask_flags(&self.run_source(), &rs.columns, &accepted);
+        let flagged = flags.iter().enumerate().filter(|(_, masked)| **masked);
+        #[allow(unused_mut)]
+        let mut masked: HashSet<usize> = flagged.map(|(at, _)| at).collect();
+        masked.extend(self.rule_masked_columns(slot));
+        #[cfg(not(target_arch = "wasm32"))]
+        masked.extend(self.columns_read_from_masked(slot));
+        masked
     }
 
     /// Profile the active slot's columns through the optional decision
@@ -5704,17 +6364,12 @@ impl ResultsView {
         let rs = &self.result_sets[slot];
         let columns = rs.columns.clone();
         // Row values are sent only behind the separate `allow_row_data`
-        // opt-in, and rule-masked columns are never sampled even then.
+        // opt-in, and masked columns are not sampled even then.
         let samples = if config.allow_row_data {
-            #[allow(unused_mut)]
-            let mut rules_masked = self.rule_masked_columns(slot);
-            // A renamed column (`SELECT email AS x`) is no different here.
-            #[cfg(not(target_arch = "wasm32"))]
-            rules_masked.extend(self.columns_read_from_masked(slot));
             Some(crate::column_profile::collect_samples(
                 &columns,
                 &self.result_sets[slot].rows,
-                &rules_masked,
+                &self.never_sampled_columns(slot),
             ))
         } else {
             None
@@ -5778,6 +6433,7 @@ impl ResultsView {
         if let Some(set) = self.suggested_mask_accepted.get_mut(slot) {
             set.extend(targets);
         }
+        self.keep_accepted_masks(cx);
         self.invalidate_mask_cache();
         self.rebuild_slot_from_source(slot, cx);
     }
@@ -5815,6 +6471,7 @@ impl ResultsView {
         crate::preferences::PreferencesStore::new().set_masking_rules(rules.clone());
         self.masking_rules = Some(rules);
         self.invalidate_mask_cache();
+        self.mask_other_views(cx);
         self.rebuild_all_grids_from_source(cx);
         // Other tabs and windows mask the column too.
         cx.refresh_windows();
@@ -6089,6 +6746,7 @@ impl ResultsView {
         }
         self.invalidate_mask_cache();
         self.rebuild_slot_from_source(slot, cx);
+        self.mask_open_row(cx);
     }
 
     pub fn reveal_cell(
@@ -6104,6 +6762,7 @@ impl ResultsView {
         }
         self.invalidate_mask_cache();
         self.rebuild_slot_from_source(slot, cx);
+        self.mask_open_row(cx);
     }
 
     pub fn remask_all(&mut self, slot: usize, cx: &mut Context<Self>) {
@@ -6116,6 +6775,7 @@ impl ResultsView {
         }
         self.invalidate_mask_cache();
         self.rebuild_slot_from_source(slot, cx);
+        self.mask_other_views(cx);
     }
 
     pub fn reveal_all_active(&mut self, cx: &mut Context<Self>) {
@@ -6127,6 +6787,7 @@ impl ResultsView {
         }
         self.invalidate_mask_cache();
         self.rebuild_slot_from_source(slot, cx);
+        self.mask_open_row(cx);
     }
 
     pub fn request_open_masking_settings(&mut self, cx: &mut Context<Self>) {
@@ -6266,6 +6927,11 @@ impl ResultsView {
         cx: &mut Context<Self>,
     ) {
         self.clear(cx);
+        // The run that was shown is gone from here; it must not come back
+        // when an earlier one is closed.
+        self.viewing_run = None;
+        self.current_run_snapshot = None;
+        self.current_run = None;
         self.masking_sources = origin
             .connections
             .into_iter()
@@ -6276,6 +6942,12 @@ impl ResultsView {
             .as_deref()
             .map(crate::query_format::parse)
             .unwrap_or_default();
+        self.computed_specs = origin
+            .sql
+            .as_deref()
+            .map(crate::computed_columns::parse)
+            .unwrap_or_default();
+        self.computed_plans.clear();
         self.query_sql = origin.sql;
         self.invalidate_query_meta_cache();
         self.note_masking();
@@ -6468,6 +7140,15 @@ impl ResultsView {
         let Some(column_name) = rs.columns.get(result_col).map(|column| column.name.clone()) else {
             return;
         };
+        if matches!(action, crate::cell_actions::CellAction::SaveToFile(_)) {
+            let row = match self.spill_backings.get(slot) {
+                Some(Some(_)) => source_row_index,
+                _ => self.source_index(slot, source_row_index),
+            };
+            if self.source_cell_is_hidden(slot, row, result_col) {
+                return;
+            }
+        }
         let row = match self.spill_backings.get(slot) {
             Some(Some(backing)) => backing
                 .pager
@@ -7372,6 +8053,7 @@ impl ResultsView {
         cx.emit(ResultsViewEvent::CopyUpdateRequested {
             result_set_index: rs.index,
             columns: rs.columns.clone(),
+            masked: self.masked_columns(slot),
             rows,
             sample_row,
             sql: self.query_sql.clone().unwrap_or_default(),
@@ -7440,6 +8122,16 @@ impl ResultsView {
     /// One source row for the record form, spill-aware (single-row page,
     /// never a whole-set read).
     fn form_row(&self, slot: usize, row_index: usize, cx: &gpui::App) -> Option<Vec<CellValue>> {
+        let row = self.form_source_row(slot, row_index, cx)?;
+        Some(self.row_as_shown(slot, row_index, row))
+    }
+
+    fn form_source_row(
+        &self,
+        slot: usize,
+        row_index: usize,
+        cx: &gpui::App,
+    ) -> Option<Vec<CellValue>> {
         if self.spill_backings.get(slot).is_some_and(|b| b.is_some()) {
             let backing = self.spill_backings.get(slot)?.as_ref()?;
             return backing
@@ -7574,7 +8266,7 @@ impl ResultsView {
                 ..Default::default()
             },
             move |window, cx| {
-                let view = cx.new(|_| PoppedOutRowForm { source, form });
+                let view = cx.new(|cx| PoppedOutRowForm::new(source, form, cx));
                 cx.new(|cx| gpui_component::Root::new(view, window, cx))
             },
         );
@@ -7681,7 +8373,8 @@ impl ResultsView {
             self.spill_rows_for_slot_capped(slot, cap.saturating_add(1))
         {
             let truncated = spill_rows.len() > cap;
-            (spill_rows.into_iter().take(cap).collect(), truncated)
+            let rows = spill_rows.into_iter().take(cap).collect();
+            (self.hide_masked(slot, rows), truncated)
         } else {
             let display_indices: Vec<usize> = self
                 .grid_views
@@ -9052,6 +9745,8 @@ impl ResultsView {
             let row_count = rows.len();
             let db = self.source_db_type();
             let envelope = crate::result_export::sqlly_export_envelope(db, &columns, &rows);
+            let envelope =
+                crate::import_export::with_masked(envelope, &self.masked_here(slot), false);
             let query = self.query_sql.clone().unwrap_or_default();
             let outcome = SnapshotStore::default_store().save_new(
                 &name,
@@ -10421,6 +11116,7 @@ impl ResultsView {
         self.formatting = Some(fmt);
         self.invalidate_selection_stats();
         self.invalidate_mask_cache();
+        self.mask_other_views(cx);
         for i in 0..self.result_sets.len() {
             if self.grid_views.get(i).is_some_and(|g| g.is_some()) {
                 self.rebuild_slot_from_source(i, cx);
@@ -10844,6 +11540,10 @@ impl ResultsView {
                         None => (None, false),
                     }
                 } else {
+                    match self.left_out_of_export(format) {
+                        Ok(None) => {}
+                        Ok(Some(note)) | Err(note) => self.note_copy_notice(note, cx),
+                    }
                     match self.export_string_capped(format, result_export::EXPORT_MAX_ROWS, cx) {
                         Some((text, truncated)) => (Some(text.into_bytes()), truncated),
                         None => (None, false),
@@ -10969,6 +11669,14 @@ impl ResultsView {
         format: ExportFormat,
         cx: &mut Context<Self>,
     ) -> ClipboardExport {
+        let left_out = match self.left_out_of_export(format) {
+            Ok(left_out) => left_out,
+            Err(message) => {
+                self.last_export_notice = Some(message);
+                cx.notify();
+                return ClipboardExport::NothingToExport;
+            }
+        };
         match self.export_string_capped_counted(
             format,
             result_export::EXPORT_MAX_ROWS,
@@ -10977,7 +11685,11 @@ impl ResultsView {
         ) {
             Some((text, truncated, rows)) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                self.push_export_copied_message(format, rows, cx);
+                let copied = self.push_export_copied_message(format, rows, cx);
+                if let Some(left_out) = left_out {
+                    self.last_export_notice = Some(format!("{copied} · {left_out}"));
+                    self.note_copy_notice(left_out, cx);
+                }
                 ClipboardExport::Copied { rows, truncated }
             }
             // No active result set. The Export control still renders on a tab
@@ -11265,15 +11977,25 @@ impl ResultsView {
         crate::export_stream::ExportSource,
     )> {
         let rs = self.active_result_set()?;
+        let prefs = self.effective_formatting_for_slot(self.active_tab);
+        let mut formats = prefs.column_overrides.values();
+        let masks = formats.any(|f| f.kind == ResultKind::Mask);
         let source = match self.spill_backings.get(self.active_tab) {
             Some(Some(backing)) => crate::export_stream::ExportSource::Spill {
                 path: backing.path.clone(),
                 total: backing.total,
+                masking: masks.then(|| Box::new(prefs)),
             },
-            _ => crate::export_stream::ExportSource::Rows(
-                self.visible_rows_for_slot_capped(self.active_tab, usize::MAX, cx)
-                    .0,
-            ),
+            _ => {
+                let (rows, _) = self.visible_rows_for_slot_capped(self.active_tab, usize::MAX, cx);
+                match masks {
+                    true => crate::export_stream::ExportSource::MaskedRows {
+                        rows,
+                        masking: Box::new(prefs),
+                    },
+                    false => crate::export_stream::ExportSource::Rows(rows),
+                }
+            }
         };
         Some((rs.columns.clone(), self.source_db_type(), source))
     }
@@ -11332,9 +12054,23 @@ impl ResultsView {
         let prefs = self.effective_formatting_for_slot(self.active_tab);
         let rows = crate::result_cell_format::apply_export_masks(&rs.columns, rows, &prefs);
         let exported = rows.len();
-        let text =
-            export_text_for_format_with(format, self.source_db_type(), &rs.columns, &rows, opts)?;
+        let masks = ExportMasks::of(&prefs);
+        let db = self.source_db_type();
+        let text = export_masked_text(format, db, &rs.columns, &rows, &masks, opts).ok()??;
         Some((text, truncated, exported))
+    }
+
+    /// What a script of the active result in `format` leaves out because it is
+    /// masked; an error when that is every column.
+    fn left_out_of_export(&self, format: ExportFormat) -> Result<Option<String>, String> {
+        let Some(rs) = self.active_result_set() else {
+            return Ok(None);
+        };
+        let masks = ExportMasks::of(&self.effective_formatting_for_slot(self.active_tab));
+        let left_out = masks.left_out(format, &rs.columns);
+        left_out
+            .map(|note| note.map(crate::localization::message))
+            .map_err(crate::localization::message)
     }
 
     /// Export the active result set as binary bytes (XLSX).
@@ -11408,6 +12144,7 @@ impl ResultsView {
                 columns,
                 rows,
                 opts,
+                masks: ExportMasks::of(&prefs),
                 mask_prefs: Some(prefs),
             }
         };
@@ -11662,14 +12399,18 @@ impl ResultsView {
             if values.is_empty() {
                 return None;
             }
-            let kind = infer_result_kind_for(self.classification_db(), Some(column));
             let prefs = self.effective_formatting_for_slot(slot);
+            let kind = match prefs.column_overrides.get(&column.name) {
+                Some(own) if own.kind == ResultKind::Mask => ResultKind::Mask,
+                _ => infer_result_kind_for(self.classification_db(), Some(column)),
+            };
             selection_stats::footer(&values, kind, &prefs)
         })
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.result_sets.clear();
+        self.replaced_source = None;
         self.invalidate_column_signature_cache();
         self.invalidate_mask_cache();
         self.invalidate_selection_stats();
@@ -11745,6 +12486,7 @@ impl ResultsView {
         self.result_profile_grid = None;
         self.result_profile_caption = String::new();
         self.result_profile = None;
+        self.result_profile_of = None;
         self.result_profile_sql = None;
         self.result_profile_filter = crate::result_profiler::ProfileFilter::default();
         self.result_profile_indices = Vec::new();
@@ -11789,10 +12531,29 @@ impl ResultsView {
     /// Record the engine behind the connection this view's next results come
     /// from, so result-driven SQL generation speaks that engine's dialect.
     pub fn set_source_db_type(&mut self, db: sqlly_lang::sqlmodel::DatabaseType) {
+        self.keep_source_of_shown_run();
+        self.several_engines = false;
         if self.source_db_type != Some(db) {
             self.source_db_type = Some(db);
             self.invalidate_query_meta_cache();
         }
+    }
+
+    /// [`Self::set_source_db_type`] for a run on the engines of `all`.
+    pub fn set_source_db_types(
+        &mut self,
+        all: impl IntoIterator<Item = sqlly_lang::sqlmodel::DatabaseType>,
+    ) {
+        let mut all = all.into_iter();
+        let first = all.next().unwrap_or_default();
+        self.set_source_db_type(first);
+        self.several_engines = all.any(|db| db != first);
+    }
+
+    /// The engine that every result came from, or `None` when it is not known
+    /// or there are several.
+    pub fn only_engine(&self) -> Option<sqlly_lang::sqlmodel::DatabaseType> {
+        self.source_db_type.filter(|_| !self.several_engines)
     }
 
     /// The engine the shown results came from, when one is known; `None`
@@ -11807,6 +12568,7 @@ impl ResultsView {
     /// engine-independently, which beats reading them as whatever the tab
     /// is connected to now.
     pub fn set_results_engine(&mut self, db: Option<sqlly_lang::sqlmodel::DatabaseType>) {
+        self.several_engines = false;
         if self.source_db_type != db {
             self.source_db_type = db;
             self.invalidate_query_meta_cache();
@@ -12463,7 +13225,9 @@ impl ResultsView {
                 match selection {
                     sqlly_datatable::Selection::Cell(row, col) => {
                         let source_row = self.source_row_index_for_grid(slot, row, state);
-                        if self.truncated_cell(slot, source_row, col).is_some() {
+                        if self.truncated_cell(slot, source_row, col).is_some()
+                            && !self.copies_masked(slot, col)
+                        {
                             SingleCellCopy::Hydrate { source_row, col }
                         } else if let Some(rs) = self.result_set_at(slot) {
                             let cell_opt = if let Some(Some(backing)) =
@@ -12608,11 +13372,13 @@ impl ResultsView {
             }
             (selection, columns, rows)
         };
-        let prefs = self.effective_formatting_for_slot(slot);
-        let rows = crate::result_cell_format::apply_export_masks(&columns, rows, &prefs);
+        let formatting = self.effective_formatting_for_slot(slot);
+        let rows = crate::result_cell_format::apply_export_masks(&columns, rows, &formatting);
         if let sqlly_datatable::Selection::Cell(row, col) = selection {
             let source_row = self.source_row_index_for_grid(slot, row, state_entity.read(cx));
-            if self.truncated_cell(slot, source_row, col).is_some() {
+            if self.truncated_cell(slot, source_row, col).is_some()
+                && !self.copies_masked(slot, col)
+            {
                 self.request_cell_hydration(
                     slot,
                     source_row,
@@ -12641,14 +13407,23 @@ impl ResultsView {
         let text = match fmt {
             CopyFormat::Tsv => result_export::tsv_with(&columns, &rows, &opts),
             CopyFormat::Csv => result_export::csv_with(&columns, &rows, &opts),
-            other => export_text_for_format_with(
-                other.export_format(),
-                self.source_db_type(),
-                &columns,
-                &rows,
-                &opts,
-            )
-            .unwrap_or_default(),
+            other => {
+                let format = other.export_format();
+                let masks = ExportMasks::of(&formatting);
+                match masks.left_out(format, &columns) {
+                    Ok(None) => {}
+                    Ok(Some(note)) => {
+                        self.note_copy_notice(crate::localization::message(note), cx);
+                    }
+                    Err(refused) => {
+                        self.note_copy_notice(crate::localization::message(refused), cx);
+                        return;
+                    }
+                }
+                let db = self.source_db_type();
+                let text = export_masked_text(format, db, &columns, &rows, &masks, &opts);
+                text.ok().flatten().unwrap_or_default()
+            }
         };
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
     }
@@ -12894,9 +13669,6 @@ impl ResultsView {
     }
 
     pub fn start_query(&mut self, cx: &mut Context<Self>) {
-        // Supersede any prior run: its still-draining pump must not land
-        // events in this run's view (see `handle_event_for_run`).
-        self.run_generation += 1;
         // Save current result sets as "previous" if difference tracking is on.
         if self.track_difference && !self.result_sets.is_empty() {
             self.previous_result_sets = self
@@ -12926,9 +13698,14 @@ impl ResultsView {
             }
         }
         self.retain_history_before_new_run(cx);
+        // Supersede any prior run: its still-draining pump must not land
+        // events in this run's view (see `handle_event_for_run`). The prior
+        // run was kept under its own number above.
+        self.run_generation += 1;
         self.pending_keep_results = false;
         self.viewing_run = None;
         self.current_run_snapshot = None;
+        self.current_run = None;
         self.clear(cx);
         self.execution_error_offset = None;
         self.execution_error_headline = None;
@@ -12954,6 +13731,7 @@ impl ResultsView {
         self.elapsed_ms
     }
 
+    #[cfg(test)]
     pub fn execution_error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -13204,7 +13982,6 @@ impl ResultsView {
 
     /// True when the latest query run completed cleanly without errors or
     /// cancellation.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn completed_successfully(&self) -> bool {
         !self.is_running && self.completed_wall.is_some() && self.error.is_none()
     }
@@ -13891,6 +14668,12 @@ impl ResultsView {
         }
     }
 
+    /// Whether copies of `col` hold the mask instead of the value.
+    fn copies_masked(&self, slot: usize, col: usize) -> bool {
+        self.effective_formatting_for_slot(slot).exports_masked
+            && self.masked_columns(slot).contains(&col)
+    }
+
     pub fn request_cell_hydration(
         &mut self,
         slot: usize,
@@ -13900,6 +14683,13 @@ impl ResultsView {
         cx: &mut Context<Self>,
     ) {
         if self.historical_banner.is_some() {
+            return;
+        }
+        let hidden = match purpose {
+            crate::cell_hydration::HydratePurpose::Copy => self.copies_masked(slot, col),
+            _ => self.source_cell_is_hidden(slot, source_row, col),
+        };
+        if hidden {
             return;
         }
         let Some((sql, result_set_index)) = self.result_set_sql_and_index(slot) else {
@@ -14949,6 +15739,8 @@ impl ResultsView {
                     .map(|p| p.columns.iter().map(|c| c.name.clone()).collect())
                     .unwrap_or_default(),
             )
+            .with_masked_columns(self.masked_columns(slot))
+            .with_revealed_cells(self.revealed_values(slot))
             .with_source_db(self.classification_db())
             .with_relay_route(self.results_via_relay())
             .with_enum_menu(self.enum_menu_for_slot(slot))
@@ -15198,6 +15990,8 @@ impl ResultsView {
             .with_fk_label_headers(fk_headers)
             .with_column_types(column_types)
             .with_columns(result_columns, marker)
+            .with_masked_columns(self.masked_columns(slot_idx))
+            .with_revealed_cells(self.revealed_values(slot_idx))
             .with_source_db(self.classification_db())
             .with_relay_route(self.results_via_relay())
             .with_enum_menu(self.enum_menu_for_slot(slot_idx))
@@ -15939,6 +16733,32 @@ impl ResultsView {
         // close, before the backings are dropped and the files deleted.
         self.discard_spill_drills();
     }
+}
+
+/// Which of `columns` `fmt` masks.
+fn masked_by(fmt: &ResultFormattingPreferences, columns: &[ResultColumn]) -> Vec<bool> {
+    let masked = |column: &ResultColumn| {
+        let own = fmt.column_overrides.get(&column.name);
+        own.is_some_and(|own| own.kind == ResultKind::Mask)
+    };
+    columns.iter().map(masked).collect()
+}
+
+/// The columns that a `mask=` directive or `accepted` masks.
+#[cfg(not(target_arch = "wasm32"))]
+fn masked_here_in(
+    columns: &[ResultColumn],
+    hints: &[crate::query_format::QueryFormatHint],
+    accepted: Option<&HashSet<usize>>,
+) -> Vec<usize> {
+    let mut prefs = ResultFormattingPreferences::default();
+    crate::result_cell_format::inject_directive_masks(&mut prefs, columns, hints);
+    let here = |(i, column): &(usize, &ResultColumn)| {
+        accepted.is_some_and(|set| set.contains(i))
+            || prefs.column_overrides.contains_key(&column.name)
+    };
+    let columns = columns.iter().enumerate();
+    columns.filter(here).map(|(i, _)| i).collect()
 }
 
 /// Extract the column index and row range from a grid `Selection` for

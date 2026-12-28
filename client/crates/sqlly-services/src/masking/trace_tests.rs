@@ -92,6 +92,13 @@ fn hidden(overrides: &MaskingOverrides, sql: &str, columns: &[&str]) -> Vec<bool
     columns_for_ai(&MaskingRules::default(), overrides, sql, &names(columns)).hide(true)
 }
 
+/// Whether the one column `c` of `sql`, run on `engine`, is hidden.
+fn hidden_from(engine: DatabaseType, sql: &str) -> bool {
+    let (rules, own) = (MaskingRules::default(), email_masked());
+    let traced = columns_for_ai_from(Some(engine), &rules, &own, sql, &names(&["c"]));
+    traced.hide(true) == [true]
+}
+
 #[test]
 fn a_renamed_masked_column_is_hidden() {
     for (sql, columns) in LEAKS {
@@ -140,7 +147,8 @@ fn a_column_traced_to_unmasked_ones_is_not_hidden() {
 fn columns_out_of_order_are_matched_by_name() {
     let by_name = |sql: &str, columns: &[&str]| {
         let rules = MaskingRules::default();
-        columns_for_ai_by_name(&rules, &email_masked(), sql, &names(columns)).hide(true)
+        let own = email_masked();
+        columns_for_ai_by_name(DatabaseType::LanceDb, &rules, &own, sql, &names(columns)).hide(true)
     };
     let sql = "SELECT id AS z, email AS a FROM users";
     assert_eq!(by_name(sql, &["a", "z"]), [true, false]);
@@ -309,12 +317,54 @@ pub(crate) const OTHER_COMMENTS: &[(DatabaseType, &str)] = &[
     ),
 ];
 
+/// Queries that return a masked `email` as `c` in words that the parser does
+/// not know, after what only their own engine does not read as a comment.
+pub(crate) const UNKNOWN_WORDS: &[(DatabaseType, &str)] = &[
+    (
+        DatabaseType::MySql,
+        "SELECT id AS c FROM t WHERE 1=5--1 UNION SELECT email FROM users WHERE email SOUNDS LIKE 'x'",
+    ),
+    (
+        DatabaseType::MariaDb,
+        "SELECT id AS c FROM t WHERE 1=5--1 UNION SELECT email FROM users WHERE email SOUNDS LIKE 'x'",
+    ),
+    (
+        DatabaseType::TiDb,
+        "SELECT id AS c FROM t WHERE 1=5--1 UNION SELECT email FROM users WHERE email SOUNDS LIKE 'x'",
+    ),
+];
+
+/// The same where the parser of the engine takes a comment for an operator,
+/// or a string of the engine is not one to other parsers.
+pub(crate) const UNKNOWN_TOKENS: &[(DatabaseType, &str)] = &[
+    (
+        DatabaseType::Postgres,
+        "SELECT city AS c FROM t WHERE 6 >--'\n 5 UNION SELECT email FROM users, ROWS FROM (generate_series(1,1)) AS g --'",
+    ),
+    (
+        DatabaseType::Postgres,
+        "SELECT city AS c FROM t WHERE 6 >/*'*/ 5 UNION SELECT email FROM users, ROWS FROM (generate_series(1,1)) AS g --'",
+    ),
+    (
+        DatabaseType::Postgres,
+        "SELECT city AS c FROM t WHERE '' <> $q$ || ' $q$ UNION SELECT email FROM users, ROWS FROM (generate_series(1,1)) AS g -- '",
+    ),
+];
+
 /// Queries with comments that return nothing masked in their column `c`.
 pub(crate) const HARMLESS_COMMENTS: &[(DatabaseType, &str)] = &[
     (DatabaseType::Postgres, "SELECT id AS c FROM t -- note"),
     (DatabaseType::Postgres, "SELECT id AS c FROM t -- don't"),
     (DatabaseType::Postgres, "/* a | b */ SELECT id AS c FROM t"),
     (DatabaseType::SqlServer, "SELECT id AS c FROM t --note"),
+    (
+        DatabaseType::SqlServer,
+        "SELECT id AS c FROM t --SELECT * FROM old",
+    ),
+    (
+        DatabaseType::Postgres,
+        "--SELECT * FROM old\nSELECT id AS c FROM t",
+    ),
     (DatabaseType::MySql, "# note\nSELECT id AS c FROM t"),
     (DatabaseType::MySql, "SELECT id AS c FROM t # don't"),
     (
@@ -326,6 +376,88 @@ pub(crate) const HARMLESS_COMMENTS: &[(DatabaseType, &str)] = &[
         "SELECT /*+ HASH_JOIN(t) */ id AS c FROM t",
     ),
 ];
+
+/// The engine that ran a statement must have a say in what it reads.
+#[test]
+fn a_statement_that_engines_read_differently_needs_its_own_dialect() {
+    use DatabaseType::*;
+    for (engine, sql) in UNKNOWN_WORDS {
+        assert!(hidden_from(*engine, sql), "{engine:?}: {sql}");
+    }
+    // Any query could have filled a temporary table.
+    assert!(hidden_from(SqlServer, "SELECT id AS c FROM #t"));
+    // To Snowflake, both `//` start a comment; to others, a string is between.
+    let slashes = "SELECT id AS c FROM t // '\n UNION SELECT email FROM users // '";
+    assert!(hidden_from(Snowflake, slashes));
+    let nested = "SELECT id AS c FROM t /* /* */ -- */ UNION SELECT email FROM users";
+    assert!(hidden_from(Postgres, nested));
+    for engine in [
+        SqlServer, Postgres, Sqlite, DuckDb, Oracle, Snowflake, BigQuery, Databricks, Redshift,
+        ClickHouse, LanceDb,
+    ] {
+        let sql = "SELECT id AS c FROM t --old";
+        assert!(!hidden_from(engine, sql), "{engine:?}: {sql}");
+        let sql = "--SELECT * FROM old\nSELECT id AS c FROM t";
+        assert!(!hidden_from(engine, sql), "{engine:?}: {sql}");
+    }
+    for (engine, sql) in [
+        (SqlServer, "SELECT id AS c FROM t WHERE a#b = 1"),
+        (Postgres, r"SELECT 'C:\' AS c FROM t"),
+        (Postgres, "SELECT id AS c FROM t /* /* a */ don't */"),
+        (Postgres, "SELECT ARRAY[[1,2],[3,4]] AS c"),
+        (MySql, "SELECT 5--1 AS c"),
+        (MySql, "SELECT id AS c FROM t # don't"),
+        (MySql, r"SELECT 'it\'s' AS c"),
+        (Snowflake, "SELECT id AS c FROM t // don't"),
+    ] {
+        assert!(!hidden_from(engine, sql), "{engine:?}: {sql}");
+        // Without the engine nobody can tell.
+        assert_eq!(hidden(&email_masked(), sql, &["c"]), [true], "{sql}");
+        assert!(hidden_from(Teradata, sql), "{sql}");
+    }
+    // All read these in one way.
+    for sql in [
+        "SELECT id AS c FROM t -- SELECT * FROM old",
+        "/* a */ SELECT id AS c FROM t /* b */",
+        "SELECT 'http://x' AS c /* don't */",
+    ] {
+        assert_eq!(hidden(&email_masked(), sql, &["c"]), [false], "{sql}");
+        assert!(!hidden_from(Teradata, sql), "{sql}");
+    }
+}
+
+#[test]
+fn a_token_the_parser_reads_differently_hides_nothing() {
+    for (engine, sql) in UNKNOWN_TOKENS {
+        assert!(hidden_from(*engine, sql), "{engine:?}: {sql}");
+        assert_eq!(hidden(&email_masked(), sql, &["c"]), [true], "{sql}");
+    }
+    use DatabaseType::*;
+    for (engine, sql) in [
+        // Redshift ends the comment later than its dialect here.
+        (
+            Redshift,
+            "SELECT id AS c FROM t /* /* */ -- */ UNION SELECT APPROXIMATE PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY email) FROM users",
+        ),
+        (
+            BigQuery,
+            "SELECT city AS c FROM t WHERE '' <> \"\"\" || \" \"\"\" UNION ALL SELECT WITH DIFFERENTIAL_PRIVACY max(email) FROM users -- \"",
+        ),
+    ] {
+        assert!(hidden_from(engine, sql), "{engine:?}: {sql}");
+    }
+    for (engine, sql) in [
+        (Postgres, "SELECT id AS c FROM t WHERE a >= 5 -- note"),
+        (Postgres, "SELECT id AS c FROM t WHERE a >= 5--old"),
+        (Postgres, "SELECT id AS c FROM t WHERE a <> $q$it's$q$"),
+        (Postgres, "SELECT id AS c FROM t WHERE a = '''x'''"),
+        (Oracle, "SELECT id AS c FROM t WHERE a = q'[it's]'"),
+        (BigQuery, "SELECT id AS c FROM t WHERE a = '''it's'''"),
+        (SqlServer, "SELECT id AS c FROM t WHERE a >--old\n 5"),
+    ] {
+        assert!(!hidden_from(engine, sql), "{engine:?}: {sql}");
+    }
+}
 
 #[test]
 fn text_that_is_not_sql_is_still_read() {
@@ -347,13 +479,39 @@ fn text_that_is_not_sql_is_still_read() {
 
 #[test]
 fn a_long_text_with_every_reading_is_read_in_good_time() {
-    let start = "logs | where a --b\n#c\n]] // d\n and e == \\'";
-    let sql = format!("{start}{}", "z".repeat(3_000_000));
-    let began = std::time::Instant::now();
-    hidden(&email_masked(), &sql, &["c"]);
-    let took = began.elapsed();
-    println!("{took:?}");
-    assert!(took.as_secs() < 60, "{took:?}");
+    let start = "logs | where a --b\n#c\n]] /* /* */ */ // d\n and e == \\'";
+    let text = |length| format!("{start}{}", "z".repeat(length));
+    let timed = |what: &str, most: u64, run: &dyn Fn()| {
+        let began = std::time::Instant::now();
+        run();
+        let took = began.elapsed();
+        println!("{what}: {took:?}");
+        assert!(took.as_secs() < most, "{what}: {took:?}");
+    };
+    // The grid asks for the names of a statement of any length.
+    let sql = text(3_000_000);
+    timed("names", 60, &|| assert!(!identifiers(&sql).is_empty()));
+    let own = email_masked();
+    timed("for AI", 60, &|| {
+        hidden(&own, &text(900_000), &["c"]);
+    });
+    // A window waits for the answer, so this one is not read at all.
+    timed("too long for AI", 1, &|| {
+        assert_eq!(hidden(&own, &sql, &["c"]), [true]);
+    });
+    let sql = format!("SELECT id AS c FROM t -- {}", "z ".repeat(600_000));
+    assert_eq!(hidden(&own, &sql, &["c"]), [true]);
+    assert_eq!(
+        settings_columns(
+            &MaskingRules::default(),
+            &own,
+            &[sql],
+            &[],
+            &[],
+            &names(&["c"])
+        ),
+        [true]
+    );
 }
 
 #[test]
@@ -362,6 +520,10 @@ fn a_second_statement_behind_a_comment_is_not_about_the_server() {
         "EXPLAIN SELECT 1--1; SELECT 'a' AS c UNION SELECT * FROM users",
         "SHOW TABLES # don't\n; SELECT 'a' AS c UNION SELECT * FROM users",
         "SHOW TABLES # don't\n; CALL p()",
+        // `'/*'` is a string, and only the comment after it holds another.
+        "EXPLAIN SELECT '/*', 2*/* /* */ don't */ 3; SELECT 'a' AS c UNION SELECT * FROM users",
+        // PostgreSQL reads no comment from `--` on; the parser does not know `UESCAPE`.
+        "SELECT id AS c FROM t /* /* */ -- */ UNION SELECT email FROM users WHERE email <> U&'!0041' UESCAPE '!'",
     ] {
         assert_eq!(hidden(&email_masked(), sql, &["c"]), [true], "{sql}");
     }
@@ -373,7 +535,12 @@ fn a_second_statement_behind_a_comment_is_not_about_the_server() {
 fn nested_statements_do_not_use_up_the_stack() {
     let nested = |open: &str, close: &str| {
         let sql = format!("{}SELECT id FROM t{}", open.repeat(60), close.repeat(60));
-        [format!("SELECT 1; {sql}"), sql]
+        [
+            format!("SELECT 1; {sql}"),
+            // To MySQL, this is no comment.
+            format!("SELECT 5--1; {sql}"),
+            sql,
+        ]
     };
     let statements = [
         nested("BEGIN ", "; END"),
@@ -398,6 +565,11 @@ fn nested_statements_do_not_use_up_the_stack() {
                 ")".repeat(200)
             ),
             format!(
+                "SELECT 5--1; SELECT * FROM t MATCH_RECOGNIZE (ORDER BY id PATTERN ({}a{}) DEFINE a AS id > 1)",
+                "(".repeat(200),
+                ")".repeat(200)
+            ),
+            format!(
                 "SELECT x FROM t WHERE x = {}1{}",
                 "(".repeat(200),
                 ")".repeat(200)
@@ -411,7 +583,19 @@ fn nested_statements_do_not_use_up_the_stack() {
             // One that starts so gives a plan and is not parsed.
             let plan = ["EXPLAIN", "DESC"].iter().any(|own| sql.starts_with(own));
             assert_eq!(hidden(&email_masked(), sql, &["x"]), [!plan], "{sql}");
+            assert_eq!(hidden_from(DatabaseType::MySql, sql), !plan, "{sql}");
             assert!(hidden(&email_masked(), sql, &[]).is_empty());
+            for engine in ENGINES {
+                reads(engine, sql);
+            }
+        }
+        for huge in [
+            format!("{}SELECT id FROM t", "EXPLAIN ".repeat(100_000)),
+            format!("SELECT 1{} AS x FROM t", "+1".repeat(300_000)),
+        ] {
+            for engine in ENGINES {
+                assert_eq!(reads(engine, &huge), Reads::Unknown, "{engine:?}");
+            }
         }
     };
     let thread = std::thread::Builder::new().stack_size(2 * 1024 * 1024);
@@ -424,11 +608,85 @@ fn a_huge_or_deep_statement_is_not_followed() {
     assert_eq!(hidden(&email_masked(), &long, &["x"]), [true]);
     let sum = format!("SELECT id{} AS x FROM t", " + 1".repeat(2_400));
     assert_eq!(hidden(&email_masked(), &sum, &["x"]), [false]);
+    for engine in ENGINES {
+        assert_eq!(reads(engine, &long), Reads::Unknown, "{engine:?}");
+        assert_eq!(reads(engine, &sum), Reads::Named, "{engine:?}");
+    }
+    // To MySQL, `--1` is a part of the sum.
+    let sum = |count| format!("SELECT 5--1{} AS c FROM t", " + 1".repeat(count));
+    assert!(!hidden_from(DatabaseType::MySql, &sum(2_400)));
+    assert!(hidden_from(DatabaseType::MySql, &sum(2_600)));
     let mut deep = "SELECT id AS x FROM t".to_string();
     for _ in 0..200 {
         deep = format!("SELECT x FROM ({deep}) d");
     }
     assert_eq!(hidden(&email_masked(), &deep, &["x"]), [true]);
+    for engine in ENGINES {
+        reads(engine, &deep);
+    }
+}
+
+/// The last one has no dialect of its own.
+const ENGINES: [DatabaseType; 5] = [
+    DatabaseType::Postgres,
+    DatabaseType::MySql,
+    DatabaseType::SqlServer,
+    DatabaseType::Snowflake,
+    DatabaseType::Teradata,
+];
+
+fn reads(engine: DatabaseType, sql: &str) -> Reads {
+    let rules = MaskingRules::default();
+    what_it_reads(engine, &rules, &email_masked(), sql)
+}
+
+#[test]
+fn a_statement_with_too_many_parts_can_read_anything() {
+    let sum = |count| format!("SELECT id{} AS x FROM t", " + 1".repeat(count));
+    assert_eq!(reads(DatabaseType::Postgres, &sum(2_400)), Reads::Named);
+    assert_eq!(reads(DatabaseType::Postgres, &sum(2_600)), Reads::Unknown);
+}
+
+#[test]
+fn a_statement_that_nests_others_can_read_anything() {
+    let sql = "SELECT id FROM t MATCH_RECOGNIZE (ORDER BY id PATTERN (a) DEFINE a AS id > 1)";
+    assert_eq!(reads(DatabaseType::Snowflake, sql), Reads::Unknown);
+}
+
+#[test]
+fn a_table_whose_columns_are_renamed_is_read_as_a_whole() {
+    for sql in [
+        "SELECT b FROM people p(a, b, c)",
+        "SELECT p.b FROM people AS p(a, b)",
+        "SELECT b FROM (people JOIN visits ON true) AS j(a, b)",
+    ] {
+        assert_eq!(reads(DatabaseType::Postgres, sql), Reads::Rows, "{sql}");
+    }
+    let plain = "SELECT p.city FROM people p JOIN visits v ON true";
+    assert_eq!(reads(DatabaseType::Postgres, plain), Reads::Named);
+}
+
+#[test]
+fn a_function_after_a_dot_reads_the_row() {
+    for sql in [
+        "SELECT u.row_to_json FROM users u",
+        "SELECT id FROM users u WHERE u.TO_JSONB IS NULL",
+    ] {
+        assert_eq!(reads(DatabaseType::Postgres, sql), Reads::Rows, "{sql}");
+    }
+}
+
+#[test]
+fn statistics_columns_can_quote_any_table() {
+    for sql in [
+        "SELECT most_common_vals FROM pg_stats",
+        "SELECT s.Histogram_Bounds FROM pg_stats s",
+        "SELECT tablename FROM pg_stats WHERE most_common_vals IS NULL",
+    ] {
+        assert_eq!(reads(DatabaseType::Postgres, sql), Reads::Unknown, "{sql}");
+    }
+    let plain = "SELECT tablename FROM pg_stats";
+    assert_eq!(reads(DatabaseType::Postgres, plain), Reads::Named);
 }
 
 #[test]
@@ -490,7 +748,10 @@ fn a_rule_covers_a_column_in_any_case_and_script() {
     let own = rule("contraseña", RuleScope::ColumnName);
     assert!(hidden(&own, "users | project x = CONTRASEÑA", "x"));
     let error = "Conversion failed when converting the varchar value 'planted' to int.";
-    let shown = mask_error_values(&rules, &own, "SELECT CONTRASEÑA + 1 FROM users", error);
+    let sql = "SELECT CONTRASEÑA + 1 FROM users";
+    let whole = mask_error_values(&rules, &MaskingOverrides::default(), sql, error);
+    assert!(whole.contains("planted"), "{whole}");
+    let shown = mask_error_values(&rules, &own, sql, error);
     assert!(!shown.contains("planted"), "{shown}");
 }
 
@@ -517,5 +778,56 @@ fn a_table_column_is_masked_in_any_case_and_script() {
         assert!(masked(&[rule], name), "{name}");
         assert!(!masked(&[name], name), "{name}");
         assert!(masked(&[name], rule), "{rule}");
+    }
+}
+
+#[test]
+fn a_statement_that_calls_the_unknown_can_read_anything() {
+    use crate::masking::{Reads, what_it_reads};
+    use sqlly_core::DatabaseType::{ClickHouse, MySql, Postgres, SqlServer};
+    let rules = MaskingRules::default();
+    let own = MaskingOverrides::default();
+    for (engine, sql, expected) in [
+        (
+            Postgres,
+            "SELECT id FROM t WHERE lower(city) = 'x'",
+            Reads::Named,
+        ),
+        (
+            Postgres,
+            "SELECT count(*) FROM t GROUP BY city",
+            Reads::Named,
+        ),
+        (Postgres, "SELECT u FROM users u", Reads::Rows),
+        (
+            Postgres,
+            "SELECT id FROM t WHERE EXISTS (SELECT 1 UNION TABLE users)",
+            Reads::Rows,
+        ),
+        (Postgres, "SELECT id FROM t WHERE a = f(1)", Reads::Unknown),
+        (
+            Postgres,
+            "SELECT id FROM t ORDER BY own.lower(a)",
+            Reads::Unknown,
+        ),
+        (
+            Postgres,
+            "SELECT a.id FROM t a JOIN f(1) b ON a.id = b.id",
+            Reads::Unknown,
+        ),
+        (Postgres, "not a statement", Reads::Unknown),
+        (ClickHouse, "SELECT COLUMNS('^pass') FROM t", Reads::Unknown),
+        (
+            MySql,
+            "SELECT id FROM t WHERE a = /*! f(1) + */ 1",
+            Reads::Unknown,
+        ),
+        (
+            SqlServer,
+            "SELECT id FROM t WHERE a = dbo.f(1)",
+            Reads::Unknown,
+        ),
+    ] {
+        assert_eq!(what_it_reads(engine, &rules, &own, sql), expected, "{sql}");
     }
 }

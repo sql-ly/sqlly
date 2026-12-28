@@ -834,6 +834,8 @@ mod tests {
             let out = output(&["id", name], rows, Completeness::Complete);
             let outputs: BTreeMap<String, CellOutput> = [("c1".to_string(), out)].into();
             let mut policy = ExportPolicy::default();
+            let whole = redact_for_export(&doc, &outputs, &policy);
+            assert!(format!("{:?}", whole.outputs).contains("planted"));
             policy.sensitive_columns.insert(listed.into());
             let exported = redact_for_export(&doc, &outputs, &policy);
             assert_eq!(exported.outputs["c1"].columns.len(), 1, "{listed}");

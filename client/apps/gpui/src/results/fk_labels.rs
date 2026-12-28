@@ -371,11 +371,38 @@ impl ResultsView {
         let Some(state) = self.fk_labels_by_slot.get(slot).and_then(|s| s.as_ref()) else {
             return;
         };
-        if state.fks.is_empty() {
+        let fks = self.unmasked_fks(slot, &state.fks);
+        if fks.is_empty() {
             return;
         }
         let mode = self.fk_label_mode().to_datatable();
-        apply_fk_value_labels(config, &state.fks, rows, &mut self.fk_label_cache, mode);
+        apply_fk_value_labels(config, &fks, rows, &mut self.fk_label_cache, mode);
+    }
+
+    /// `fks` without those of masked columns, whose label tells the value, and
+    /// those whose label is itself a masked column of the other table.
+    pub(super) fn unmasked_fks(
+        &self,
+        slot: usize,
+        fks: &[crate::fk_labels::LabelledFk],
+    ) -> Vec<crate::fk_labels::LabelledFk> {
+        let masked = self.masked_columns(slot);
+        let rules = self.masking_rules_or_load();
+        let overrides = self.masking_overrides();
+        let label_is_masked = |fk: &crate::fk_labels::LabelledFk| {
+            let schema = Some(fk.referenced.schema.as_str()).filter(|schema| !schema.is_empty());
+            sqlly_services::masking::table_column_is_masked(
+                &rules,
+                &overrides,
+                schema,
+                &fk.referenced.table,
+                &fk.display_column,
+            )
+        };
+        let shown = |fk: &&crate::fk_labels::LabelledFk| {
+            !masked.contains(&fk.column_index) && !label_is_masked(fk)
+        };
+        fks.iter().filter(shown).cloned().collect()
     }
 
     pub(super) fn apply_fk_labels_to_config_from_slot(
@@ -387,13 +414,14 @@ impl ResultsView {
         let Some(state) = self.fk_labels_by_slot.get(slot).and_then(|s| s.as_ref()) else {
             return;
         };
-        if state.fks.is_empty() {
+        let fks = self.unmasked_fks(slot, &state.fks);
+        if fks.is_empty() {
             return;
         }
         let Some(rs) = self.result_sets.get(slot) else {
             return;
         };
-        apply_fk_value_labels(config, &state.fks, &rs.rows, &mut self.fk_label_cache, mode);
+        apply_fk_value_labels(config, &fks, &rs.rows, &mut self.fk_label_cache, mode);
     }
 
     /// Rebuild `slot`'s grid config (FK labels, header tooltips, ...) and

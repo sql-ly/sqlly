@@ -16,19 +16,21 @@ mod tests;
 pub(crate) mod ui;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{AnyView, AppContext as _, Context, Entity, Task, Window};
 use sqlly_core::{CellValue, DisplayMessage, ResultColumn};
 use sqlly_intel::intellisense::CompletionCatalog;
-use sqlly_services::notebook::CellOutput;
 use sqlly_services::notebook::cells::assertion::TestSummary;
 use sqlly_services::notebook::cells::entity_detail::{EntityDetailSpec, EntitySource};
+use sqlly_services::notebook::{CellOutput, Origin};
 use sqlly_services::plans::ExecutionPlan;
 
 use super::cells::{assertion, diff, entity_detail, plan, profile};
 use super::connection::CellRunTarget;
 use super::history::RunHistory;
+use super::origins::Started;
 use super::view::{CellStatus, NotebookView};
 
 pub const KIND_PROFILE: &str = "profile";
@@ -194,6 +196,16 @@ pub struct AnalysisState {
     next_request: u64,
     /// Outputs the analysis cells produced, readable by later cells.
     pub(crate) outputs: HashMap<String, CellOutput>,
+    /// The settings that made what each cell shows, which an edit since
+    /// does not change (what is masked follows from them).
+    pub(crate) ran: HashMap<String, serde_json::Value>,
+    /// The outputs that each diff cell's result compares, without their rows.
+    pub(crate) diff_sides: HashMap<String, (CellOutput, CellOutput)>,
+    /// The run that made what each cell shows.
+    pub(in crate::notebook) made: HashMap<String, Rc<Started>>,
+    /// What the earlier output was made from that each assertion cell's
+    /// checks compare with.
+    pub(crate) baselines: HashMap<String, Arc<Origin>>,
     /// Latest test results per assertion cell.
     pub(crate) tests: BTreeMap<String, TestSummary>,
     /// The summary was seeded from the run history (once per tab).

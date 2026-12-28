@@ -5,10 +5,11 @@
 //! and in-app previews.
 
 use serde::{Deserialize, Serialize};
-use sqlly_core::DisplayMessage;
+use sqlly_core::{CellValue, DisplayMessage};
 
 use super::doc::{Status, TableColumn};
 use super::format::{ColumnKind, ValueFormat};
+use crate::analytics::kpi::HIDDEN_CELL;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -405,6 +406,37 @@ impl ChartSpec {
             }
         }
         out
+    }
+
+    /// The first column this chart takes numbers from whose values are masked
+    /// in `rows` ([`HIDDEN_CELL`]). A hidden value is no number, so the chart
+    /// would show zeros or gaps that are not in the data.
+    pub fn masked_measure<'a>(
+        &self,
+        columns: impl Iterator<Item = &'a str>,
+        rows: &[Vec<CellValue>],
+    ) -> Option<String> {
+        let points = matches!(self.kind, ChartKind::Scatter | ChartKind::Bubble);
+        let cohorts = self.kind == ChartKind::CohortRetention;
+        let measures = self.y.iter().chain(&self.size);
+        let measures = measures
+            .chain(self.x.iter().filter(|_| points))
+            .chain(self.series.iter().filter(|_| cohorts))
+            .map(|e| e.column.as_str());
+        let band = self.anomaly_band.iter();
+        let band = band.flat_map(|b| [b.lower.as_str(), b.upper.as_str()]);
+        let names: Vec<&str> = columns.collect();
+        let hidden = |at: usize| {
+            rows.iter()
+                .any(|row| matches!(row.get(at), Some(CellValue::String(s)) if s == HIDDEN_CELL))
+        };
+        measures.chain(band).find_map(|name| {
+            let at = names.iter().position(|n| *n == name).or_else(|| {
+                let mut names = names.iter();
+                names.position(|n| n.eq_ignore_ascii_case(name))
+            })?;
+            hidden(at).then(|| names[at].to_string())
+        })
     }
 
     /// Checks the spec against the input columns, returning every problem.

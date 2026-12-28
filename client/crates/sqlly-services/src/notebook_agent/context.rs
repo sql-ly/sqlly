@@ -14,7 +14,7 @@ use sqlly_core::{CellValue, DatabaseType};
 use crate::analytics::profile::{KeyCandidate, ProfileOptions, profile_output};
 use crate::analytics::{Completeness as ViewCompleteness, OutputView};
 use crate::masking::{
-    MaskRule, MaskingOverrides, MaskingRules, RuleScope, columns_for_ai, settings_columns,
+    MaskRule, MaskingOverrides, MaskingRules, RuleScope, columns_for_ai_from, settings_columns,
 };
 use crate::notebook::cells::ai::ObservedOutput;
 use crate::notebook::fingerprint::FingerprintParts;
@@ -288,6 +288,7 @@ pub fn columns_masked_by_rules(
         let known = names.len();
         for (id, output) in outputs {
             let mut own = overrides(id, output);
+            let engine = output.provenance.engine;
             own.include.extend(names.iter().map(|name| MaskRule {
                 pattern: name.clone(),
                 scope: RuleScope::ColumnName,
@@ -310,7 +311,7 @@ pub fn columns_masked_by_rules(
                     let tables: Vec<String> = cells.chain(steps).collect();
                     settings_columns(rules, &own, &settings, &expressions, &tables, &columns)
                 }
-                _ => columns_for_ai(rules, &own, &source, &columns).hide(true),
+                _ => columns_for_ai_from(engine, rules, &own, &source, &columns).hide(true),
             };
             for (index, _) in masked.iter().enumerate().filter(|(_, masked)| **masked) {
                 hidden.entry(id.clone()).or_default().insert(index);
@@ -941,6 +942,7 @@ mod tests {
         };
         use crate::masking::trace_tests::email_masked;
         let rule = std::cell::RefCell::new(email_masked());
+        let engine = std::cell::Cell::new(None);
         let masked = |kind: CellKind, source: &str, spec: serde_json::Value, columns: &[&str]| {
             let mut doc = NotebookDoc::new("t", &mut SeededIds(5));
             doc.cells.clear();
@@ -949,7 +951,9 @@ mod tests {
             cell.spec = spec;
             doc.cells = vec![cell];
             let row = columns.iter().map(|_| CellValue::Null).collect();
-            let outputs = BTreeMap::from([("a".to_string(), output(columns, vec![row]))]);
+            let mut output = output(columns, vec![row]);
+            output.provenance.engine = engine.get();
+            let outputs = BTreeMap::from([("a".to_string(), output)]);
             let own = |_: &str, _: &CellOutput| rule.borrow().clone();
             let masked = columns_masked_by_rules(&doc, &outputs, &MaskingRules::default(), own);
             masked.get("a").cloned().unwrap_or_default()
@@ -983,6 +987,12 @@ mod tests {
         );
         assert!(!sql("SELECT {{top_customer}} AS x", &["x"]).is_empty());
         assert!(!sql("SELECT '{{top_customer}}' AS x", &["x"]).is_empty());
+        // Only the engine can say whether the rest is a comment.
+        let commented = "SELECT id AS x FROM t --SELECT * FROM old";
+        assert!(!sql(commented, &["x"]).is_empty());
+        engine.set(Some(DatabaseType::SqlServer));
+        assert!(sql(commented, &["x"]).is_empty());
+        engine.set(None);
 
         let transform = |expression: &str| {
             let step = serde_json::json!({"op": "compute", "name": "x", "expression": expression});

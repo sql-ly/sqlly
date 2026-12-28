@@ -19,6 +19,8 @@ pub mod files;
 pub mod history;
 pub mod layout;
 pub mod local;
+pub(crate) mod masked;
+mod origins;
 pub mod outputs;
 pub mod params;
 pub mod present;
@@ -30,6 +32,12 @@ pub mod trust;
 pub mod view;
 pub mod visual;
 
+#[cfg(test)]
+mod masked_fix_tests;
+#[cfg(test)]
+mod masked_run_tests;
+#[cfg(test)]
+mod masked_tests;
 #[cfg(test)]
 pub(crate) mod perf_counters;
 #[cfg(test)]

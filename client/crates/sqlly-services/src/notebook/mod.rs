@@ -46,6 +46,7 @@ pub mod graph;
 mod lenient;
 mod memo;
 pub mod migrate;
+pub mod origin;
 pub mod output;
 pub mod params;
 pub mod plan;
@@ -67,6 +68,7 @@ pub use fingerprint::{
 };
 pub use graph::{CycleError, Graph, Node};
 pub use migrate::{LoadError, Loaded, load, save, to_ipynb};
+pub use origin::Origin;
 pub use output::{CellOutput, Completeness, Freshness, Provenance};
 pub use params::{ParamError, ParamType, ParamValue, ParameterDef, ResolvedParams};
 pub use plan::{PlanContext, RunPlan, RunRequest, Schedule, plan};

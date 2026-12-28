@@ -1361,6 +1361,10 @@
         "untrusted": {
           "value": "이 노트북을 신뢰하면 옵션을 불러옵니다.",
           "location": "SQL notebook → Parameter input (cell or Parameters rail) → options: note when options are held back because the notebook is not trusted yet."
+        },
+        "values_masked": {
+          "value": "이 옵션을 제공하는 열이 마스킹되어 있어 표시할 옵션이 없습니다.",
+          "location": "SQL notebook → Parameter input (cell or Parameters rail) → options: note under an empty list when the column that gives the options is masked."
         }
       },
       "presets": {
@@ -4738,6 +4742,10 @@
           "value": "이 결과는 보관되지 않았습니다(너무 오래되었거나 결과를 저장할 수 없었습니다).",
           "location": "SQL notebook → past run panel: note when a cell's saved result is gone."
         },
+        "hidden_unknown": {
+          "value": "마스킹이 켜져 있고 이 실행에 값이 어느 열에서 왔는지 기록되어 있지 않아 숨겼습니다. 이후 이 셀이나 이 셀이 읽는 셀이 변경되었을 수 있습니다.",
+          "location": "SQL notebook → past run panel, above one cell's saved result, and compare cell, above the differences: note when values are hidden."
+        },
         "close": {
           "value": "닫기",
           "location": "SQL notebook → past run and Compare runs panels: button that closes the panel."
@@ -6893,6 +6901,10 @@
         "failing_rows_one": {
           "value": "실패한 행 {count}개",
           "location": "Notebook → Export → Exported report: message next to a failed check; {count} is how many rows failed it. This form is shown when the count is exactly 1."
+        },
+        "chart_masked": {
+          "value": "{column}이(가) 마스킹되어 있습니다",
+          "location": "SQL notebook → Chart cell, and Notebook → Export → Exported report: text in place of a chart when a column it measures is masked; {column} is that column."
         }
       },
       "chart_errors": {
@@ -37561,6 +37573,10 @@
       }
     },
     "export": {
+      "all_columns_masked": {
+        "value": "여기의 모든 열이 마스킹되어 있습니다. SQL 스크립트는 마스킹된 열을 제외하므로 내보낸 내용이 없습니다.",
+        "location": "Results → Copy as INSERT, Copy SQL IN list, Export to a SQL format or Save Results as .sql: message when nothing was written because every column of the result or selection is masked."
+      },
       "copied_multiple_rows": {
         "value": "{row_count}행을 {format_name} 형식으로 복사했습니다",
         "location": "Results → Export: success toast shown after a text format is copied to the clipboard from the Export menu or Export Results dialog; plural form, {row_count} is the number of rows copied (with thousands separators), {format_name} is the format name such as CSV."
@@ -37568,6 +37584,10 @@
       "copied_one_row": {
         "value": "{row_count}행을 {format_name} 형식으로 복사했습니다",
         "location": "Results → Export: success toast shown after a text format is copied to the clipboard from the Export menu or Export Results dialog when exactly one row was copied; singular form, {row_count} is 1 and {format_name} is the format name such as JSON."
+      },
+      "masked_columns_left_out": {
+        "value": "제외한 마스킹된 열: {column_names}",
+        "location": "Results → Copy as INSERT, Export to a SQL format or Save Results as .sql: status text and Messages line after the script was written, also after a tab name and a colon; {column_names} is a comma-separated list of the masked columns that the script does not have. Also Tools → Import / Export dialog → Source line beside the file chooser, after the file path and “ · ”, naming the masked columns of a .sqllyexport file that are not imported."
       },
       "model_copied": {
         "value": "{language_name}을(를) 클립보드에 복사했습니다",
@@ -39000,10 +39020,6 @@
           "value": "이미지 보기…",
           "location": "Results → Grid → Cell context menu: menu item shown when the clicked cell holds image data; opens a viewer that displays the picture."
         },
-        "masked_binary_as_hex": {
-          "value": "16진수로 보기…",
-          "location": "Results → Grid → Cell context menu: menu item shown when the clicked cell is a masked binary value; opens the hexadecimal viewer for its bytes (same wording as the unmasked binary item)."
-        },
         "plain_value": {
           "value": "값 뷰어에서 열기…",
           "location": "Results → Grid → Cell context menu: menu item shown for plain non-empty text cells; opens the value viewer, where the text can be re-read as UTF-8, JSON, hex and other formats."
@@ -39115,6 +39131,10 @@
       }
     },
     "import": {
+      "all_columns_masked": {
+        "value": "이 파일의 모든 열이 마스킹되어 있어 가져올 내용이 없습니다.",
+        "location": "Tools → Import / Export dialog → Preview area: red error when every column of the chosen .sqllyexport file is listed as masked, so no column is left to import."
+      },
       "browser_local_files_unavailable": {
         "value": "로컬 파일 가져오기를 사용할 수 없습니다",
         "location": "Results → Import / Export dialog → browser preview: feature description inserted into the browser-unavailable message when local file import cannot be used."
@@ -69595,6 +69615,14 @@
         "value": "{count}개의 UPDATE 문을 복사했습니다",
         "location": "Workbench → Status bar: confirmation after Results grid → Copy As → SQL UPDATE copied one row to the clipboard; singular form, {count} is 1."
       },
+      "copy_update_key_masked": {
+        "location": "Workbench → Status bar: message after Results grid → Copy As → SQL UPDATE when nothing was copied because a key column is masked; {column_name} is that column.",
+        "value": "복사하지 않았습니다. 키 열 {column_name}이(가) 마스킹되어 있습니다. 먼저 표시하세요."
+      },
+      "copied_update_without_masked": {
+        "location": "Workbench → Status bar: confirmation after Results grid → Copy As → SQL UPDATE when masked columns were left out; {count} is the number of UPDATE statements, {column_names} a comma-separated list of the masked columns.",
+        "value": "복사한 UPDATE 문: {count}. 제외한 마스킹된 열: {column_names}"
+      },
       "saved_refresh_hint": {
         "value": "행이 저장되었습니다. 그리드를 새로 고치려면 쿼리를 다시 실행하세요.",
         "location": "Workbench → Status bar: success message after a row edit is saved when the original query is not a plain SELECT, so SQLLY does not re-run it automatically to refresh the grid."
@@ -70644,6 +70672,10 @@
       "values_found": {
         "value": "{label}의 값 {count}개를 찾았습니다",
         "location": "Workbench → Status bar → Value completion lookup: success message after the editor's value-completion popup was filled from the server; {count} is the number of values fetched, {label} the column (or foreign-key) description."
+      },
+      "values_masked": {
+        "location": "Workbench → Status bar: message when the editor is asked for the values of a column (value completions, Look Up Distinct Values) and the column is masked, so they are not fetched; {column} is the column.",
+        "value": "{column}이(가) 마스킹되어 있어 값을 표시하지 않습니다."
       }
     },
     "local_stores": {

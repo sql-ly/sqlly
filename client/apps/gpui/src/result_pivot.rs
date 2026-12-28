@@ -117,6 +117,28 @@ impl ResultPivotSpec {
         }
     }
 
+    /// Which columns of the table [`build`] makes hold masks, when the values
+    /// of the `masked` source columns are hidden before. Only a count tells
+    /// nothing of the values it is made from. Masks across the top are the
+    /// names of the columns, so none of the table is left without them.
+    pub fn columns_with_masks(
+        &self,
+        columns: &[ResultColumn],
+        masked: &[bool],
+        width: usize,
+    ) -> Vec<bool> {
+        let Ok((across, down, value)) = self.resolved_indices(columns) else {
+            return vec![true; width];
+        };
+        let is_masked = |at: Option<&usize>| at.and_then(|at| masked.get(*at)) == Some(&true);
+        let values = is_masked(Some(&value)) && self.aggregate != ResultPivotAggregate::Count;
+        let everything = is_masked(across.first());
+        let labels = is_masked(down.first());
+        (0..width)
+            .map(|at| everything || if at == 0 { labels } else { values })
+            .collect()
+    }
+
     fn resolved_indices(
         &self,
         columns: &[ResultColumn],

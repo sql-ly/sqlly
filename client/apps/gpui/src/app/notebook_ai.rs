@@ -267,7 +267,7 @@ impl AppView {
                     .doc
                     .cell(&cell_id)
                     .and_then(|c| sqlly_services::notebook::cells::ai::AiCellSpec::of(c).compare);
-                let runs = compare.and_then(|c| nb.update(cx, |nb, _| nb.ai_compare_runs(&c)));
+                let runs = compare.and_then(|c| nb.update(cx, |nb, cx| nb.ai_compare_runs(&c, cx)));
                 inputs.request.deterministic = match runs {
                     Some((before, after)) => explain::explain_runs(&ctx, &before, after.as_ref()),
                     None => {

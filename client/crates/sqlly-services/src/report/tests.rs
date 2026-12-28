@@ -7,7 +7,7 @@ use sqlly_testkit::golden::GoldenTest;
 
 use super::chart::{
     Aggregate, Annotation, AnomalyBand, BarMode, ChartKind, ChartSpec, DateGrain, Encoding,
-    Orientation, ReferenceLine, Sort, SortBy, TopN,
+    NullTreatment, Orientation, ReferenceLine, Sort, SortBy, TopN,
 };
 use super::doc::*;
 use super::format::{NumberStyle, ValueFormat};
@@ -1630,4 +1630,48 @@ fn a_mixed_type_table_reads_back_from_xlsx_and_pdf() {
         out.fidelity
             .has(|k| matches!(k, FidelityKind::TimezoneDropped { column } if column == "when"))
     );
+}
+
+/// A masked value is no number: treated as zero it would draw a false one,
+/// left out it would make a gap that is not in the data.
+#[test]
+fn a_chart_of_a_masked_measure_says_so() {
+    let labels = ReportLabels::default();
+    let mask = |table: &mut TableBlock, column: &str| {
+        let at = table.columns.iter().position(|c| c.name == column).unwrap();
+        for row in &mut table.rows {
+            row[at] = s(crate::analytics::kpi::HIDDEN_CELL);
+        }
+    };
+    for nulls in [NullTreatment::Zero, NullTreatment::Gap, NullTreatment::Skip] {
+        for mut chart in every_chart() {
+            let kind = chart.spec.kind;
+            let measure = chart.spec.y[0].column.clone();
+            mask(&mut chart.data, &measure);
+            chart.spec.nulls = nulls;
+            let options = svg::ChartOptions::new(&theme::LIGHT, &labels);
+            let drawn = svg::render_chart(&chart.spec, &chart.data, options);
+            assert!(drawn.error.is_some(), "{kind:?} with {nulls:?}");
+            assert!(drawn.scene.hits.is_empty(), "{kind:?} with {nulls:?}");
+            let markup = svg::to_svg(&drawn.scene, "c");
+            let said = format!("{measure} is masked");
+            assert!(markup.contains(&said), "{kind:?}: {markup}");
+        }
+    }
+    for column in ["spend", "reach"] {
+        let mut spec = ChartSpec::new(ChartKind::Bubble).x("spend").y("signups");
+        spec.size = Some(Encoding::new("reach"));
+        let mut table = points();
+        mask(&mut table, column);
+        let options = svg::ChartOptions::new(&theme::LIGHT, &labels);
+        let drawn = svg::render_chart(&spec, &table, options);
+        let markup = svg::to_svg(&drawn.scene, "c");
+        assert!(markup.contains(&format!("{column} is masked")), "{markup}");
+    }
+    // Masked names on the axis hide nothing that the chart measures.
+    let mut table = monthly();
+    mask(&mut table, "region");
+    let spec = ChartSpec::new(ChartKind::Bar).x("region").y("revenue");
+    let options = svg::ChartOptions::new(&theme::LIGHT, &labels);
+    assert_eq!(svg::render_chart(&spec, &table, options).error, None);
 }

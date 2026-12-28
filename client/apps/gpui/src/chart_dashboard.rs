@@ -20,7 +20,7 @@ use gpui::{
 use gpui_component::Disableable as _;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
-use sqlly_core::ConnectionProfile;
+use sqlly_core::{ConnectionProfile, ResultColumn};
 use sqlly_datatable::{ChartCanvas, ChartState, MAX_SOURCE_ROWS};
 
 use crate::dialog::{Dialog, DialogFrame};
@@ -52,6 +52,9 @@ struct Tile {
     profile: Option<ConnectionProfile>,
     select_only: bool,
     state: Option<Entity<ChartState>>,
+    /// The columns of `state` and the masks they were drawn with.
+    columns: Vec<ResultColumn>,
+    masks: crate::tool_dialog::SavedMasks,
     canvas: Option<Entity<ChartCanvas>>,
     error: Option<String>,
     loading: bool,
@@ -162,6 +165,8 @@ impl ChartDashboard {
                         profile,
                         select_only,
                         state: None,
+                        columns: Vec::new(),
+                        masks: Default::default(),
                         canvas: None,
                         error: None,
                         loading: false,
@@ -272,7 +277,11 @@ impl ChartDashboard {
             0
         };
         let set = if sets.get(chosen).is_some_and(|set| !set.columns.is_empty()) {
-            sets.swap_remove(chosen)
+            let set = sets.swap_remove(chosen);
+            let masked = tile.profile.as_ref().map(|profile| {
+                crate::tool_dialog::masked_in_results_of(&set.columns, &tile.chart.sql, profile)
+            });
+            set.masked_for_display(&masked.unwrap_or_default())
         } else {
             tile.error = Some(crate::localization::text(
                 "results.chart_dashboard.no_result_set",
@@ -280,6 +289,8 @@ impl ChartDashboard {
             cx.notify();
             return;
         };
+        tile.columns.clone_from(&set.columns);
+        tile.masks = crate::tool_dialog::saved_masks(&tile.profile);
         let column_count = set.columns.len();
         let columns: Vec<sqlly_datatable::Column> = set
             .columns
@@ -325,6 +336,32 @@ impl ChartDashboard {
         }
         let _ = self.store.touch_last_run(chart_id, now_ms);
         cx.notify();
+    }
+
+    /// Take the charts away that show a column masked since they were drawn,
+    /// and run them again.
+    fn sync_masks(&mut self, cx: &mut gpui::Context<Self>) {
+        for index in 0..self.tiles.len() {
+            let tile = &mut self.tiles[index];
+            if tile.state.is_none() {
+                continue;
+            }
+            let now = crate::tool_dialog::saved_masks(&tile.profile);
+            if now == tile.masks {
+                continue;
+            }
+            tile.masks = now;
+            let masked = tile.profile.as_ref().is_some_and(|profile| {
+                let sql = &tile.chart.sql;
+                let masked = crate::tool_dialog::masked_in_results_of(&tile.columns, sql, profile);
+                !masked.is_empty()
+            });
+            if masked {
+                tile.state = None;
+                tile.canvas = None;
+                self.refresh_tile(index, cx);
+            }
+        }
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
@@ -476,6 +513,7 @@ impl gpui::Focusable for ChartDashboard {
 
 impl Render for ChartDashboard {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        self.sync_masks(cx);
         let s = Theme::scaled;
         // Body width drives the column count: the OS window when popped out,
         // the dialog card otherwise (minus its padding).
@@ -571,5 +609,91 @@ impl Render for ChartDashboard {
             dialog = dialog.detachable(|this, _window, cx| this.pop_out(cx));
         }
         dialog.build(self, window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlly_core::{CellValue, ResultColumn};
+
+    #[gpui::test]
+    fn a_saved_chart_leaves_the_values_of_masked_columns_out(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let store = SavedChartStore::new(dir.path().join("charts.json"));
+        let chart = store
+            .save_new(crate::saved_charts::SavedChartDraft {
+                name: "c".into(),
+                connection_id: None,
+                connection_name: "X".into(),
+                database: None,
+                sql: "SELECT label, n FROM t".into(),
+                spec: crate::result_chart::ResultChartSpec::new(sqlly_datatable::ChartKind::Bar),
+                refresh_secs: None,
+            })
+            .unwrap();
+        let router = ServiceRouter::new(sqlly_services::Services::new());
+        let (view, cx) = cx.add_window_view(|_, cx| ChartDashboard::new(store, router, cx));
+        view.update(cx, |view, cx| {
+            let column = |name: &str, data_type: &str| ResultColumn {
+                name: name.into(),
+                data_type: data_type.into(),
+                nullable: true,
+            };
+            let outcome = ToolQueryOutcome {
+                sets: vec![crate::tool_dialog::ToolQuerySet {
+                    columns: vec![column("label", "text"), column("n", "int")],
+                    rows: vec![vec![
+                        CellValue::String("SECRETNAME".into()),
+                        CellValue::I64(1),
+                    ]],
+                }],
+                error: None,
+            };
+            let mut profile = crate::connection::ConnectionStore::create_sql_login(
+                "X",
+                "127.0.0.1",
+                1,
+                None,
+                "u",
+                "",
+                true,
+                false,
+            );
+            let shown = |view: &ChartDashboard, cx: &gpui::App| {
+                let state = view.tiles[0].state.as_ref().expect("a chart").read(cx);
+                state.data().expect("data").categories.clone()
+            };
+            view.tiles[0].profile = Some(profile.clone());
+            let generation = view.tiles[0].generation;
+            view.apply_outcome(&chart.id, generation, outcome.clone(), cx);
+            assert_eq!(shown(view, cx), ["SECRETNAME"]);
+            profile.masking.include.push(sqlly_core::MaskRule {
+                pattern: "label".into(),
+                scope: sqlly_core::RuleScope::ColumnName,
+            });
+            view.tiles[0].profile = Some(profile);
+            view.apply_outcome(&chart.id, generation, outcome.clone(), cx);
+            assert!(!shown(view, cx).contains(&"SECRETNAME".to_string()));
+
+            // A Mask format of the Settings, after the chart was drawn.
+            let profile = view.tiles[0].profile.as_mut().expect("a connection");
+            profile.masking.include.clear();
+            view.apply_outcome(&chart.id, generation, outcome.clone(), cx);
+            assert_eq!(shown(view, cx), ["SECRETNAME"]);
+            crate::tool_dialog::mask_by_format_for_test("label");
+            crate::preferences::result_formats_changed_for_test();
+            // Held back, so that no query is sent.
+            view.tiles[0].loading = true;
+            view.sync_masks(cx);
+            assert!(view.tiles[0].state.is_none(), "taken off the screen");
+            view.apply_outcome(&chart.id, generation, outcome, cx);
+            assert!(!shown(view, cx).contains(&"SECRETNAME".to_string()));
+        });
     }
 }

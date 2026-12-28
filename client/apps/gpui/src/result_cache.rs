@@ -41,6 +41,10 @@ pub struct CachedResultMeta {
     /// Per result set, [`SnapshotSet::masked`].
     #[serde(default)]
     pub masked: Vec<Vec<usize>>,
+    /// Whether `query` is what ran and names all that it read. Earlier
+    /// versions could save another run's query, and `query` is cut short.
+    #[serde(default)]
+    pub query_known: bool,
 }
 
 /// The engine a cache entry's `engine` names (written with
@@ -147,11 +151,20 @@ impl ResultCache {
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         write_owner_only_atomic(&payload_path, &gz).map_err(|e| e.to_string())?;
 
+        let query: String = redact_sql(&meta_input.query).chars().take(2000).collect();
+        let kept: std::collections::HashSet<String> = sqlly_services::masking::identifiers(&query)
+            .into_iter()
+            .collect();
+        let query_known = !query.trim().is_empty()
+            && sqlly_services::masking::identifiers(&meta_input.query)
+                .iter()
+                .all(|name| kept.contains(name));
         let meta = CachedResultMeta {
             key: key.to_string(),
             completed_unix_ms: meta_input.completed_unix_ms,
             engine: meta_input.engine,
-            query: redact_sql(&meta_input.query).chars().take(2000).collect(),
+            query,
+            query_known,
             result_sets: sets.len(),
             rows,
             bytes: gz.len() as u64,
@@ -167,6 +180,36 @@ impl ResultCache {
             return Err(error);
         }
         Ok(Some(meta))
+    }
+
+    /// Mask more columns of the entry at `key`: those in `masks`, each a
+    /// result's columns with the masked ones, for every saved result with the
+    /// same columns.
+    pub fn add_masks(
+        &self,
+        key: &str,
+        masks: &[(Vec<sqlly_core::ResultColumn>, Vec<usize>)],
+    ) -> Result<(), String> {
+        let Some((_, sets)) = self.load(key)? else {
+            return Ok(());
+        };
+        let _guard = self
+            .mutation
+            .lock()
+            .map_err(|_| crate::localization::text("results.cache.store_busy"))?;
+        let mut entries = self.try_list()?;
+        let Some(entry) = entries.iter_mut().find(|entry| entry.key == key) else {
+            return Ok(());
+        };
+        entry.masked.resize(sets.len(), Vec::new());
+        for (set, masked) in sets.iter().zip(&mut entry.masked) {
+            for (_, more) in masks.iter().filter(|(columns, _)| *columns == set.columns) {
+                masked.extend(more);
+            }
+            masked.sort_unstable();
+            masked.dedup();
+        }
+        self.write_index(entries)
     }
 
     pub fn load(&self, key: &str) -> Result<Option<(CachedResultMeta, Vec<SnapshotSet>)>, String> {
@@ -358,6 +401,43 @@ mod tests {
             rows_affected: None,
             masked: Vec::new(),
         }]
+    }
+
+    #[test]
+    fn masks_set_later_are_kept_with_the_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ResultCache::new(dir.path().to_path_buf());
+        let key = uuid::Uuid::new_v4().to_string();
+        let input = CacheInput {
+            engine: "PostgreSQL".into(),
+            query: "SELECT 1".into(),
+            completed_unix_ms: 1_000,
+            connections: vec![],
+        };
+        let limit = 32 * 1024 * 1024;
+        let stored = store.store(&key, input, &sample_sets(), 10_000, limit);
+        stored.unwrap().expect("stored");
+        let columns = sample_sets().remove(0).columns;
+        let masked = |store: &ResultCache| {
+            let (_, sets) = store.load(&key).unwrap().expect("an entry");
+            sets[0].masked.clone()
+        };
+        assert!(masked(&store).is_empty());
+        let mut other = columns.clone();
+        other[0].name = "x".into();
+        store.add_masks(&key, &[(other, vec![0])]).unwrap();
+        assert!(masked(&store).is_empty(), "of another result");
+        store
+            .add_masks(&key, &[(columns.clone(), vec![0])])
+            .unwrap();
+        store
+            .add_masks(&key, &[(columns.clone(), vec![0])])
+            .unwrap();
+        assert_eq!(masked(&store), [0]);
+        store.add_masks(&key, &[(columns, Vec::new())]).unwrap();
+        assert_eq!(masked(&store), [0], "it only adds");
+        let none = uuid::Uuid::new_v4().to_string();
+        assert_eq!(store.add_masks(&none, &[]), Ok(()));
     }
 
     #[test]

@@ -5,8 +5,7 @@ impl AppView {
     pub(super) fn cache_run_results_snapshot(
         &mut self,
         tab_idx: usize,
-        results: &Entity<ResultsView>,
-        sets: std::sync::Arc<Vec<crate::query_version_history::SnapshotSet>>,
+        run: &crate::results::CompletedRun,
         cx: &mut Context<Self>,
     ) {
         let Some(tab) = self.tabs.get(tab_idx) else {
@@ -15,8 +14,10 @@ impl AppView {
         if tab.snapshot_only || tab.is_tool_tab() {
             return;
         }
-        let engine = results.read(cx).source_db_type().display_name().to_string();
-        let query = tab.last_run_sql.clone().unwrap_or_default();
+        let sets = std::sync::Arc::clone(&run.sets);
+        let engine = run.source.only_engine();
+        let engine = engine.map_or("", |db| db.display_name()).to_string();
+        let query = run.source.sql().unwrap_or_default().to_string();
         let completed_unix_ms = chrono::Utc::now().timestamp_millis();
         let existing_key = tab.result_cache_key.clone();
         if sets.is_empty() {
@@ -54,7 +55,7 @@ impl AppView {
             engine,
             query,
             completed_unix_ms,
-            connections: results.read(cx).result_connections(),
+            connections: run.source.connections(),
         };
         let async_cx = cx.to_async();
         cx.spawn(async move |_this, _cx| {
@@ -64,6 +65,31 @@ impl AppView {
                 .await;
             if let Err(error) = result {
                 tracing::warn!(%error, "failed to cache tab results");
+            }
+        })
+        .detach();
+    }
+
+    /// List the columns masked in the results shown with the tab's saved copy,
+    /// so they are masked when the tab is restored.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn keep_masks_in_result_cache(
+        &self,
+        results: &Entity<ResultsView>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut tabs = self.tabs.iter();
+        let Some(key) = tabs
+            .find(|tab| tab.results == *results)
+            .and_then(|tab| tab.result_cache_key.clone())
+        else {
+            return;
+        };
+        let masks = results.read(cx).masks_of_shown_results();
+        let store = crate::result_cache::ResultCache::default_store();
+        cx.background_spawn(async move {
+            if let Err(error) = store.add_masks(&key, &masks) {
+                tracing::warn!(%error, "failed to keep the masks of cached tab results");
             }
         })
         .detach();
@@ -134,7 +160,7 @@ impl AppView {
                             let db = crate::result_cache::engine_from_name(&meta.engine);
                             let origin = crate::results::ResultOrigin {
                                 connections: meta.connections,
-                                sql: Some(meta.query),
+                                sql: meta.query_known.then_some(meta.query),
                             };
                             tab.results.update(cx, |r, cx| {
                                 r.set_results_engine(db);

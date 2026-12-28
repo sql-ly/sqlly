@@ -258,6 +258,7 @@ impl AppView {
             let task_tab_id = tab_id.clone();
             let entity_id = cx.entity_id();
             let results = results.clone();
+            let run = results.read(cx).run_generation();
             let task = cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(50))
@@ -266,7 +267,9 @@ impl AppView {
                     let Some(tab_idx) = this.tab_index_by_id(&task_tab_id) else {
                         return;
                     };
-                    if this.tabs[tab_idx].results != results || results.read(cx).is_running() {
+                    if this.tabs[tab_idx].results != results
+                        || results.read(cx).run_generation() != run
+                    {
                         return;
                     }
                     this.dispatch_completed_run_results_persist(
@@ -299,18 +302,14 @@ impl AppView {
         results: &Entity<ResultsView>,
         cx: &mut Context<Self>,
     ) {
-        let sets = std::sync::Arc::new(results.read(cx).snapshot_sets(cx));
+        let Some(run) = results.read(cx).completed_run(cx) else {
+            return;
+        };
         if want_history && let Some(version_id) = pending_version_id {
-            self.attach_run_results_snapshot(
-                tab_idx,
-                version_id,
-                results,
-                std::sync::Arc::clone(&sets),
-                cx,
-            );
+            self.attach_run_results_snapshot(tab_idx, version_id, &run, cx);
         }
         if want_cache {
-            self.cache_run_results_snapshot(tab_idx, results, sets, cx);
+            self.cache_run_results_snapshot(tab_idx, &run, cx);
         }
     }
 
@@ -322,10 +321,10 @@ impl AppView {
         &mut self,
         tab_idx: usize,
         version_id: String,
-        results: &Entity<ResultsView>,
-        sets: std::sync::Arc<Vec<crate::query_version_history::SnapshotSet>>,
+        run: &crate::results::CompletedRun,
         cx: &mut Context<Self>,
     ) {
+        let sets = std::sync::Arc::clone(&run.sets);
         if sets.is_empty() {
             return;
         }
@@ -340,8 +339,8 @@ impl AppView {
         );
         let dir = crate::query_version_history::VersionStore::base_dir().join(&key);
         let caps = self.query_history_prefs.caps();
-        let engine = results.read(cx).results_engine();
-        let connections = results.read(cx).result_connections();
+        let engine = run.source.only_engine();
+        let connections = run.source.connections();
         cx.spawn(async move |this, cx| {
             let updated = cx
                 .background_executor()

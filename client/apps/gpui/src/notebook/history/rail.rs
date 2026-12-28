@@ -360,6 +360,12 @@ impl NotebookView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let s = Theme::scaled;
+        // Show an open run again when something else is masked.
+        let masks = self.saved_mask_state(cx);
+        let opened = &mut self.analysis.history.opened;
+        if let Some(run) = opened.take_if(|opened| opened.masks != masks) {
+            self.open_run(&run.run_id, cx);
+        }
         let (title, body): (String, Vec<AnyElement>) =
             if let Some(cmp) = self.analysis.history.comparison.clone() {
                 (self.comparison_title(&cmp), self.comparison_rows(&cmp))
@@ -388,6 +394,12 @@ impl NotebookView {
                             .flex_col()
                             .gap(px(s(2.0)))
                             .child(note(label, Theme::text()))
+                            .when(opened.unknown.contains(cell), |d| {
+                                d.child(note(
+                                    t("notebook.analysis.history.hidden_unknown"),
+                                    Theme::text_dim(),
+                                ))
+                            })
                             .child(match grid {
                                 Some(grid) => div()
                                     .h(px(s(150.0)))

@@ -1,0 +1,331 @@
+# Functions of the app that read the values of a result, and why that is safe.
+# `raw_cells_tests.rs` fails when one is missing here. Before adding one, mask
+# what it shows: ResultsView::hide_masked for rows of a result on screen,
+# tool_dialog::masked_in_results_of for a query of its own.
+activity_monitor.rs apply_live_rows | shows what the server records about queries and sessions, not the columns of a table
+activity_monitor.rs apply_slowlog_review | shows what the server records about queries and sessions, not the columns of a table
+activity_monitor.rs load_keyspace_flags | shows what the server records about queries and sessions, not the columns of a table
+activity_monitor.rs load_latency_threshold | shows what the server records about queries and sessions, not the columns of a table
+activity_monitor.rs load_slowlog_threshold | shows what the server records about queries and sessions, not the columns of a table
+activity_monitor.rs refresh | shows what the server records about queries and sessions, not the columns of a table
+activity_monitor.rs run_latency_doctor | shows what the server records about queries and sessions, not the columns of a table
+activity_monitor.rs sync_latency_history | shows what the server records about queries and sessions, not the columns of a table
+ai_inline_run.rs push | mask_outcome hides the masked columns before AI sees them
+app/execute.rs parse_count_from_event | reads one row count
+app/execute.rs spawn_query_execution | keeps the rows with their masks for a later view
+app/explain.rs capture_plan_sql | reads the text of a plan
+app/explain.rs collect_first_cell | reads the text of a plan
+app/explorer.rs handle_snapshot_browser_event | opens the file in a results grid with the masks the file lists
+app/fabric_studio.rs read_fabric_endpoint_columns | reads names and settings from the server's catalog, not from tables
+app/files.rs collect_table_rows | exports a table the user chose from the schema tree, with its values
+app/files.rs collect_table_script | exports a table the user chose from the schema tree, with its values
+app/files.rs handle_open_sqlly_export | opens the file in a results grid with the masks the file lists
+app/files.rs run_script_table_as | exports a table the user chose from the schema tree, with its values
+app/files.rs save_table_data_to_file | exports a table the user chose from the schema tree, with its values
+app/files.rs start_export_task | the export masks what export_source gives while it writes
+app/kql_intellisense.rs collect_samples | run_kql_value_request refuses masked columns first
+app/mod.rs handle_paste_requested | edits the row, which needs its values
+app/mod.rs new | deletes or clears files, reads no value
+app/notebook_analysis_host.rs capture_plan | reads the text of a plan
+app/notebook_analysis_host.rs collect_rows | feeds a diff cell, which hides the masked columns
+app/notebook_analysis_host.rs run_rows | feeds a diff cell, which hides the masked columns
+app/query_history.rs dispatch_completed_run_results_persist | keeps the rows with their masks for a later view
+app/redis_intellisense.rs connect_redis_intellisense | reads what the Redis server supports
+app/redis_intellisense.rs load_redis_value_sets | lists Redis keys and fields, which have no columns to mask
+app/redis_intellisense.rs run_redis_value_request | lists Redis keys and fields, which have no columns to mask
+app/redis_key_details.rs run_redis_detail_request | a tool view that shows its own query's values as they are, as the masking page says
+app/redis_key_details.rs run_redis_key_preview | a tool view that shows its own query's values as they are, as the masking page says
+app/report_servers.rs find_reports_using | reads the names of dependent objects from the server's catalog, not from tables
+app/report_servers.rs handle_report_servers_event | reads run counts and times per report from the report server's own log, not the columns of a table
+app/result_cache.rs cache_run_results_snapshot | keeps the rows with their masks for a later view
+app/result_cache.rs keep_masks_in_result_cache | keeps the rows with their masks for a later view
+app/result_cache.rs purge_orphaned_result_caches | deletes or clears files, reads no value
+app/result_cache.rs remove_cached_results_for_tab | deletes or clears files, reads no value
+app/result_cache.rs restore_cached_result_sets | fills a results grid with the masks kept with the rows
+app/tab_move.rs capture_tab_transfer | keeps the rows with their masks for a later view
+app/validation.rs collect_key_label_pairs | values_are_masked is asked before the query is sent
+app/validation.rs push_first_cells | values_are_masked is asked before the query is sent
+backup_restore_dialog.rs load_databases | reads names and settings from the server's catalog, not from tables
+central_management.rs load | reads names and settings from the server's catalog, not from tables
+chart_dashboard.rs refresh_tile | apply_outcome hides the masked columns
+dacpac/mod.rs ensure_tables | reads names and settings from the server's catalog, not from tables
+dacpac/mod.rs load_databases | reads names and settings from the server's catalog, not from tables
+data_compare.rs load_databases | reads names and settings from the server's catalog, not from tables
+data_compare.rs run_streaming_compare | rebuild_grid hides the masked columns; the script needs the values
+data_transfer.rs load_databases | reads names and settings from the server's catalog, not from tables
+database_dialog.rs run_picker_query | reads names and settings from the server's catalog, not from tables
+database_disk_usage.rs refresh | reads names and settings from the server's catalog, not from tables
+database_dump_dialog.rs load_databases | reads names and settings from the server's catalog, not from tables
+export_stream.rs export_query_to_file | exports a table or a scheduled query with its values, as the masking page says
+export_stream.rs run_export | masks each row with the formats of the result
+export_stream.rs stream_query_events | exports a table or a scheduled query with its values, as the masking page says
+export_stream.rs write_spilled_tail | exports a table or a scheduled query with its values, as the masking page says
+extent_xray/run.rs fold_event | reads names and settings from the server's catalog, not from tables
+graph/expand.rs run_rows | hide_masked in graph/masked.rs hides the masked properties before they are shown
+graph/falkordb.rs list_graphs | reads names and settings from the server's catalog, not from tables
+graph/falkordb.rs load_graph | loads the sample graph
+graph/masked.rs graph_masks | counts rows or reads column names, shows no value
+graph/result_view.rs graph_source | hides the masked columns before the graph is built
+graph/result_view.rs slot_looks_like_graph | tells whether the cells are graph parts, shows none
+graph/result_view.rs wrap_with_graph_panel | counts rows or reads column names, shows no value
+graph/schema_tree.rs run_catalog_queries | reads names and settings from the server's catalog, not from tables
+graph/stats_panel.rs step | reads names and settings from the server's catalog, not from tables
+graph/studio/backend.rs run_catalog | reads names and settings from the server's catalog, not from tables
+graph/studio/view.rs count_type | counts rows or reads column names, shows no value
+graph/studio/view.rs hydrate | a tool view that shows its own query's values as they are, as the masking page says
+graph/studio/view.rs run_aux | a tool view that shows its own query's values as they are, as the masking page says
+import_export.rs parse_sqlly_export | reads a file to import into a table, without the columns it lists as masked
+index_analyzer.rs refresh | reads names and settings from the server's catalog, not from tables
+kql_debugger/run.rs fold_event | the debugger's grids mask with masked_columns
+lance/management/query_source.rs stage_query_rows | writes the rows of a query into a dataset, which needs the values
+lance/view_support.rs content_height | counts rows or reads column names, shows no value
+lance/view_support.rs grid_rows_height | counts rows or reads column names, shows no value
+map_view/mod.rs open_for_result | hides the masked columns before the map is drawn
+mcp_preflight.rs run_bounded_query | reads a row count and a plan
+migration_check.rs load_databases | reads names and settings from the server's catalog, not from tables
+native_restore_dialog.rs load_databases | reads names and settings from the server's catalog, not from tables
+notebook/analysis/full_values.rs read_full_values | feeds a cell that computes from the values and hides them when it shows them
+notebook/analysis/inputs.rs cell_output | feeds a cell that computes from the values and hides them when it shows them
+notebook/analysis/inputs.rs for_each_batch | feeds a cell that computes from the values and hides them when it shows them
+notebook/analysis/run.rs run_assertion | computes the check from the values; what the check shows is hidden for masked columns
+notebook/analysis/run.rs run_entity_detail | computes the detail rows; they are masked when they are shown
+notebook/analysis/run.rs run_profile | computes the profile; its rows of masked columns are hidden when they are shown
+notebook/analysis/run.rs side_output | feeds a diff cell, which hides the masked columns
+notebook/cells/assertion.rs toolbar | counts rows or reads column names, shows no value
+notebook/cells/profile.rs card | names a text
+notebook/dashboard/mod.rs drill_choices | offers no masked value
+notebook/editing/mod.rs park | keeps an output for undo; it is masked when it is shown
+notebook/editing/mod.rs reference_entries | asks whether the output is complete
+notebook/embedded/grid_view.rs of | shows rows of a grid whose values are masked already
+notebook/history/compare.rs compare_runs | tells whether an output changed, shows no value
+notebook/history/mod.rs pin_snapshot | stores the output, encrypted; it is masked when it is shown
+notebook/history/mod.rs record_cell_run | stores the output, encrypted; it is masked when it is shown
+notebook/history/mod.rs shown_run | hides the masked columns
+notebook/history/mod.rs snapshot_output | is one of the ways to the rows; its callers are listed here
+notebook/local/materialize.rs from_query | loads the rows a local query computes from
+notebook/local/run.rs after_cell_completed | stores the output, encrypted; it is masked when it is shown
+notebook/local/run.rs show_restored | fills a results grid, which masks
+notebook/local/run.rs whole_snapshot | loads the rows a local query computes from
+notebook/masked.rs mask_of | works out the masks
+notebook/masked.rs mask_stamp | works out the masks
+notebook/masked.rs masked_in_entity | works out the masks
+notebook/masked.rs masks | works out the masks
+notebook/masked.rs own_masks | works out the masks
+notebook/masked.rs read_masks | works out the masks
+notebook/masked.rs shown_output | hides the masked columns
+notebook/origins.rs input_origin | reads what an output was made from and its column names
+notebook/outputs.rs get | is one of the ways to the rows; its callers are listed here
+notebook/outputs.rs read_results | is one of the ways to the rows; its callers are listed here
+notebook/view.rs cell_finished | counts rows or reads column names, shows no value
+notebook/visual/host.rs binds_partial_scalar | counts rows or reads column names, shows no value
+notebook/visual/host.rs capture_sql_output | stores the output; it is masked when it is shown
+notebook/visual/host.rs evaluate_visual | computes from the values; the output is masked when it is shown
+notebook/visual/host.rs finish_sql_cell | counts rows or reads column names, shows no value
+notebook/visual/host.rs input_info | hides the values of masked columns
+notebook/visual/host.rs inputs_with | hides the masked columns of what is drawn; transforms compute from the values
+notebook/visual/host.rs recompute_filtered | counts rows or reads column names, shows no value
+notebook/visual/host.rs refilter_followers | counts rows or reads column names, shows no value
+notebook/visual/host.rs refresh_scalar_values | binds a value into the SQL of other cells
+notebook/visual/host.rs run_transform | computes from the values; the output is masked when it is shown
+notebook/visual/host.rs scalar_display | hides a masked value
+notebook/visual/host.rs visual_inputs | asks for inputs with the masked columns hidden
+notebook/visual/table.rs feed_table | its rows come from the inputs, which are masked
+object_browser.rs (top) | imports only
+object_browser.rs emit_script_create | reads names and settings from the server's catalog, not from tables
+object_browser.rs load_columns | reads names and settings from the server's catalog, not from tables
+object_browser.rs load_keys | reads names and settings from the server's catalog, not from tables
+object_browser.rs refresh | reads names and settings from the server's catalog, not from tables
+object_browser.rs schedule_comment_search | reads names and settings from the server's catalog, not from tables
+object_dependencies.rs refresh | reads names and settings from the server's catalog, not from tables
+object_editor.rs collect_rows | reads names and settings from the server's catalog, not from tables
+object_editor.rs fetch_redis_status | reads the server's status
+oracle_enterprise_studio.rs refresh | reads names and settings from the server's catalog, not from tables
+oracle_enterprise_studio/plsql_source.rs open_test_script | reads names and settings from the server's catalog, not from tables
+oracle_enterprise_studio/plsql_source.rs reload | reads names and settings from the server's catalog, not from tables
+preferences_ui/history_and_caches.rs clear_result_cache | deletes or clears files, reads no value
+preferences_ui/state.rs set_result_cache_field | deletes or clears files, reads no value
+procedure_mode.rs run_collecting_step | reads the output parameters of a procedure the user runs
+procedure_mode.rs run_visible_step | reads the output parameters of a procedure the user runs
+query_store.rs check_availability | shows what the server records about queries and sessions, not the columns of a table
+query_store.rs load_top_queries | shows what the server records about queries and sessions, not the columns of a table
+redis_acl.rs refresh | reads the Redis server or the key it changes; Redis keys have no columns to mask
+redis_cluster_topology.rs refresh | reads the Redis server or the key it changes; Redis keys have no columns to mask
+redis_cluster_topology.rs trace | reads the Redis server or the key it changes; Redis keys have no columns to mask
+redis_key_actions.rs run_copy_to_connection | reads the Redis server or the key it changes; Redis keys have no columns to mask
+redis_key_actions.rs run_export | a tool view that shows its own query's values as they are, as the masking page says
+redis_key_actions.rs run_single | reads the Redis server or the key it changes; Redis keys have no columns to mask
+redis_key_dialog.rs run_dry_run_page | a tool view that shows its own query's values as they are, as the masking page says
+redis_key_dialog.rs run_next_chunk | reads the Redis server or the key it changes; Redis keys have no columns to mask
+redis_key_dialog.rs run_single | reads the Redis server or the key it changes; Redis keys have no columns to mask
+redis_key_dialog.rs search_values | a tool view that shows its own query's values as they are, as the masking page says
+redis_key_view.rs load_group_detail | a tool view that shows its own query's values as they are, as the masking page says
+redis_key_view.rs load_page | a tool view that shows its own query's values as they are, as the masking page says
+redis_key_view.rs load_pending | a tool view that shows its own query's values as they are, as the masking page says
+redis_key_view.rs load_stream_groups | a tool view that shows its own query's values as they are, as the masking page says
+redis_key_view.rs refresh | a tool view that shows its own query's values as they are, as the masking page says
+redis_key_view.rs run_edit | reads the Redis server or the key it changes; Redis keys have no columns to mask
+result_grid_menu.rs compared_cell | raw_cell gives the mask for a masked cell
+result_grid_menu.rs copy_distinct_values | masks with apply_export_masks before the rows leave
+result_grid_menu.rs copy_export | masks with apply_export_masks before the rows leave
+result_grid_menu.rs copy_sql_in_list | copies nothing when the column is masked in exports
+result_grid_menu.rs copy_sql_update | the app leaves masked columns out and refuses a masked key
+result_grid_menu.rs do_profile | hides the values of a masked column in the profile
+result_grid_menu.rs do_where_action | skips the bytes of a masked cell
+result_grid_menu.rs on_action | raw_cell gives the mask for a masked cell; the format sample skips masked columns
+result_grid_menu.rs open_clicked_preview | raw_cell gives the mask for a masked cell
+result_grid_menu.rs open_top_values | counts a masked column as one hidden value
+result_grid_menu.rs raw_cell | gives the mask for a masked cell
+result_grid_menu.rs resolve_export_payload | masks with apply_export_masks before the rows leave
+result_grid_menu.rs result_set | is one of the ways to the rows; its callers are listed here
+result_grid_menu/kql_stages.rs kql_stage_action | raw_cell gives the mask for a masked cell
+result_grid_menu/redis_keys.rs redis_selected_keys_action | reads the key names the action is for
+results/cell_copy.rs copy_focused_cell_value | cell_copy_text masks
+results/enum_values.rs maybe_start_enum_values | finds the table of the row, shows no value
+results/excel_export.rs build_workbook_with_saved_rules | masks with apply_export_masks before the rows leave
+results/excel_export.rs snapshot_excel_workbook | counts rows or reads column names, shows no value
+results/fk_labels.rs apply_fk_labels_to_config_from_slot | unmasked_fks leaves masked columns and labels out
+results/fk_labels.rs fetch_fk_labels | unmasked_fks leaves masked columns and labels out
+results/fk_labels.rs maybe_start_fk_labels | counts rows or reads column names, shows no value
+results/fk_labels.rs rediscover_fk_labels | finds the foreign keys of the table, shows no value
+results/formula_bar.rs formula_highlights | counts rows or reads column names, shows no value
+results/formula_bar.rs recompute_computed_columns | computes from the values; the computed column is masked with what it reads
+results/kusto_stats.rs tidy_cache_group | rows of query statistics
+results/kusto_stats_pane.rs render_stat_table | rows of query statistics
+results/mod.rs (top) | is one of the ways to the rows; its callers are listed here
+results/mod.rs apply_cell_reveals | puts back the cells the user asked to see
+results/mod.rs apply_cell_reveals_to_data | puts back the cells the user asked to see
+results/mod.rs apply_paste | edits the row, which needs its values
+results/mod.rs auto_size_columns | fills the grid, whose columns have the masks in their formats
+results/mod.rs chart_save_config_handler | counts rows or reads column names, shows no value
+results/mod.rs completed_run | keeps the rows with their masks for a later view
+results/mod.rs compute_diff | builds the old kind of comparison, which is not drawn
+results/mod.rs copy_model_as | counts rows or reads column names, shows no value
+results/mod.rs copy_selection_default | masks with apply_export_masks before the rows leave
+results/mod.rs defer_until_spill_prefixes | is one of the ways to the rows; its callers are listed here
+results/mod.rs display_row_source | is one of the ways to the rows; its callers are listed here
+results/mod.rs embedded_grid | fills the grid, whose columns have the masks in their formats
+results/mod.rs empty_column_indices | counts rows or reads column names, shows no value
+results/mod.rs ensure_grid_for_slot | fills the grid, whose columns have the masks in their formats
+results/mod.rs estimate_retained_set_bytes | counts rows or reads column names, shows no value
+results/mod.rs estimate_set_bytes | counts rows or reads column names, shows no value
+results/mod.rs export_bytes_capped | masks with apply_export_masks before the rows leave
+results/mod.rs export_source | masks with apply_export_masks before the rows leave
+results/mod.rs export_string_capped_counted | masks with apply_export_masks before the rows leave
+results/mod.rs finalize_provisional_spill_backing | counts rows or reads column names, shows no value
+results/mod.rs form_row | row_as_shown masks the row
+results/mod.rs form_source_row | is one of the ways to the rows; its callers are listed here
+results/mod.rs grid_find_replace | edits the row, which needs its values
+results/mod.rs grid_source_row | is one of the ways to the rows; its callers are listed here
+results/mod.rs grid_source_rows | is one of the ways to the rows; its callers are listed here
+results/mod.rs handle_event | fills the grid, whose columns have the masks in their formats
+results/mod.rs handle_spill_window | fills the grid, whose columns have the masks in their formats
+results/mod.rs has_active_result_set | counts rows or reads column names, shows no value
+results/mod.rs install_retained_sets | keeps the rows with their masks for a later view
+results/mod.rs install_spill_backing | fills the grid, whose columns have the masks in their formats
+results/mod.rs left_out_of_export | counts rows or reads column names, shows no value
+results/mod.rs maybe_page_spill | counts rows or reads column names, shows no value
+results/mod.rs maybe_spawn_chart_suggestion | counts rows or reads column names, shows no value
+results/mod.rs maybe_spawn_column_profile | skips every column that something masks, revealed or not
+results/mod.rs open_active_in_spreadsheet | masks with apply_export_masks before the rows leave
+results/mod.rs open_result_profile | hides the values of masked columns in the profile
+results/mod.rs open_result_profile_for_column | hides the values of masked columns in the profile
+results/mod.rs open_row_editor_stage_with | edits the row, which needs its values
+results/mod.rs open_row_editor_with | edits the row, which needs its values
+results/mod.rs overlay_pending_markers_on_grid_data | fills the grid, whose columns have the masks in their formats
+results/mod.rs pending_row_backgrounds | counts rows or reads column names, shows no value
+results/mod.rs pivot_export_table | hides the masked columns before the pivot is built
+results/mod.rs pivot_save_config_handler | counts rows or reads column names, shows no value
+results/mod.rs push_cell_detail | row_as_shown masks the row
+results/mod.rs raw_row_at | is one of the ways to the rows; its callers are listed here
+results/mod.rs rebuild_grid_entity | counts rows or reads column names, shows no value
+results/mod.rs rebuild_slot_from_source | fills the grid, whose columns have the masks in their formats
+results/mod.rs rebuild_slot_with_pending_markers | fills the grid, whose columns have the masks in their formats
+results/mod.rs recompute_detailed_diff | hides what is masked on either side in the comparison
+results/mod.rs refresh_grid_data | fills the grid, whose columns have the masks in their formats
+results/mod.rs reload_spill_window | fills the grid, whose columns have the masks in their formats
+results/mod.rs render_result_profile_view | counts rows or reads column names, shows no value
+results/mod.rs request_cell_action | refuses to save a masked cell; the other actions edit
+results/mod.rs request_cell_hydration | refuses a masked cell
+results/mod.rs request_follow_foreign_key | follows the key, which needs its value
+results/mod.rs request_paste | edits the row, which needs its values
+results/mod.rs request_stage_delete_many | edits the row, which needs its values
+results/mod.rs resident_source_rows_for_slot | is one of the ways to the rows; its callers are listed here
+results/mod.rs resolve_visible_rows | is one of the ways to the rows; its callers are listed here
+results/mod.rs retain_completed_diff_run | keeps the rows with their masks for a later view
+results/mod.rs retained_sets_equal | counts rows or reads column names, shows no value
+results/mod.rs revealed_values | reads the cells that the user revealed
+results/mod.rs row_count_for_slot | counts rows or reads column names, shows no value
+results/mod.rs rows_complete | counts rows or reads column names, shows no value
+results/mod.rs rows_complete_for_slot | counts rows or reads column names, shows no value
+results/mod.rs rows_from_grid_state | is one of the ways to the rows; its callers are listed here
+results/mod.rs run_json_census | skips masked columns
+results/mod.rs save_snapshot_with_name | writes a snapshot with its values and its masks, as the masking page says
+results/mod.rs selection_stats_text_for_slot | gives no totals of a masked column
+results/mod.rs set_historical_results | keeps the rows with their masks for a later view
+results/mod.rs set_spill_manifest | keeps the rows with their masks for a later view
+results/mod.rs snapshot_live_sets | keeps the rows with their masks for a later view
+results/mod.rs snapshot_sets | keeps the rows with their masks for a later view
+results/mod.rs snapshot_sets_for_move | keeps the rows with their masks for a later view
+results/mod.rs snapshot_slot_export_capped | masks with apply_export_masks before the rows leave
+results/mod.rs source_index | counts rows or reads column names, shows no value
+results/mod.rs source_row_for_slot | is one of the ways to the rows; its callers are listed here
+results/mod.rs spawn_spill_page_read | fills the grid, whose columns have the masks in their formats
+results/mod.rs spill_cell_for_slot | is one of the ways to the rows; its callers are listed here
+results/mod.rs spill_rows_for_export | is one of the ways to the rows; its callers are listed here
+results/mod.rs spill_rows_for_slot_capped | is one of the ways to the rows; its callers are listed here
+results/mod.rs spreadsheet_rows_for_active | masks with apply_export_masks before the rows leave
+results/mod.rs stage_delete_from_grid | edits the row, which needs its values
+results/mod.rs start_column_scan | the scan's result leaves the values of a masked column out
+results/mod.rs start_query | keeps the rows with their masks for a later view
+results/mod.rs take_spill_prefix | is one of the ways to the rows; its callers are listed here
+results/mod.rs toggle_transpose | hides the masked columns before the copy is made
+results/mod.rs truncation_row_for_grid | counts rows or reads column names, shows no value
+results/mod.rs try_stream_copy_tsv_csv | masks with apply_export_masks before the rows leave
+results/mod.rs unstage_row_at | edits the row, which needs its values
+results/mod.rs visible_rows_for_slot_capped | is one of the ways to the rows; its callers are listed here
+results/mod.rs visible_source_indices | counts rows or reads column names, shows no value
+results/notebook_masks.rs notebook_mask_state | counts rows or reads column names, shows no value
+results/notebook_masks.rs notebook_masks | counts rows or reads column names, shows no value
+results/redis_ttl.rs focused_ttl_edit_target | reads the key name to edit
+results/redis_ttl.rs patch_redis_key_ttls | writes a changed expiry into the rows
+results/render.rs cycle_snapshot_baseline | reads a snapshot to compare with, with its masks
+results/render.rs render | fills the grid, whose columns have the masks in their formats
+results/render.rs render_canvas | tracks of a layout
+results/spill.rs first_rows | is one of the ways to the rows; its callers are listed here
+results/spill.rs read_spill_column | is one of the ways to the rows; its callers are listed here
+results/spill.rs scan_rows | has the masks of the grid in its plan
+results/spill_drill.rs finish_spill_drill | opens the file of a drill-down for the grid
+results/spill_drill.rs show_spill_window_from_top | fills the grid, whose columns have the masks in their formats
+results/spill_drill.rs write_drill_file | writes the rows of a drill-down for the grid
+schema_compare.rs load_databases | reads names and settings from the server's catalog, not from tables
+schema_compare.rs run_side | reads names and settings from the server's catalog, not from tables
+schema_history.rs save | reads names and settings from the server's catalog, not from tables
+schema_tree/redis.rs list_indexes | reads names and settings from the server's catalog, not from tables
+schema_tree/redis.rs load_redis_children | reads names and settings from the server's catalog, not from tables
+schema_tree/redis.rs scan | reads the Redis server or the key it changes; Redis keys have no columns to mask
+security_dialog.rs apply | reads names and settings from the server's catalog, not from tables
+security_dialog.rs build_all_users_script | reads names and settings from the server's catalog, not from tables
+security_dialog.rs execute_collect | reads names and settings from the server's catalog, not from tables
+security_dialog.rs run_query | reads names and settings from the server's catalog, not from tables
+server_dashboard.rs finish_metrics | shows what the server records about queries and sessions, not the columns of a table
+server_dashboard.rs refresh | shows what the server records about queries and sessions, not the columns of a table
+server_dashboard.rs refresh_widget | reads server metrics
+session_stats.rs event_index | passes events on
+session_stats.rs process | reads session statistics, passes the rest on
+session_stats.rs renumber | passes events on
+spill_pager.rs open | is one of the ways to the rows; its callers are listed here
+spill_pager.rs read_spill_rows | is one of the ways to the rows; its callers are listed here
+spill_pager.rs read_spill_window | is one of the ways to the rows; its callers are listed here
+sql_agent.rs check_capability | shows what the server records about queries and sessions, not the columns of a table
+sql_agent.rs load_tab | shows what the server records about queries and sessions, not the columns of a table
+sql_agent/query.rs collect | reads names and settings from the server's catalog, not from tables
+test_data_generator.rs load_columns | reads names and settings from the server's catalog, not from tables
+tool_dialog.rs collect_cancellable_on_background | is one of the ways to the rows; its callers are listed here
+tool_dialog.rs collect_on_background | is one of the ways to the rows; its callers are listed here
+tool_dialog.rs execute_collect | is one of the ways to the rows; its callers are listed here
+tool_dialog.rs execute_collect_cancellable | is one of the ways to the rows; its callers are listed here
+tool_dialog.rs execute_collect_with_cap | is one of the ways to the rows; its callers are listed here
+tool_dialog.rs run_query | is one of the ways to the rows; its callers are listed here
+top_values.rs start_spill_count | counts a masked column as one hidden value
+xevents.rs load_sessions | shows what the server records about queries and sessions, not the columns of a table
+xevents.rs show_detail | shows what the server records about queries and sessions, not the columns of a table

@@ -113,6 +113,9 @@ pub struct TopValuesSource {
     /// window whose result has since been replaced does nothing.
     pub epoch: u64,
     pub column: usize,
+    /// The columns of the result and what it is, for its masks.
+    pub(crate) columns: Vec<sqlly_core::ResultColumn>,
+    pub(crate) shown: crate::results::ShownResult,
     pub kind: ColumnKind,
     pub column_name: String,
     pub fmt: ResolvedColumnFormat,
@@ -151,6 +154,8 @@ pub enum TopValuesCells {
         path: String,
         column: usize,
         count: usize,
+        /// Count what the grid shows, not the values.
+        masked: bool,
     },
 }
 
@@ -166,10 +171,20 @@ pub fn top_values_counting_footer(count: usize) -> String {
 /// the synchronous path did (raw core values, no display formatting), so the
 /// result is identical. Pure; runs on the background executor.
 fn count_spill_cells(
-    cells: Vec<sqlly_core::CellValue>,
+    mut cells: Vec<sqlly_core::CellValue>,
     fmt: &ResolvedColumnFormat,
+    masked: bool,
 ) -> (Vec<TopValueEntry>, usize, usize) {
     let counted = cells.len();
+    if masked {
+        let values = cells
+            .iter_mut()
+            .filter(|cell| **cell != sqlly_core::CellValue::Null);
+        values.for_each(|cell| {
+            *cell =
+                sqlly_core::CellValue::String(crate::result_set_difference::HIDDEN_VALUE.into());
+        });
+    }
     let cells: Vec<GridCell> = cells
         .into_iter()
         .map(crate::grid_bridge::convert_cell_owned)
@@ -181,23 +196,6 @@ fn count_spill_cells(
 /// Open the Top Values window for one column. Ready cells are counted at
 /// once; spill cells are counted in the background (see [`TopValuesCells`]).
 pub fn open_top_values_window(source: TopValuesSource, cells: TopValuesCells, cx: &mut App) {
-    let (entries, nulls, footer, pending) = match cells {
-        TopValuesCells::Ready(cells) => {
-            let (entries, nulls) = top_column_values(&cells, &source.fmt, TOP_VALUES_CAP);
-            let footer = top_values_footer(cells.len(), source.total_rows);
-            (entries, nulls, footer, None)
-        }
-        TopValuesCells::Spill {
-            path,
-            column,
-            count,
-        } => (
-            Vec::new(),
-            0,
-            top_values_counting_footer(count),
-            Some((path, column, count)),
-        ),
-    };
     let title: SharedString = crate::localization::format(
         "results.top_values.window_title",
         &[("column_name", &source.column_name)],
@@ -223,21 +221,7 @@ pub fn open_top_values_window(source: TopValuesSource, cells: TopValuesCells, cx
                     &[("column_name", &column_name)],
                 )
             });
-            let view = cx.new(|cx| {
-                let mut view = TopValuesView {
-                    footer,
-                    source,
-                    entries,
-                    nulls,
-                    stale: false,
-                    counting: None,
-                    scroll: ScrollHandle::new(),
-                };
-                if let Some((path, column, count)) = pending {
-                    view.start_spill_count(path, column, count, cx);
-                }
-                view
-            });
+            let view = cx.new(|cx| TopValuesView::new(source, cells, cx));
             cx.new(|cx| gpui_component::Root::new(view, window, cx))
         },
     );
@@ -254,9 +238,74 @@ struct TopValuesView {
     /// Dropping the window drops (cancels) it.
     counting: Option<gpui::Task<()>>,
     scroll: ScrollHandle,
+    /// The masks that the entries were last checked against.
+    mask_revision: Option<u64>,
+    watch: Option<gpui::Subscription>,
 }
 
 impl TopValuesView {
+    fn new(source: TopValuesSource, cells: TopValuesCells, cx: &mut Context<Self>) -> Self {
+        let (entries, nulls, footer, pending) = match cells {
+            TopValuesCells::Ready(cells) => {
+                let (entries, nulls) = top_column_values(&cells, &source.fmt, TOP_VALUES_CAP);
+                let footer = top_values_footer(cells.len(), source.total_rows);
+                (entries, nulls, footer, None)
+            }
+            TopValuesCells::Spill {
+                path,
+                column,
+                count,
+                masked,
+            } => (
+                Vec::new(),
+                0,
+                top_values_counting_footer(count),
+                Some((path, column, count, masked)),
+            ),
+        };
+        let mut view = Self {
+            footer,
+            source,
+            entries,
+            nulls,
+            stale: false,
+            counting: None,
+            scroll: ScrollHandle::new(),
+            mask_revision: None,
+            watch: None,
+        };
+        if let Some(results) = view.source.results.upgrade() {
+            view.watch = Some(cx.observe(&results, |_, _, cx| cx.notify()));
+        }
+        if let Some((path, column, count, masked)) = pending {
+            view.start_spill_count(path, column, count, masked, cx);
+        }
+        view
+    }
+
+    /// Count the values of a column that was masked since as one.
+    fn sync_masks(&mut self, cx: &mut Context<Self>) {
+        let Some(results) = self.source.results.upgrade() else {
+            return;
+        };
+        let revision = results.update(cx, |view, cx| view.synced_mask_revision(cx));
+        if self.mask_revision.replace(revision) == Some(revision) {
+            return;
+        }
+        let masked = results
+            .read(cx)
+            .masked_now(&self.source.shown, &self.source.columns);
+        if masked.get(self.source.column) == Some(&true) && !self.entries.is_empty() {
+            let count = self.entries.iter().map(|entry| entry.count).sum();
+            let hidden = crate::result_set_difference::HIDDEN_VALUE;
+            self.entries = vec![TopValueEntry {
+                display: hidden.into(),
+                count,
+                sample: GridCell::Text(hidden.into()),
+            }];
+        }
+    }
+
     /// Read and count a windowed result's column off the UI thread. The
     /// result applies only if the results view still shows the result the
     /// window was opened on (the epoch is the generation token).
@@ -265,6 +314,7 @@ impl TopValuesView {
         path: String,
         column: usize,
         count: usize,
+        masked: bool,
         cx: &mut Context<Self>,
     ) {
         let fmt = self.source.fmt.clone();
@@ -274,7 +324,7 @@ impl TopValuesView {
                 .spawn(async move {
                     crate::results::read_spill_column(&path, column, count)
                         .await
-                        .map(|cells| count_spill_cells(cells, &fmt))
+                        .map(|cells| count_spill_cells(cells, &fmt, masked))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| this.finish_spill_count(counted, cx));
@@ -300,6 +350,7 @@ impl TopValuesView {
                     self.entries = entries;
                     self.nulls = nulls;
                     self.footer = top_values_footer(counted, self.source.total_rows);
+                    self.mask_revision = None;
                 }
                 None => {
                     self.footer = crate::localization::text("results.top_values.read_error");
@@ -373,6 +424,7 @@ impl TopValuesView {
 
 impl Render for TopValuesView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_masks(cx);
         let s = Theme::scaled;
         let mut list = div()
             .id("top-values-list")
@@ -426,6 +478,44 @@ impl Render for TopValuesView {
     }
 }
 
+/// What a window over `names`, the text column at 1 of the first result,
+/// lists before and after `change`.
+#[cfg(test)]
+pub(crate) fn listed_around(
+    results: &gpui::Entity<ResultsView>,
+    names: &[&str],
+    cx: &mut gpui::VisualTestContext,
+    change: impl FnOnce(&mut gpui::VisualTestContext),
+) -> [Vec<(String, usize)>; 2] {
+    let view = cx.update(|_, cx| {
+        let shown = results.read(cx);
+        let source = TopValuesSource {
+            results: results.downgrade(),
+            slot: 0,
+            epoch: shown.result_epoch(),
+            column: 1,
+            columns: shown.result_set_at(0).expect("a result").columns.clone(),
+            shown: shown.shown_result(0),
+            kind: ColumnKind::Text,
+            column_name: "name".into(),
+            fmt: tests::fmt(ColumnKind::Text),
+            total_rows: names.len(),
+        };
+        let cells = names.iter().map(|name| GridCell::Text((*name).into()));
+        cx.new(|cx| TopValuesView::new(source, TopValuesCells::Ready(cells.collect()), cx))
+    });
+    let listed = |cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.sync_masks(cx);
+            let entries = view.entries.iter();
+            entries.map(|e| (e.display.clone(), e.count)).collect()
+        })
+    };
+    let before = listed(cx);
+    change(cx);
+    [before, listed(cx)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,7 +523,7 @@ mod tests {
         BooleanFormat, DateFormat, NullFormat, NumberFormat, ReplacementTiming, StringFormat,
     };
 
-    fn fmt(kind: ColumnKind) -> ResolvedColumnFormat {
+    pub(super) fn fmt(kind: ColumnKind) -> ResolvedColumnFormat {
         ResolvedColumnFormat {
             kind,
             number: NumberFormat::default(),
@@ -463,7 +553,9 @@ mod tests {
             .collect();
         let fmt = fmt(ColumnKind::Text);
         let (entries, nulls) = top_column_values(&sync_cells, &fmt, TOP_VALUES_CAP);
-        assert_eq!(count_spill_cells(core, &fmt), (entries, nulls, 4));
+        let masked = count_spill_cells(core.clone(), &fmt, true);
+        assert_eq!((masked.0.len(), masked.1, masked.2), (1, nulls, 4));
+        assert_eq!(count_spill_cells(core, &fmt, false), (entries, nulls, 4));
     }
 
     #[test]

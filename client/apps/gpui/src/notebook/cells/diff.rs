@@ -166,6 +166,12 @@ pub(crate) fn schema_lines(diff: &OutputDiff) -> Vec<String> {
 
 struct Shown {
     result: Result<OutputDiff, String>,
+    left: Vec<ResultColumn>,
+    right: Vec<ResultColumn>,
+    /// The masks that the grids below were built with; `None` before that.
+    masks: Option<u64>,
+    /// Values are hidden because nothing says what a side was made from.
+    unknown: bool,
     added: Option<Entity<SqllyDataTable>>,
     removed: Option<Entity<SqllyDataTable>>,
     changed: Option<Entity<SqllyDataTable>>,
@@ -222,31 +228,66 @@ impl DiffView {
         right: Vec<ResultColumn>,
         cx: &mut Context<Self>,
     ) {
-        let (added, removed, changed) = match &result {
-            Ok(diff) => {
+        self.shown = Some(Shown {
+            result,
+            left,
+            right,
+            masks: None,
+            unknown: false,
+            added: None,
+            removed: None,
+            changed: None,
+        });
+        cx.notify();
+    }
+
+    /// The diff with the masked values hidden.
+    pub(crate) fn shown_diff(&self, cx: &gpui::App) -> Option<OutputDiff> {
+        let shown = self.shown.as_ref()?;
+        let diff = shown.result.as_ref().ok()?;
+        let nb = self.notebook.upgrade()?;
+        let nb = nb.read(cx);
+        Some(nb.shown_diff(&self.cell_id, diff, &shown.left, &shown.right, cx))
+    }
+
+    /// Build the grids when the result or what is masked of it changed.
+    fn ensure_grids(&mut self, cx: &mut Context<Self>) {
+        let Some(nb) = self.notebook.upgrade() else {
+            return;
+        };
+        let masks = nb.read(cx).saved_mask_state(cx);
+        if self.shown.as_ref().is_none_or(|s| s.masks == Some(masks)) {
+            return;
+        }
+        let diff = self.shown_diff(cx);
+        let unknown = nb.read(cx).diff_of_unknown(&self.cell_id, cx);
+        let Some(shown) = self.shown.as_mut() else {
+            return;
+        };
+        let (left, right) = (&shown.left, &shown.right);
+        let (added, removed, changed) = match &diff {
+            Some(diff) => {
                 let rows = |r: &[sqlly_services::analytics::diff::DiffRow]| -> Vec<Vec<CellValue>> {
                     r.iter().map(|d| d.values.clone()).collect()
                 };
                 let (cc, cr) = changed_table(diff);
                 (
                     (!diff.added.is_empty())
-                        .then(|| ui::grid(&right, &rows(&diff.added), cx))
+                        .then(|| ui::grid(right, &rows(&diff.added), cx))
                         .flatten(),
                     (!diff.removed.is_empty())
-                        .then(|| ui::grid(&left, &rows(&diff.removed), cx))
+                        .then(|| ui::grid(left, &rows(&diff.removed), cx))
                         .flatten(),
                     (!cr.is_empty()).then(|| ui::grid(&cc, &cr, cx)).flatten(),
                 )
             }
-            Err(_) => (None, None, None),
+            None => (None, None, None),
         };
-        self.shown = Some(Shown {
-            result,
-            added,
-            removed,
-            changed,
-        });
-        cx.notify();
+        shown.added = added;
+        shown.removed = removed;
+        shown.changed = changed;
+        shown.masks = Some(masks);
+        shown.unknown = unknown;
     }
 
     fn spec(&self, cx: &gpui::App) -> DiffCellSpec {
@@ -541,6 +582,7 @@ impl Render for DiffView {
             .py(px(s(8.0)))
             .w_full()
             .when(!output_only, |d| d.child(toolbar));
+        self.ensure_grids(cx);
         let Some(shown) = &self.shown else {
             return root.child(caption(t("notebook.analysis.diff.empty")));
         };
@@ -596,6 +638,9 @@ impl Render for DiffView {
                         &[("count", sum.unchanged.to_string())],
                     ))),
             )
+            .when(shown.unknown, |d| {
+                d.child(caption(t("notebook.analysis.history.hidden_unknown")))
+            })
             .when(!diff.is_conclusive(), |d| {
                 d.child(
                     div()

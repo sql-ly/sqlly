@@ -3650,9 +3650,14 @@ impl AppView {
                     cx,
                 );
             }
+            crate::results::ResultsViewEvent::MaskedHere => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.keep_masks_in_result_cache(&results, cx);
+            }
             crate::results::ResultsViewEvent::CopyUpdateRequested {
                 result_set_index,
                 columns,
+                masked,
                 rows,
                 sample_row,
                 sql,
@@ -3660,6 +3665,7 @@ impl AppView {
                 self.copy_sql_update(
                     *result_set_index,
                     columns.clone(),
+                    masked.clone(),
                     rows.clone(),
                     sample_row.clone(),
                     sql.clone(),
@@ -4131,7 +4137,7 @@ impl AppView {
         let (run_sql, result_count) = {
             let view = results.read(cx);
             (
-                view.query_sql().map(str::to_string),
+                view.current_run_sql().map(str::to_string),
                 view.result_set_count(),
             )
         };
@@ -5566,11 +5572,14 @@ impl AppView {
     }
 
     /// Resolve the primary key via the row-editing service and copy UPDATE
-    /// statements for the selected rows. Never writes a partial script.
+    /// statements for the selected rows. Columns at `masked` are left out and
+    /// named; a masked key ends the copy, since the statements would show it.
+    #[allow(clippy::too_many_arguments)]
     fn copy_sql_update(
         &mut self,
         result_set_index: usize,
         columns: Vec<sqlly_core::ResultColumn>,
+        masked: Vec<usize>,
         rows: Vec<Vec<sqlly_core::CellValue>>,
         sample_row: Vec<sqlly_core::CellValue>,
         sql: String,
@@ -5594,6 +5603,7 @@ impl AppView {
             let retry_args = (
                 result_set_index,
                 columns.clone(),
+                masked.clone(),
                 rows.clone(),
                 sample_row.clone(),
                 sql.clone(),
@@ -5634,13 +5644,30 @@ impl AppView {
                             Ok(sqlly_services::row_editing::RowEditOpenOutcome::Editable(
                                 session,
                             )) => {
+                                let is_key = |i: &usize| {
+                                    let name = &columns[*i].name;
+                                    let mut keys = session.key_columns.iter();
+                                    keys.any(|key| key.eq_ignore_ascii_case(name))
+                                };
+                                if let Some(key) = masked.iter().copied().find(is_key) {
+                                    this.set_status(
+                                        StatusLevel::Info,
+                                        crate::localization::format(
+                                            "shell.rows.copy_update_key_masked",
+                                            &[("column_name", &columns[key].name)],
+                                        ),
+                                    );
+                                    cx.notify();
+                                    return;
+                                }
                                 let table =
                                     format!("{}.{}", session.target.schema, session.target.table);
-                                let skip = crate::result_export::unwritable_update_columns(
+                                let mut skip = crate::result_export::unwritable_update_columns(
                                     &session.columns,
                                     &columns,
                                     &session.key_columns,
                                 );
+                                skip.extend(&masked);
                                 match crate::result_export::update_statements_skipping(
                                     db,
                                     &table,
@@ -5653,16 +5680,22 @@ impl AppView {
                                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                             text,
                                         ));
+                                        let left_out: Vec<&str> =
+                                            masked.iter().map(|i| &*columns[*i].name).collect();
+                                        let count = rows.len().to_string();
+                                        let left_out = left_out.join(", ");
+                                        let mut args = vec![("count", count.as_str())];
+                                        let key = if !left_out.is_empty() {
+                                            args.push(("column_names", &left_out));
+                                            "shell.rows.copied_update_without_masked"
+                                        } else if rows.len() == 1 {
+                                            "shell.rows.copied_update_singular"
+                                        } else {
+                                            "shell.rows.copied_update_plural"
+                                        };
                                         this.set_status(
                                             StatusLevel::Info,
-                                            crate::localization::format(
-                                                if rows.len() == 1 {
-                                                    "shell.rows.copied_update_singular"
-                                                } else {
-                                                    "shell.rows.copied_update_plural"
-                                                },
-                                                &[("count", &rows.len().to_string())],
-                                            ),
+                                            crate::localization::format(key, &args),
                                         );
                                     }
                                     Err(err) => {
@@ -5675,9 +5708,11 @@ impl AppView {
                                     ..
                                 },
                             ) => {
-                                let (index, columns, rows, sample_row, sql) = retry_args;
+                                let (index, columns, masked, rows, sample_row, sql) = retry_args;
                                 let retry: row_key::RowKeyRetry = Box::new(move |app, cx| {
-                                    app.copy_sql_update(index, columns, rows, sample_row, sql, cx)
+                                    app.copy_sql_update(
+                                        index, columns, masked, rows, sample_row, sql, cx,
+                                    )
                                 });
                                 if !this.ask_for_row_key_if_needed(&key_profile, &outcome, retry, cx)
                                 {
@@ -6080,7 +6115,7 @@ impl AppView {
         let Some(tab_idx) = self.tabs.iter().position(|tab| tab.results == results) else {
             return;
         };
-        let Some(sql) = results.read(cx).query_sql().map(|s| s.to_string()) else {
+        let Some(sql) = results.read(cx).current_run_sql().map(str::to_string) else {
             return;
         };
         if crate::mutation_review::contains_non_select_statement(&sql) {

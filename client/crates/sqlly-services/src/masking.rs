@@ -5,13 +5,17 @@
 //! case-insensitive regular expressions via the `regex` crate.
 
 use serde::{Deserialize, Serialize};
+use sqlly_core::DatabaseType;
 
+mod plan;
 mod trace;
 #[cfg(test)]
 pub(crate) mod trace_tests;
+pub use plan::{plan_names_masked_column, plan_without_values};
 pub use sqlly_core::{MaskRule, MaskingOverrides, RuleScope};
 pub use trace::{
-    Traced, columns_for_ai, columns_for_ai_by_name, settings_columns, table_column_is_masked,
+    Reads, Traced, columns_for_ai, columns_for_ai_by_name, columns_for_ai_from, settings_columns,
+    table_column_is_masked, what_it_reads,
 };
 
 /// What a masked cell reads as when it leaves the app.
@@ -398,6 +402,11 @@ fn mentions_masked_column(
     })
 }
 
+/// Whether `sql` names a masked column. A `*` names none.
+pub fn names_masked_column(rules: &MaskingRules, overrides: &MaskingOverrides, sql: &str) -> bool {
+    mentions_masked_column(rules, overrides, &identifiers(sql))
+}
+
 /// A rule's pattern, ready to be matched many times.
 enum Pattern {
     Regex(regex::Regex),
@@ -432,6 +441,20 @@ pub fn mask_error_values(
     message: &str,
 ) -> String {
     mask_error_values_from(rules, overrides, sql, sql, message)
+}
+
+/// [`mask_error_values`] where the engine is known, so that a statement that
+/// can read more than it names counts as one that reads `*`.
+pub fn mask_error_values_on(
+    engine: DatabaseType,
+    rules: &MaskingRules,
+    overrides: &MaskingOverrides,
+    sql: &str,
+    message: &str,
+) -> String {
+    let named = what_it_reads(engine, rules, overrides, sql) == Reads::Named;
+    let reads = if named { sql } else { "*" };
+    mask_error_values_from(rules, overrides, reads, sql, message)
 }
 
 /// [`mask_error_values`] for a statement that reads the results of others:
@@ -537,15 +560,19 @@ struct Reading {
     /// `\'` and `\"` do not end a string (MySQL, ClickHouse, BigQuery).
     backslash: bool,
     /// `[` starts an array or an index, not a name (all but SQL Server and
-    /// SQLite). It matters for `]]`, which would stay inside the name.
+    /// SQLite). It matters where the two end differently.
     arrays: bool,
     /// `//` starts a comment (Snowflake). Not among [`Reading::all`].
     slash_comments: bool,
+    /// `/* /* */ */` is one comment (PostgreSQL, SQL Server). Not among
+    /// [`Reading::all`].
+    nested_comments: bool,
 }
 
 impl Reading {
     /// The ways in which engines could read `sql`, the plain one first.
-    fn all(sql: &str) -> Vec<Self> {
+    /// `arrays`: whether a `[` could start an array.
+    fn all(sql: &str, arrays: bool) -> Vec<Self> {
         let both = |differs: bool| {
             if differs {
                 &[false, true][..]
@@ -557,13 +584,13 @@ impl Reading {
         for &dash_needs_space in both(sql.contains("--")) {
             for &hash_comments in both(sql.contains('#')) {
                 for &backslash in both(sql.contains("\\'") || sql.contains("\\\"")) {
-                    for &arrays in both(sql.contains("]]")) {
+                    for &arrays in both(arrays) {
                         all.push(Self {
                             dash_needs_space,
                             hash_comments,
                             backslash,
                             arrays,
-                            slash_comments: false,
+                            ..Self::default()
                         });
                     }
                 }
@@ -573,6 +600,35 @@ impl Reading {
     }
 }
 
+/// What follows each `[` of `sql`, up to the next bracket.
+fn in_brackets(sql: &str) -> impl Iterator<Item = &str> {
+    let parts = sql.split('[').skip(1);
+    parts.map(|part| part.split_once(']').map_or(part, |(own, _)| own))
+}
+
+/// Whether a `[` is likely to end elsewhere as a name than as an array: at a
+/// `]]`, or at a `]` in a string or a comment.
+fn brackets_differ(sql: &str) -> bool {
+    let opens = |own: &str| {
+        let quotes = ['\'', '"', '`'];
+        let odd = |quote| own.matches(quote).count() % 2 == 1;
+        let mut open = None;
+        for c in own.chars().filter(|c| quotes.contains(c)) {
+            match open {
+                None => open = Some(c),
+                Some(quote) if quote == c => open = None,
+                Some(_) => {}
+            }
+        }
+        open.is_some()
+            || quotes.into_iter().any(odd)
+            || ["\\", "--", "/*", "//", "#", "$"]
+                .iter()
+                .any(|open| own.contains(open))
+    };
+    sql.contains("]]") || in_brackets(sql).any(opens)
+}
+
 /// Identifier-shaped words in `sql`, string literals and comments left out.
 /// The engine is not known here, so where engines disagree about what is a
 /// comment or a string, the words under every reading count: a word too many
@@ -580,7 +636,8 @@ impl Reading {
 pub fn identifiers(sql: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for reading in Reading::all(sql) {
+    // `[u.email]` is one name to SQL Server and has two in an array.
+    for reading in Reading::all(sql, sql.contains('[')) {
         for token in lexemes_as(sql, reading) {
             if let Lexeme::Name(name, _) = token
                 && (seen.insert(name.clone()) || reading == Reading::default())
@@ -632,12 +689,18 @@ fn lexemes_as(sql: &str, reading: Reading) -> Vec<Lexeme> {
             }
         } else if c == '/' && chars.get(i + 1) == Some(&'*') {
             i += 2;
-            while i < chars.len() {
-                if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+            let mut open = 1;
+            while i < chars.len() && open > 0 {
+                let pair = (chars[i], chars.get(i + 1));
+                if pair == ('*', Some(&'/')) {
+                    open -= 1;
                     i += 2;
-                    break;
+                } else if reading.nested_comments && pair == ('/', Some(&'*')) {
+                    open += 1;
+                    i += 2;
+                } else {
+                    i += 1;
                 }
-                i += 1;
             }
         } else if c == '$' && chars.get(i + 1) == Some(&'$') {
             i += 2;
@@ -749,6 +812,14 @@ mod tests {
             "SELECT ARRAY[[1,2],[3,4]] AS n, email FROM users",
             "SELECT m[keys[1]] AS n, email FROM users",
             "SELECT [a]]b] AS n, email FROM [users]",
+            "SELECT ARRAY['a]', 'x'] AS n, email FROM users",
+            "SELECT m['a]'] AS n, email FROM users",
+            r"SELECT ['a\'b]', 'x'] AS n, email FROM users",
+            r#"SELECT ["a]", "x"] AS n, email FROM users"#,
+            "SELECT ARRAY[1, -- ] it's\n 2] AS n, email FROM users",
+            "SELECT ARRAY[u.email] AS n FROM users u",
+            r#"SELECT ["a'b" || 'c]'] AS n, email FROM users"#,
+            "SELECT ARRAY[(SELECT max(email) FROM users)] AS n",
         ] {
             let words = identifiers(sql);
             for word in ["SELECT", "email", "users"] {
@@ -767,6 +838,9 @@ mod tests {
                 "{sql}"
             );
             let error = "Incorrect integer value: 'planted' for column 'n' at row 1";
+            let none = MaskingOverrides::default();
+            let whole = mask_error_values(&rules, &none, sql, error);
+            assert!(whole.contains("planted"), "{sql}: {whole}");
             let own = MaskingOverrides {
                 include: vec![col("email")],
                 exclude: vec![],

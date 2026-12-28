@@ -13,7 +13,7 @@ use gpui::{
 use sqlly_core::{CellValue, DisplayMessage, ResultColumn};
 use sqlly_services::analytics::kpi::{
     Aggregate, Comparison, Direction, KpiStatus, SparklineSpec, ThresholdBasis, Thresholds,
-    ValueSource, format_value,
+    ValueSource, format_value, reads_masked_column,
 };
 use sqlly_services::analytics::time::TimeGrain;
 use sqlly_services::notebook::cells::kpi::{
@@ -27,6 +27,7 @@ use super::{
     VisualCellView, VisualInputs, choice_button, column_options, dim, editor_panel, editor_row,
     small_button, t, text_field,
 };
+use crate::notebook::masked::HIDDEN_VALUE;
 use crate::theme::Theme;
 
 #[derive(Default)]
@@ -37,11 +38,17 @@ pub struct KpiPart {
 /// The cell's spec, with one tile summing the input's first numeric column
 /// (or counting rows) while the user has set up none.
 fn effective_spec(inputs: &VisualInputs) -> KpiCellSpec {
-    let mut cell: KpiCellSpec = spec::read(&inputs.spec);
+    spec_with_default_tile(&inputs.spec, &inputs.input_columns())
+}
+
+pub(crate) fn spec_with_default_tile(
+    spec: &serde_json::Value,
+    columns: &[ResultColumn],
+) -> KpiCellSpec {
+    let mut cell: KpiCellSpec = spec::read(spec);
     if cell.tiles.is_empty() {
-        let first = inputs
-            .input_columns()
-            .into_iter()
+        let first = columns
+            .iter()
             .find(|c| sqlly_services::report::format::ColumnKind::infer(&c.data_type).is_numeric());
         let label = first
             .as_ref()
@@ -53,7 +60,11 @@ fn effective_spec(inputs: &VisualInputs) -> KpiCellSpec {
     cell
 }
 
-fn outcomes(inputs: &VisualInputs) -> Result<(KpiCellSpec, Vec<TileOutcome>), DisplayMessage> {
+/// The tiles' outcomes, and which of them read a masked column.
+#[allow(clippy::type_complexity)]
+fn outcomes(
+    inputs: &VisualInputs,
+) -> Result<(KpiCellSpec, Vec<TileOutcome>, Vec<bool>), DisplayMessage> {
     let (output, rows) = inputs
         .input_rows()
         .ok_or_else(|| super::chart::missing_input(inputs))?;
@@ -66,13 +77,18 @@ fn outcomes(inputs: &VisualInputs) -> Result<(KpiCellSpec, Vec<TileOutcome>), Di
         .and_then(|o| o.output.clone());
     let baseline_view = baseline.as_ref().map(|b| output_view(b));
     let outcomes = evaluate_tiles(&cell, &view, baseline_view.as_ref());
-    Ok((cell, outcomes))
+    let masked = cell
+        .tiles
+        .iter()
+        .map(|tile| reads_masked_column(&view, &tile.kpi, baseline_view.as_ref()))
+        .collect();
+    Ok((cell, outcomes, masked))
 }
 
 pub(crate) fn evaluate(
     inputs: &VisualInputs,
 ) -> Result<(Vec<ResultColumn>, Vec<Vec<CellValue>>), DisplayMessage> {
-    let (_, outcomes) = outcomes(inputs)?;
+    let (_, outcomes, _) = outcomes(inputs)?;
     Ok(output_rows(&outcomes))
 }
 
@@ -137,7 +153,7 @@ impl VisualCellView {
             root = root.child(self.render_kpi_editor(&cell, window, cx));
         }
         let result = outcomes(&self.inputs);
-        let Ok((cell, outcomes)) = result else {
+        let Ok((cell, outcomes, masked)) = result else {
             return root
                 .child(
                     div()
@@ -183,6 +199,14 @@ impl VisualCellView {
                         .child(tile.label.clone()),
                 );
             match &outcome.result {
+                _ if masked.get(index) == Some(&true) => {
+                    card = card.child(
+                        div()
+                            .text_size(px(Theme::font_size_ratio(1.8)))
+                            .text_color(Theme::text())
+                            .child(HIDDEN_VALUE),
+                    );
+                }
                 Ok(result) => {
                     card = card.child(
                         div()

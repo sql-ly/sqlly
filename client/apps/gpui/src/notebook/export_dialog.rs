@@ -703,7 +703,7 @@ pub fn saved_runs(
 
 impl NotebookView {
     /// What the Export dialog works from.
-    pub fn export_snapshot(&self, _cx: &App) -> ExportSnapshot {
+    pub fn export_snapshot(&self, cx: &App) -> ExportSnapshot {
         let doc = self.doc.model().clone();
         let mut connections: Vec<ConnectionLabel> = Vec::new();
         let mut push = |choice: Option<super::connection::ConnectionChoice>| {
@@ -723,7 +723,7 @@ impl NotebookView {
             push(self.cell_connection(&cell.id).0);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let runs = match &self.trust.scope {
+        let mut runs = match &self.trust.scope {
             Some(scope) => {
                 let stores = self.analysis.history.stores().cloned().unwrap_or_else(|| {
                     std::sync::Arc::new(super::history::store::HistoryStores::open_default())
@@ -735,14 +735,16 @@ impl NotebookView {
             None => Vec::new(),
         };
         #[cfg(target_arch = "wasm32")]
-        let runs = Vec::new();
+        let mut runs: Vec<SavedRun> = Vec::new();
+        for run in &mut runs {
+            self.hide_saved_run(&mut run.record, &mut run.outputs, cx);
+        }
         ExportSnapshot {
             outputs: doc
                 .cells
                 .iter()
                 .filter_map(|c| {
-                    self.outputs
-                        .get(&c.id)
+                    self.shown_output(&c.id, cx)
                         .map(|o| (c.id.clone(), o.as_ref().clone()))
                 })
                 .collect(),

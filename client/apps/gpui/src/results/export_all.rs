@@ -301,8 +301,23 @@ impl ResultsView {
             if truncated {
                 truncated_slots.push(slot);
             }
-            let stem = result_file_stem(slot, count, &self.result_set_label(slot));
-            jobs.push((stem, job));
+            let label = self.result_set_label(slot);
+            let refused = match job.left_out() {
+                Ok(None) => false,
+                Ok(Some(note)) => {
+                    let note = crate::localization::message(note);
+                    self.note_copy_notice(format!("{label}: {note}"), cx);
+                    false
+                }
+                Err(note) => {
+                    let note = crate::localization::message(note);
+                    self.note_copy_notice(format!("{label}: {note}"), cx);
+                    true
+                }
+            };
+            if !refused {
+                jobs.push((result_file_stem(slot, count, &label), job));
+            }
         }
         (jobs, truncated_slots)
     }
@@ -402,6 +417,11 @@ impl ResultsView {
         }
         for slot in 0..self.result_sets.len() {
             self.note_preview_cells_in_export(slot, cx);
+        }
+        if jobs.is_empty() {
+            // Every column of every result is masked; Messages says so.
+            cx.notify();
+            return;
         }
         let ext = format.extension();
         let target = folder.clone();

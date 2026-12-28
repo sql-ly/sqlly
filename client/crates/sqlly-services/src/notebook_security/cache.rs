@@ -35,7 +35,7 @@ use sqlly_core::DisplayMessage;
 
 use super::messages::{message, private_fs};
 use super::scope::{CacheScope, ScopeKey, hmac_sha256, owner_tag};
-use crate::notebook::{CellOutput, ConnectionIdentity};
+use crate::notebook::{CellOutput, ConnectionIdentity, Origin};
 
 pub const KEYRING_SERVICE: &str = "SQLLY.notebook-cache";
 pub const KEYRING_ACCOUNT: &str = "cache-key";
@@ -317,6 +317,9 @@ struct PayloadMeta {
     scope: String,
     entry: String,
     output: CellOutput,
+    /// What `output` was made from; entries of older versions have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<Origin>,
 }
 
 struct Header {
@@ -389,6 +392,7 @@ fn decode_payload(bytes: &[u8]) -> Option<(PayloadMeta, CellOutput)> {
     let rows = sqlly_core::spill::decode_rows(&body[10 + json_len..]).ok()?;
     let mut output = meta.output.clone();
     output.rows = Arc::new(rows);
+    output.provenance.origin = meta.origin.clone().map(Arc::new);
     Some((meta, output))
 }
 
@@ -478,6 +482,7 @@ impl SnapshotStore {
             scope: scope.id().to_string(),
             entry: entry.canonical(),
             output: meta_output,
+            origin: output.provenance.origin.as_deref().cloned(),
         };
         let payload = encode_payload(&meta, output)?;
         let size = (payload.len() + HEADER_LEN + 16) as u64;
@@ -880,6 +885,46 @@ pub(crate) mod tests {
                 .iter()
                 .all(|n| !n.contains("p-1") && !n.contains("alice") && !n.contains("fp."))
         );
+    }
+
+    /// What an output was made from holds SQL: it comes back from the cache,
+    /// and is in no other place that keeps an output.
+    #[test]
+    fn masked_output_keeps_what_made_it_only_in_the_encrypted_cache() {
+        use crate::notebook::origin::MAX_DEPTH;
+        use crate::notebook::{Cell, CellKind};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let scope = store.scope_for(&identity("p-1", "alice"));
+        let mut cell_of = Cell::new("cell_1", CellKind::Sql, Default::default());
+        cell_of.source = format!("SELECT '{MARKER}' AS x");
+        // As many cells in a row as there may be.
+        let mut origin = Origin::of(&cell_of);
+        for _ in 1..MAX_DEPTH {
+            let inputs = vec![origin];
+            origin = Origin {
+                inputs,
+                ..Origin::of(&cell_of)
+            };
+        }
+        assert_eq!(origin.depth(), MAX_DEPTH);
+        let mut original = output(3);
+        original.rows = Arc::default();
+        original.provenance.origin = Some(Arc::new(origin));
+        let json = serde_json::to_string(&original).unwrap();
+        assert!(!json.contains(MARKER), "{json}");
+
+        store
+            .put(&scope, &cell("fp"), &original, PutOptions::default(), 0)
+            .unwrap();
+        let got = hit(store.get(&scope, &cell("fp"), 0).unwrap());
+        assert_eq!(got.output, original);
+        for file in all_files(dir.path()) {
+            let bytes = std::fs::read(&file).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains(MARKER), "{file:?}");
+        }
     }
 
     #[test]

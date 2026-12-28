@@ -573,6 +573,60 @@ impl ComputedPlan {
     }
 }
 
+/// The positions in `columns`, a result with its computed columns in place,
+/// of those that one of `specs` computes, also through others, from a column
+/// at one of the positions set in `from`. Works by name, so it also holds for
+/// a result that was kept without its [`ComputedPlan`].
+pub fn computed_from(
+    specs: &[ComputedColumn],
+    columns: &[ResultColumn],
+    from: &[bool],
+) -> std::collections::HashSet<usize> {
+    let mut set = from.to_vec();
+    set.resize(columns.len(), false);
+    let mut found = std::collections::HashSet::new();
+    loop {
+        let before = found.len();
+        for spec in specs {
+            if !reads(&spec.formula.expr, columns, &set) {
+                continue;
+            }
+            for (at, column) in columns.iter().enumerate() {
+                if column.name.eq_ignore_ascii_case(&spec.name) {
+                    set[at] = true;
+                    found.insert(at);
+                }
+            }
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
+}
+
+fn reads(expr: &Expr, columns: &[ResultColumn], set: &[bool]) -> bool {
+    let at = |name: &str| {
+        let mut names = columns.iter().map(|column| &column.name);
+        names.position(|n| n.eq_ignore_ascii_case(name))
+    };
+    match expr {
+        Expr::Ref(cell) => at(&cell.column).is_some_and(|i| set[i]),
+        Expr::Range(a, b) => match (at(&a.column), at(&b.column)) {
+            (Some(a), Some(b)) => set[a.min(b)..=a.max(b)].contains(&true),
+            _ => set.contains(&true),
+        },
+        Expr::Neg(a) | Expr::Percent(a) => reads(a, columns, set),
+        Expr::Binary(_, a, b) => reads(a, columns, set) || reads(b, columns, set),
+        Expr::Call(_, args) => args.iter().any(|a| reads(a, columns, set)),
+        Expr::Number(_)
+        | Expr::Text(_)
+        | Expr::Bool(_)
+        | Expr::Error(_)
+        | Expr::Var(_)
+        | Expr::Missing => false,
+    }
+}
+
 impl ComputedPlan {
     /// How many rows back any formula reads (`[n]`, ranges), capped — the
     /// look-behind a paged window computes before its first row.

@@ -386,32 +386,28 @@ impl NotebookView {
     pub fn ai_compare_runs(
         &mut self,
         compare: &CompareRef,
+        cx: &gpui::App,
     ) -> Option<(RecordedRun, Option<RecordedRun>)> {
         if compare.before.is_empty() {
             return None;
         }
-        let before = self.ai_recorded_run(&compare.before)?;
+        let before = self.ai_recorded_run(&compare.before, cx)?;
         let after = if compare.after.is_empty() {
             None
         } else {
-            Some(self.ai_recorded_run(&compare.after)?)
+            Some(self.ai_recorded_run(&compare.after, cx)?)
         };
         Some((before, after))
     }
 
-    fn ai_recorded_run(&mut self, run_id: &str) -> Option<RecordedRun> {
-        let record = self
+    fn ai_recorded_run(&mut self, run_id: &str, cx: &gpui::App) -> Option<RecordedRun> {
+        let mut record = self
             .recorded_runs()
             .iter()
             .find(|r| r.run_id == run_id)
             .cloned()?;
         let details = super::history::details_of(&record);
-        let mut outputs = BTreeMap::new();
-        for cell in &record.cells {
-            if let Some(output) = self.recorded_output(run_id, &cell.cell_id) {
-                outputs.insert(cell.cell_id.clone(), output);
-            }
-        }
+        let outputs = self.shown_run_outputs(&mut record, cx);
         Some(RecordedRun {
             run_id: run_id.to_string(),
             outputs,
@@ -476,6 +472,20 @@ impl NotebookView {
         decision
     }
 
+    /// Each cell's state, its error without the values of masked inputs.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn shown_runtime(&self, cx: &gpui::App) -> BTreeMap<String, CellRuntime> {
+        let mut runtime = inputs::runtime(self);
+        for (id, state) in &mut runtime {
+            if let Some(error) = state.error.take() {
+                let shown =
+                    self.hide_values_in_error(id, sqlly_core::DisplayMessage::raw(error), cx);
+                state.error = Some(crate::localization::message(shown));
+            }
+        }
+        runtime
+    }
+
     /// What the host needs to run `id`, captured now.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn ai_run_inputs(&self, id: &str, cx: &gpui::App) -> Option<AiRunInputs> {
@@ -489,7 +499,7 @@ impl NotebookView {
         Some(AiRunInputs {
             doc: self.doc.model().clone(),
             outputs: inputs::outputs(self, cx),
-            runtime: inputs::runtime(self),
+            runtime: self.shown_runtime(cx),
             trust: self.ai_trust_decision(),
             request: AgentRequest {
                 mode: spec.mode,

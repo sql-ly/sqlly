@@ -510,6 +510,9 @@ pub fn error_text(error: &ChartError, labels: &ReportLabels) -> String {
     match error {
         ChartError::NoData => labels.chart_no_data.clone(),
         ChartError::Withheld => labels.data_withheld.clone(),
+        ChartError::Masked(column) => {
+            ReportLabels::fill(&labels.chart_masked, &[("column", column)])
+        }
         ChartError::Invalid(errors) => ReportLabels::fill(
             &labels.chart_unavailable,
             &[(

@@ -16,6 +16,7 @@
 use super::statements::{Destination, unit_views};
 use crate::query::tokenizer::{Token, TokenKind};
 use sqlly_core::{ConnectionProfile, DatabaseType, StudioError, StudioResult};
+use sqlly_lang::seclex::View;
 
 /// How a statement treats the account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +146,14 @@ fn flow_parts<'t, 's>(shadow: &str, tokens: &'t [Token<'s>]) -> Vec<&'t [Token<'
     }
     parts.push(&tokens[from..]);
     parts
+}
+
+/// Whether a statement of `view` is a `->>` chain: several statements, of
+/// which Snowflake runs each in turn.
+pub(super) fn has_chain(view: &View) -> bool {
+    view.tokens()
+        .iter()
+        .any(|t| t.kind == TokenKind::Symbol && view.shadow[t.start..].starts_with("->>"))
 }
 
 struct Flagged {

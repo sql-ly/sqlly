@@ -12,14 +12,15 @@ use sqlly_services::notebook_agent::CellRuntime;
 
 use crate::notebook::view::{CellStatus, NotebookView};
 
-/// Every cell's current output in the registry. A failed cell's last
-/// output is left out: the agent reads the error instead.
-pub fn outputs(view: &NotebookView, _cx: &App) -> BTreeMap<String, CellOutput> {
+/// Every cell's current output, with the values hidden that the notebook does
+/// not show. A failed cell's last output is left out: the agent reads the
+/// error instead.
+pub fn outputs(view: &NotebookView, cx: &App) -> BTreeMap<String, CellOutput> {
     view.doc
         .cells()
         .filter(|cell| view.doc.status(cell.id) != CellStatus::Failed)
         .filter_map(|cell| {
-            let output = view.outputs.get(cell.id)?;
+            let output = view.shown_output(cell.id, cx)?;
             Some((cell.id.to_string(), output.as_ref().clone()))
         })
         .collect()
