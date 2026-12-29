@@ -1380,7 +1380,9 @@ pub async fn prepare_launch(
     // second forward, through the same tunnel, to the native port the CLI
     // speaks. It is kept, like the connection's own forward, until the
     // connection is disconnected.
-    if tool == NativeTool::ClickHouseClient && !profile.inline_transport().is_empty() {
+    let tunneled = sqlly_core::saved_tunnel::transport_for(&profile)
+        .map_err(|e| deferred("shell.terminal_launch.tunnel_failed", &[("detail", e)]))?;
+    if tool == NativeTool::ClickHouseClient && !tunneled.is_empty() {
         let (native, _) = clickhouse_native_target(&profile);
         let (_, forward) = sqlly_engines::ssh::TunnelManager::global()
             .endpoint_for_port(&profile, native)

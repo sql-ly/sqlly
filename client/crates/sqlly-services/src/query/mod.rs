@@ -675,7 +675,10 @@ impl QueryExecutor for DefaultQueryExecutor {
         }
         let kind = profile.database_type.connection_kind();
         let rollback_sql = manual_tx::end_sql(kind, manual_tx::TransactionEnd::Rollback);
-        for (_key, client) in self.pinned.drain_identity_clients(&identity) {
+        for (_key, client) in self
+            .pinned
+            .drain_identity_clients(&crate::tds_pool::TdsPool::pinned_identity(profile))
+        {
             if let Some(mut client) = client {
                 let sql = rollback_sql;
                 tokio::spawn(async move {
@@ -707,16 +710,18 @@ impl QueryExecutor for DefaultQueryExecutor {
                 ));
             }
         }
-        let key = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
+        let key = crate::tds_pool::TdsPool::pinned_key(session, profile);
         if let Some(state) = self.pinned.state(&key) {
             if state != ManualTxState::Lost {
                 return Ok(state);
             }
             self.pinned.close(&key);
         }
+        // Named before it is opened: that is the tunnel it goes through.
+        let home = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
         let mut client = self.checkout_manual_client(profile, session, kind).await?;
         client.batch(manual_tx::begin_sql(kind)).await?;
-        self.pinned.open(key.clone(), client);
+        self.pinned.open(key.clone(), client, home);
         Ok(self
             .pinned
             .state(&key)
@@ -730,18 +735,19 @@ impl QueryExecutor for DefaultQueryExecutor {
         end: TransactionEnd,
     ) -> StudioResult<()> {
         let kind = profile.database_type.connection_kind();
-        let key = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
+        let key = crate::tds_pool::TdsPool::pinned_key(session, profile);
         let Some(mut client) = self.pinned.take(&key)? else {
             self.pinned.close(&key);
             return Ok(());
         };
         let result = client.batch(manual_tx::end_sql(kind, end)).await;
+        let home = self.pinned.home(&key);
         self.pinned.close(&key);
-        if result.is_ok() {
+        if let (Ok(()), Some(home)) = (&result, home) {
             match client {
-                manual_tx::PinnedClient::Tds(c) => self.pool.checkin(key, c),
-                manual_tx::PinnedClient::Pg(c) => self.pg_pool.checkin(key, c),
-                manual_tx::PinnedClient::MySql(c) => self.mysql_pool.checkin(key, c),
+                manual_tx::PinnedClient::Tds(c) => self.pool.checkin(home, c),
+                manual_tx::PinnedClient::Pg(c) => self.pg_pool.checkin(home, c),
+                manual_tx::PinnedClient::MySql(c) => self.mysql_pool.checkin(home, c),
                 // The other engines have no manual transactions.
                 _ => {}
             }
@@ -754,7 +760,7 @@ impl QueryExecutor for DefaultQueryExecutor {
         profile: &ConnectionProfile,
         session: &str,
     ) -> Option<ManualTxState> {
-        let key = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
+        let key = crate::tds_pool::TdsPool::pinned_key(session, profile);
         self.pinned.state(&key)
     }
 
@@ -782,7 +788,7 @@ impl QueryExecutor for DefaultQueryExecutor {
         } else {
             None
         };
-        let key = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
+        let key = crate::tds_pool::TdsPool::pinned_key(session, profile);
         self.pinned.open_script(key, client, single);
         Ok(true)
     }
@@ -793,7 +799,7 @@ impl QueryExecutor for DefaultQueryExecutor {
         session: &str,
         ending: bool,
     ) -> StudioResult<Option<ScriptTransactionState>> {
-        let key = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
+        let key = crate::tds_pool::TdsPool::pinned_key(session, profile);
         let Some(mut client) = self.pinned.take(&key)? else {
             return Err(StudioError::Connection(
                 "the script's connection was lost".into(),
@@ -810,7 +816,7 @@ impl QueryExecutor for DefaultQueryExecutor {
     }
 
     fn script_session_lost(&self, profile: &ConnectionProfile, session: &str) -> bool {
-        let key = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
+        let key = crate::tds_pool::TdsPool::pinned_key(session, profile);
         !matches!(self.pinned.state(&key), Some(ManualTxState::Open { .. }))
     }
 
@@ -820,7 +826,7 @@ impl QueryExecutor for DefaultQueryExecutor {
         session: &str,
         commit: Option<bool>,
     ) -> StudioResult<bool> {
-        let key = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
+        let key = crate::tds_pool::TdsPool::pinned_key(session, profile);
         let taken = self.pinned.take(&key);
         self.pinned.close(&key);
         let Ok(Some(mut client)) = taken else {

@@ -397,6 +397,7 @@ mod tests {
 
     fn store(profiles: Vec<ConnectionProfile>) -> StoreFile {
         StoreFile {
+            tunnel_profiles: Vec::new(),
             version: 1,
             profiles,
             environments: vec![],

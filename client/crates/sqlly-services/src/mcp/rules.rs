@@ -60,6 +60,22 @@ fn settings_dir() -> PathBuf {
         .join("SQLLY")
 }
 
+impl FileRules {
+    /// The app's masking rules, or `None` when there is a file that cannot be
+    /// read. [`RulesSource::masking`] takes that for "no rules".
+    pub fn readable_masking() -> Option<MaskingRules> {
+        read_masking(&settings_dir().join("masking-rules.json"))
+    }
+}
+
+fn read_masking(path: &std::path::Path) -> Option<MaskingRules> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(MaskingRules::default()),
+        Err(_) => None,
+    }
+}
+
 impl RulesSource for FileRules {
     fn masking(&self) -> MaskingRules {
         std::fs::read_to_string(settings_dir().join("masking-rules.json"))
@@ -130,6 +146,20 @@ mod tests {
     fn masked(sql: &str, columns: &[&str]) -> Vec<bool> {
         let columns: Vec<String> = columns.iter().map(|c| c.to_string()).collect();
         columns_for_ai(&MaskingRules::default(), &profile().masking, sql, &columns).hidden
+    }
+
+    #[test]
+    fn a_damaged_rules_file_is_not_the_same_as_none() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("masking-rules.json");
+        assert_eq!(read_masking(&path), Some(MaskingRules::default()));
+        std::fs::write(&path, "{ \"include\": [").expect("write");
+        assert_eq!(read_masking(&path), None);
+        std::fs::write(&path, [0xff, 0xfe, 0x00]).expect("write");
+        assert_eq!(read_masking(&path), None);
+        let saved = serde_json::to_string(&MaskingRules::default()).expect("json");
+        std::fs::write(&path, saved).expect("write");
+        assert_eq!(read_masking(&path), Some(MaskingRules::default()));
     }
 
     #[test]

@@ -158,7 +158,8 @@ pub(crate) fn moved_results_banner(truncated: bool) -> String {
 /// on relaunch). This window's tabs keep their order and indices (the
 /// selected tab and split refer to them); other windows' tabs follow. A tab
 /// is skipped when one already listed is the same document: the same file or
-/// notebook path, or an untitled tab with the same title and text (a New
+/// notebook path, a notebook without a file with the same id, or an untitled
+/// tab with the same title and text (a New
 /// Window restores a copy of the session, and an untouched copy is not a
 /// second document).
 pub(crate) fn merge_other_window_tabs(
@@ -171,6 +172,11 @@ pub(crate) fn merge_other_window_tabs(
     ) -> bool {
         if a.notebook_path.is_some() || b.notebook_path.is_some() {
             return a.notebook_path == b.notebook_path;
+        }
+        // Notebooks without a file: the title and the (always empty) text
+        // say nothing about which one it is.
+        if a.notebook_id.is_some() || b.notebook_id.is_some() {
+            return a.notebook_id == b.notebook_id;
         }
         match (&a.file_path, &b.file_path) {
             (Some(x), Some(y)) => x == y,
@@ -774,6 +780,29 @@ mod tests {
             merged.tabs[2].content.as_deref(),
             Some("SELECT unsaved_work")
         );
+    }
+
+    /// Notebooks without a file differ by id only: two can share a title, and
+    /// one renamed in a second window is still the same notebook.
+    #[test]
+    fn untitled_notebooks_are_told_apart_by_their_id() {
+        let notebook = |title: &str, id: &str| crate::workspace_session::TabState {
+            title: title.into(),
+            notebook_id: Some(id.into()),
+            ..Default::default()
+        };
+        let own = crate::workspace_session::WorkspaceSession {
+            tabs: vec![notebook("Notebook 1", "a")],
+            ..crate::workspace_session::WorkspaceSession::new()
+        };
+        let others = vec![notebook("Notebook 1", "b"), notebook("Renamed", "a")];
+        let merged = merge_other_window_tabs(own, vec![others]);
+        let ids: Vec<_> = merged
+            .tabs
+            .iter()
+            .filter_map(|t| t.notebook_id.as_deref())
+            .collect();
+        assert_eq!(ids, ["a", "b"]);
     }
 
     #[test]

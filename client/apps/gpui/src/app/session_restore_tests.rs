@@ -1351,3 +1351,321 @@ fn run_failure_survives_leaving_and_returning_to_its_tab(cx: &mut TestAppContext
         })
     });
 }
+
+/// What the session file on disk holds for the first tab.
+fn first_tab_on_disk() -> Option<String> {
+    let path = crate::workspace_session::session_file();
+    let session: WorkspaceSession =
+        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    session.tabs.first()?.content.clone()
+}
+
+fn type_into_first_tab(app: &gpui::Entity<AppView>, text: &str, cx: &mut gpui::VisualTestContext) {
+    let text = text.to_string();
+    cx.update(|_, cx| {
+        let editor = app.read(cx).tabs[0].editor.clone();
+        editor.update(cx, |editor, cx| editor.set_text(text, cx));
+    });
+}
+
+fn session_of_one_tab() -> WorkspaceSession {
+    WorkspaceSession {
+        tabs: vec![TabState {
+            content: Some("SELECT 'old'".into()),
+            ..tab("Scratch")
+        }],
+        ..WorkspaceSession::new()
+    }
+}
+
+// The system's log-out and shutdown end the app without `handle_quit`, and a
+// save left on a background thread dies with the process: quitting itself has
+// to write the last edits, also while an earlier write is still busy.
+#[gpui::test]
+fn quitting_waits_for_the_last_edits_to_be_saved(cx: &mut TestAppContext) {
+    let _file = SessionFileGuard::with(&session_of_one_tab());
+    let (app, cx) = open_app(cx);
+    type_into_first_tab(&app, "SELECT 'queued'", cx);
+    cx.update(|_, cx| app.update(cx, |this, cx| this.save_workspace_session(cx)));
+    type_into_first_tab(&app, "SELECT 'last'", cx);
+
+    let (locked, is_locked) = std::sync::mpsc::channel();
+    let slow = std::thread::spawn(move || {
+        AppView::hold_session_writes(Duration::from_millis(300), || locked.send(()).unwrap())
+    });
+    is_locked.recv().unwrap();
+    cx.cx.update(|cx| cx.shutdown());
+    assert_eq!(first_tab_on_disk().as_deref(), Some("SELECT 'last'"));
+    slow.join().unwrap();
+
+    // The save queued before must not put the older text back.
+    cx.run_until_parked();
+    assert_eq!(first_tab_on_disk().as_deref(), Some("SELECT 'last'"));
+}
+
+#[gpui::test]
+fn a_save_that_hangs_does_not_keep_the_app_open(cx: &mut TestAppContext) {
+    let _file = SessionFileGuard::with(&session_of_one_tab());
+    let (app, cx) = open_app(cx);
+    let (locked, is_locked) = std::sync::mpsc::channel();
+    let slow = std::thread::spawn(move || {
+        AppView::hold_session_writes(Duration::from_millis(600), || locked.send(()).unwrap())
+    });
+    is_locked.recv().unwrap();
+    let began = Instant::now();
+    let saved = cx.update(|_, cx| {
+        app.update(cx, |this, cx| {
+            this.save_workspace_session_by(Instant::now() + Duration::from_millis(50), cx)
+        })
+    });
+    assert!(!saved);
+    assert!(began.elapsed() < Duration::from_millis(500));
+    slow.join().unwrap();
+}
+
+#[gpui::test]
+fn closing_the_last_window_saves_its_edits(cx: &mut TestAppContext) {
+    let _file = SessionFileGuard::with(&session_of_one_tab());
+    let (app, cx) = open_app(cx);
+    type_into_first_tab(&app, "SELECT 'closed'", cx);
+    assert!(cx.simulate_close());
+    assert_eq!(first_tab_on_disk().as_deref(), Some("SELECT 'closed'"));
+}
+
+#[gpui::test]
+fn quitting_after_delete_all_data_leaves_no_session_behind(cx: &mut TestAppContext) {
+    let _file = SessionFileGuard::with(&session_of_one_tab());
+    let (_app, cx) = open_app(cx);
+    cx.run_until_parked();
+    std::fs::remove_file(crate::workspace_session::session_file()).unwrap();
+    cx.cx.update(|cx| {
+        AppView::never_save_the_session_again(cx);
+        cx.shutdown();
+    });
+    assert!(!crate::workspace_session::session_file().exists());
+}
+
+// Closing one window after the other is how many people quit. The window that
+// goes last used to write only its own tabs over the session.
+#[gpui::test]
+fn windows_closed_in_turn_all_leave_their_tabs(cx: &mut TestAppContext) {
+    let _file = SessionFileGuard::with(&session_of_one_tab());
+    let mut second = cx.clone();
+    let (first_app, first) = open_app(cx);
+    let (second_app, second) = open_app(&mut second);
+    type_into_first_tab(&first_app, "SELECT 'first window'", first);
+    type_into_first_tab(&second_app, "SELECT 'second window'", second);
+
+    for window in [first, second] {
+        assert!(window.simulate_close());
+        window.update(|window, _| window.remove_window());
+    }
+    let session = crate::workspace_session::load_session(&crate::workspace_session::session_file());
+    let mut texts: Vec<_> = session.tabs.into_iter().filter_map(|t| t.content).collect();
+    texts.sort();
+    assert_eq!(texts, ["SELECT 'first window'", "SELECT 'second window'"]);
+}
+
+// A last write held up by the disk, finishing after the user opened a new
+// window and that one saved.
+#[gpui::test]
+fn a_late_last_save_does_not_replace_a_newer_one(cx: &mut TestAppContext) {
+    let _file = SessionFileGuard::with(&session_of_one_tab());
+    let (app, cx) = open_app(cx);
+    type_into_first_tab(&app, "SELECT 'late'", cx);
+    let late = cx.update(|_, cx| app.update(cx, |this, cx| this.session_write(true, cx)));
+    type_into_first_tab(&app, "SELECT 'newer'", cx);
+    let newer = cx.update(|_, cx| app.update(cx, |this, cx| this.session_write(true, cx)));
+    newer();
+    late();
+    assert_eq!(first_tab_on_disk().as_deref(), Some("SELECT 'newer'"));
+}
+
+/// How the user leaves two windows that show the same notebook.
+#[derive(Clone, Copy, Debug)]
+enum Leaving {
+    Quit,
+    QuitFromTheFirst,
+    ClosingInTurn,
+}
+
+/// Opens `notebook` in two windows (what New Window does), makes the given
+/// edits in the first and the second, and leaves.
+fn leave_two_windows_on(
+    notebook: TabState,
+    file_autosave: bool,
+    edits: [Option<&str>; 2],
+    leaving: Leaving,
+    cx: &mut TestAppContext,
+) {
+    let mut session = WorkspaceSession::new();
+    session.tabs = vec![notebook];
+    let _file = SessionFileGuard::with(&session);
+    let mut other = cx.clone();
+    let (first_app, first) = open_app(cx);
+    let (second_app, second) = open_app(&mut other);
+    first.run_until_parked();
+    for (app, window, edit) in [
+        (&first_app, &mut *first, edits[0]),
+        (&second_app, &mut *second, edits[1]),
+    ] {
+        window.update(|_, cx| {
+            let nb = app.read(cx).tabs[0].notebook.clone().expect("a notebook");
+            nb.update(cx, |nb, cx| {
+                nb.set_autosave_files(file_autosave, cx);
+                if let Some(edit) = edit {
+                    let cell = nb.model().cells[0].id.clone();
+                    nb.doc_mut_for_test().set_source(&cell, edit);
+                    nb.mark_dirty_for_test(cx);
+                }
+            });
+        });
+    }
+    match leaving {
+        Leaving::Quit => first.cx.update(|cx| cx.shutdown()),
+        Leaving::QuitFromTheFirst => {
+            first.update(|window, _| window.activate_window());
+            first.cx.update(|cx| cx.shutdown());
+        }
+        Leaving::ClosingInTurn => {
+            for window in [first, second] {
+                assert!(window.simulate_close());
+                window.update(|window, _| window.remove_window());
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn an_untouched_second_window_keeps_an_unsaved_notebooks_new_text(cx: &mut TestAppContext) {
+    for leaving in [Leaving::Quit, Leaving::ClosingInTurn] {
+        let _autosave = NotebookAutosaveGuard::new();
+        let mut cx = TestAppContext::build(cx.dispatcher.clone(), None);
+        let mut model = crate::notebook::files::new_document();
+        model.cells[0].source = "SELECT 'old'".into();
+        crate::notebook::trust::record_created(&model, None);
+        crate::notebook::autosave::write_recovery(&model).unwrap();
+        let notebook = TabState {
+            notebook_id: Some(model.notebook_id.clone()),
+            ..tab("Draft")
+        };
+        leave_two_windows_on(
+            notebook,
+            false,
+            [Some("SELECT 'new'"), None],
+            leaving,
+            &mut cx,
+        );
+        let copy = crate::notebook::autosave::load_recovery(&model.notebook_id).unwrap();
+        assert_eq!(copy.cells[0].source, "SELECT 'new'", "{leaving:?}");
+    }
+}
+
+/// A notebook file on disk and the tab that shows it.
+fn notebook_file(dir: &std::path::Path) -> (String, String, TabState) {
+    let path = dir.join("report.sqllynb");
+    let mut model = crate::notebook::files::new_document();
+    model.cells[0].source = "SELECT 'old'".into();
+    std::fs::write(&path, model.to_canonical_json()).unwrap();
+    let path = path.to_string_lossy().to_string();
+    let notebook = TabState {
+        notebook_path: Some(path.clone()),
+        notebook_id: Some(model.notebook_id.clone()),
+        ..tab("Report")
+    };
+    (path, model.notebook_id, notebook)
+}
+
+#[gpui::test]
+fn an_untouched_second_window_keeps_a_notebook_files_unsaved_changes(cx: &mut TestAppContext) {
+    for leaving in [Leaving::Quit, Leaving::ClosingInTurn] {
+        let _autosave = NotebookAutosaveGuard::new();
+        let mut cx = TestAppContext::build(cx.dispatcher.clone(), None);
+        let dir = tempfile::tempdir().unwrap();
+        let (path, id, notebook) = notebook_file(dir.path());
+        leave_two_windows_on(
+            notebook,
+            false,
+            [Some("SELECT 'new'"), None],
+            leaving,
+            &mut cx,
+        );
+        assert!(std::fs::read_to_string(&path).unwrap().contains("'old'"));
+        match crate::notebook::autosave::file_recovery(&id, &path) {
+            crate::notebook::autosave::FileRecovery::Newer(doc) => {
+                assert_eq!(doc.cells[0].source, "SELECT 'new'", "{leaving:?}")
+            }
+            other => panic!("{leaving:?}: expected the unsaved changes, got {other:?}"),
+        }
+    }
+}
+
+// Only one window can win the file; the other's changes stay in the copy.
+#[gpui::test]
+fn changes_in_two_windows_both_survive_file_autosave(cx: &mut TestAppContext) {
+    for leaving in [Leaving::Quit, Leaving::ClosingInTurn] {
+        let _autosave = NotebookAutosaveGuard::new();
+        let mut cx = TestAppContext::build(cx.dispatcher.clone(), None);
+        let dir = tempfile::tempdir().unwrap();
+        let (path, id, notebook) = notebook_file(dir.path());
+        let edits = [Some("SELECT 'first window'"), Some("SELECT 'the second'")];
+        leave_two_windows_on(notebook, true, edits, leaving, &mut cx);
+        let file = std::fs::read_to_string(&path).unwrap();
+        let copy = match crate::notebook::autosave::file_recovery(&id, &path) {
+            crate::notebook::autosave::FileRecovery::Newer(doc) => doc.cells[0].source.clone(),
+            other => panic!("{leaving:?}: expected a copy, got {other:?}"),
+        };
+        for text in ["first window", "the second"] {
+            assert!(
+                file.contains(text) != copy.contains(text),
+                "{leaving:?}: {text} must be in the file or the copy; copy: {copy}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn the_front_windows_changes_to_a_notebook_file_win(cx: &mut TestAppContext) {
+    let _autosave = NotebookAutosaveGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (path, id, notebook) = notebook_file(dir.path());
+    let edits = [Some("SELECT 'in front'"), Some("SELECT 'behind'")];
+    leave_two_windows_on(notebook, false, edits, Leaving::QuitFromTheFirst, cx);
+    match crate::notebook::autosave::file_recovery(&id, &path) {
+        crate::notebook::autosave::FileRecovery::Newer(doc) => {
+            assert_eq!(doc.cells[0].source, "SELECT 'in front'")
+        }
+        other => panic!("expected the unsaved changes, got {other:?}"),
+    }
+}
+
+// Closing a changed notebook without saving discards the changes, also those
+// an earlier quit kept; closing an unchanged one says nothing about them.
+#[gpui::test]
+fn closing_a_notebook_file_discards_only_its_own_changes(cx: &mut TestAppContext) {
+    for changed in [false, true] {
+        let _autosave = NotebookAutosaveGuard::new();
+        let mut cx = TestAppContext::build(cx.dispatcher.clone(), None);
+        let dir = tempfile::tempdir().unwrap();
+        let (path, id, notebook) = notebook_file(dir.path());
+        let mut session = WorkspaceSession::new();
+        session.tabs = vec![notebook];
+        let _file = SessionFileGuard::with(&session);
+        let (app, cx) = open_app(&mut cx);
+        cx.run_until_parked();
+        let nb = cx.update(|_, cx| app.read(cx).tabs[0].notebook.clone().unwrap());
+        let mut copy = nb.read_with(cx, |nb, _| nb.model().clone());
+        copy.cells[0].source = "SELECT 'kept'".into();
+        crate::notebook::autosave::write_file_recovery(&copy).unwrap();
+        if changed {
+            nb.update(cx, |nb, cx| nb.mark_dirty_for_test(cx));
+        }
+        cx.update(|_, cx| app.update(cx, |this, cx| this.close_tab_impl(0, cx)));
+        let left = crate::notebook::autosave::file_recovery(&id, &path);
+        assert_eq!(
+            left != crate::notebook::autosave::FileRecovery::None,
+            !changed,
+            "{left:?}"
+        );
+    }
+}

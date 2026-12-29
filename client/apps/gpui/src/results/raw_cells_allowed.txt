@@ -81,6 +81,7 @@ lance/management/query_source.rs stage_query_rows | writes the rows of a query i
 lance/view_support.rs content_height | counts rows or reads column names, shows no value
 lance/view_support.rs grid_rows_height | counts rows or reads column names, shows no value
 map_view/mod.rs open_for_result | hides the masked columns before the map is drawn
+masked_copy_pane.rs load_databases | reads names and settings from the server's catalog, not from tables
 mcp_preflight.rs run_bounded_query | reads a row count and a plan
 migration_check.rs load_databases | reads names and settings from the server's catalog, not from tables
 native_restore_dialog.rs load_databases | reads names and settings from the server's catalog, not from tables

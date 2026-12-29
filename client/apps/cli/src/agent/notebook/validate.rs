@@ -520,6 +520,7 @@ mod tests {
             doc,
             &[],
             &StoreFile {
+                tunnel_profiles: Vec::new(),
                 version: 1,
                 profiles: vec![],
                 environments: vec![],

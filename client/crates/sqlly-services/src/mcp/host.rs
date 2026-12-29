@@ -3951,6 +3951,14 @@ mod imp {
                 Box::pin(self.collect_readonly_rows(&session.profile, sql, limit)).await?;
             let summary = crate::mcp::pii::mask_rows(&columns, &mut rows, &session.pii);
             notes.extend(format_pii_note(&summary));
+            let own = &session.profile;
+            let why = crate::masking::why_all_is_masked(
+                own.database_type,
+                &session.masking,
+                &own.masking,
+                sql,
+            );
+            notes.extend(why.map(str::to_string));
             Ok(Table {
                 columns,
                 rows,

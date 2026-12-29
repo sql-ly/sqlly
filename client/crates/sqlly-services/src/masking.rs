@@ -10,6 +10,10 @@ use sqlly_core::DatabaseType;
 mod plan;
 mod trace;
 #[cfg(test)]
+mod trace_name_tests;
+#[cfg(test)]
+mod trace_scope_tests;
+#[cfg(test)]
 pub(crate) mod trace_tests;
 pub use plan::{plan_names_masked_column, plan_without_values};
 pub use sqlly_core::{MaskRule, MaskingOverrides, RuleScope};
@@ -430,6 +434,22 @@ fn has_table_rule(rules: &MaskingRules, overrides: &MaskingOverrides) -> bool {
     rules.enabled && all.any(|rule| rule.scope == RuleScope::TableDotColumn)
 }
 
+/// Why every column of `sql`'s result is masked, in the words for an AI tool.
+/// `None` when that is not so.
+pub fn why_all_is_masked(
+    engine: DatabaseType,
+    rules: &MaskingRules,
+    overrides: &MaskingOverrides,
+    sql: &str,
+) -> Option<&'static str> {
+    // Without rules, `what_it_reads` does not answer `Unknown`.
+    let unknown = engine.is_kql() && what_it_reads(engine, rules, overrides, sql) == Reads::Unknown;
+    unknown.then_some(
+        "SQLly could not follow this query, so it masked every column of the result. \
+         A simpler query may show more: plain names, common operators and built-in functions.",
+    )
+}
+
 /// `message` without the stored values a database quotes in its errors
 /// (`Conversion failed when converting the varchar value 'ann@x.org'`), for a
 /// statement that reads a masked column or `*`. What `sql` itself says stays:
@@ -466,8 +486,9 @@ pub fn mask_error_values_from(
     sql: &str,
     message: &str,
 ) -> String {
-    let may_read_masked =
-        reads.contains('*') || mentions_masked_column(rules, overrides, &identifiers(reads));
+    let may_read_masked = reads.contains('*')
+        || trace::may_be_kql(reads)
+        || mentions_masked_column(rules, overrides, &identifiers(reads));
     if !rules.enabled || !may_read_masked {
         return message.to_string();
     }

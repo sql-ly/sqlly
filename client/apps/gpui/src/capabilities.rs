@@ -82,6 +82,7 @@ pub enum AdminTool {
     IndexAnalyzer,
     TestDataGenerator,
     DataTransfer,
+    MaskedCopy,
     /// Prove Migration: compare all data of two databases, any two of the
     /// supported engines.
     MigrationCheck,
@@ -136,6 +137,7 @@ impl AdminTool {
             "tools.indexAnalyzer" => Some(Self::IndexAnalyzer),
             "tools.testDataGenerator" => Some(Self::TestDataGenerator),
             "tools.dataTransfer" => Some(Self::DataTransfer),
+            "tools.maskedCopy" => Some(Self::MaskedCopy),
             "tools.migrationCheck" => Some(Self::MigrationCheck),
             "tools.redisProfiler" => Some(Self::RedisProfiler),
             "tools.redisPubSub" => Some(Self::RedisPubSub),
@@ -172,6 +174,7 @@ impl AdminTool {
             Self::IndexAnalyzer => "explorer.capabilities.tool_index_analyzer",
             Self::TestDataGenerator => "explorer.capabilities.tool_test_data_generator",
             Self::DataTransfer => "explorer.capabilities.tool_data_transfer",
+            Self::MaskedCopy => "explorer.capabilities.tool_masked_copy",
             Self::MigrationCheck => "explorer.capabilities.tool_migration_check",
             Self::RedisProfiler => "explorer.capabilities.tool_redis_profiler",
             Self::RedisPubSub => "explorer.capabilities.tool_redis_pubsub",
@@ -866,6 +869,26 @@ pub fn admin_tool(db: DatabaseType, tool: AdminTool) -> Capability {
             }
             _ => Capability::Unavailable("explorer.capabilities.reason_data_transfer_unsupported"),
         },
+        // Mirrors `CopyEngine::for_database`, which the browser build lacks;
+        // a test compares the two.
+        MaskedCopy => match db {
+            DatabaseType::CockroachDb
+            | DatabaseType::YugabyteDb
+            | DatabaseType::WarehousePg
+            | DatabaseType::PlanetScale
+            | DatabaseType::TiDb => {
+                Capability::Unavailable("explorer.capabilities.reason_masked_copy_unsupported")
+            }
+            _ => match db.connection_kind() {
+                ConnectionKind::Tds
+                | ConnectionKind::PostgresWire
+                | ConnectionKind::MySqlWire
+                | ConnectionKind::SqliteFile => Capability::Available,
+                _ => {
+                    Capability::Unavailable("explorer.capabilities.reason_masked_copy_unsupported")
+                }
+            },
+        },
         StructureEditor => match db.connection_kind() {
             ConnectionKind::Tds
             | ConnectionKind::PostgresWire
@@ -1073,6 +1096,17 @@ mod tests {
     /// Every reason is a catalog key that both locales render; no capability
     /// carries English prose for a caller to show or match.
     #[test]
+    fn masked_copy_is_offered_where_the_service_supports_it() {
+        for db in DatabaseType::ALL {
+            assert_eq!(
+                admin_tool(db, AdminTool::MaskedCopy).is_available(),
+                sqlly_services::masked_copy::CopyEngine::for_database(db).is_some(),
+                "{db:?}"
+            );
+        }
+    }
+
+    #[test]
     fn every_unavailable_reason_is_a_known_catalog_key() {
         use AdminTool::*;
         let tools = [
@@ -1096,6 +1130,7 @@ mod tests {
             IndexAnalyzer,
             TestDataGenerator,
             DataTransfer,
+            MaskedCopy,
             MigrationCheck,
             RedisProfiler,
             RedisPubSub,
@@ -1172,6 +1207,7 @@ mod tests {
                 IndexAnalyzer,
                 TestDataGenerator,
                 DataTransfer,
+                MaskedCopy,
                 MigrationCheck,
             ] {
                 assert!(!admin_tool(db, tool).is_available(), "{db:?} {tool:?}");

@@ -2146,6 +2146,23 @@ impl CommandRegistry {
                 &["transfer", "copy", "table", "connection", "migrate", "data"],
             ),
             (
+                "tools.maskedCopy",
+                "Masked Copy…",
+                CommandCategory::Tools,
+                &[
+                    "masked",
+                    "copy",
+                    "subset",
+                    "anonymize",
+                    "pseudonymize",
+                    "development",
+                    "staging",
+                    "test data",
+                    "privacy",
+                    "pii",
+                ],
+            ),
+            (
                 "tools.migrationCheck",
                 "Prove Migration…",
                 CommandCategory::Tools,

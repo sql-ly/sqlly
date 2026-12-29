@@ -1,7 +1,7 @@
 //! SSH tunnel: local listener forwarding to a remote host:port through SSH.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -13,7 +13,8 @@ use sqlly_core::connection::{
     ConnectionId, ConnectionProfile, ProxyHop, SshAuth, SshHop, SshKeepalive, SshTunnelConfig,
     TransportChain,
 };
-use sqlly_core::{StudioError, StudioResult};
+use sqlly_core::saved_tunnel::{hops_key, refuse_relay, saved_tunnel};
+use sqlly_core::{DisplayMessage, StudioError, StudioResult};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Child;
 use tokio::sync::watch;
@@ -697,11 +698,99 @@ async fn open_proxy_only_chain(
 /// Every forward of a connection lives until [`TunnelManager::close`] for
 /// that connection (the app calls it on disconnect and on deletion) or
 /// [`TunnelManager::close_all`].
-type ForwardKey = (ConnectionId, u16);
+///
+/// The last part tells the server and the hops apart: after an edit the old
+/// forward still leads to the old server, so it is never handed out again. It
+/// stays open for the sessions that use it until the connection is closed.
+type ForwardKey = (ConnectionId, u16, String);
 
 /// A forward to another host behind a connection's transport (a Redis
-/// Cluster node the seed advertised), keyed by (connection, host, port).
-type NodeForwardKey = (ConnectionId, String, u16);
+/// Cluster node the seed advertised), keyed by (connection, host, port, hops).
+type NodeForwardKey = (ConnectionId, String, u16, u64);
+
+/// How this process reaches a profile's server.
+struct Way {
+    chain: TransportChain,
+    /// The saved tunnel's name, when the hops come from one.
+    saved: Option<String>,
+}
+
+impl Way {
+    /// Fails rather than leaving out a hop: a saved tunnel that cannot be
+    /// looked up, or a relay, which only the app's remote services speak.
+    fn of(profile: &ConnectionProfile) -> StudioResult<Self> {
+        refuse_relay(profile)?;
+        Ok(match saved_tunnel(profile)? {
+            Some(tunnel) => Self {
+                chain: tunnel.chain,
+                saved: Some(tunnel.name),
+            },
+            None => Self {
+                chain: profile.inline_transport(),
+                saved: None,
+            },
+        })
+    }
+
+    fn forward_key(&self, profile: &ConnectionProfile, port: u16) -> ForwardKey {
+        let server = profile.server.trim().to_ascii_lowercase();
+        let hops = hops_key(&self.chain);
+        (profile.id, port, format!("{hops:016x}|{server}"))
+    }
+
+    /// Says which saved tunnel refused the sign-in, or has a password that
+    /// cannot be read here.
+    fn name_tunnel(&self, error: StudioError) -> StudioError {
+        match (&self.saved, error) {
+            (Some(name), StudioError::Authentication(detail)) => {
+                StudioError::AuthenticationMessage(
+                    DisplayMessage::new(
+                        "services.connection.saved_tunnel.sign_in_failed",
+                        format!("The saved tunnel \"{name}\" could not sign in: {detail}"),
+                    )
+                    .with_arg("tunnel", name)
+                    .with_arg("detail", detail),
+                )
+            }
+            (_, error) => error,
+        }
+    }
+}
+
+/// The hops to `profile`'s server, or why it cannot be reached from here.
+pub(crate) fn hops_for(profile: &ConnectionProfile) -> StudioResult<TransportChain> {
+    Way::of(profile).map(|way| way.chain)
+}
+
+/// Where an open session was dialed. A second connection that ends that
+/// session by its number must go to the same server: asking for the profile's
+/// endpoint again could lead elsewhere, because the tunnel may have been
+/// edited since, and the number belongs to somebody else there.
+#[derive(Clone)]
+pub struct DialPoint {
+    pub host: String,
+    pub port: u16,
+    /// The forward `port` is the local end of. A closed forward's port can be
+    /// given to another one, so the address alone is not enough.
+    forward: Option<Weak<TunnelHandle>>,
+}
+
+impl DialPoint {
+    /// Keeps the forward open while the result is held; an error when it was
+    /// closed. `None` for a direct connection.
+    pub fn hold(&self) -> StudioResult<Option<Arc<TunnelHandle>>> {
+        let Some(forward) = &self.forward else {
+            return Ok(None);
+        };
+        match forward.upgrade().filter(|handle| !handle.is_finished()) {
+            Some(handle) => Ok(Some(handle)),
+            None => Err(StudioError::ConnectionMessage(DisplayMessage::new(
+                "services.connection.tunnel_closed",
+                "The tunnel this session used is closed.",
+            ))),
+        }
+    }
+}
 
 pub struct TunnelManager {
     tunnels: Mutex<HashMap<ForwardKey, Arc<TunnelHandle>>>,
@@ -734,8 +823,36 @@ impl TunnelManager {
         self.reestablished.lock().remove(id)
     }
 
+    /// [`Self::endpoint_for`], remembered for later connections to the same
+    /// server.
+    pub async fn dial(&self, profile: &ConnectionProfile) -> StudioResult<DialPoint> {
+        let (host, port) = self.endpoint_for(profile).await?;
+        Ok(self.dial_point(profile, &host, port))
+    }
+
+    /// Remembers an endpoint this manager has just handed out for `profile`.
+    pub fn dial_point(&self, profile: &ConnectionProfile, host: &str, port: u16) -> DialPoint {
+        let direct = hops_for(profile).is_ok_and(|hops| hops.is_empty());
+        let forward = (!direct).then(|| {
+            let of = |handle: &&Arc<TunnelHandle>| handle.local_port == port;
+            let own = self.tunnels.lock().values().find(of).map(Arc::downgrade);
+            own.or_else(|| {
+                let nodes = self.node_tunnels.lock();
+                nodes.values().find(of).map(Arc::downgrade)
+            })
+            // Closed already: `hold` then says so.
+            .unwrap_or_default()
+        });
+        DialPoint {
+            host: host.to_string(),
+            port,
+            forward,
+        }
+    }
+
     pub async fn endpoint_for(&self, profile: &ConnectionProfile) -> StudioResult<(String, u16)> {
-        let chain = profile.inline_transport();
+        let way = Way::of(profile)?;
+        let chain = &way.chain;
         if chain.is_empty() {
             return Ok((profile.server.trim().to_string(), profile.port));
         }
@@ -743,7 +860,8 @@ impl TunnelManager {
         if let Some(kube) = chain.kube.as_ref() {
             return self
                 .reuse_or_open(
-                    (profile.id, profile.port),
+                    &way,
+                    way.forward_key(profile, profile.port),
                     open_port_forward(kube, profile.timeout()),
                 )
                 .await;
@@ -752,7 +870,8 @@ impl TunnelManager {
         if let Some(ssm) = chain.ssm.as_ref() {
             return self
                 .reuse_or_open(
-                    (profile.id, profile.port),
+                    &way,
+                    way.forward_key(profile, profile.port),
                     open_ssm_forward(
                         ssm,
                         ssm.remote_host_or(&profile.server),
@@ -764,9 +883,10 @@ impl TunnelManager {
         }
 
         self.reuse_or_open(
-            (profile.id, profile.port),
+            &way,
+            way.forward_key(profile, profile.port),
             open_chain(
-                &chain,
+                chain,
                 profile.server.trim(),
                 profile.port,
                 profile.timeout(),
@@ -789,7 +909,8 @@ impl TunnelManager {
         if remote_port == profile.port {
             return self.endpoint_for(profile).await;
         }
-        let chain = profile.inline_transport();
+        let way = Way::of(profile)?;
+        let chain = &way.chain;
         if chain.is_empty() {
             return Ok((profile.server.trim().to_string(), remote_port));
         }
@@ -803,7 +924,8 @@ impl TunnelManager {
         if let Some(ssm) = chain.ssm.as_ref() {
             return self
                 .reuse_or_open(
-                    (profile.id, remote_port),
+                    &way,
+                    way.forward_key(profile, remote_port),
                     open_ssm_forward(
                         ssm,
                         ssm.remote_host_or(&profile.server),
@@ -814,13 +936,9 @@ impl TunnelManager {
                 .await;
         }
         self.reuse_or_open(
-            (profile.id, remote_port),
-            open_chain(
-                &chain,
-                profile.server.trim(),
-                remote_port,
-                profile.timeout(),
-            ),
+            &way,
+            way.forward_key(profile, remote_port),
+            open_chain(chain, profile.server.trim(), remote_port, profile.timeout()),
         )
         .await
     }
@@ -843,7 +961,8 @@ impl TunnelManager {
         if host.eq_ignore_ascii_case(profile.server.trim()) && port == profile.port {
             return self.endpoint_for(profile).await;
         }
-        let chain = profile.inline_transport();
+        let way = Way::of(profile)?;
+        let chain = &way.chain;
         if chain.is_empty() {
             return Ok((host.to_string(), port));
         }
@@ -852,7 +971,7 @@ impl TunnelManager {
                 "a Kubernetes port-forward carries only the connection's own port, so cluster node {host}:{port} cannot be reached through it"
             )));
         }
-        let key = (profile.id, host.to_string(), port);
+        let key = (profile.id, host.to_string(), port, hops_key(chain));
         let ended = {
             let tunnels = self.node_tunnels.lock();
             match tunnels.get(&key) {
@@ -868,7 +987,9 @@ impl TunnelManager {
         // the engine is told once (see `take_reestablished`).
         let handle = Arc::new(match chain.ssm.as_ref() {
             Some(ssm) => open_ssm_forward(ssm, host, port, profile.timeout()).await?,
-            None => open_chain(&chain, host, port, profile.timeout()).await?,
+            None => open_chain(chain, host, port, profile.timeout())
+                .await
+                .map_err(|error| way.name_tunnel(error))?,
         });
         let local = handle.local_port;
         self.node_tunnels.lock().insert(key, handle);
@@ -884,6 +1005,7 @@ impl TunnelManager {
 
     async fn reuse_or_open(
         &self,
+        way: &Way,
         key: ForwardKey,
         open: impl std::future::Future<Output = StudioResult<TunnelHandle>>,
     ) -> StudioResult<(String, u16)> {
@@ -901,15 +1023,16 @@ impl TunnelManager {
         // A tunnel that ended is dialed again here, on the next request for
         // it: the connection that hit the dead tunnel has already failed,
         // and only connections opened from now on use the new one.
-        let handle = Arc::new(open.await?);
+        let handle = Arc::new(open.await.map_err(|error| way.name_tunnel(error))?);
         let port = handle.local_port;
+        let (id, remote_port) = (key.0, key.1);
         self.tunnels.lock().insert(key, handle);
         if ended {
             tracing::info!(
-                port = key.1,
+                port = remote_port,
                 "tunnel re-established after its session ended"
             );
-            self.reestablished.lock().insert(key.0);
+            self.reestablished.lock().insert(id);
         }
         Ok(("127.0.0.1".to_string(), port))
     }
@@ -917,10 +1040,10 @@ impl TunnelManager {
     /// Close every forward of connection `id` (its own and any extra-port
     /// forwards). Dropping a handle stops its listener and SSH session.
     pub fn close(&self, id: &ConnectionId) {
-        self.tunnels.lock().retain(|(owner, _), _| owner != id);
+        self.tunnels.lock().retain(|(owner, ..), _| owner != id);
         self.node_tunnels
             .lock()
-            .retain(|(owner, _, _), _| owner != id);
+            .retain(|(owner, ..), _| owner != id);
         self.reestablished.lock().remove(id);
     }
 
@@ -929,13 +1052,13 @@ impl TunnelManager {
         self.tunnels
             .lock()
             .keys()
-            .filter(|(owner, _)| owner == id)
+            .filter(|(owner, ..)| owner == id)
             .count()
             + self
                 .node_tunnels
                 .lock()
                 .keys()
-                .filter(|(owner, _, _)| owner == id)
+                .filter(|(owner, ..)| owner == id)
                 .count()
     }
 
@@ -969,6 +1092,13 @@ YP/LEBFmB/F6PpPEOOYd1FBtgbSh/Q==\n\
         assert_eq!(key.algorithm(), russh::keys::Algorithm::Ed25519);
         assert!(load_secret_key(&path, None).is_err());
         assert!(load_secret_key(&path, Some("wrong")).is_err());
+    }
+
+    fn direct() -> Way {
+        Way {
+            chain: TransportChain::default(),
+            saved: None,
+        }
     }
 
     fn profile_without_tunnel() -> ConnectionProfile {
@@ -1038,8 +1168,14 @@ YP/LEBFmB/F6PpPEOOYd1FBtgbSh/Q==\n\
         });
         let id1 = ConnectionId::new();
         let id2 = ConnectionId::new();
-        manager.tunnels.lock().insert((id1, 1), Arc::clone(&handle));
-        manager.tunnels.lock().insert((id2, 1), handle);
+        manager
+            .tunnels
+            .lock()
+            .insert((id1, 1, String::new()), Arc::clone(&handle));
+        manager
+            .tunnels
+            .lock()
+            .insert((id2, 1, String::new()), handle);
         manager.close_all();
         assert!(manager.tunnels.lock().is_empty());
     }
@@ -1062,17 +1198,26 @@ YP/LEBFmB/F6PpPEOOYd1FBtgbSh/Q==\n\
         };
         let a = ConnectionId::new();
         let b = ConnectionId::new();
-        manager.tunnels.lock().insert((a, 8123), handle(40001));
-        manager.tunnels.lock().insert((a, 9000), handle(40002));
-        manager.tunnels.lock().insert((b, 8123), handle(40003));
+        manager
+            .tunnels
+            .lock()
+            .insert((a, 8123, String::new()), handle(40001));
+        manager
+            .tunnels
+            .lock()
+            .insert((a, 9000, String::new()), handle(40002));
+        manager
+            .tunnels
+            .lock()
+            .insert((b, 8123, String::new()), handle(40003));
         manager
             .node_tunnels
             .lock()
-            .insert((a, "10.0.0.5".into(), 7001), handle(40004));
+            .insert((a, "10.0.0.5".into(), 7001, 0), handle(40004));
         assert_eq!(manager.forward_count(&a), 3);
         // Reuse returns the live extra forward instead of opening another.
         let reused = manager
-            .reuse_or_open((a, 9000), async {
+            .reuse_or_open(&direct(), (a, 9000, String::new()), async {
                 Err(StudioError::Connection("must not reopen".into()))
             })
             .await
@@ -1090,7 +1235,7 @@ YP/LEBFmB/F6PpPEOOYd1FBtgbSh/Q==\n\
         let manager = TunnelManager::new();
         let id = ConnectionId::new();
         let opened = manager
-            .reuse_or_open((id, 8123), async {
+            .reuse_or_open(&direct(), (id, 8123, String::new()), async {
                 let (shutdown, _) = watch::channel(false);
                 Ok(TunnelHandle {
                     local_port: 40100,
@@ -1106,7 +1251,7 @@ YP/LEBFmB/F6PpPEOOYd1FBtgbSh/Q==\n\
         assert_eq!(opened, ("127.0.0.1".to_string(), 40100));
         for _ in 0..3 {
             let again = manager
-                .reuse_or_open((id, 8123), async {
+                .reuse_or_open(&direct(), (id, 8123, String::new()), async {
                     Err(StudioError::Connection("must not reopen".into()))
                 })
                 .await
@@ -1328,5 +1473,139 @@ YP/LEBFmB/F6PpPEOOYd1FBtgbSh/Q==\n\
         let guard = AbandonOnDrop::new(finished.clone());
         guard.finished();
         assert!(!finished.is_abandoned());
+    }
+
+    /// A chain whose forward opens without a network: a proxy is dialed only
+    /// once something connects to the local end.
+    fn through_proxy(host: &str) -> TransportChain {
+        TransportChain {
+            proxy: Some(ProxyHop {
+                kind: sqlly_core::connection::ProxyKind::Socks5,
+                host: host.to_string(),
+                port: 1080,
+                username: None,
+                password: None,
+            }),
+            ..TransportChain::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_edited_tunnel_or_server_gets_a_new_forward() {
+        let manager = TunnelManager::new();
+        let mut profile = profile_without_tunnel();
+        profile.transport = through_proxy("one.example.com");
+        let first = manager.endpoint_for(&profile).await.unwrap();
+        assert_eq!(manager.endpoint_for(&profile).await.unwrap(), first);
+        let node = manager
+            .endpoint_for_node(&profile, "node.example.com", 7000)
+            .await
+            .unwrap();
+        let extra = manager.endpoint_for_port(&profile, 9000).await.unwrap();
+
+        profile.transport = through_proxy("two.example.com");
+        let second = manager.endpoint_for(&profile).await.unwrap();
+        assert_ne!(second, first, "the tunnel was edited");
+        assert_ne!(
+            manager
+                .endpoint_for_node(&profile, "node.example.com", 7000)
+                .await
+                .unwrap(),
+            node
+        );
+        assert_ne!(
+            manager.endpoint_for_port(&profile, 9000).await.unwrap(),
+            extra
+        );
+
+        profile.server = "other.example.com".to_string();
+        assert_ne!(
+            manager.endpoint_for(&profile).await.unwrap(),
+            second,
+            "the server was edited"
+        );
+
+        manager.close(&profile.id);
+        assert_eq!(manager.forward_count(&profile.id), 0);
+    }
+
+    #[tokio::test]
+    async fn a_session_keeps_its_own_way_after_an_edit_and_never_gets_another() {
+        let manager = TunnelManager::new();
+        let mut profile = profile_without_tunnel();
+        let direct = manager.dial(&profile).await.unwrap();
+        assert!(direct.hold().unwrap().is_none());
+
+        profile.transport = through_proxy("one.example.com");
+        let session = manager.dial(&profile).await.unwrap();
+        profile.transport = through_proxy("two.example.com");
+        let edited = manager.dial(&profile).await.unwrap();
+        assert_ne!(session.port, edited.port);
+        let held = session.hold().unwrap().expect("a forward");
+        assert_eq!(held.local_port, session.port);
+        drop(held);
+
+        // The port of a closed forward may already lead to another server.
+        manager.close(&profile.id);
+        assert!(session.hold().is_err());
+    }
+
+    #[tokio::test]
+    async fn an_unresolved_saved_tunnel_is_never_a_direct_connection() {
+        let manager = TunnelManager::new();
+        let mut profile = profile_without_tunnel();
+        profile.tunnel_profile = Some(uuid::Uuid::new_v4());
+        assert!(manager.endpoint_for(&profile).await.is_err());
+        // What Oracle, Redis and the TLS name checks ask first.
+        assert!(hops_for(&profile).is_err());
+        assert!(manager.endpoint_for_port(&profile, 9000).await.is_err());
+        assert!(
+            manager
+                .endpoint_for_node(&profile, "node.example.com", 7000)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_relay_connection_is_not_dialed_from_here() {
+        let mut profile = profile_without_tunnel();
+        profile.route = sqlly_core::ConnectionRoute::ViaRelay {
+            relay_device_id: "d".to_string(),
+            pair_id: "p".to_string(),
+            relay_hint: None,
+        };
+        assert!(TunnelManager::new().endpoint_for(&profile).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_password_that_cannot_be_read_names_the_saved_tunnel() {
+        let id = uuid::Uuid::new_v4();
+        sqlly_core::saved_tunnel::install_tunnel_resolver(Arc::new(move |asked| {
+            Ok((asked == id).then(|| sqlly_core::TunnelProfile {
+                id,
+                name: "bastion".to_string(),
+                chain: TransportChain {
+                    ssh: Some(SshTunnelConfig {
+                        target: SshHop {
+                            host: "127.0.0.1".to_string(),
+                            port: 1,
+                            username: "u".to_string(),
+                            auth: SshAuth::Agent,
+                        },
+                        jump: None,
+                        keepalive: SshKeepalive::default(),
+                    }),
+                    ..TransportChain::default()
+                },
+            }))
+        }));
+        let mut profile = profile_without_tunnel();
+        profile.tunnel_profile = Some(id);
+        let way = Way::of(&profile).expect("resolved");
+        let error = way.name_tunnel(StudioError::Authentication("no password".to_string()));
+        assert!(error.to_string().contains("bastion"), "{error}");
+        let other = way.name_tunnel(StudioError::Connection("refused".to_string()));
+        assert!(!other.to_string().contains("bastion"), "{other}");
     }
 }

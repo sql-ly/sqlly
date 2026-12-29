@@ -285,6 +285,8 @@ const SIDE_EFFECT_PLUGINS: &[&str] = &[
     "mysql_request",
     "postgresql_request",
     "azure_digital_twins_query_request",
+    "dax_request",
+    "gql_request",
     "infer_storage_schema",
     "infer_storage_schema_with_suggestions",
 ];

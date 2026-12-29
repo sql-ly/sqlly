@@ -324,7 +324,7 @@ pub async fn run_database_dump(
     output: &Path,
     opts: &DumpOptions,
     cancel: Arc<AtomicBool>,
-    progress: &mut dyn FnMut(DumpProgress),
+    progress: &mut (dyn FnMut(DumpProgress) + Send),
 ) -> StudioResult<DumpReport> {
     let started = Instant::now();
     let db = profile.database_type;

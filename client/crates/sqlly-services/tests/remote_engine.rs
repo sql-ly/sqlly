@@ -68,8 +68,29 @@ fn locate_sqlly_cli() -> PathBuf {
     candidate
 }
 
-fn spawn_harness(catalog_dir: &std::path::Path) -> Harness {
-    let bin = locate_sqlly_cli();
+/// Only a hang takes this long, however busy the machine is.
+const HANGS: Duration = Duration::from_secs(120);
+
+/// The engine binary after a first start. macOS checks a new binary then, which
+/// took 9 seconds here and must not count as time the engine needs.
+fn started_once() -> PathBuf {
+    static BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let bin = BIN.get_or_init(|| {
+        let bin = locate_sqlly_cli();
+        let status = std::process::Command::new(&bin)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .status()
+            .expect("start sqlly-cli");
+        assert!(status.success(), "`sqlly-cli --version` failed");
+        bin
+    });
+    bin.clone()
+}
+
+/// Starts an engine and waits until it takes requests.
+async fn spawn_harness(catalog_dir: &std::path::Path) -> Harness {
+    let bin = started_once();
     let mut child = Command::new(bin)
         .arg("engine")
         .env("SQLLY_CATALOG_DIR", catalog_dir)
@@ -82,6 +103,8 @@ fn spawn_harness(catalog_dir: &std::path::Path) -> Harness {
     let stdout = child.stdout.take().expect("child stdout");
     let transport = AsyncFramedTransport::new(tokio::io::join(stdout, stdin));
     let remote = RemoteServices::from_transport(transport);
+    let capabilities = remote.engine().wait_for_capabilities(HANGS).await;
+    capabilities.expect("the engine announces itself with Ready");
     Harness {
         _child: child,
         remote,
@@ -143,7 +166,7 @@ fn sample_objects() -> Vec<CatalogObject> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ping_round_trip() {
     let dir = unique_catalog_dir("ping");
-    let harness = spawn_harness(&dir);
+    let harness = spawn_harness(&dir).await;
     harness
         .remote
         .ping()
@@ -158,11 +181,11 @@ async fn ping_round_trip() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_engine_advertises_row_edit_capabilities() {
     let dir = unique_catalog_dir("caps");
-    let harness = spawn_harness(&dir);
+    let harness = spawn_harness(&dir).await;
     let caps = harness
         .remote
         .engine()
-        .wait_for_capabilities(Duration::from_secs(30))
+        .wait_for_capabilities(HANGS)
         .await
         .expect("the engine announces itself with Ready");
     assert!(caps.supports(sqlly_remote::engine_protocol::CAPABILITY_ROW_EDIT_SERVER_EXPRESSIONS));
@@ -181,7 +204,7 @@ async fn real_engine_advertises_row_edit_capabilities() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn execute_query_against_unreachable_server_terminates_with_error() {
     let dir = unique_catalog_dir("unreachable");
-    let harness = spawn_harness(&dir);
+    let harness = spawn_harness(&dir).await;
 
     // RFC 5737 documentation address: never routable. A short timeout keeps the
     // engine's connect/watchdog bounded.
@@ -211,7 +234,7 @@ async fn execute_query_against_unreachable_server_terminates_with_error() {
     let mut events = handle.events;
     let mut error_message: Option<String> = None;
     let mut saw_terminal = false;
-    let drain = tokio::time::timeout(Duration::from_secs(15), async {
+    let drain = tokio::time::timeout(HANGS, async {
         while let Some(event) = events.recv().await {
             match event {
                 QueryEvent::Error { message } => {
@@ -240,7 +263,7 @@ async fn execute_query_against_unreachable_server_terminates_with_error() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sync_catalog_then_validate_sql_round_trip() {
     let dir = unique_catalog_dir("catalog");
-    let harness = spawn_harness(&dir);
+    let harness = spawn_harness(&dir).await;
     let profile = catalog_profile();
     let catalog = &harness.remote.services().catalog;
 
@@ -278,7 +301,7 @@ async fn sync_catalog_then_validate_sql_round_trip() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_terminates_the_remote_stream() {
     let dir = unique_catalog_dir("cancel-parity");
-    let harness = spawn_harness(&dir);
+    let harness = spawn_harness(&dir).await;
 
     // Unreachable server with a generous timeout: without the cancel this
     // stream would stay pending for the full connect timeout.
@@ -295,7 +318,7 @@ async fn cancel_terminates_the_remote_stream() {
     profile.database = Some("x".to_string());
     profile.encrypt = true;
     profile.trust_server_certificate = true;
-    profile.timeout_seconds = 30;
+    profile.timeout_seconds = 600;
 
     let queries = &harness.remote.services().queries;
     let handle = queries
@@ -309,7 +332,7 @@ async fn cancel_terminates_the_remote_stream() {
 
     let mut events = handle.events;
     let mut terminals = Vec::new();
-    let drain = tokio::time::timeout(Duration::from_secs(10), async {
+    let drain = tokio::time::timeout(HANGS, async {
         while let Some(event) = events.recv().await {
             if matches!(
                 event,
@@ -322,9 +345,9 @@ async fn cancel_terminates_the_remote_stream() {
     .await;
     assert!(
         drain.is_ok(),
-        "the cancelled stream must terminate well before the 30s connect timeout"
+        "the cancelled stream must terminate well before the connect timeout"
     );
-    // The host blackholes and the connect timeout is 30s, so the only way the
+    // The host blackholes and the connect timeout is 10 minutes, so the only way the
     // stream can end this early is the cancel round-tripping the engine — the
     // terminal must be Cancelled specifically, not a coincidental error, and
     // it must arrive exactly once.
@@ -341,7 +364,7 @@ async fn cancel_terminates_the_remote_stream() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sync_catalog_then_search_schema_round_trip() {
     let dir = unique_catalog_dir("search-parity");
-    let harness = spawn_harness(&dir);
+    let harness = spawn_harness(&dir).await;
     let profile = catalog_profile();
     let catalog = &harness.remote.services().catalog;
 
@@ -398,7 +421,7 @@ async fn remote_rows(
         .expect("execute");
     let mut events = handle.events;
     let mut rows = Vec::new();
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(HANGS, async {
         while let Some(event) = events.recv().await {
             match event {
                 QueryEvent::Rows { rows: batch, .. } => rows.extend(batch),
@@ -436,7 +459,7 @@ async fn staged_batch_commits_and_rolls_back_through_the_real_engine() {
     let dir = unique_catalog_dir("batch");
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("people.db");
-    let harness = spawn_harness(&dir);
+    let harness = spawn_harness(&dir).await;
     let profile = sqlite_profile(&db);
     remote_rows(
         &harness,
@@ -449,7 +472,7 @@ async fn staged_batch_commits_and_rolls_back_through_the_real_engine() {
     harness
         .remote
         .engine()
-        .wait_for_capabilities(Duration::from_secs(30))
+        .wait_for_capabilities(HANGS)
         .await
         .expect("ready");
     assert!(row_editing.batch_commit_supported());

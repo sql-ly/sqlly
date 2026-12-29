@@ -15,6 +15,8 @@ pub struct StoreFile {
     pub clients: Vec<GroupRow>,
     #[serde(default)]
     pub projects: Vec<GroupRow>,
+    #[serde(default)]
+    pub tunnel_profiles: Vec<sqlly_core::TunnelProfile>,
 }
 
 /// A client or project, which hands its safety settings to its connections.
@@ -47,6 +49,16 @@ pub fn store_path() -> PathBuf {
         .join("connections.json")
 }
 
+/// Lets everything that connects look up saved tunnels in the app's store. It
+/// is read again each time: `mcp` runs on while the app edits its tunnels.
+pub fn install_tunnel_resolver() {
+    sqlly_core::saved_tunnel::install_tunnel_resolver(std::sync::Arc::new(|id| {
+        let store = load_saved_store(&store_path())
+            .map_err(|_| sqlly_core::saved_tunnel::unreadable_tunnel())?;
+        Ok(store.tunnel_profiles.into_iter().find(|t| t.id == id))
+    }));
+}
+
 /// The saved store plus the provisioned connections (a provisioning file or
 /// `SQLLY_CONNECTION_*` variables; see `sqlly_core::provisioning`).
 pub fn load_store(path: &Path) -> Result<StoreFile, CliError> {
@@ -74,6 +86,7 @@ fn load_saved_store(path: &Path) -> Result<StoreFile, CliError> {
                 .with_hint("open the app once to create the store")
         }),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(StoreFile {
+            tunnel_profiles: Vec::new(),
             version: 1,
             profiles: Vec::new(),
             environments: Vec::new(),
@@ -84,10 +97,26 @@ fn load_saved_store(path: &Path) -> Result<StoreFile, CliError> {
     }
 }
 
+/// The connection a command opens. One that goes through a relay is refused:
+/// the relay session lives in the app, and opened from here the address would
+/// be another server, or another file.
 pub fn resolve_connection(
     store: &StoreFile,
     name_or_id: &str,
 ) -> Result<ConnectionProfile, CliError> {
+    let profile = find_connection(store, name_or_id)?;
+    if matches!(profile.route, sqlly_core::ConnectionRoute::ViaRelay { .. }) {
+        return Err(CliError::usage(format!(
+            "connection '{}' goes through a relay, which sqlly-cli cannot use",
+            profile.name
+        ))
+        .with_hint("open it in the app, or choose a connection that is direct or uses a tunnel"));
+    }
+    Ok(profile)
+}
+
+/// Looks a connection up by id or name, without the intent to open it.
+pub fn find_connection(store: &StoreFile, name_or_id: &str) -> Result<ConnectionProfile, CliError> {
     if let Ok(id) = uuid::Uuid::parse_str(name_or_id)
         && let Some(profile) = store.profiles.iter().find(|p| p.id.0 == id)
     {
@@ -326,6 +355,7 @@ mod tests {
         profile.client = Some("Fabrikam".into());
         profile.project = Some("Orders".into());
         let mut store = StoreFile {
+            tunnel_profiles: Vec::new(),
             version: 1,
             profiles: vec![profile.clone()],
             environments: vec![],
@@ -351,6 +381,7 @@ mod tests {
         let profile = sample_profile("dev", ConnectionEnvironment::Dev);
         let id = profile.id.0;
         let store = StoreFile {
+            tunnel_profiles: Vec::new(),
             version: 1,
             profiles: vec![profile],
             environments: vec![],
@@ -367,6 +398,7 @@ mod tests {
     #[test]
     fn ambiguous_case_insensitive_is_usage_error() {
         let store = StoreFile {
+            tunnel_profiles: Vec::new(),
             version: 1,
             profiles: vec![
                 sample_profile("Dev", ConnectionEnvironment::Dev),
@@ -402,6 +434,7 @@ mod tests {
     #[test]
     fn production_enum_flag() {
         let store = StoreFile {
+            tunnel_profiles: Vec::new(),
             version: 1,
             profiles: vec![sample_profile("prod", ConnectionEnvironment::Production)],
             environments: vec![],
@@ -414,6 +447,7 @@ mod tests {
     #[test]
     fn production_environment_name_fallback() {
         let store = StoreFile {
+            tunnel_profiles: Vec::new(),
             version: 1,
             profiles: vec![sample_profile("dev", ConnectionEnvironment::Dev)],
             environments: vec![EnvironmentRow {

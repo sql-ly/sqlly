@@ -851,6 +851,7 @@ mod tests {
 
     fn store_with(profile: ConnectionProfile) -> crate::agent::connections::StoreFile {
         crate::agent::connections::StoreFile {
+            tunnel_profiles: Vec::new(),
             version: 1,
             profiles: vec![profile],
             environments: vec![],

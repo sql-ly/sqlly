@@ -811,7 +811,8 @@ async fn open_client_at(
 /// other mode (Require does not verify, Verify CA skips the host name) and
 /// for a direct connection.
 fn tunneled_tls_name(profile: &ConnectionProfile, host: &str) -> Option<(String, u16)> {
-    if profile.effective_tls_mode() != TlsMode::VerifyFull || profile.inline_transport().is_empty()
+    if profile.effective_tls_mode() != TlsMode::VerifyFull
+        || crate::ssh::hops_for(profile).is_ok_and(|hops| hops.is_empty())
     {
         return None;
     }

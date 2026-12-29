@@ -80,9 +80,69 @@ where
     F: std::future::Future<Output = T> + Send + 'static,
 {
     let handle = crate::tokio_handle();
+    #[cfg(test)]
+    let running = local_work::running();
     cx.background_executor()
-        .spawn(async move { handle.spawn(work).await.ok() })
+        .spawn(async move {
+            #[cfg(test)]
+            let work = local_work::counted(work, running);
+            handle.spawn(work).await.ok()
+        })
         .await
+}
+
+/// Local data work a test started that is still running. A test that ends
+/// first leaves DuckDB busy while the test program exits, which crashes it.
+#[cfg(test)]
+pub(crate) mod local_work {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    thread_local! {
+        static RUNNING: Arc<AtomicUsize> = Arc::default();
+    }
+
+    /// The count of this test's thread, for [`counted`].
+    pub(super) fn running() -> Arc<AtomicUsize> {
+        RUNNING.with(Arc::clone)
+    }
+
+    struct Running(Arc<AtomicUsize>);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// `work`, counted in `running` from now until it ends or is dropped.
+    pub(super) fn counted<F: Future>(
+        work: F,
+        running: Arc<AtomicUsize>,
+    ) -> impl Future<Output = F::Output> {
+        running.fetch_add(1, Ordering::SeqCst);
+        let running = Running(running);
+        async move {
+            let output = work.await;
+            drop(running);
+            output
+        }
+    }
+
+    /// Wait for what this test's thread started.
+    pub(crate) fn finish() {
+        let running = running();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while running.load(Ordering::SeqCst) > 0 {
+            if std::time::Instant::now() > deadline {
+                if !std::thread::panicking() {
+                    panic!("local data work still runs a minute after its test");
+                }
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
 }
 
 fn text(key: &str) -> String {

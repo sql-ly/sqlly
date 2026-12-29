@@ -342,6 +342,7 @@ actions!(
         SaveSchemaSnapshot,
         DataCompare,
         DataTransfer,
+        MaskedCopyTool,
         MigrationCheck,
         BackupRestore,
         ExportDatabaseSql,
@@ -1297,6 +1298,15 @@ impl AppView {
     pub fn new(services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Follow the OS appearance from the first paint.
         crate::theme::set_system_dark(appearance_is_dark(window.appearance()));
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self::save_when_the_app_quits(cx);
+            window.on_window_should_close(cx, |window, cx| {
+                Self::window_is_closing(window, cx);
+                true
+            });
+        }
 
         // Browser preview: seed the bundled sample connections (Northwind on
         // SQLite, Chinook on PGlite) into the store before the sidebar reads
@@ -2890,6 +2900,8 @@ impl AppView {
         g!(DataCompare, handle_data_compare);
         #[cfg(not(target_arch = "wasm32"))]
         g!(DataTransfer, handle_data_transfer);
+        #[cfg(not(target_arch = "wasm32"))]
+        g!(MaskedCopyTool, handle_masked_copy);
         #[cfg(not(target_arch = "wasm32"))]
         g!(MigrationCheck, handle_migration_check);
         g!(BackupRestore, handle_backup_restore);
@@ -6179,6 +6191,11 @@ impl AppView {
                 .is_some_and(|pane| pane.read(cx).is_running()),
         ) + usize::from(
             self.overlays
+                .masked_copy_pane
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).is_running()),
+        ) + usize::from(
+            self.overlays
                 .migration_check_pane
                 .as_ref()
                 .is_some_and(|pane| pane.read(cx).is_running()),
@@ -9460,6 +9477,8 @@ impl Render for AppView {
         #[cfg(not(target_arch = "wasm32"))]
         let data_transfer_pane = self.overlays.data_transfer_pane.clone();
         #[cfg(not(target_arch = "wasm32"))]
+        let masked_copy_pane = self.overlays.masked_copy_pane.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         let migration_check_pane = self.overlays.migration_check_pane.clone();
         let xevents_pane = self.overlays.xevents_pane.clone();
         #[cfg(not(target_arch = "wasm32"))]
@@ -10308,6 +10327,7 @@ impl Render for AppView {
         #[cfg(not(target_arch = "wasm32"))]
         {
             stack = stack.on_action(cx.listener(Self::handle_data_transfer));
+            stack = stack.on_action(cx.listener(Self::handle_masked_copy));
             stack = stack.on_action(cx.listener(Self::handle_migration_check));
             stack = stack.on_action(cx.listener(Self::handle_dacpac));
         }
@@ -10483,6 +10503,10 @@ impl Render for AppView {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(dtp) = data_transfer_pane {
             stack = stack.child(dtp);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pane) = masked_copy_pane {
+            stack = stack.child(pane);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(pane) = migration_check_pane {

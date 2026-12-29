@@ -811,6 +811,39 @@ impl AppView {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn handle_masked_copy(
+        &mut self,
+        _action: &MaskedCopyTool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) = self.require_admin_tool(crate::capabilities::AdminTool::MaskedCopy, cx)
+        else {
+            return;
+        };
+        if self.overlays.masked_copy_pane.is_none() {
+            let context = crate::tool_dialog::ToolDialogContext::new(
+                profile.clone(),
+                self.services_for_profile(&profile),
+            );
+            let router = self.service_router.clone();
+            let pane = cx.new(|cx| {
+                crate::masked_copy_pane::MaskedCopyPane::new(context, router, window, cx)
+            });
+            cx.subscribe(&pane, |this, _, event, cx| {
+                if this.apply_tool_dialog_event(event, cx) {
+                    this.overlays.masked_copy_pane = None;
+                    this.restore_editor_focus(cx);
+                    cx.notify();
+                }
+            })
+            .detach();
+            self.overlays.masked_copy_pane = Some(pane);
+        }
+        cx.notify();
+    }
+
     pub(super) fn handle_query_store(
         &mut self,
         _action: &QueryStore,

@@ -19,12 +19,26 @@ use crate::metadata::{escape_literal, quote_name};
 // Query builders (safe escaping; never interpolate raw clicked text)
 // ---------------------------------------------------------------------------
 
+/// `schema.name` as `OBJECT_ID` and `sp_helptext` take it, escaped for a
+/// string. A part that would be read as something else, such as one with a
+/// dot, goes in brackets.
+fn object_literal(schema: &str, name: &str) -> String {
+    let part = |part: &str| {
+        if part.contains(['.', '[', ']', '"']) || part.trim() != part {
+            quote_name(part)
+        } else {
+            part.to_string()
+        }
+    };
+    escape_literal(&format!("{}.{}", part(schema), part(name)))
+}
+
 /// Source text of a view/procedure/function via `OBJECT_DEFINITION`.
 /// Returns one row with one nullable column.
 pub fn object_definition_sql(schema: &str, name: &str) -> String {
     format!(
         "SELECT OBJECT_DEFINITION(OBJECT_ID(N'{}')) AS definition",
-        escape_literal(&format!("{schema}.{name}"))
+        object_literal(schema, name)
     )
 }
 
@@ -32,10 +46,7 @@ pub fn object_definition_sql(schema: &str, name: &str) -> String {
 /// single `Text` column; concatenate them in order without inserting
 /// separators.
 pub fn sp_helptext_sql(schema: &str, name: &str) -> String {
-    format!(
-        "EXEC sp_helptext N'{}'",
-        escape_literal(&format!("{schema}.{name}"))
-    )
+    format!("EXEC sp_helptext N'{}'", object_literal(schema, name))
 }
 
 /// Rich column metadata for CREATE TABLE generation. Columns per row:
@@ -43,7 +54,7 @@ pub fn sp_helptext_sql(schema: &str, name: &str) -> String {
 /// identity_seed, identity_increment, is_computed, computed_definition,
 /// default_definition, collation_name.
 pub fn table_ddl_columns_sql(schema: &str, table: &str) -> String {
-    let object = escape_literal(&format!("{schema}.{table}"));
+    let object = object_literal(schema, table);
     format!(
         "SELECT c.name, t.name AS type_name, c.max_length, c.precision, c.scale, \
          c.is_nullable, c.is_identity, \
@@ -64,7 +75,7 @@ pub fn table_ddl_columns_sql(schema: &str, table: &str) -> String {
 /// key columns in key order. Columns per row: constraint_name, type_desc,
 /// column_name, is_descending_key.
 pub fn table_primary_key_sql(schema: &str, table: &str) -> String {
-    let object = escape_literal(&format!("{schema}.{table}"));
+    let object = object_literal(schema, table);
     format!(
         "SELECT kc.name AS constraint_name, i.type_desc, col.name AS column_name, ic.is_descending_key \
          FROM sys.key_constraints kc \
@@ -118,7 +129,7 @@ pub fn table_type_columns_sql(schema: &str, name: &str) -> String {
 /// skipped — and storage options (`WITH (DATA_COMPRESSION/FILLFACTOR)`) and
 /// filegroup placement are not emitted.
 pub fn table_indexes_ddl_sql(schema: &str, table: &str) -> String {
-    let object = escape_literal(&format!("{schema}.{table}"));
+    let object = object_literal(schema, table);
     format!(
         "SELECT 'CREATE ' + CASE WHEN i.is_unique = 1 THEN 'UNIQUE ' ELSE '' END \
          + i.type_desc COLLATE DATABASE_DEFAULT \
@@ -147,7 +158,7 @@ pub fn table_indexes_ddl_sql(schema: &str, table: &str) -> String {
 /// the foreign keys a table declares. One `fk_ddl` string per key, with local
 /// and referenced column lists in key order.
 pub fn table_foreign_keys_ddl_sql(schema: &str, table: &str) -> String {
-    let object = escape_literal(&format!("{schema}.{table}"));
+    let object = object_literal(schema, table);
     format!(
         "SELECT 'ALTER TABLE ' + QUOTENAME(SCHEMA_NAME(fk.schema_id)) + '.' \
          + QUOTENAME(OBJECT_NAME(fk.parent_object_id)) + ' ADD CONSTRAINT ' + QUOTENAME(fk.name) \
@@ -173,7 +184,7 @@ pub fn table_foreign_keys_ddl_sql(schema: &str, table: &str) -> String {
 /// Trigger sources for a table. One row per trigger: `name`, then the trigger's
 /// `OBJECT_DEFINITION` (nullable when encrypted or unreadable).
 pub fn table_triggers_definition_sql(schema: &str, table: &str) -> String {
-    let object = escape_literal(&format!("{schema}.{table}"));
+    let object = object_literal(schema, table);
     format!(
         "SELECT tr.name, OBJECT_DEFINITION(tr.object_id) AS definition \
          FROM sys.triggers tr WHERE tr.parent_id = OBJECT_ID(N'{object}') \
@@ -606,6 +617,24 @@ mod tests {
             },
         );
         assert!(!none.contains("DISTRIBUTION"), "{none}");
+    }
+
+    #[test]
+    fn names_that_would_be_split_go_in_brackets() {
+        for (schema, name, object) in [
+            ("odd.one", "my [x] \"q\"", "[odd.one].[my [x]] \"q\"]"),
+            ("dbo", "it's.odd", "dbo.[it''s.odd]"),
+            ("dbo", "Order Lines", "dbo.Order Lines"),
+        ] {
+            assert!(
+                table_ddl_columns_sql(schema, name).contains(&format!("OBJECT_ID(N'{object}')")),
+                "{name}"
+            );
+            assert!(
+                sp_helptext_sql(schema, name).contains(&format!("N'{object}'")),
+                "{name}"
+            );
+        }
     }
 
     #[test]

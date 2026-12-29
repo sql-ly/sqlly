@@ -148,7 +148,7 @@ impl AppView {
     /// capability governs it, so the in-window menu bar and the command
     /// palette share one capability matrix (`capabilities::command_capability`)
     /// instead of maintaining parallel lists that can drift.
-    pub(super) fn engine_gated_action_commands() -> [(&'static str, &'static str); 26] {
+    pub(super) fn engine_gated_action_commands() -> [(&'static str, &'static str); 27] {
         use gpui::Action;
         [
             (DiskUsageTool::name_for_type(), "tools.diskUsage"),
@@ -182,6 +182,7 @@ impl AppView {
             ),
             (DataCompare::name_for_type(), "tools.dataCompare"),
             (DataTransfer::name_for_type(), "tools.dataTransfer"),
+            (MaskedCopyTool::name_for_type(), "tools.maskedCopy"),
             (MigrationCheck::name_for_type(), "tools.migrationCheck"),
             (QueryStore::name_for_type(), "tools.queryStore"),
             (ExtendedEvents::name_for_type(), "tools.extendedEvents"),
@@ -1067,6 +1068,8 @@ impl AppView {
             #[cfg(not(target_arch = "wasm32"))]
             "tools.dataTransfer" => self.handle_data_transfer(&DataTransfer, window, cx),
             #[cfg(not(target_arch = "wasm32"))]
+            "tools.maskedCopy" => self.handle_masked_copy(&MaskedCopyTool, window, cx),
+            #[cfg(not(target_arch = "wasm32"))]
             "tools.migrationCheck" => self.handle_migration_check(&MigrationCheck, window, cx),
             "tools.queryStore" => self.handle_query_store(&QueryStore, window, cx),
             "tools.diskUsage" => self.handle_disk_usage(&DiskUsageTool, window, cx),
@@ -1277,6 +1280,7 @@ impl AppView {
         "tab.rename",
         "tab.moveToNewWindow",
         "file.reopenClosedTab",
+        "tools.maskedCopy",
         "tools.resultSnapshots",
         "tools.savedCharts",
         "tools.chartDashboard",
@@ -1759,8 +1763,7 @@ impl AppView {
                     .cancel_text(crate::localization::text("shell.commands.ai_quit_cancel"))
                     .on_ok(move |_ev, window, cx| {
                         let _ = app_view.update(cx, |this, cx| {
-                            this.flush_notebooks_for_quit(cx);
-                            this.save_workspace_session(cx);
+                            this.save_in_the_browser_before_quit(cx);
                         });
                         exit_app(window, cx);
                         true
@@ -1768,10 +1771,9 @@ impl AppView {
             });
             return;
         }
-        // Save the workspace session (including unsaved editor content) so
-        // it survives app restart.
-        self.flush_notebooks_for_quit(cx);
-        self.save_workspace_session(cx);
+        // The desktop app saves in the quit handler (workspace.rs), which
+        // every other way of quitting reaches too.
+        self.save_in_the_browser_before_quit(cx);
         exit_app(window, cx);
     }
 
@@ -1877,7 +1879,11 @@ impl AppView {
 
             let mut cx = async_cx.clone();
             let _ = weak.update(&mut cx, |this, cx| match reset_result {
-                Ok(()) => cx.quit(),
+                Ok(()) => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Self::never_save_the_session_again(cx);
+                    cx.quit();
+                }
                 Err(error) => {
                     this.set_status(StatusLevel::Error, error);
                     cx.notify();

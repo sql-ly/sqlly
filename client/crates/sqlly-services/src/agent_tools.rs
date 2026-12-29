@@ -10,6 +10,7 @@ use sqlly_lang::sqlmodel::DatabaseType;
 
 use crate::masking::{
     MASKED, MaskingRules, columns_for_ai_from, mask_error_values_on, table_column_is_masked,
+    why_all_is_masked,
 };
 use crate::metadata::{MetadataNode, MetadataService};
 use crate::query::{QueryEvent, QueryExecutor};
@@ -350,6 +351,10 @@ impl AgentToolHost for ServicesToolHost {
         let mut rendered = Self::render_pipe_table(&columns, &rows, more);
         if more {
             rendered.push_str("\n(note: only the first result set is shown)");
+        }
+        let engine = self.profile.database_type;
+        if let Some(why) = why_all_is_masked(engine, &self.masking, &self.profile.masking, sql) {
+            rendered.push_str(&format!("\n(note: {why})"));
         }
         Ok(rendered)
     }

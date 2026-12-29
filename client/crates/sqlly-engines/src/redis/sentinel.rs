@@ -260,7 +260,7 @@ fn split_endpoint(endpoint: &str) -> Option<(String, u16)> {
 }
 
 fn refuse_transport(profile: &ConnectionProfile) -> StudioResult<()> {
-    if profile.inline_transport().is_empty() && profile.tunnel_profile.is_none() {
+    if crate::ssh::hops_for(profile)?.is_empty() {
         return Ok(());
     }
     Err(StudioError::CapabilityNotSupported(

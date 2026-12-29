@@ -202,6 +202,11 @@ enum Commands {
         #[arg(long, required = true)]
         table: Vec<String>,
     },
+    /// Make a smaller development copy of a database with personal data masked.
+    MaskedCopy {
+        #[command(subcommand)]
+        action: agent::masked_copy::MaskedCopyAction,
+    },
     /// Debug Oracle PL/SQL: run a block and print the call stack and variables at every breakpoint.
     ///
     /// Nothing is committed without --commit. Refused on production and read-only connections.
@@ -1083,6 +1088,7 @@ async fn main() -> std::process::ExitCode {
         .with_writer(std::io::stderr)
         .init();
     sqlly_core::raise_open_file_limit();
+    agent::connections::install_tunnel_resolver();
     let cli = Cli::parse();
 
     if let Some(code) = dispatch_agent(&cli).await {

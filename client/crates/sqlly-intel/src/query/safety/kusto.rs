@@ -13,8 +13,12 @@
 //! can change data there.
 
 use sqlly_core::{ConnectionProfile, StudioError, StudioResult};
-use sqlly_lang::kql::lexer::{TokenKind, lex};
+use sqlly_lang::kql::lexer::{Token, TokenKind, lex};
 use sqlly_lang::kql::pipeline::{StatementKind, parse_script};
+use sqlly_lang::kql::strict;
+
+/// The name of a finding about text that Kusto may read differently.
+const UNCLEAR: &str = "an unusual line break or quote";
 
 /// How a KQL statement treats the cluster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +61,8 @@ const REMOTE_PLUGINS: &[&str] = &[
     "http_request",
     "http_request_post",
     "azure_digital_twins_query_request",
+    "dax_request",
+    "gql_request",
 ];
 
 /// One statement the classifier flagged.
@@ -71,6 +77,24 @@ pub struct KustoStatementAccess {
     /// Byte range of the statement.
     pub start: usize,
     pub end: usize,
+}
+
+impl KustoStatementAccess {
+    /// Whether it is about text that Kusto may read differently.
+    pub fn is_unclear(&self) -> bool {
+        self.name == UNCLEAR
+    }
+
+    /// What is wrong with it, to follow the name in a sentence.
+    pub fn reason(&self) -> &'static str {
+        match self.access {
+            _ if self.is_unclear() => {
+                "could hide a command from this check; retype the line or remove the character"
+            }
+            KustoAccess::Control => "controls running operations on the cluster",
+            _ => "changes the cluster or its data",
+        }
+    }
 }
 
 /// The verb of a management command: the hyphenated word after the leading
@@ -131,8 +155,8 @@ pub fn non_read_statements(text: &str) -> Vec<KustoStatementAccess> {
                     start: statement.start,
                     end: statement.end,
                 });
+                continue;
             }
-            continue;
         }
         if let Some(plugin) = remote_plugin(body) {
             out.push(KustoStatementAccess {
@@ -144,24 +168,83 @@ pub fn non_read_statements(text: &str) -> Vec<KustoStatementAccess> {
             });
         }
     }
+    if out.is_empty()
+        && let Some(end) = hiding_place(text)
+    {
+        out.push(KustoStatementAccess {
+            line: text[..end].matches('\n').count() + 1,
+            name: UNCLEAR.to_string(),
+            access: KustoAccess::Write,
+            start: 0,
+            end: text.len(),
+        });
+    }
     out
 }
 
-/// The first remote-database plugin a tabular statement evaluates.
+/// Where `text` can be read in two ways, when that could hide something: an
+/// unusual line break ends a comment for Kusto only, and other unclear text
+/// matters if a plugin may stand in it. The rest are typing mistakes, which
+/// the service explains better.
+fn hiding_place(text: &str) -> Option<usize> {
+    let at = strict::unclear_at(text)?;
+    let breaks = text[at..].starts_with(['\r', '\u{2028}', '\u{2029}']);
+    (breaks || text.to_ascii_lowercase().contains("evaluate")).then_some(at)
+}
+
+/// Whether a `[` or `{` stands before the end of this stage, outside `(…)`.
+fn a_bracket_follows(tokens: &[Token]) -> bool {
+    let mut depth = 0_i32;
+    for token in tokens {
+        match token.kind {
+            TokenKind::LParen => depth += 1,
+            TokenKind::RParen => depth -= 1,
+            TokenKind::LBracket | TokenKind::LBrace if depth == 0 => return true,
+            TokenKind::Pipe | TokenKind::Semicolon if depth == 0 => return false,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    false
+}
+
+/// The first remote-database plugin a statement evaluates. One whose name is
+/// not a plain word (`evaluate ['sql_request'](…)`) counts, whatever it is.
 fn remote_plugin(statement: &str) -> Option<String> {
-    let tokens = lex(statement);
+    let tokens: Vec<Token> = lex(statement)
+        .into_iter()
+        .filter(|token| !token.kind.is_trivia())
+        .collect();
+    let kind = |at: usize| tokens.get(at).map(|token| token.kind);
     let mut after_evaluate = false;
-    for token in tokens.iter().filter(|t| !t.kind.is_trivia()) {
+    for (at, token) in tokens.iter().enumerate() {
         if token.kind != TokenKind::Ident {
             continue;
         }
         let word = token.text(statement).to_ascii_lowercase();
         if word == "evaluate" {
             after_evaluate = true;
+            // `hint.distribution = per_node` may stand before the name.
+            let mut name = at + 1;
+            while kind(name) == Some(TokenKind::Ident) && kind(name + 1) == Some(TokenKind::Dot) {
+                name += 5;
+            }
+            let hinted = name > at + 1;
+            let is_named = kind(name) == Some(TokenKind::Ident);
+            let is_odd = if is_named && kind(name + 1) == Some(TokenKind::LParen) {
+                false
+            } else {
+                // A name in brackets may follow what is no hint:
+                // `evaluate x = 1 ['sql_request'](…)`.
+                hinted && kind(name).is_some() && !is_named || a_bracket_follows(&tokens[at + 1..])
+            };
+            if is_odd {
+                return Some("evaluate with an unusual plugin name".to_string());
+            }
             continue;
         }
-        // Plugin hints (`evaluate hint.distribution = per_node sql_request(…)`)
-        // sit between `evaluate` and the plugin name.
         if after_evaluate && REMOTE_PLUGINS.contains(&word.as_str()) {
             return Some(word);
         }
@@ -217,10 +300,7 @@ pub fn apply_kusto_policy(profile: &ConnectionProfile, text: &str) -> StudioResu
             "{prefix}; line {}: {} {}",
             found.line,
             found.name,
-            match found.access {
-                KustoAccess::Control => "controls running operations on the cluster",
-                _ => "changes the cluster or its data",
-            }
+            found.reason(),
         )));
     }
     if profile.auto_wrap_rollback && !profile.enforce_read_only && has_write(text) {
@@ -360,6 +440,87 @@ mod tests {
         let found = first_non_read(text).unwrap();
         assert_eq!(found.name, "sql_request");
         assert!(first_non_read("T | where Name == 'sql_request'").is_none());
+    }
+
+    #[test]
+    fn a_plugin_with_an_unusual_name_is_a_write() {
+        for text in [
+            "evaluate ['sql_request']('Server=tcp:x', 'DELETE FROM t')",
+            "evaluate [\"sql_request\"]('Server=tcp:x', 'DELETE FROM t')",
+            "evaluate ['sql_' 'request']('Server=tcp:x', 'DELETE FROM t')",
+            "evaluate ['sql\\u005frequest']('Server=tcp:x', 'DELETE FROM t')",
+            "evaluate hint.distribution = per_node ['sql_request']('x', 'y')",
+            "T | evaluate bag_unpack(d) | union (evaluate ['sql_request']('x', 'y'))",
+            ".show tables | evaluate sql_request('x', 'y')",
+            "evaluate hint.x=long(1) ['sql_request']('x', 'y')",
+            "evaluate hint.x = 1 hint.y = z ['sql_request']('x', 'y')",
+            "evaluate {sql_request}('x', 'y')",
+            "evaluate x=1 ['sql_request']('x', 'y')",
+            "evaluate x == 1 ['sql_request']('x', 'y')",
+            "evaluate x-y=1 ['sql_request']('x', 'y')",
+            "evaluate 'x'=1 ['sql_request']('x', 'y')",
+            "evaluate 1=1 ['sql_request']('x', 'y')",
+            "evaluate x == (1) ['sql_request']('x', 'y')",
+            "evaluate hint.x = 1 y = 2 ['sql_request']('x', 'y')",
+            "T | extend a = int64(') | evaluate sql_request('x', 'y')",
+            "evaluate dax_request('x', 'y')",
+            "evaluate gql_request('x', 'y')",
+            "T | extend a = guid(') | evaluate sql_request('x', 'y')",
+            "T | extend a = guid(//) | evaluate sql_request('x', 'y')",
+            "T | where a == @'x''\\' | evaluate sql_request('x', 'y') // '",
+            "#x it's\nT | evaluate sql_request('x', 'y')",
+        ] {
+            let found = first_non_read(text).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(found.access, KustoAccess::Write, "{text}");
+        }
+        let columns: Vec<String> = (0..100)
+            .map(|n| format!("column_number_{n}: string"))
+            .collect();
+        let wide = format!(
+            "T | evaluate python(typeof(*, {}), 'x')",
+            columns.join(", ")
+        );
+        assert_eq!(first_non_read(&wide), None);
+        for text in [
+            "T | evaluate bag_unpack(d['a'])",
+            "T | evaluate",
+            "T | project evaluate",
+            "T | project evaluate, b",
+            "(T | project evaluate) | extend x = d['a']",
+            "print a = 'x' 'y', b = @'c:\\', c = 'it''s'",
+            "T | where a == 'x",
+            "T | evaluate pivot(State, count()) | project ['a name']",
+            "T | evaluate hint.distribution = per_node bag_unpack(d) | extend x = d['a']",
+        ] {
+            assert_eq!(first_non_read(text), None, "{text}");
+        }
+    }
+
+    /// Kusto ends a comment at each of these, so what follows runs
+    /// (<https://github.com/microsoft/Kusto-Query-Language/blob/master/grammar/KqlTokens.g4>).
+    #[test]
+    fn a_comment_does_not_hide_what_runs_behind_an_unusual_line_break() {
+        for end in ["\r", "\u{2028}", "\u{2029}"] {
+            for text in [
+                format!("print 1 //{end}| evaluate sql_request('x', 'y')"),
+                format!("print 1\n// a note{end}| evaluate sql_request('x', 'y')\n| take 1"),
+                format!("//{end}.drop table T"),
+            ] {
+                assert!(has_write(&text), "{text:?}");
+                let mut p = profile();
+                p.enforce_read_only = true;
+                let said = apply_kusto_policy(&p, &text).unwrap_err().to_string();
+                assert!(said.contains("line break"), "{text:?}: {said}");
+            }
+        }
+        for text in [
+            "// a note\r\nT\r\n| take 1 // another\r\n",
+            "T\r| take 1",
+            "print 'a\u{2028}b'",
+            "// T | evaluate sql_request('x', 'y')\nT | take 1",
+        ] {
+            assert_eq!(first_non_read(text), None, "{text:?}");
+        }
     }
 
     #[test]

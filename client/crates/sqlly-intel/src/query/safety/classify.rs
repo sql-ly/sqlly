@@ -252,8 +252,10 @@ pub fn classify_select_only_for(db: DatabaseType, sql: &str) -> SafetyClassifica
             },
             Some(found) => SafetyClassification::blocked(
                 format!(
-                    "line {}: {} is not a read-only command",
-                    found.line, found.name
+                    "line {}: {} is not a read-only command: it {}",
+                    found.line,
+                    found.name,
+                    found.reason()
                 ),
                 Some(BlockedSpan {
                     start: found.start,

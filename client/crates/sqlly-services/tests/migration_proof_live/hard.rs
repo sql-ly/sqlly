@@ -531,6 +531,221 @@ async fn an_open_transaction_is_not_a_quiet_table() {
     wrong.done();
 }
 
+/// A right to every definition of a SQL Server database can have a hole, and
+/// the right itself does not tell. Prints what the server shows in each case.
+#[tokio::test(flavor = "multi_thread")]
+async fn sql_server_a_denied_definition_is_noticed() {
+    use sqlly_services::datacompare::proof::catalog::sight_sql;
+    use sqlly_services::datacompare::proof::reader::cell;
+    const COUNTS: &str = "SELECT (SELECT COUNT(*) FROM sys.security_policies), (SELECT COUNT(*) FROM sys.tables), (SELECT COUNT(*) FROM sys.foreign_keys), (SELECT COUNT(*) FROM sys.database_permissions WHERE state = 'D')";
+    async fn row(server: &Server, sql: &str) -> Vec<String> {
+        let rows = server
+            .side
+            .rows("migration-proof-live-setup", sql, &CancellationToken::new())
+            .await
+            .expect("an answer");
+        (0..rows[0].len())
+            .map(|at| cell(&rows[0], at).unwrap_or_default())
+            .collect()
+    }
+
+    let Some(a) = find(Dialect::SqlServer) else {
+        return;
+    };
+    let mut wrong = Wrong::default();
+    let password = format!("Mp1!{}", uuid::Uuid::new_v4().simple());
+    let b = second(&a).await;
+    let _ = a.try_exec(&format!("DROP LOGIN {TWO}")).await;
+    a.exec(&format!("CREATE LOGIN {TWO} WITH PASSWORD = '{password}'"))
+        .await;
+    for sql in [
+        &format!("CREATE USER {TWO} FOR LOGIN {TWO}"),
+        "CREATE USER mp_other WITHOUT LOGIN",
+        "CREATE ROLE mp_role",
+        "CREATE ROLE mp_outer",
+        "CREATE ROLE mp_foreign",
+        &format!("ALTER ROLE mp_role ADD MEMBER {TWO}"),
+        "ALTER ROLE mp_outer ADD MEMBER mp_role",
+        "ALTER ROLE mp_foreign ADD MEMBER mp_other",
+        &format!("GRANT SELECT, VIEW DEFINITION TO {TWO}"),
+        "CREATE SCHEMA sec",
+        "CREATE TABLE mp_hard (id int PRIMARY KEY, note varchar(20))",
+        "INSERT INTO mp_hard VALUES (1, 'a'), (2, 'b'), (3, 'HIDDEN')",
+        "CREATE TABLE sec.mp_kid (id int PRIMARY KEY, parent int REFERENCES dbo.mp_hard (id))",
+        "CREATE FUNCTION sec.mp_f(@id int) RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS ok WHERE @id < 3",
+        "CREATE SECURITY POLICY sec.mp_policy ADD FILTER PREDICATE sec.mp_f(id) ON dbo.mp_hard WITH (STATE = ON)",
+    ] {
+        b.exec(sql).await;
+    }
+    let low = on(&a, TWO, Some((TWO, &password)));
+    let sight = |schemas: &[&str]| {
+        let schemas: Vec<String> = schemas.iter().map(|s| s.to_string()).collect();
+        sight_sql(Dialect::SqlServer, &schemas, false).unwrap()
+    };
+    let everything = row(&b, COUNTS).await;
+    let plain = row(&low, &sight(&[])).await;
+    println!("nothing denied: answers {plain:?}, shown {everything:?}");
+    assert_eq!(plain, ["0", "1"], "a login with the whole right");
+
+    const SCHEMA: &str = "SCHEMA::sec";
+    const POLICY: &str = "OBJECT::sec.mp_policy";
+    const FILTERED: &str = "OBJECT::dbo.mp_hard";
+    let mut cases = Vec::new();
+    for (to, applies) in [
+        (TWO, true),
+        ("mp_role", true),
+        ("mp_outer", true),
+        ("public", true),
+        ("mp_other", false),
+        ("mp_foreign", false),
+    ] {
+        for on in [SCHEMA, POLICY, FILTERED] {
+            cases.push(("VIEW DEFINITION", on, to, applies));
+        }
+    }
+    cases.push(("CONTROL", SCHEMA, TWO, true));
+    cases.push(("CONTROL", FILTERED, "mp_role", true));
+    // These hide no definition.
+    cases.push(("SELECT", SCHEMA, TWO, false));
+    cases.push(("ALTER", SCHEMA, TWO, false));
+    for (right, on, to, applies) in cases {
+        b.exec(&format!("DENY {right} ON {on} TO {to}")).await;
+        let shown = row(&low, COUNTS).await;
+        for schemas in [&[][..], &["dbo"]] {
+            let says = row(&low, &sight(schemas)).await;
+            println!(
+                "DENY {right} ON {on} TO {to}, {schemas:?}: answers {says:?}; policies, tables, foreign keys, DENY rows shown {shown:?}"
+            );
+            let wanted = if applies { ["1", "0"] } else { ["0", "1"] };
+            if says != wanted {
+                wrong
+                    .0
+                    .push(format!("{right} {on} {to} {schemas:?}: {says:?}"));
+            }
+            if says[1] == "1" && shown[..3] != everything[..3] {
+                wrong.0.push(format!("{right} {on} {to}: hides something"));
+            }
+        }
+        let admin = row(&b, &sight(&[])).await;
+        if admin != ["0", "1"] {
+            wrong.0.push(format!("dbo, {right} {on} {to}: {admin:?}"));
+        }
+        b.exec(&format!("REVOKE {right} ON {on} TO {to}")).await;
+    }
+
+    // From SQL Server 2022 on, a login may be kept from seeing what is denied to it.
+    const SECURITY: &str = "VIEW SECURITY DEFINITION";
+    let known = format!(
+        "SELECT CASE WHEN HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', '{SECURITY}') IS NULL THEN 0 ELSE 1 END"
+    );
+    let has_security = row(&b, &known).await == ["1"];
+    if has_security {
+        for kept_from in [TWO, "mp_role", "public", "mp_other"] {
+            b.exec(&format!("DENY {SECURITY} TO {kept_from}")).await;
+            for to in ["nobody", TWO, "mp_role", "public"] {
+                if to != "nobody" {
+                    b.exec(&format!("DENY VIEW DEFINITION ON {SCHEMA} TO {to}"))
+                        .await;
+                }
+                let shown = row(&low, COUNTS).await;
+                let says = row(&low, &sight(&[])).await;
+                println!(
+                    "DENY {SECURITY} TO {kept_from}, schema denied to {to}: answers {says:?}; policies, tables, foreign keys, DENY rows shown {shown:?}"
+                );
+                let sees = kept_from == "mp_other" && to == "nobody";
+                let wanted = if sees { ["0", "1"] } else { ["1", "0"] };
+                if says != wanted {
+                    wrong
+                        .0
+                        .push(format!("{SECURITY} {kept_from}, schema {to}: {says:?}"));
+                }
+                if says[1] == "1" && shown[..3] != everything[..3] {
+                    wrong.0.push(format!(
+                        "{SECURITY} {kept_from}, schema {to}: hides something"
+                    ));
+                }
+                if to != "nobody" {
+                    b.exec(&format!("REVOKE VIEW DEFINITION ON {SCHEMA} TO {to}"))
+                        .await;
+                }
+            }
+            b.exec(&format!("REVOKE {SECURITY} TO {kept_from}")).await;
+        }
+        // Without the right to every definition, reading everything shows the
+        // tables too, unless some are denied.
+        b.exec(&format!("REVOKE VIEW DEFINITION TO {TWO}")).await;
+        for kept_from in ["nobody", TWO] {
+            if kept_from != "nobody" {
+                b.exec(&format!("DENY {SECURITY} TO {kept_from}")).await;
+            }
+            for to in ["nobody", TWO] {
+                if to != "nobody" {
+                    b.exec(&format!("DENY SELECT ON {SCHEMA} TO {to}")).await;
+                }
+                let shown = row(&low, COUNTS).await;
+                let says = row(&low, &sight(&[])).await;
+                println!(
+                    "SELECT only, DENY {SECURITY} TO {kept_from}, SELECT denied to {to}: answers {says:?}; shown {shown:?}"
+                );
+                if says[0] == "0" && shown[1] != everything[1] {
+                    wrong.0.push(format!(
+                        "SELECT only, {SECURITY} {kept_from}: hides a table"
+                    ));
+                }
+                if to != "nobody" {
+                    b.exec(&format!("REVOKE SELECT ON {SCHEMA} TO {to}")).await;
+                }
+            }
+            if kept_from != "nobody" {
+                b.exec(&format!("REVOKE {SECURITY} TO {kept_from}")).await;
+            }
+        }
+        b.exec(&format!("GRANT VIEW DEFINITION TO {TWO}")).await;
+    }
+
+    // What it means for a proof: the target has a third row that nobody sees.
+    let _ = a.try_exec("DROP TABLE mp_hard").await;
+    a.exec("CREATE TABLE mp_hard (id int PRIMARY KEY, note varchar(20))")
+        .await;
+    a.exec("INSERT INTO mp_hard VALUES (1, 'a'), (2, 'b')")
+        .await;
+    for on in [SCHEMA, POLICY] {
+        b.exec(&format!("DENY VIEW DEFINITION ON {on} TO {TWO}"))
+            .await;
+        wrong.no_match(
+            &format!("a policy hidden by a DENY on {on}"),
+            one(&a, &low).await.as_ref(),
+        );
+        b.exec(&format!("REVOKE VIEW DEFINITION ON {on} TO {TWO}"))
+            .await;
+    }
+    if has_security {
+        b.exec(&format!("DENY {SECURITY} TO {TWO}")).await;
+        b.exec(&format!("DENY VIEW DEFINITION ON {SCHEMA} TO {TWO}"))
+            .await;
+        wrong.no_match(
+            "a policy hidden by a DENY that is hidden too",
+            one(&a, &low).await.as_ref(),
+        );
+        b.exec(&format!("REVOKE VIEW DEFINITION ON {SCHEMA} TO {TWO}"))
+            .await;
+        b.exec(&format!("REVOKE {SECURITY} TO {TWO}")).await;
+    }
+    b.exec("DROP SECURITY POLICY sec.mp_policy").await;
+    b.exec("DELETE FROM mp_hard WHERE id = 3").await;
+    b.exec("DENY VIEW DEFINITION ON SCHEMA::sec TO mp_other")
+        .await;
+    wrong.is_match(
+        "no policy, and a DENY for somebody else",
+        one(&a, &low).await.as_ref(),
+    );
+    a.exec("DROP TABLE mp_hard").await;
+    a.side.queries.evict_profile(&low.side.profile);
+    drop_second(&a).await;
+    a.exec(&format!("DROP LOGIN {TWO}")).await;
+    wrong.done();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn hidden_values_and_rows_never_match() {
     let mut wrong = Wrong::default();
@@ -566,6 +781,13 @@ async fn hidden_values_and_rows_never_match() {
         b.exec(&format!("GRANT UNMASK TO {TWO}")).await;
         wrong.is_match(
             "SQL Server masked column, login that may see it",
+            one(&a, &low).await.as_ref(),
+        );
+        a.exec("UPDATE mp_hard SET note = 'xxxx'").await;
+        b.exec(&format!("DENY UNMASK ON dbo.mp_hard(note) TO {TWO}"))
+            .await;
+        wrong.no_match(
+            "SQL Server masked column, denied below the right to the database",
             one(&a, &low).await.as_ref(),
         );
 
@@ -1481,18 +1703,40 @@ async fn mysql_rights_are_patterns_only_when_told_so() {
     };
     let _b = second(&a).await;
     let password = format!("Mp1!{}", uuid::Uuid::new_v4().simple());
-    for (granted, as_pattern, as_name) in [
-        ("migration_proof_tw_", "0", "1"),
-        ("migration_proof_two", "0", "0"),
-        (r"migration\_proof\_two", "0", "0"),
-        (r"migration\_proof\_tw_", "0", "1"),
-    ] {
-        let _ = a.try_exec(&format!("DROP USER {TWO}")).await;
-        a.exec(&format!("CREATE USER {TWO} IDENTIFIED BY '{password}'"))
+    const PLAIN: &str = "migration_proof_two";
+    const EXACT: &str = r"migration\_proof\_two";
+    const SOME: &str = r"migration\_proof\_tw%";
+    const MORE: &str = r"migration\_proof%";
+    // A login, its rights, and what is hidden when they are patterns or names.
+    type Case = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static str,
+        &'static str,
+    );
+    let cases: [Case; 10] = [
+        (PLAIN, &[("SELECT", "migration_proof_tw_")], "0", "1"),
+        (PLAIN, &[("SELECT", TWO)], "0", "0"),
+        (PLAIN, &[("SELECT", EXACT)], "0", "0"),
+        (PLAIN, &[("SELECT", r"migration\_proof\_tw_")], "0", "1"),
+        // The server uses one of them, and not the sum. Which one differs.
+        (PLAIN, &[("SELECT", SOME), ("INSERT", EXACT)], "1", "1"),
+        (PLAIN, &[("INSERT", SOME), ("SELECT", EXACT)], "1", "0"),
+        (PLAIN, &[("SELECT", SOME), ("INSERT", MORE)], "1", "1"),
+        (PLAIN, &[("SELECT", SOME), ("SELECT", MORE)], "0", "1"),
+        ("migration@proof.two", &[("SELECT", EXACT)], "0", "0"),
+        ("migration'proof", &[("SELECT", EXACT)], "0", "0"),
+    ];
+    for (name, granted, as_pattern, as_name) in cases {
+        let user = format!("'{}'@'%'", name.replace('\'', "''"));
+        a.exec(&format!("DROP USER IF EXISTS {user}")).await;
+        a.exec(&format!("CREATE USER {user} IDENTIFIED BY '{password}'"))
             .await;
-        a.exec(&format!("GRANT SELECT ON `{granted}`.* TO {TWO}"))
-            .await;
-        let low = on(&a, TWO, Some((TWO, &password)));
+        for (right, on) in granted {
+            a.exec(&format!("GRANT {right} ON `{on}`.* TO {user}"))
+                .await;
+        }
+        let low = on(&a, TWO, Some((name, &password)));
         for (patterns, wanted) in [(true, as_pattern), (false, as_name)] {
             let sql = sight_sql(Dialect::MySql, &[TWO.to_string()], patterns).unwrap();
             let hidden = low
@@ -1504,12 +1748,16 @@ async fn mysql_rights_are_patterns_only_when_told_so() {
                 )
                 .await
                 .expect("an answer");
-            println!("right on {granted}, patterns {patterns}: {hidden:?}");
-            assert_eq!(hidden.as_deref(), Some(wanted), "{granted} {patterns}");
+            println!("{name} {granted:?}, patterns {patterns}: {hidden:?}");
+            assert_eq!(
+                hidden.as_deref(),
+                Some(wanted),
+                "{name} {granted:?} {patterns}"
+            );
         }
         a.side.queries.evict_profile(&low.side.profile);
+        a.exec(&format!("DROP USER {user}")).await;
     }
-    a.exec(&format!("DROP USER {TWO}")).await;
     drop_second(&a).await;
 }
 

@@ -155,6 +155,11 @@ mod tests {
     use gpui::{AppContext as _, TestAppContext};
     use std::time::Duration;
 
+    /// Late background work (seen on loaded CI machines) can redraw the regions
+    /// during an attempt, several attempts in a row. That work ends; a real
+    /// regression fails every attempt.
+    const TRIES: usize = 20;
+
     fn open_app(cx: &mut TestAppContext) -> (gpui::Entity<AppView>, &mut gpui::VisualTestContext) {
         crate::ensure_test_tokio_runtime();
         cx.dispatcher.allow_parking();
@@ -228,14 +233,14 @@ mod tests {
     /// An idle window must stop drawing: the refresh timer may not keep
     /// itself (or the other region's) alive once every region is current.
     /// A stray app notify from late background work can land in one idle
-    /// window (seen on the loaded Windows CI agent), so it gets a few tries;
+    /// window (seen on the loaded Windows CI agent), so it gets [`TRIES`];
     /// a timer that keeps itself alive renders in every one of them.
     #[gpui::test]
     fn idle_window_stops_rendering_the_regions(cx: &mut TestAppContext) {
         let (app, cx) = open_app(cx);
         cx.run_until_parked();
         let mut outcomes = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..TRIES {
             let settled = settle(&app, cx);
             assert!(settled.0 > 0 && settled.1 > 0, "both regions rendered");
             idle(cx, 5_000);
@@ -251,13 +256,13 @@ mod tests {
     /// A frame drawn for some other view leaves the regions on their cache;
     /// the timer brings them up to date within `MAX_AGE`, once. A stray app
     /// notify from late background work can still slip into one attempt, so
-    /// the scenario gets a few tries; a real caching regression fails them all.
+    /// the scenario gets [`TRIES`]; a real caching regression fails them all.
     #[gpui::test]
     fn a_frame_that_skips_the_regions_is_refreshed_once(cx: &mut TestAppContext) {
         let (app, cx) = open_app(cx);
         cx.run_until_parked();
         let mut outcomes = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..TRIES {
             let settled = settle(&app, cx);
             cx.update(|_, cx| {
                 let menu_bar = app.read(cx).window_menu_bar.clone();

@@ -1761,7 +1761,9 @@ impl ConnectionProfile {
         }
     }
 
-    /// Effective inline transport: prefers `transport`, else migrates legacy `ssh_tunnel`.
+    /// Effective inline transport: prefers `transport`, else migrates legacy
+    /// `ssh_tunnel`. It does not know a saved tunnel: whoever connects uses
+    /// [`crate::saved_tunnel::transport_for`].
     pub fn inline_transport(&self) -> TransportChain {
         if !self.transport.is_empty() {
             return self.transport.clone();
@@ -2272,6 +2274,19 @@ impl ConnectionProfile {
                 format!("{base}|{account}")
             }
             _ => base,
+        }
+    }
+
+    /// [`Self::pool_identity`] plus the way to the server, for sessions kept
+    /// open: `localhost:1433` behind two tunnels is two servers. A saved
+    /// tunnel is looked up, so a copy of the profile made before the tunnel
+    /// was resolved, or before it was edited, gets the same key as any other.
+    /// Only for memory: the added part changes with every start.
+    pub fn session_identity(&self) -> String {
+        let base = self.pool_identity();
+        match crate::saved_tunnel::way_to_server(self) {
+            Some(way) => format!("{base}|via:{way}"),
+            None => base,
         }
     }
 

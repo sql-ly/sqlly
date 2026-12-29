@@ -204,6 +204,7 @@ mod tests {
             cell.connection_ref = slot.map(str::to_string);
         }
         let store = StoreFile {
+            tunnel_profiles: Vec::new(),
             version: 1,
             profiles: vec![saved],
             environments: vec![],

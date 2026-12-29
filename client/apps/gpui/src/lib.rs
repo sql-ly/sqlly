@@ -113,6 +113,8 @@ mod dump_schedule;
 mod dump_schedule;
 #[cfg(not(target_arch = "wasm32"))]
 mod kube_discovery;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod leave;
 mod line_diff;
 #[cfg(not(target_arch = "wasm32"))]
 mod migration_check;
@@ -153,6 +155,8 @@ mod default_picks;
 #[cfg(not(target_arch = "wasm32"))]
 mod deploy_cart;
 mod designer;
+#[cfg(not(target_arch = "wasm32"))]
+mod masked_copy_pane;
 mod oracle_enterprise_studio;
 mod recent_filters;
 mod redis_key_filters;
@@ -845,7 +849,26 @@ pub fn run_native() {
         });
     }
 
-    app.run(move |cx: &mut App| init_ui(services, cx));
+    crate::connection::ConnectionStore::install_tunnel_resolver();
+    app.run(move |cx: &mut App| {
+        init_ui(services, cx);
+        #[cfg(target_os = "macos")]
+        cx.on_app_quit(|_| {
+            leave::skip_cleanup_on_exit();
+            async {}
+        })
+        .detach();
+    });
+
+    // macOS never comes back here. Give work on the runtime a moment to
+    // finish, but do not let a long query keep the process alive, then leave
+    // (see leave.rs).
+    #[cfg(target_os = "linux")]
+    {
+        drop(_main_guard);
+        rt.shutdown_timeout(std::time::Duration::from_secs(3));
+        leave::now(0);
+    }
 }
 
 /// The cloud LLM provider the user selected as the app AI backend, fully

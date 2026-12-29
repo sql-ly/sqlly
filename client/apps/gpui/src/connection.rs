@@ -1513,6 +1513,13 @@ impl ConnectionStore {
         }
     }
 
+    /// Lets everything that connects look up saved tunnels in this store.
+    pub fn install_tunnel_resolver() {
+        sqlly_core::saved_tunnel::install_tunnel_resolver(std::sync::Arc::new(|id| {
+            Ok(ConnectionStore::global().tunnel_profile(id))
+        }));
+    }
+
     /// Resolves a named tunnel profile into `profile.transport` before connect/test.
     pub fn resolve_tunnel_profile(profile: &mut ConnectionProfile) -> Result<(), String> {
         let Some(id) = profile.tunnel_profile else {

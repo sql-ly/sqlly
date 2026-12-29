@@ -459,6 +459,285 @@ fn a_token_the_parser_reads_differently_hides_nothing() {
     }
 }
 
+/// Kusto ends a `//` comment at each of these line breaks
+/// (<https://github.com/microsoft/Kusto-Query-Language/blob/master/grammar/KqlTokens.g4>),
+/// PostgreSQL a `--` comment at a lone `\r`.
+#[test]
+fn a_comment_ends_at_every_line_break_an_engine_knows() {
+    let mut leaks = Vec::new();
+    for end in ["\r", "\u{2028}", "\u{2029}", "\n"] {
+        for sql in [
+            format!("users | take 5 //{end}| project c = email"),
+            format!("users | take 5 // a note{end}| project c = email"),
+            format!("print 1;//{end}users | project c = email"),
+            format!("SELECT id AS c FROM t --{end}UNION SELECT email FROM users"),
+            format!("SELECT --{end}email AS c FROM users"),
+            format!("SELECT id AS c FROM t #{end}UNION SELECT email FROM users"),
+        ] {
+            if hidden(&email_masked(), &sql, &["c"]) != [true] {
+                leaks.push(sql);
+            }
+        }
+    }
+    assert!(leaks.is_empty(), "{leaks:#?}");
+    use DatabaseType::*;
+    for engine in [
+        SqlServer, Postgres, MySql, Sqlite, DuckDb, Oracle, Snowflake, ClickHouse, Kusto,
+    ] {
+        for sql in [
+            "SELECT id AS c FROM t --\rUNION SELECT email FROM users",
+            "SELECT --\remail AS c FROM users",
+        ] {
+            assert!(hidden_from(engine, sql), "{engine:?} {sql:?}");
+        }
+    }
+    for sql in [
+        "logs // a note\r\n| where a == 1\r\n| project c",
+        "logs | where a == 'x\u{2028}y' | project c",
+        "logs\r| project c",
+        "SELECT id AS c -- a note\r\nFROM t",
+    ] {
+        assert_eq!(hidden(&email_masked(), sql, &["c"]), [false], "{sql:?}");
+    }
+}
+
+/// Kusto joins strings that stand side by side and reads escapes in a quoted
+/// name (<https://learn.microsoft.com/en-us/kusto/query/scalar-data-types/string>).
+#[test]
+fn a_kusto_name_in_pieces_or_with_escapes_is_read_whole() {
+    let mut leaks = Vec::new();
+    for sql in [
+        "users | project c = ['em' 'ail']",
+        "users | project c = ['em'\n  \"ail\"]",
+        "users | project c = ['em' // a note\n 'ail']",
+        "users | project c = ['em' @'ail']",
+        "users | project c = ['e' 'm' 'ail']",
+        "users | project c = ['em\\u0061il']",
+        "users | project c = [\"em\\x61il\"]",
+        "users | project c = ['em\\141il']",
+        "users | project c = bag['em' 'ail']",
+    ] {
+        if hidden(&email_masked(), sql, &["c"]) != [true] {
+            leaks.push(sql);
+        }
+    }
+    for sql in [
+        "table('us' 'ers') | project c = email",
+        "table('us\\u0065rs') | project c = email",
+        "['us' 'ers'] | project c = email",
+    ] {
+        let overrides = table_rule("users.email");
+        if hidden(&overrides, sql, &["c"]) != [true] {
+            leaks.push(sql);
+        }
+    }
+    assert!(leaks.is_empty(), "{leaks:#?}");
+    for sql in [
+        "logs | where a == 'C:\\\\temp' | project c",
+        "logs | where a in (dynamic(['x\\ty', 'z'])) | project c",
+    ] {
+        assert_eq!(hidden(&email_masked(), sql, &["c"]), [false], "{sql}");
+    }
+}
+
+fn kusto_hidden(own: &MaskingOverrides, sql: &str, columns: &[&str]) -> Vec<bool> {
+    let engine = Some(DatabaseType::Kusto);
+    columns_for_ai_from(engine, &MaskingRules::default(), own, sql, &names(columns)).hide(true)
+}
+
+/// What a Kusto connection does not surely read as written here hides all.
+#[test]
+fn a_kusto_query_that_cannot_be_followed_is_hidden_as_a_whole() {
+    let mut leaks = Vec::new();
+    for sql in [
+        // A string or raw text that ends elsewhere.
+        "users | where a == @'x''\\' | project c = email // '",
+        "users | extend a = long(') | project c = email //')",
+        "users | extend a = long(//) | project c = email",
+        "users | extend a = guid(\") | project c = email //\")",
+        "users | where a =~~~~x~~~ | project c = email",
+        // Lines that the service or SQLLY take for a directive.
+        "users | take 5\n#x ```\n| project c = email // ```",
+        "#x it's\nusers | project c = email",
+        "-- sqlly it's\nusers | project c = email // '",
+        "-- sqlly ```\nusers | project c = email // ```",
+        // Calls.
+        "users | extend c = ['pack_all']()",
+        "users | extend c = ['pack_' 'all']()",
+        "users | extend c = ['my_function'](id)",
+        "users | extend c = {pack_all}()",
+        "users | extend c = my_function(id)",
+        "users | evaluate bag_unpack(d)",
+        "users | invoke f()",
+        // Names in pieces, where no common operator follows a pipe.
+        "users | facet by id with (project c = ['em' 'ail'])",
+        "users | partition by id { project c = ['em\\x61il'] }",
+        "users | partition by id (project c = ['em' 'ail'])",
+        "users | project c = bag[strcat('em', 'ail')]",
+        // Tables named like a command of another engine.
+        "Client | project c = ['em' 'ail']",
+        "Memory | project c = email",
+        "Info | project c = email",
+        "Object | project c = email",
+        "Time | project c = email",
+        "Show | project c = ['em' 'ail']",
+        "Describe | project c = email",
+        "Desc | project c = email",
+        "Explain | project c = email",
+        "Pragma | project c = email",
+        // The text of other people's queries.
+        ".show queries | project c = Text",
+        ".show running queries | project c = Text",
+        ".show commands-and-queries | project c = Text",
+        ".show queries",
+        ".show queryplan <| users",
+        "users\n\n.show queries | project c = Text",
+        "SELECT email AS c FROM users",
+        "--\nSELECT email AS c FROM users",
+        // The names Kusto gives a second or a retyped column.
+        "users | join users on id | project c = email1",
+        "users | union people | project c = email_string",
+        "users | union people | join logs on id | project c = email_long1",
+        "users | project c = ['email_string']",
+        "users | join users on id | summarize c = max(email2)",
+    ] {
+        if kusto_hidden(&email_masked(), sql, &["c"]) != [true] {
+            leaks.push(sql);
+        }
+    }
+    assert!(leaks.is_empty(), "{leaks:#?}");
+    let digit = MaskingOverrides {
+        include: vec![MaskRule {
+            pattern: "2email".into(),
+            scope: RuleScope::ColumnName,
+        }],
+        exclude: vec![],
+    };
+    let sql = "users | project c = 2email";
+    assert_eq!(kusto_hidden(&digit, sql, &["c"]), [true]);
+    for sql in [
+        "['us' 'ers'] | project c = email",
+        "table('us' 'ers') | project c = email",
+        "union us* | project c = email",
+        "table('us*') | project c = email",
+    ] {
+        let own = table_rule("users.email");
+        assert_eq!(kusto_hidden(&own, sql, &["c"]), [true], "{sql}");
+    }
+}
+
+/// A join counts from 1 and a union adds a type, whatever the name ends in.
+#[test]
+fn every_name_kusto_may_give_a_masked_column_is_masked() {
+    let rule = |pattern: &str| MaskingOverrides {
+        include: vec![MaskRule {
+            pattern: pattern.into(),
+            scope: RuleScope::ColumnName,
+        }],
+        exclude: vec![],
+    };
+    let long = format!("email{}", "1".repeat(80));
+    for (pattern, name) in [
+        ("phone1", "phone11"),
+        ("phone1", "phone112"),
+        ("phone1", "phone11_string"),
+        ("address2", "address21"),
+        ("email", "email_long1_string"),
+        ("email", "email_string_string"),
+        ("email", "email_string1_string1"),
+        ("email", long.as_str()),
+    ] {
+        let own = rule(pattern);
+        let sql = format!("users | project c = {name}");
+        assert_eq!(kusto_hidden(&own, &sql, &["c"]), [true], "{name}");
+        assert_eq!(kusto_hidden(&own, "users", &[name]), [true], "{name}");
+    }
+    let names = [
+        "phone",
+        "phone2",
+        "phone_1",
+        "home_phone",
+        "string",
+        "_long",
+        "1",
+    ];
+    let hidden = kusto_hidden(&rule("phone1"), "users", &names);
+    assert_eq!(hidden, [false; 7]);
+}
+
+#[test]
+fn an_ordinary_kusto_query_shows_what_is_not_masked() {
+    for sql in [
+        "users",
+        "users | where id > 1 // it's\r\n| take 5",
+        "['users'] | take 5",
+        "users | where city == 'Oslo' and at > datetime(2026-01-01) | project id, city, email",
+        "-- sqlly grid: lock\nusers | sort by id desc | take 10",
+        "Client | where id > 1",
+        "union users, people | take 5",
+    ] {
+        let own = email_masked();
+        let columns = [
+            "id",
+            "city",
+            "email",
+            "email1",
+            "email_string",
+            "email_long1",
+        ];
+        let all = kusto_hidden(&own, sql, &columns);
+        // A named masked column hides the rest, as before.
+        let named = sql.contains("email");
+        assert_eq!(all, [named, named, true, true, true, true], "{sql}");
+    }
+    for sql in [
+        "users | summarize c = count() by city",
+        "users | summarize c = avg(age), max(id) by bin(at, 1h) | order by c desc",
+        "users | extend c = strcat(city, ' ', tostring(id)) | project c",
+        "users | join kind=inner (logs | project id, c) on id | project c",
+        "users | extend c = d['items'][0] | project c",
+        "users | where at > datetime(2026-01-01T00:00:00Z) | project c = city",
+        "users | where g == guid(74be27de-1e4e-49d9-b579-fe0b331d3642) | project c = id",
+        "users | project c = split(path, '/')[-1]",
+        "users | project c = case(id > 1, 'a', id > 0, 'b', 'c')",
+        "users | project c = parse_url(link)['Host'], d = strcat_array(names, ',')",
+        "users | project c = trim_start('x', city), d = gettype(id), e = zip(a, b)",
+        ".show tables | project c = TableName",
+    ] {
+        assert_eq!(kusto_hidden(&email_masked(), sql, &["c"]), [false], "{sql}");
+    }
+}
+
+#[test]
+fn an_error_of_a_kusto_query_quotes_no_value() {
+    use crate::masking::{mask_error_values_on, why_all_is_masked};
+    let error = "Could not convert 'ann@x.org' near 'id'";
+    let (rules, own) = (MaskingRules::default(), email_masked());
+    for sql in [
+        "users | where toint(id) > 1",
+        "users | where toint(['em' 'ail']) > id",
+        "users | invoke f(id)",
+    ] {
+        let on = mask_error_values_on(DatabaseType::Kusto, &rules, &own, sql, error);
+        for said in [on, mask_error_values(&rules, &own, sql, error)] {
+            assert!(!said.contains("ann@"), "{said}");
+            assert!(said.contains("'id'"), "{said}");
+        }
+    }
+    let why = |sql| why_all_is_masked(DatabaseType::Kusto, &rules, &own, sql);
+    assert!(why("users | invoke f(id)").is_some());
+    assert_eq!(why("users | take 5"), None);
+    let off = MaskingRules {
+        enabled: false,
+        ..MaskingRules::default()
+    };
+    let sql = "users | invoke f(id)";
+    assert_eq!(
+        why_all_is_masked(DatabaseType::Kusto, &off, &own, sql),
+        None
+    );
+}
+
 #[test]
 fn text_that_is_not_sql_is_still_read() {
     for sql in [
@@ -829,5 +1108,33 @@ fn a_statement_that_calls_the_unknown_can_read_anything() {
         ),
     ] {
         assert_eq!(what_it_reads(engine, &rules, &own, sql), expected, "{sql}");
+    }
+}
+
+/// A rule about one table cannot be checked against a name worked out later.
+#[test]
+fn a_table_whose_name_is_worked_out_hides_the_whole_result() {
+    let own = table_rule("users.email");
+    for sql in [
+        "table(strcat('us','ers')) | project x = city",
+        "table (strcat('us','ers')) | project x = city",
+        "let t = substring('xusers', 1); table(t) | project x = city",
+        "let t = 'logs'; table(t) | project x = city",
+        "logs | union (table(tolower('USERS'))) | project x = city",
+        "database(strcat('a','b')).logs | project x = city",
+        "cluster(tolower('C')).database('d').logs | project x = city",
+        "logs | join (table(strcat('us','ers'), 'hotcache')) on id | project x = city",
+        "table('us' 'ers') | project x = city",
+        "table() | project x = city",
+    ] {
+        assert_eq!(kusto_hidden(&own, sql, &["x"]), [true], "{sql}");
+    }
+    for sql in [
+        "table('logs') | project x = city",
+        "table('logs', 'hotcache') | project x = city",
+        "cluster('c').database('d').logs | project x = city",
+        "logs | project x = city",
+    ] {
+        assert_eq!(kusto_hidden(&own, sql, &["x"]), [false], "{sql}");
     }
 }

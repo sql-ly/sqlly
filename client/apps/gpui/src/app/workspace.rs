@@ -12,13 +12,47 @@ impl gpui::Global for SessionAutosaveTasks {}
 /// Debounce window for edit-driven workspace session autosave.
 const SESSION_AUTOSAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(5000);
 
-/// Serializes background session writes so concurrent saves never race on
-/// `write_atomic` and a stale snapshot never overwrites a newer one.
+/// Serializes session writes so concurrent saves never race on
+/// `write_atomic`, and holds the number of the newest snapshot written to
+/// each session file, so a late write never replaces a newer one.
 #[cfg(not(target_arch = "wasm32"))]
-static SESSION_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static SESSION_WRITE_LOCK: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 #[cfg(not(target_arch = "wasm32"))]
 static SESSION_WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How long quitting waits for its last writes, all together. Windows ends an
+/// app that has not answered a shutdown after five seconds.
+#[cfg(not(target_arch = "wasm32"))]
+const LEAVING_SAVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Closing every window one after the other is a way to quit: the tabs of a
+/// window closed this recently still belong to the last session save.
+#[cfg(not(target_arch = "wasm32"))]
+const CLOSED_TOGETHER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The tabs of workbench windows closed while others were still open.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct ClosedWindows(Vec<(std::time::Instant, Vec<crate::workspace_session::TabState>)>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl gpui::Global for ClosedWindows {}
+
+/// Set once the handler that saves on quit is registered.
+#[cfg(not(target_arch = "wasm32"))]
+struct SavesOnQuit;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl gpui::Global for SavesOnQuit {}
+
+/// Set after "Delete all data", until the app has quit.
+#[cfg(not(target_arch = "wasm32"))]
+struct SessionDeleted;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl gpui::Global for SessionDeleted {}
 
 pub(super) fn restored_tab_connection_target(
     state: &crate::workspace_session::TabState,
@@ -268,50 +302,265 @@ impl AppView {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let session = self.current_workspace_session(cx);
-            // One session file serves every window: fold in the other windows'
-            // tabs so this save cannot drop them (tab_move.rs).
-            let session = Self::session_with_other_windows(session, cx.entity_id(), cx);
-            // Resolve the session path on the UI thread so thread-local test
-            // redirects (`set_test_session_file`) are honored off-thread.
-            let path = crate::workspace_session::session_file();
-            let named_update = self.prepare_active_named_workspace_update();
-            let named_store = self.named_workspace_store.clone();
-            let seq = SESSION_WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+            let write = self.session_write(false, cx);
             cx.background_executor()
-                .spawn(async move {
-                    let _guard = SESSION_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                    if SESSION_WRITE_SEQ.load(std::sync::atomic::Ordering::Acquire) != seq {
-                        return;
-                    }
-                    if let Err(e) = crate::workspace_session::save_session(&session, &path) {
-                        tracing::warn!(error = %e, "could not save workspace session");
-                    }
-                    if let Some((mut index, active_id, name, now_ms)) = named_update
-                        && let Err(error) =
-                            named_store.save(&mut index, Some(&active_id), &name, &session, now_ms)
-                    {
-                        tracing::warn!(%error, "could not update active named workspace");
-                    }
-                })
+                .spawn(async move { write() })
                 .detach();
         }
     }
 
-    /// Synchronous session write for shutdown / quit paths (and wasm
-    /// localStorage) where the process may exit before a background write
-    /// flushes.
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(super) fn save_workspace_session_sync(&mut self, cx: &Context<Self>) {
+    /// The write of the session as it is now, to run on any thread. A queued
+    /// write gives way to a later one. The `last` write of a closing app only
+    /// gives way to one already on disk, and includes the windows closed just
+    /// before.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn session_write(
+        &mut self,
+        last: bool,
+        cx: &Context<Self>,
+    ) -> impl FnOnce() + Send + 'static + use<> {
+        use std::sync::atomic::Ordering;
+
         let session = self.current_workspace_session(cx);
         // One session file serves every window: fold in the other windows'
         // tabs so this save cannot drop them (tab_move.rs).
+        let mut session = Self::session_with_other_windows(session, cx.entity_id(), cx);
+        if last && let Some(closed) = cx.try_global::<ClosedWindows>() {
+            let closed = closed
+                .0
+                .iter()
+                .filter(|(at, _)| at.elapsed() < CLOSED_TOGETHER)
+                .map(|(_, tabs)| tabs.clone())
+                .collect();
+            session = super::tab_move::merge_other_window_tabs(session, closed);
+        }
+        // Resolve the session path on the UI thread so thread-local test
+        // redirects (`set_test_session_file`) are honored off-thread.
+        let path = crate::workspace_session::session_file();
+        let named_update = self.prepare_active_named_workspace_update();
+        let named_store = self.named_workspace_store.clone();
+        let seq = SESSION_WRITE_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
+        move || {
+            let mut written = SESSION_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if written.get(&path).is_some_and(|newest| *newest > seq)
+                || (!last && SESSION_WRITE_SEQ.load(Ordering::Acquire) != seq)
+            {
+                return;
+            }
+            match crate::workspace_session::save_session(&session, &path) {
+                Ok(()) => {
+                    written.insert(path, seq);
+                }
+                Err(e) => tracing::warn!(error = %e, "could not save workspace session"),
+            }
+            if let Some((mut index, active_id, name, now_ms)) = named_update
+                && let Err(error) =
+                    named_store.save(&mut index, Some(&active_id), &name, &session, now_ms)
+            {
+                tracing::warn!(%error, "could not update active named workspace");
+            }
+        }
+    }
+
+    /// Run `write` on its own thread and wait for it until `deadline`: a disk
+    /// that hangs must not keep the app from closing. False when it was not
+    /// done in time.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn finish_by(deadline: std::time::Instant, write: impl FnOnce() + Send + 'static) -> bool {
+        let (done, finished) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("save-before-closing".into())
+            .spawn(move || {
+                write();
+                let _ = done.send(());
+            });
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let saved = spawned.is_ok() && finished.recv_timeout(left).is_ok();
+        if !saved {
+            tracing::warn!("not everything was saved before closing");
+        }
+        saved
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn save_workspace_session_by(
+        &mut self,
+        deadline: std::time::Instant,
+        cx: &Context<Self>,
+    ) -> bool {
+        let write = self.session_write(true, cx);
+        Self::finish_by(deadline, write)
+    }
+
+    /// False once all data was deleted, and in a test without its own session
+    /// file, which must not write the real one or the real notebook folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn saves_before_closing(cx: &gpui::App) -> bool {
+        #[cfg(test)]
+        if crate::workspace_session::test_session_file().is_none() {
+            return false;
+        }
+        !cx.has_global::<SessionDeleted>()
+    }
+
+    /// The last writes before `views` go away, all within one limit. The
+    /// session comes first: nothing a notebook does can keep it from disk.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_before_closing(
+        front: &gpui::Entity<Self>,
+        views: &[gpui::Entity<Self>],
+        cx: &mut gpui::App,
+    ) {
+        let deadline = std::time::Instant::now() + LEAVING_SAVE_LIMIT;
+        front.update(cx, |this, cx| {
+            this.cancel_session_autosave(cx);
+            this.save_workspace_session_by(deadline, cx);
+        });
+        let mut files = Vec::new();
+        let mut renamed = false;
+        for view in views {
+            view.update(cx, |this, cx| {
+                let before = this.notebook_ids(cx);
+                files.extend(this.flush_notebooks_for_quit(cx));
+                renamed |= before != this.notebook_ids(cx);
+            });
+        }
+        // The session names each notebook by its id, to find its unsaved copy.
+        if renamed {
+            front.update(cx, |this, cx| this.save_workspace_session_by(deadline, cx));
+        }
+        Self::write_files_by(deadline, files);
+        cx.set_global(ClosedWindows::default());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_files_by(deadline: std::time::Instant, files: Vec<crate::notebook::view::FileWrite>) {
+        if !files.is_empty() {
+            Self::finish_by(deadline, move || {
+                files.into_iter().for_each(|write| write())
+            });
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn notebook_ids(&self, cx: &gpui::App) -> Vec<String> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| tab.notebook.as_ref())
+            .map(|nb| nb.read(cx).doc().id().to_string())
+            .collect()
+    }
+
+    /// Save on every way the app quits: the menu and shortcut, the restart
+    /// into an update, and the system logging out or shutting down, which
+    /// never reaches [`Self::handle_quit`]. Quit handlers run while the
+    /// windows are still there.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn save_when_the_app_quits(cx: &mut gpui::App) {
+        if cx.has_global::<SavesOnQuit>() {
+            return;
+        }
+        cx.set_global(SavesOnQuit);
+        cx.on_app_quit(|cx| {
+            if Self::saves_before_closing(cx)
+                && let Some(front) =
+                    Self::active_app_window(cx).and_then(|window| Self::hosted_by(window, cx))
+            {
+                let mut views = cx
+                    .windows()
+                    .into_iter()
+                    .filter_map(|window| window.downcast::<gpui_component::Root>())
+                    .filter_map(|window| Self::hosted_by(window, cx))
+                    .filter(|view| *view != front)
+                    .collect::<Vec<_>>();
+                // A notebook open in two windows has one recovery copy: the
+                // window in front writes it last.
+                views.push(front.clone());
+                Self::save_before_closing(&front, &views, cx);
+            }
+            async {}
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn hosted_by(
+        window: gpui::WindowHandle<gpui_component::Root>,
+        cx: &gpui::App,
+    ) -> Option<gpui::Entity<Self>> {
+        let root = window.read(cx).ok()?;
+        root.view().clone().downcast::<Self>().ok()
+    }
+
+    /// Call before a window closes. The last workbench window takes its tabs
+    /// with it: once it is gone there is nothing left to save them from, also
+    /// on macOS, where the app keeps running. One closed before it leaves its
+    /// tabs for that save.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn window_is_closing(window: &mut Window, cx: &mut gpui::App) {
+        if !Self::saves_before_closing(cx) {
+            return;
+        }
+        let Some(view) = window
+            .root::<gpui_component::Root>()
+            .flatten()
+            .and_then(|root| root.read(cx).view().clone().downcast::<Self>().ok())
+        else {
+            return;
+        };
+        let others = cx.windows().into_iter().any(|other| {
+            other.window_id() != window.window_handle().window_id()
+                && other
+                    .downcast::<gpui_component::Root>()
+                    .is_some_and(|other| Self::hosted_by(other, cx).is_some())
+        });
+        if !others {
+            Self::save_before_closing(&view, std::slice::from_ref(&view), cx);
+            return;
+        }
+        let (files, tabs) = view.update(cx, |this, cx| {
+            let files = this.flush_notebooks_for_quit(cx);
+            (files, this.current_workspace_session(cx).tabs)
+        });
+        Self::write_files_by(std::time::Instant::now() + LEAVING_SAVE_LIMIT, files);
+        let closed = &mut cx.default_global::<ClosedWindows>().0;
+        closed.retain(|(at, _)| at.elapsed() < CLOSED_TOGETHER);
+        closed.push((std::time::Instant::now(), tabs));
+    }
+
+    /// The user deleted all data: the quit that follows must not write the
+    /// open tabs back to disk.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn never_save_the_session_again(cx: &mut gpui::App) {
+        cx.set_global(SessionDeleted);
+        cx.set_global(ClosedWindows::default());
+    }
+
+    /// The browser build has no quit handler that can wait: save now.
+    pub(super) fn save_in_the_browser_before_quit(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            for write in self.flush_notebooks_for_quit(cx) {
+                write();
+            }
+            self.save_workspace_session(cx);
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        let session = Self::session_with_other_windows(session, cx.entity_id(), cx);
-        #[cfg(not(target_arch = "wasm32"))]
-        let _seq = SESSION_WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-        #[cfg(not(target_arch = "wasm32"))]
+        let _ = cx;
+    }
+
+    /// Keep every session write waiting for `time`, as a slow disk would.
+    #[cfg(test)]
+    pub(super) fn hold_session_writes(time: std::time::Duration, held: impl FnOnce()) {
         let _guard = SESSION_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        held();
+        std::thread::sleep(time);
+    }
+
+    /// Synchronous session write to the browser's localStorage.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn save_workspace_session_sync(&mut self, cx: &Context<Self>) {
+        let session = self.current_workspace_session(cx);
         if let Err(e) = crate::workspace_session::save_session(
             &session,
             &crate::workspace_session::session_file(),

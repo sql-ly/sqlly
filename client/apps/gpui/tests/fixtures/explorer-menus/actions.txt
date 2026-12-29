@@ -71,6 +71,7 @@ Import from Clipboard… :: ImportFromClipboard :: true
 Index Analyzer… :: Tool(IndexAnalyzer) :: true
 Java record :: GenerateModelsForAll { language: Java } :: true
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: true
+Masked Copy… :: Tool(MaskedCopy) :: true
 New Diagram Studio… :: NewDiagramStudio :: true
 New Group… :: NewPinGroup :: true
 New Property Graph… :: Graph(NewGraph) :: true
@@ -132,6 +133,7 @@ Import from Clipboard… :: ImportFromClipboard :: false
 Index Analyzer… :: Tool(IndexAnalyzer) :: false
 Java record :: GenerateModelsForAll { language: Java } :: false
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: false
+Masked Copy… :: Tool(MaskedCopy) :: false
 New Diagram Studio… :: NewDiagramStudio :: true
 New Group… :: NewPinGroup :: true
 New Property Graph… :: Graph(NewGraph) :: false
@@ -1000,6 +1002,7 @@ Import from Clipboard… :: ImportFromClipboard :: true
 Index Analyzer… :: Tool(IndexAnalyzer) :: true
 Java record :: GenerateModelsForAll { language: Java } :: true
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: true
+Masked Copy… :: Tool(MaskedCopy) :: true
 New Diagram Studio… :: NewDiagramStudio :: true
 New Group… :: NewPinGroup :: true
 New Property Graph… :: Graph(NewGraph) :: true
@@ -1061,6 +1064,7 @@ Import from Clipboard… :: ImportFromClipboard :: false
 Index Analyzer… :: Tool(IndexAnalyzer) :: false
 Java record :: GenerateModelsForAll { language: Java } :: false
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: false
+Masked Copy… :: Tool(MaskedCopy) :: false
 New Diagram Studio… :: NewDiagramStudio :: true
 New Group… :: NewPinGroup :: true
 New Property Graph… :: Graph(NewGraph) :: false
@@ -1921,6 +1925,7 @@ Import from Clipboard… :: ImportFromClipboard :: true
 Index Analyzer… :: Tool(IndexAnalyzer) :: true
 Java record :: GenerateModelsForAll { language: Java } :: true
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: true
+Masked Copy… :: Tool(MaskedCopy) :: true
 New Diagram Studio… :: NewDiagramStudio :: true
 New Group… :: NewPinGroup :: true
 New Query :: NewQuery :: true
@@ -1977,6 +1982,7 @@ Import from Clipboard… :: ImportFromClipboard :: false
 Index Analyzer… :: Tool(IndexAnalyzer) :: false
 Java record :: GenerateModelsForAll { language: Java } :: false
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: false
+Masked Copy… :: Tool(MaskedCopy) :: false
 New Diagram Studio… :: NewDiagramStudio :: true
 New Group… :: NewPinGroup :: true
 New Query :: NewQuery :: false
@@ -2825,6 +2831,7 @@ Import from Clipboard… :: ImportFromClipboard :: true
 Index Analyzer… :: Tool(IndexAnalyzer) :: true
 Java record :: GenerateModelsForAll { language: Java } :: true
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: true
+Masked Copy… :: Tool(MaskedCopy) :: true
 New Diagram Studio… :: NewDiagramStudio :: true
 New Group… :: NewPinGroup :: true
 New Query :: NewQuery :: true
@@ -2883,6 +2890,7 @@ Import from Clipboard… :: ImportFromClipboard :: false
 Index Analyzer… :: Tool(IndexAnalyzer) :: false
 Java record :: GenerateModelsForAll { language: Java } :: false
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: false
+Masked Copy… :: Tool(MaskedCopy) :: false
 New Diagram Studio… :: NewDiagramStudio :: true
 New Group… :: NewPinGroup :: true
 New Query :: NewQuery :: false
@@ -3710,6 +3718,7 @@ Import from Clipboard… :: ImportFromClipboard :: true
 Index Analyzer… :: Tool(IndexAnalyzer) :: true
 Java record :: GenerateModelsForAll { language: Java } :: true
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: true
+Masked Copy… :: Tool(MaskedCopy) :: true
 New Diagram Studio… :: NewDiagramStudio :: true
 New Group… :: NewPinGroup :: true
 New Property Graph… :: Graph(NewGraph) :: true
@@ -3765,6 +3774,7 @@ Import from Clipboard… :: ImportFromClipboard :: false
 Index Analyzer… :: Tool(IndexAnalyzer) :: false
 Java record :: GenerateModelsForAll { language: Java } :: false
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: false
+Masked Copy… :: Tool(MaskedCopy) :: false
 New Diagram Studio… :: NewDiagramStudio :: true
 New Group… :: NewPinGroup :: true
 New Property Graph… :: Graph(NewGraph) :: false
@@ -4590,6 +4600,7 @@ Import from Clipboard… :: ImportFromClipboard :: true
 Index Analyzer… :: Tool(IndexAnalyzer) :: true
 Java record :: GenerateModelsForAll { language: Java } :: true
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: true
+Masked Copy… :: Tool(MaskedCopy) :: true
 New Diagram Studio… :: NewDiagramStudio :: true
 New Group… :: NewPinGroup :: true
 New Property Graph… :: Graph(NewGraph) :: true
@@ -4652,6 +4663,7 @@ Import from Clipboard… :: ImportFromClipboard :: false
 Index Analyzer… :: Tool(IndexAnalyzer) :: false
 Java record :: GenerateModelsForAll { language: Java } :: false
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: false
+Masked Copy… :: Tool(MaskedCopy) :: false
 New Diagram Studio… :: NewDiagramStudio :: true
 New Group… :: NewPinGroup :: true
 New Property Graph… :: Graph(NewGraph) :: false
@@ -5503,6 +5515,7 @@ Import from Clipboard… :: ImportFromClipboard :: true
 Index Analyzer… :: Tool(IndexAnalyzer) :: true
 Java record :: GenerateModelsForAll { language: Java } :: true
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: true
+Masked Copy… :: Tool(MaskedCopy) :: true
 New Diagram Studio… :: NewDiagramStudio :: true
 New Group… :: NewPinGroup :: true
 New Query :: NewQuery :: true
@@ -5557,6 +5570,7 @@ Import from Clipboard… :: ImportFromClipboard :: false
 Index Analyzer… :: Tool(IndexAnalyzer) :: false
 Java record :: GenerateModelsForAll { language: Java } :: false
 Kotlin data class :: GenerateModelsForAll { language: Kotlin } :: false
+Masked Copy… :: Tool(MaskedCopy) :: false
 New Diagram Studio… :: NewDiagramStudio :: true
 New Group… :: NewPinGroup :: true
 New Query :: NewQuery :: false

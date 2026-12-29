@@ -749,6 +749,18 @@ impl AppView {
         {
             crate::notebook::autosave::remove_recovery(nb.read(cx).doc().id());
         }
+        // So do the discarded changes of a notebook file. A tab without changes
+        // leaves the copy alone: it can belong to another window, or still be
+        // on offer here.
+        if let Some(tab) = self.tabs.get(index)
+            && tab.notebook_path.is_some()
+            && let Some(nb) = &tab.notebook
+        {
+            let nb = nb.read(cx);
+            if nb.is_dirty() && !nb.recovery_offered() {
+                crate::notebook::autosave::remove_file_recovery(nb.doc().id());
+            }
+        }
         // Stop simulator discovery or probes still talking to the database.
         if let Some(sim) = self
             .tabs

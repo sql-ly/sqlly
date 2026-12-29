@@ -1006,7 +1006,8 @@ impl Render for WindowMenuBar {
                         window.dispatch_action(Box::new(crate::app::Quit), cx);
                         #[cfg(not(target_arch = "wasm32"))]
                         {
-                            let _ = cx;
+                            // Removing a window skips its close handler.
+                            crate::app::AppView::window_is_closing(window, cx);
                             window.remove_window();
                         }
                     },

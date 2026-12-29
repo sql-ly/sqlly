@@ -72,6 +72,22 @@ fn digest(parts: &[String]) -> String {
 /// this does not. It describes none of them.
 pub fn connection_key(profile: &ConnectionProfile) -> String {
     let json = |value: serde_json::Result<String>| value.unwrap_or_default();
+    // A saved tunnel can be edited under its id, and then leads elsewhere: its
+    // hops count, not the copy of them this profile may carry. One that cannot
+    // be looked up cannot be opened either.
+    let (hops, ssh_tunnel, tunnel) = match profile.tunnel_profile {
+        None => (profile.transport.clone(), profile.ssh_tunnel.clone(), None),
+        Some(id) => (
+            Default::default(),
+            None,
+            Some((
+                id,
+                sqlly_core::saved_tunnel::transport_for(profile)
+                    .map(|chain| sqlly_core::saved_tunnel::hops_text(&chain))
+                    .unwrap_or_default(),
+            )),
+        ),
+    };
     digest(&[
         profile.id.0.to_string(),
         profile.database_type.display_name().to_string(),
@@ -85,9 +101,9 @@ pub fn connection_key(profile: &ConnectionProfile) -> String {
                 ..
             } => format!("{relay_device_id}/{pair_id}"),
         },
-        json(serde_json::to_string(&profile.transport)),
-        json(serde_json::to_string(&profile.ssh_tunnel)),
-        json(serde_json::to_string(&profile.tunnel_profile)),
+        json(serde_json::to_string(&hops)),
+        json(serde_json::to_string(&ssh_tunnel)),
+        json(serde_json::to_string(&tunnel)),
     ])
 }
 

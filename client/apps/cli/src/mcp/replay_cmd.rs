@@ -39,6 +39,7 @@ pub async fn run_replay(
     json: bool,
     max_p95_ms: Option<u64>,
 ) -> anyhow::Result<()> {
+    super::install_tunnel_resolver();
     let raw = std::fs::read_to_string(suite_path)?;
     let suite: ReplaySuite = serde_json::from_str(&raw)?;
 

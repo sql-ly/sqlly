@@ -104,11 +104,23 @@ impl<C: Send + 'static> WarmPool<C> {
     /// lane; `Some(lane)` namespaces the identity (per-tab, `rowed`, …). The
     /// unit-separator byte cannot appear in a lane or identity.
     pub fn pool_key(lane: Option<&str>, profile: &ConnectionProfile) -> String {
-        let identity = profile.pool_identity();
+        let identity = profile.session_identity();
         match lane {
             Some(lane) => format!("{lane}\u{1f}{identity}"),
             None => identity,
         }
+    }
+
+    /// Key of a session kept for a tab's transaction or a script's run. The
+    /// tunnel is left out on purpose: when it is edited meanwhile, the
+    /// transaction must still be found, on the server it was begun on.
+    pub(crate) fn pinned_key(session: &str, profile: &ConnectionProfile) -> String {
+        format!("{session}\u{1f}{}", Self::pinned_identity(profile))
+    }
+
+    /// The part of [`Self::pinned_key`] that names the connection.
+    pub(crate) fn pinned_identity(profile: &ConnectionProfile) -> String {
+        format!("{}|connection:{}", profile.pool_identity(), profile.id.0)
     }
 
     /// Take the warm client for `key` if one exists and is fresh. The entry
@@ -179,13 +191,16 @@ impl<C: Send + 'static> WarmPool<C> {
     pub fn evict_identity(&self, pool_identity: &str) -> usize {
         let mut map = self.inner.lock().expect("warm pool poisoned");
         let before = map.len();
+        // Whatever tunnel it went through, also one edited since.
+        let through = format!("{pool_identity}|via:");
+        let same = |identity: &str| identity == pool_identity || identity.starts_with(&through);
         map.retain(|key, _| {
             // Keys are either the bare identity (default lane) or
             // `{lane}\u{1f}{identity}`.
-            !(key == pool_identity
+            !(same(key)
                 || key
                     .rsplit_once('\u{1f}')
-                    .is_some_and(|(_, identity)| identity == pool_identity))
+                    .is_some_and(|(_, identity)| same(identity)))
         });
         before - map.len()
     }
@@ -410,6 +425,41 @@ mod tests {
         assert_ne!(tab1, tab2);
         assert!(tab1.ends_with(&identity));
         assert!(tab1.starts_with("tab-1"));
+    }
+
+    fn through(host: &str) -> sqlly_core::connection::TransportChain {
+        use sqlly_core::connection::{ProxyHop, ProxyKind, TransportChain};
+        TransportChain {
+            proxy: Some(ProxyHop {
+                kind: ProxyKind::Socks5,
+                host: host.to_string(),
+                port: 1080,
+                username: None,
+                password: None,
+            }),
+            ..TransportChain::default()
+        }
+    }
+
+    /// `localhost:1433` behind two tunnels is two servers.
+    #[test]
+    fn connections_that_differ_only_in_their_tunnel_share_no_session() {
+        let direct = sql_profile("localhost", Some("db"), "sa");
+        let mut a = direct.clone();
+        a.transport = through("bastion-a.example.com");
+        let mut b = direct.clone();
+        b.transport = through("bastion-b.example.com");
+        let key = |profile: &ConnectionProfile| WarmPool::<u32>::pool_key(None, profile);
+
+        assert_ne!(key(&a), key(&b));
+        assert_ne!(key(&a), key(&direct));
+        assert_eq!(key(&a), key(&a.clone()), "one tunnel, one session pool");
+        assert!(!key(&a).contains("bastion"), "{}", key(&a));
+
+        let pool: WarmPool<u32> = WarmPool::new();
+        pool.checkin(key(&a), 1);
+        assert!(pool.checkout(&key(&b)).is_none());
+        assert_eq!(pool.checkout(&key(&a)), Some(1));
     }
 
     #[test]

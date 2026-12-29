@@ -49,6 +49,9 @@ struct Slot {
     /// ending it, as in `sqlcmd`.
     follows_use: bool,
     single: Option<SingleTransaction>,
+    /// Pool key the client goes back under. Kept from when it was opened: the
+    /// tunnel may have been edited since, and this session is on the old one.
+    home: Option<String>,
 }
 
 /// The transaction SQLLY began for a whole script.
@@ -59,7 +62,7 @@ pub(crate) struct SingleTransaction {
     pub id: Option<String>,
 }
 
-/// Pinned sessions keyed by `WarmPool::pool_key(Some(lane), profile)`. Separate
+/// Pinned sessions keyed by `WarmPool::pinned_key(lane, profile)`. Separate
 /// from the warm pools on purpose: the reaper must never drop an open
 /// user transaction, and a busy slot must refuse a second concurrent run.
 #[derive(Clone, Default)]
@@ -132,8 +135,17 @@ impl PinnedSessions {
             .remove(key)
     }
 
-    pub fn open(&self, key: String, client: PinnedClient) {
-        self.insert(key, client, false, None);
+    pub fn open(&self, key: String, client: PinnedClient, home: String) {
+        self.insert(key, client, false, None, Some(home));
+    }
+
+    /// The pool key the client at `key` was opened for.
+    pub fn home(&self, key: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .expect("pinned sessions poisoned")
+            .get(key)
+            .and_then(|slot| slot.home.clone())
     }
 
     /// Pins a script's connection: it keeps its transactions, temporary
@@ -144,7 +156,7 @@ impl PinnedSessions {
         client: PinnedClient,
         single: Option<SingleTransaction>,
     ) {
-        self.insert(key, client, true, single);
+        self.insert(key, client, true, single, None);
     }
 
     /// The single transaction the script at `key` was opened with.
@@ -162,6 +174,7 @@ impl PinnedSessions {
         client: PinnedClient,
         follows_use: bool,
         single: Option<SingleTransaction>,
+        home: Option<String>,
     ) {
         self.inner.lock().expect("pinned sessions poisoned").insert(
             key,
@@ -171,6 +184,7 @@ impl PinnedSessions {
                 lost: false,
                 follows_use,
                 single,
+                home,
             },
         );
     }
@@ -247,6 +261,7 @@ mod tests {
                 lost: false,
                 follows_use: false,
                 single: None,
+                home: None,
             },
         );
         let err = match pinned.take(&k) {
@@ -268,6 +283,7 @@ mod tests {
                 lost: false,
                 follows_use: false,
                 single: None,
+                home: None,
             },
         );
         assert_eq!(
@@ -297,6 +313,7 @@ mod tests {
                 lost: false,
                 follows_use: false,
                 single: None,
+                home: None,
             },
         );
         pinned.mark_lost(&k);
@@ -318,6 +335,7 @@ mod tests {
                 lost: false,
                 follows_use: false,
                 single: None,
+                home: None,
             },
         );
         pinned.inner.lock().unwrap().insert(
@@ -328,6 +346,7 @@ mod tests {
                 lost: false,
                 follows_use: false,
                 single: None,
+                home: None,
             },
         );
         pinned.inner.lock().unwrap().insert(
@@ -338,6 +357,7 @@ mod tests {
                 lost: false,
                 follows_use: false,
                 single: None,
+                home: None,
             },
         );
         let mut keys = pinned.keys_for_identity("identity-a");

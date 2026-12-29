@@ -328,17 +328,22 @@ impl AppView {
         was_running || review
     }
 
-    /// Quitting: every notebook writes what it has not saved yet (recovery
-    /// copies, file autosave), so the session restores it.
-    pub(super) fn flush_notebooks_for_quit(&mut self, cx: &mut Context<Self>) {
+    /// Quitting: every notebook keeps what it has not saved yet (recovery
+    /// copies), so the session restores it. Returns the writes to notebook
+    /// files that are still to be done.
+    pub(super) fn flush_notebooks_for_quit(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Vec<crate::notebook::view::FileWrite> {
         let notebooks: Vec<Entity<NotebookView>> = self
             .tabs
             .iter()
             .filter_map(|t| t.notebook.clone())
             .collect();
-        for nb in notebooks {
-            nb.update(cx, |nb, cx| nb.flush_for_quit(cx));
-        }
+        notebooks
+            .into_iter()
+            .filter_map(|nb| nb.update(cx, |nb, cx| nb.flush_for_quit(cx)))
+            .collect()
     }
 
     /// A restored file-backed notebook (the last tab): offer the unsaved

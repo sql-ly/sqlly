@@ -10,6 +10,7 @@ pub mod dacpac;
 pub mod doctor;
 pub mod dump_database;
 pub mod format;
+pub mod masked_copy;
 pub mod migration_check;
 pub mod notebook;
 pub mod plsql_debug;
@@ -33,8 +34,9 @@ pub enum ExitCode {
     Error = 1,
     Usage = 2,
     PolicyRefused = 3,
-    /// `notebook run`: a check failed (`--fail-on assertion`).
-    /// `migration-check run`: the data differs.
+    /// A check failed: `notebook run --fail-on assertion`, a `masked-copy`
+    /// plan that cannot run yet or a copy with original values in it, or
+    /// `migration-check run` when the data differs.
     AssertionFailed = 4,
     /// `migration-check run`: no difference found, but not all of it proven.
     NotProven = 5,
@@ -254,12 +256,13 @@ pub(crate) fn print_json<T: Serialize>(value: &T) {
 /// Dispatch agent-facing commands. Returns `None` for legacy harness commands.
 pub async fn dispatch_agent(cli: &crate::Cli) -> Option<ExitCode> {
     use crate::Commands::{
-        Bacpac, Connections, Context, Dacpac, Databases, Doctor, DumpDatabase, MigrateAds,
-        MigrationCheck, Notebook, PlsqlDebug, Profiler, Query, RestoreFile, RunFile, Schema,
-        SecuritySim, Transfer,
+        Bacpac, Connections, Context, Dacpac, Databases, Doctor, DumpDatabase, MaskedCopy,
+        MigrateAds, MigrationCheck, Notebook, PlsqlDebug, Profiler, Query, RestoreFile, RunFile,
+        Schema, SecuritySim, Transfer,
     };
     let code = match &cli.command {
         Notebook { action } => notebook::dispatch(action, cli.json).await,
+        MaskedCopy { action } => masked_copy::dispatch(action, cli.json).await,
         MigrationCheck { action } => migration_check::dispatch(action, cli.json).await,
         MigrateAds(args) => ads_migration::dispatch(args, cli.json),
         Profiler { action } => profiler::dispatch(action, cli.json).await,

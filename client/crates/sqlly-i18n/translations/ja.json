@@ -11810,6 +11810,10 @@
           "value": "Oracle Enterprise Studio…",
           "location": "Command Palette → Commands list → Tools category: command name for Oracle connections that opens Oracle Enterprise Studio."
         },
+        "masked_copy": {
+          "value": "マスクコピー…",
+          "location": "Command Palette → Tools commands: opens Masked Copy"
+        },
         "query_profiler": {
           "location": "Command Palette → Tools commands: command title that opens the SQL Server Query Profiler.",
           "value": "クエリ プロファイラー…"
@@ -20723,6 +20727,14 @@
         "value": "Oracle Enterprise Studio は Oracle Database 接続でのみ利用できます。",
         "location": "Tools menu → Capabilities tooltip: shown when Oracle Enterprise Studio is requested on a non-Oracle connection."
       },
+      "tool_masked_copy": {
+        "value": "マスクコピー",
+        "location": "Explorer → Tools and command palette: capability-gated command that opens Masked Copy"
+      },
+      "reason_masked_copy_unsupported": {
+        "value": "マスクコピーは SQL Server、Azure SQL、PostgreSQL、MySQL/MariaDB、SQLite に対応しています",
+        "location": "Explorer → Masked Copy capability tooltip: supported engines"
+      },
       "tool_query_profiler": {
         "location": "Explorer → Tools and command palette: capability-gated command that opens the SQL Server Query Profiler.",
         "value": "クエリ プロファイラー"
@@ -24246,6 +24258,10 @@
       "clickhouse_storage_studio": {
         "value": "ClickHouse ストレージスタジオ…",
         "location": "Object Explorer → Server / Database / Table context menu → Tools submenu: item that opens ClickHouse Storage Studio scoped to the selected ClickHouse database or MergeTree table."
+      },
+      "tool_masked_copy": {
+        "value": "マスクコピー…",
+        "location": "Explorer → Database context menu → Data: command opening Masked Copy"
       },
       "tool_query_profiler": {
         "location": "Explorer → SQL Server server or database context menu → Tools: command opening the Query Profiler.",
@@ -43667,6 +43683,28 @@
       }
     },
     "connection": {
+      "relay_needs_app": {
+        "value": "この接続はリレー経由のため、このツールでは使用できません。直接接続、またはトンネルを使う接続を選択してください。",
+        "location": "Connection error (any tool that opens a saved connection itself) → relay: error shown when the picked connection is reached through a relay bridge."
+      },
+      "saved_tunnel": {
+        "missing": {
+          "value": "この接続の保存済みトンネルは存在しないか、内容が空です。接続の設定で別のトンネルを選択してください。",
+          "location": "Connection error (any tool that opens a saved connection) → saved tunnel: error shown when the connection uses a named tunnel that has since been deleted or has no hops."
+        },
+        "sign_in_failed": {
+          "value": "保存済みトンネル「{tunnel}」でサインインできませんでした：{detail}",
+          "location": "Connection error (any tool that opens a saved connection) → saved tunnel: error shown when the tunnel's SSH server or proxy refuses the sign-in, or its password cannot be read; {tunnel} is the tunnel's name, {detail} the reason."
+        },
+        "unreadable": {
+          "value": "この接続の保存済みトンネルを読み取れなかったため、SQLLY は接続しませんでした。",
+          "location": "Connection error (any tool that opens a saved connection) → saved tunnel: error shown when the list of saved tunnels cannot be read."
+        }
+      },
+      "tunnel_closed": {
+        "value": "このセッションが使用していたトンネルは閉じています。",
+        "location": "Connection error (any tool, or cancelling a query) → saved or inline tunnel: error shown when the tunnel a session went through was closed meanwhile."
+      },
       "ssm": {
         "aws_cli_not_found": {
           "value": "AWS CLI（aws）が見つかりませんでした。AWS Session Manager 経由で接続するには、AWS CLI v2 をインストールしてください。",
@@ -59599,6 +59637,608 @@
         "key_pair_refused": {
           "value": "Snowflake がキーペアを拒否しました。Snowflake で DESC USER {user} を実行し、RSA_PUBLIC_KEY_FP を {fingerprint} と比較してください。アカウント ({account})、ユーザー名、このコンピューターの時計も確認してください。",
           "location": "Snowflake → Connect with key pair: the server refused the signed token"
+        }
+      }
+    },
+    "masked_copy": {
+      "problems": {
+        "unknown_table": {
+          "value": "{table_name}: このテーブルはプランにありますが、コピー元データベースにはありません。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (unknown table)."
+        },
+        "unplanned_table": {
+          "value": "{table_name}: このテーブルはプランにありません。コピーするかどうかを選んでください。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (unplanned table)."
+        },
+        "unknown_column": {
+          "value": "{table_name}.{column_name}: この列はプランにありますが、コピー元データベースにはありません。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (unknown column)."
+        },
+        "unplanned_column": {
+          "value": "{table_name}.{column_name}: この列はプランにありません。マスク方法を決めるか、そのまま残してください。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (unplanned column)."
+        },
+        "undecided_column": {
+          "value": "{table_name}.{column_name}: まだ決まっていません。マスクを選ぶか、そのまま残してください。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (undecided column)."
+        },
+        "looks_sensitive": {
+          "value": "{table_name}.{column_name} は個人データのようですが、マスクせずにコピーされます。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (looks sensitive)."
+        },
+        "mask_type": {
+          "value": "{table_name}.{column_name}: このマスクは型 {type_name} では使えません。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (mask type)."
+        },
+        "mask_length": {
+          "value": "{table_name}.{column_name}: マスク後の値が列に収まりません。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (mask length)."
+        },
+        "mask_unique": {
+          "value": "{table_name}.{column_name}: このマスクでは値が重複しますが、列は一意でなければなりません。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (mask unique)."
+        },
+        "mask_value": {
+          "value": "{table_name}.{column_name}: 固定値または値のリストがないか、型 {type_name} に合いません。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (mask value)."
+        },
+        "mask_not_null": {
+          "value": "{table_name}.{column_name} は NULL にできません。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (mask not null)."
+        },
+        "mask_check": {
+          "value": "{table_name}.{column_name} には CHECK 制約があります。違反するマスク値はデータベースに拒否されます。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (mask check)."
+        },
+        "follow_nothing": {
+          "value": "{table_name}.{column_name} は親に従う設定ですが、この列を使うリレーションシップがありません。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (follow nothing)."
+        },
+        "follow_differs": {
+          "value": "{table_name}.{column_name} は {parent_name} を参照しているため、親のマスクに従う必要があります。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (follow differs)."
+        },
+        "shift_by_missing": {
+          "value": "{table_name}.{column_name}: 日付のずらしが参照する列 {link_name} は、このテーブルにありません。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (shift by missing)."
+        },
+        "condition_invalid": {
+          "value": "{table_name}: 条件は、コメント、セミコロン、文を含まない単一の式にしてください。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (condition invalid)."
+        },
+        "start_only": {
+          "value": "{table_name}: 行数の上限、割合、並び順は開始テーブルでのみ使えます。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (start only)."
+        },
+        "percent_range": {
+          "value": "{table_name}: 割合は 0 より大きく 100 以下にしてください。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (percent range)."
+        },
+        "no_start": {
+          "value": "開始テーブルか、全体をコピーするテーブルを 1 つ以上選んでください。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (no start)."
+        },
+        "relationship_unknown": {
+          "value": "プランに存在しないリレーションシップがあります: {relationship_name}",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (relationship unknown)."
+        },
+        "relationship_needed": {
+          "value": "{relationship_name}: 親の行がコピーされず、列を NULL にもできないため、このリレーションシップは除外できません。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (relationship needed)."
+        },
+        "unreadable": {
+          "value": "{table_name}.{column_name}: 型 {type_name} の値はコピーできません。このテーブルを除外してください。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (unreadable)."
+        },
+        "engine_mismatch": {
+          "value": "プランは {plan_engine} 用ですが、コピー元は {source_engine} です。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (engine mismatch)."
+        },
+        "version": {
+          "value": "このプランは、より新しいバージョンの SQLly で作成されました。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (version)."
+        },
+        "secret_differs": {
+          "value": "以前このプランで使ったシークレットと異なります。マスク値は以前のコピーと一致しません。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (secret differs)."
+        },
+        "no_row_key": {
+          "value": "{table_name} には主キーも一意キーもありません。コピー中、行はメモリに保持されます。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (no row key)."
+        },
+        "follow_undecided": {
+          "value": "{table_name}.{column_name} は {parent_name} に従いますが、その列はまだ決まっていません。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (follow undecided)."
+        },
+        "not_reviewed": {
+          "value": "{table_name}: SQLly の提案によりマスクせずにコピーされ、まだ誰も確認していない列: {column_names}",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (not reviewed)."
+        },
+        "inherited": {
+          "value": "{table_name}: 他のテーブルがこのテーブルを継承しているため、行を区別できません。このテーブルを除外し、他のテーブルをコピーしてください。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (inherited)."
+        },
+        "fields_unapproved": {
+          "value": "{table_name}.{column_name}: JSON フィールド名はまだ誰も承認していません。個人データに見える名前はマスクされ、それ以外はすべてコピーされます。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (fields_unapproved)."
+        },
+        "condition_writes": {
+          "value": "{table_name}: 条件または並べ替えに、データやサーバーを変更する可能性のあるものが使われています。ソースでは読み取りのみ許可されています。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (condition_writes)."
+        },
+        "condition_function": {
+          "value": "{table_name}: 条件または並べ替えで、このデータベース独自の関数 {function_names} が呼び出されています。SQLly にはその処理内容を確認できません。読み取りだけを行うことを確認するか、書き込み権限のないログインでソースに接続してください。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (condition_function)."
+        },
+        "display_masked": {
+          "value": "{table_name}.{column_name} は結果グリッドではマスクされていますが、マスクせずにコピーされます。表示用のマスクはコピーには適用されません。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (display masked)."
+        },
+        "condition_locks": {
+          "value": "{table_name}: 条件または並べ替えがロックを要求しています。ソースの他のユーザーを妨げる可能性があるため、ロックのヒントまたは句を削除してください。",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (condition locks)."
+        },
+        "rows_hidden": {
+          "value": "行レベルセキュリティにより、次のテーブルの行がこのログインから隠されています: {table_names}。そのままでは、コピーから行が抜けても気付けません。すべての行を参照できるログインでソースに接続してください。",
+          "location": "Tools → Masked Copy → a problem under the plan, and the error that stops a run: row-level security applies to the login."
+        },
+        "values_hidden": {
+          "value": "SQL Server は、このログインに対して次の列をマスクしています: {column_names}。そのままでは、マスクされた文字列がデータとしてコピーに保存されます。UNMASK 権限を持つログインでソースに接続してください。キーに含まれない列には、代わりに固定値または NULL を設定することもできます。",
+          "location": "Tools → Masked Copy → a problem under the plan, and the error that stops a run: SQL Server dynamic data masking applies to the login."
+        },
+        "row_policy": {
+          "value": "{table_name}: ソースのセキュリティポリシーがこのテーブルの行をフィルターしていますが、このログインから隠されている行があるかどうかを SQL Server は示しません。このログインですべての行を参照できることを確認してください。参照できない場合、コピーに含まれない行がある可能性があります。",
+          "location": "Tools → Masked Copy → a warning under the plan and a point to check in the result: SQL Server does not say whether the policy hides rows from the login."
+        },
+        "hiding_unknown": {
+          "value": "ソースがこのログインからテーブル、行、値を隠しているかどうかを SQLly は判断できません。隠されている場合、それらはコピーに含まれないか、マスクされた文字列になります。データベースに対する VIEW DEFINITION 権限があれば、SQLly で確認できます。",
+          "location": "Tools → Masked Copy → a warning under the plan and a point to check in the result: the login may not read security metadata."
+        },
+        "row_history": {
+          "value": "{table_name}: コピーには、このシステムバージョン管理テーブルの現在の行が含まれますが、行の履歴は含まれません。",
+          "location": "Tools → Masked Copy → a warning under the plan and in the result: system-versioned table on MariaDB or SQL Server."
+        },
+        "display_masks_unread": {
+          "value": "アプリ全体用に保存された表示用のマスクを読み取れませんでした。そのマスクだけで隠されている列には、ここで提案も警告も表示されません。そのまま残す列を確認してください。",
+          "location": "Tools → Masked Copy → a warning under the plan and in the result: the file with the display masks of the whole app is damaged."
+        }
+      },
+      "errors": {
+        "unsupported_engine": {
+          "value": "マスクコピーは SQL Server、Azure SQL、PostgreSQL、MySQL、MariaDB、SQLite に対応しています。{engine_name} には対応していません。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (unsupported engine)."
+        },
+        "different_engines": {
+          "value": "コピー元とコピー先は同じ種類のデータベースにしてください。異なるエンジン間の移動にはデータ転送を使ってください。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (different engines)."
+        },
+        "same_database": {
+          "value": "コピー元とコピー先が同じデータベースです。何も変更していません。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (same database)."
+        },
+        "production_target": {
+          "value": "{profile_name} は本番環境としてタグ付けされています。マスクコピーは、このタグが付いた接続には書き込みません。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (production target)."
+        },
+        "read_only_target": {
+          "value": "{profile_name} は読み取り専用のため、コピー先にできません。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (read only target)."
+        },
+        "rollback_target": {
+          "value": "{profile_name} は実行した内容をすべてロールバックするため、コピー先にできません。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (rollback target)."
+        },
+        "relay_connection": {
+          "value": "{profile_name} はリレー経由です。マスクコピーには直接接続が必要です。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (relay connection)."
+        },
+        "plan_blocked": {
+          "value": "プランの実行前に解決が必要な問題: {count} 件",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (plan blocked)."
+        },
+        "plan_unreadable": {
+          "value": "プランファイルを読み込めませんでした: {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (plan unreadable)."
+        },
+        "plan_unwritable": {
+          "value": "プランファイルを保存できませんでした: {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (plan unwritable)."
+        },
+        "secret_short": {
+          "value": "シークレットは {min_length} 文字以上にしてください。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (secret short)."
+        },
+        "too_many_rows": {
+          "value": "{table_name} の読み取り中に、選択が上限の {limit} 行を超えました。開始行を絞るか、リレーションシップを外すか、上限を上げてください。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (too many rows)."
+        },
+        "orphan_rows": {
+          "value": "{relationship_name}: コピー元の {count} 行が存在しない親を参照しており、列を NULL にできません。条件を付けてこれらの行を除外してください。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (orphan rows)."
+        },
+        "collision": {
+          "value": "{table_name}.{column_name}: 異なる 2 つの値が同じマスク値になりました。この列には「形式を保つ」を使ってください。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (collision)."
+        },
+        "target_missing_table": {
+          "value": "コピー先にテーブル {table_name} がありません。先にテーブルを作成するか、SQLly に作成させてください。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (target missing table)."
+        },
+        "target_missing_column": {
+          "value": "コピー先のテーブル {table_name} に列 {column_name} がありません。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (target missing column)."
+        },
+        "target_required_column": {
+          "value": "コピー先のテーブル {table_name} には {column_name} の値が必要ですが、コピー元にありません。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (target required column)."
+        },
+        "target_has_rows": {
+          "value": "コピー先の {table_names} にはすでに行があります。何も変更していません。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (target has rows)."
+        },
+        "target_has_tables": {
+          "value": "コピー先データベースにはすでにテーブルがあるため、SQLly は構造を作成しません。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (target has tables)."
+        },
+        "target_referenced": {
+          "value": "コピー先の {table_name} に、置き換えるテーブルを参照する行があります。何も変更していません。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (target referenced)."
+        },
+        "target_triggers": {
+          "value": "コピー先のテーブル {table_name} にはトリガーがあり、この種類のデータベースでは一時停止できません。先に削除するか、空のデータベースに SQLly で構造を作成してください。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (target triggers)."
+        },
+        "no_transactions": {
+          "value": "MySQL テーブル {table_name} はトランザクションのないストレージエンジンを使っているため、失敗したコピーを取り消せません。先に InnoDB に変換してください。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (no transactions)."
+        },
+        "table_failed": {
+          "value": "{table_name}: {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (table failed)."
+        },
+        "rolled_back": {
+          "value": "コピーに失敗し、コピー先の行はロールバックされました。{detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (rolled back)."
+        },
+        "rolled_back_structure": {
+          "value": "コピーに失敗し、ターゲットの行はロールバックされました。SQLly が作成したテーブルは、空でトリガーのない状態で残っています。再実行する前に削除してください。{detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (rolled back structure)."
+        },
+        "commit_unknown": {
+          "value": "コミット中に接続が切れたため、コピーが完了したかどうか分かりません。使う前にコピー先を確認してください。{detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (commit unknown)."
+        },
+        "structure_failed": {
+          "value": "構造を作成できませんでした。コピー先に空のテーブルが残っている可能性があります。{detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (structure failed)."
+        },
+        "mode_refused": {
+          "value": "作成時の sql_mode（{sql_mode}）をコピー先が受け付けません。{detail}",
+          "location": "Tools → Masked Copy → result: why a MySQL routine or trigger was not created, after its name."
+        },
+        "orphans_after": {
+          "value": "{relationship_name}: コピーした {count} 行に親がありません。コピーはロールバックされました。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (orphans after)."
+        },
+        "file_exists": {
+          "value": "ファイル {file_name} はすでに存在します。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (file exists)."
+        },
+        "file_failed": {
+          "value": "スクリプトを書き込めませんでした: {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (file failed)."
+        },
+        "same_unknown": {
+          "value": "ターゲットがソースとは別のデータベースであることを確認できなかったため、SQLly はそこで行を削除しません。何も変更されていません。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (same unknown)."
+        },
+        "script_is_source": {
+          "value": "このファイルはソースデータベースです。スクリプトには別のファイルを選んでください。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (script is source)."
+        },
+        "no_count": {
+          "value": "サーバーが行数の問い合わせに応答しなかったため、SQLly は停止しました。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (no count)."
+        },
+        "stopped_structure": {
+          "value": "コピーは停止されました。SQLly が作成したテーブルは、空でトリガーのない状態でターゲットに残っています。再実行する前に削除してください。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (stopped structure)."
+        },
+        "script_replace": {
+          "value": "スクリプトで先に行を削除することはできません。誤ったデータベースで実行されるおそれがあります。データベースに直接コピーするか、空のデータベース用のスクリプトを作成してください。",
+          "location": "Tools → Masked Copy: error shown when a run is refused or fails (script replace)."
+        },
+        "delete_circle": {
+          "value": "これらのテーブルは ON DELETE RESTRICT で互いに参照しているため、どの順序でも行を削除できません: {table_names}。何も変更されていません。",
+          "location": "Tools → Masked Copy: error shown when a run is refused or fails (delete circle)."
+        },
+        "no_database": {
+          "value": "接続でデータベースが選択されていないため、どのコードがそのデータベースのものか SQLly には判断できません。データベースを選択してください。",
+          "location": "Tools → Masked Copy: error shown when a run is refused or fails (no_database)."
+        },
+        "table_left_out": {
+          "value": "{table_name} はコピーできません。定義が別のサーバーにアクセスしているか、パスワードを含んでいます。このテーブルを除外するか、先に自分でテーブルを作成してください。",
+          "location": "Tools → Masked Copy: error shown when a run is refused or fails (table_left_out)."
+        },
+        "server_refused": {
+          "value": "データベースがエラー {code} でステートメントを拒否しました。データベースのメッセージにはデータの値が含まれることがあるため、SQLly では表示しません。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (server refused)."
+        },
+        "connection_lost": {
+          "value": "データベースへの接続が切れました。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (connection lost)."
+        },
+        "statement_failed": {
+          "value": "データベースドライバーがステートメントを完了できませんでした。メッセージにはデータの値が含まれることがあるため、SQLly では表示しません。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (statement failed)."
+        },
+        "startup_failed": {
+          "value": "この接続の起動時 SQL が失敗しました。データベースのメッセージにはデータの値が含まれることがあるため、SQLly では表示しません。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (startup failed)."
+        },
+        "condition_failed": {
+          "value": "{table_name}: この条件または並べ替えでの行の読み取りに失敗しました: {condition}。{detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (condition failed)."
+        },
+        "structure_unread": {
+          "value": "ソースの構造を読み取れませんでした。データベースのメッセージにはデータの値が含まれることがあるため、SQLly では表示しません。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (structure unread)."
+        },
+        "prepare_failed": {
+          "value": "コピー先での読み込みを開始できませんでした。{detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (prepare failed)."
+        },
+        "pause_failed": {
+          "value": "{table_name}: 読み込み前に {object_name} を一時停止できませんでした。{detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (pause failed)."
+        },
+        "delete_failed": {
+          "value": "{table_name}: 既存の行を削除できませんでした。{detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (delete failed)."
+        },
+        "write_failed": {
+          "value": "{table_name}: コピーに行を書き込めませんでした。{detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (write failed)."
+        },
+        "identity_failed": {
+          "value": "{table_name}: ID 値を書き込むための設定を変更できませんでした。{detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (identity failed)."
+        },
+        "foreign_key_failed": {
+          "value": "{table_name}: 読み込み後に {parent_name} への外部キー {constraint_name} を確認できませんでした。コピーされた行が、コピーにない行を参照している可能性があります。{detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (foreign key failed)."
+        },
+        "constraints_failed": {
+          "value": "読み込み後にコピーの制約を確認できませんでした。{detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (constraints failed)."
+        },
+        "resume_failed": {
+          "value": "{table_name}: 読み込み後に {object_name} を元に戻せませんでした。{detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (resume failed)."
+        },
+        "sequence_failed": {
+          "value": "{table_name}.{column_name}: 次の自動番号を設定できませんでした。{detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (sequence failed)."
+        },
+        "reference_check_failed": {
+          "value": "{relationship_name}: コピー内の参照を確認できませんでした。{detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (reference check failed)."
+        },
+        "read_back_failed": {
+          "value": "{table_name}: 漏えいチェックのためにコピーされた行を読み戻せませんでした。{detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (read back failed)."
+        },
+        "target_rows_hidden": {
+          "value": "行レベルセキュリティにより、ターゲットの次のテーブルの行がこのログインから隠される可能性があります: {table_names}。テーブルが空かどうかも、コピーした行も SQLly で確認できません。すべての行を参照できるログインでターゲットに接続してください。",
+          "location": "Tools → Masked Copy → error that stops a run: row-level security can hide rows of the target from the login."
+        },
+        "target_policy_referenced": {
+          "value": "ターゲットの {table_name} は置き換えるテーブルを参照しており、セキュリティポリシーがその行をフィルターしています。このログインから隠されている行があるかどうかを SQL Server は示さないため、置き換えるとそのような行が削除される可能性があります。このテーブルをプランに追加するか、コピーの間はポリシーを無効にしてください。何も変更していません。",
+          "location": "Tools → Masked Copy → error that stops a run: a table outside the plan refers to a table being replaced, and a SQL Server security policy filters it."
+        },
+        "target_triggers_unseen": {
+          "value": "お使いのログインから見えないトリガーがターゲットのテーブルにあるかどうかを SQLly は判断できません。ある場合、コピーされる行ごとに実行され、行を変更する可能性があります。ターゲット データベース全体に対する TRIGGER 権限をロール経由ではなく直接ログインに付与するか、空のデータベースに SQLly で構造を作成してください。何も変更されていません。",
+          "location": "Tools → Masked Copy → error that stops a run: a MySQL or MariaDB login may not see every trigger of the target tables."
+        },
+        "target_references_unseen": {
+          "value": "ターゲットの他のテーブルに、置き換える行を参照する行があるかどうかを SQLly は判断できません。対象のテーブル: {table_names}。置き換えると、お使いのログインから見えない行が削除または変更される可能性があります。これらを参照するすべてのテーブルを読み取ることができ、すべての定義が見えるログインで接続してください。SQL Server ではターゲット データベース全体に対する VIEW DEFINITION 権限、MySQL と MariaDB ではデータベース全体に対する SELECT 権限（ロール経由ではなく直接付与されたもの）が必要です。または、先にこれらのテーブルを自分で空にしてください。何も変更されていません。",
+          "location": "Tools → Masked Copy → error that stops a run: the login may not see every table of the target that refers to a table being replaced."
+        },
+        "target_values_hidden": {
+          "value": "SQL Server は、このログインに対してターゲットの次の列をマスクしています: {column_names}。漏えいチェックでコピーした値を読み取れません。UNMASK 権限を持つログインでターゲットに接続してください。",
+          "location": "Tools → Masked Copy → error that stops a run: SQL Server dynamic data masking applies to the login in the target."
+        }
+      },
+      "warnings": {
+        "no_snapshot": {
+          "value": "コピー元データベースのスナップショット分離がオフのため、コピー中に変更された行の整合が取れない可能性があります。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (no snapshot)."
+        },
+        "orphans_nulled": {
+          "value": "{relationship_name}: コピーに含まれない行への参照 {count} 件を NULL にしました。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (orphans nulled)."
+        },
+        "orphans_kept": {
+          "value": "{relationship_name}: {count} 行がコピー元に存在しない親を参照しています。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (orphans kept)."
+        },
+        "object_skipped": {
+          "value": "{object_name} はコピー先に作成されませんでした: {detail}",
+          "location": "Tools → Masked Copy → result: warning listed with the result (object skipped)."
+        },
+        "names_source": {
+          "value": "{object_name} は、コードにコピー元データベースの名前が含まれているため、コピーから除外されました。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (names source)."
+        },
+        "script_triggers_unseen": {
+          "value": "お使いのログインから見えない可能性があるため、これらのテーブルにトリガーがあるかどうかを SQLly は判断できません。ターゲットのテーブルにトリガーがある場合は、スクリプトを実行する前に削除してください。削除しないと、コピーされる行ごとに実行されます。",
+          "location": "Tools → Masked Copy → result: warning listed with the result of a script, when a MySQL or MariaDB login may not see every trigger."
+        },
+        "script_triggers": {
+          "value": "コピー元の一部のテーブルにトリガーがあります。コピー先にもある場合は、スクリプトの実行前に削除しないと起動します。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (script triggers)."
+        },
+        "unchanged_values": {
+          "value": "{table_name}.{column_name}: マスク値 {count} 件が偶然元の値と同じになりました。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (unchanged values)."
+        },
+        "kept_values": {
+          "value": "{table_name}.{column_name}: {count} 件の値が残すパターンに一致し、マスクせずにコピーされました。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (kept values)."
+        },
+        "undone_structure": {
+          "value": "SQLly が作成したテーブルは、空でトリガーのない状態でターゲットに残っています。コピーを再実行する前に削除してください。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (undone structure)."
+        },
+        "rows_gone": {
+          "value": "{table_name}: 選択された {count} 行は、コピーする前にソースから削除されました。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (rows gone)."
+        },
+        "looks_personal": {
+          "value": "{table_name}.{column_name}: {count} 個の値がメールアドレスや電話番号などのように見えますが、マスクせずにコピーされました。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (looks personal)."
+        },
+        "not_redacted": {
+          "value": "{table_name}.{column_name}: {count} 件の値で、SQLly が認識した部分以外のテキストがそのままコピーされました。名前が含まれる場合があります。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (not redacted)."
+        },
+        "long_numbers": {
+          "value": "{table_name}.{column_name}: 電話番号、税番号、口座番号のような 9 桁以上の数値 {count} 件が、マスクされずにコピーされました。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (long numbers)."
+        },
+        "field_names": {
+          "value": "{table_name}.{column_name}: 個人データに見える JSON フィールド名 {count} 件をマスクしました。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (field names)."
+        },
+        "names_elsewhere": {
+          "value": "{object_name} は、コードが別のデータベースまたはサーバーにアクセスするためコピーされませんでした。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (names elsewhere)."
+        },
+        "holds_password": {
+          "value": "{object_name} は、コードにパスワードまたはキーが含まれているようなのでコピーされませんでした。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (holds password)."
+        },
+        "holds_personal": {
+          "value": "{object_name} の定義に個人データと思われる文字列が含まれているため、コピーには含めていません。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (left out because of personal data)."
+        },
+        "table_personal": {
+          "value": "{object_name}: {kind} に個人データまたはパスワードと思われる文字列が含まれています。テーブルの定義と一緒にコピーされました。",
+          "location": "Tools → Masked Copy → result: point to check, for text copied inside a table definition; kind is an SQL word such as CHECK."
+        },
+        "check_broken": {
+          "value": "コピーした {count} 行が条件を満たさないため、{object_name} は WITH NOCHECK で追加されました。",
+          "location": "Tools → Masked Copy → result: point to check, for a check that copied rows break."
+        },
+        "checks_in_script": {
+          "value": "一部の CHECK 制約は、スクリプトの実行時にしか確認できません。条件を満たさない行がある場合、スクリプトはその制約を WITH NOCHECK で追加し、その旨を表示します。",
+          "location": "Tools → Masked Copy → result: warning for a script with checks that are tested when it runs."
+        },
+        "structure_missing": {
+          "value": "{object_name} がコピーにないか、ソースと異なります。",
+          "location": "Tools → Masked Copy → result: point to check, for a column, key, constraint, index or trigger the copy lacks."
+        },
+        "structure_uncompared": {
+          "value": "コピーにすべての列、キー、制約、インデックス、トリガーがあるかを確認できませんでした: {detail}",
+          "location": "Tools → Masked Copy → result: point to check, when the structure of the copy could not be compared."
+        },
+        "structure_names_only": {
+          "value": "スクリプトの場合、SQLly は名前だけを比較します。既定値、NOT NULL、定義がソースと同じかどうかは確認していません。",
+          "location": "Tools → Masked Copy → result: warning listed with the result of a copy written to a script."
+        },
+        "structure_personal": {
+          "value": "{object_name}: 定義に個人データまたはパスワードのようなテキストが含まれており、そのままコピーされました。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (structure personal)."
+        },
+        "fields_unapproved": {
+          "value": "{table_name}.{column_name}: 誰も承認していない JSON フィールド名を {count} 種類コピーしました: {field_names}",
+          "location": "Tools → Masked Copy → result: warning listed with the finished copy (fields_unapproved)."
+        },
+        "kept_text": {
+          "value": "{column_name} には人が書いたテキストが残っています。その中の名前は、マスクした列にも含まれていた場合にのみ検出されます。",
+          "location": "Tools → Masked Copy → result: warning listed with the finished copy (kept_text)."
+        },
+        "name_words": {
+          "value": "{table_name}.{column_name}: {count} 件の値に {origin} の単語が含まれています。名前の一部の場合も、普通の単語の場合もあります。",
+          "location": "Tools → Masked Copy → result: warning listed with the finished copy (name_words)."
+        },
+        "structure_original": {
+          "value": "{object_name}: 定義に {column_names} でマスクした値が含まれていますが、そのままコピーされました。",
+          "location": "Tools → Masked Copy → result: warning listed with the finished copy (structure_original)."
+        },
+        "depends_left_out": {
+          "value": "{object_name} は、除外されたオブジェクトを使用しているためコピーされませんでした。",
+          "location": "Tools → Masked Copy → result: warning listed with the finished copy (depends_left_out)."
+        },
+        "text_in_numbers": {
+          "value": "{table_name}.{column_name}: この数値列の {count} 件の値はテキストで、マスクされずにコピーされました。",
+          "location": "Tools → Masked Copy → result: warning listed with the finished copy (text_in_numbers)."
+        },
+        "structure_words": {
+          "value": "{object_name}: 定義に {column_names} の単語が含まれています。名前の一部の場合も、普通の単語の場合もあります。",
+          "location": "Tools → Masked Copy → result: warning listed with the finished copy (structure_words)."
+        },
+        "definition_unread": {
+          "value": "{object_name}: ソースから定義を読み取れなかったため、コピーされませんでした。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (definition unread)."
+        },
+        "code_unseen": {
+          "value": "お使いのログインから見えないトリガーやルーチンがソースにあるかどうかを SQLly は判断できません。ある場合、コピーには含まれません。SQLly が確認できるようにするには、ソース データベースに対する TRIGGER をロール経由ではなく直接ログインに付与してください。ルーチンには、サーバーのバージョンによって異なる別の権限が必要です。正確なステートメントはドキュメントに記載されています。",
+          "location": "Tools → Masked Copy → a point to check in the result: a MySQL or MariaDB login may not see every trigger and routine of the source."
+        },
+        "structure_incomplete": {
+          "value": "シーケンス、型、外部キー、トリガーなど、ソースの構造の一部を読み取れませんでした。コピーに含まれない可能性があります。",
+          "location": "Tools → Masked Copy → result: warning listed with the result (structure incomplete)."
+        },
+        "target_row_policy": {
+          "value": "{table_name}: ターゲットのセキュリティポリシーがこのテーブルの行をフィルターしています。このログインから見えない行がすでに存在していた可能性や、漏えいチェックがコピーした行を見落とした可能性があります。すべての行を参照できるログインでテーブルを確認してください。",
+          "location": "Tools → Masked Copy → a point to check in the result: a security policy filters a table of the target."
+        },
+        "target_hiding_unknown": {
+          "value": "ターゲットがこのログインから行を隠しているかどうかを SQLly は判断できません。隠されている場合、テーブルが空ではなかった可能性や、漏えいチェックがコピーした行を見落とした可能性があります。ターゲットデータベースに対する VIEW DEFINITION 権限があれば、SQLly で確認できます。",
+          "location": "Tools → Masked Copy → a point to check in the result: the login may not read security metadata of the target."
+        }
+      },
+      "suggestions": {
+        "name_match": {
+          "value": "列名から個人データと考えられます。",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (name match)."
+        },
+        "value_match": {
+          "value": "サンプル値の {percent}% が個人データのようです。",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (value match)."
+        },
+        "free_text": {
+          "value": "自由記述のテキストには何が含まれているか分かりません。",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (free text)."
+        },
+        "few_values": {
+          "value": "サンプル内の異なる値は {count} 種類だけです。",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (few values)."
+        },
+        "structural": {
+          "value": "数値、日付、フラグは、名前から個人データと考えられる場合を除きそのまま残します。",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (structural)."
+        },
+        "reference": {
+          "value": "参照先の列に従います。",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (reference)."
+        },
+        "unclear": {
+          "value": "はっきりした手がかりのないテキストです。判断してください。",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (unclear)."
+        },
+        "binary": {
+          "value": "ファイルや写真などのバイナリデータには何が入っているかわかりません。判断してください。",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (binary)."
+        },
+        "large_numbers": {
+          "value": "桁数の多い数値は電話番号や口座番号の可能性があります。判断してください。",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (large numbers)."
+        },
+        "display_mask": {
+          "value": "この列は結果グリッドでマスクされています。",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (display mask)."
         }
       }
     },
@@ -106126,6 +106766,558 @@
       "title": {
         "value": "未完了",
         "location": "Report Servers tab → Copy and deploy section: heading above a list of earlier runs that can still be finished."
+      }
+    }
+  },
+  "masked_copy": {
+    "title": {
+      "value": "マスクコピー",
+      "location": "Tools → Masked Copy dialog: title of the dialog."
+    },
+    "steps": {
+      "databases": {
+        "value": "データベース",
+        "location": "Tools → Masked Copy → step tabs: step tab: choose the source database and the plan."
+      },
+      "rows": {
+        "value": "行",
+        "location": "Tools → Masked Copy → step tabs: step tab: which rows are copied."
+      },
+      "masks": {
+        "value": "マスク",
+        "location": "Tools → Masked Copy → step tabs: step tab: how each column is masked."
+      },
+      "preview": {
+        "value": "プレビュー",
+        "location": "Tools → Masked Copy → step tabs: step tab: values before and after masking."
+      },
+      "copy": {
+        "value": "コピー",
+        "location": "Tools → Masked Copy → step tabs: step tab: choose the target and run."
+      }
+    },
+    "masks": {
+      "undecided": {
+        "value": "未決定…",
+        "location": "Tools → Masked Copy → Masks step: mask menu button of a column nobody has decided on yet."
+      },
+      "keep": {
+        "value": "そのまま残す",
+        "location": "Tools → Masked Copy → Masks step: mask menu: copy the value unmasked."
+      },
+      "follow": {
+        "value": "親に従う",
+        "location": "Tools → Masked Copy → Masks step: mask menu: foreign key column masked the same way as the column it refers to."
+      },
+      "null": {
+        "value": "空 (NULL)",
+        "location": "Tools → Masked Copy → Masks step: mask menu: replace with NULL."
+      },
+      "constant": {
+        "value": "固定値",
+        "location": "Tools → Masked Copy → Masks step: mask menu: the same value in every row."
+      },
+      "pick": {
+        "value": "リストから選ぶ",
+        "location": "Tools → Masked Copy → Masks step: mask menu: one of the values the user lists."
+      },
+      "full_name": {
+        "value": "架空の氏名",
+        "location": "Tools → Masked Copy → Masks step: mask menu item for the mask \"full name\"."
+      },
+      "first_name": {
+        "value": "架空の名",
+        "location": "Tools → Masked Copy → Masks step: mask menu item for the mask \"first name\"."
+      },
+      "last_name": {
+        "value": "架空の姓",
+        "location": "Tools → Masked Copy → Masks step: mask menu item for the mask \"last name\"."
+      },
+      "email": {
+        "value": "架空のメール",
+        "location": "Tools → Masked Copy → Masks step: mask menu item for the mask \"email\"."
+      },
+      "phone": {
+        "value": "架空の電話番号",
+        "location": "Tools → Masked Copy → Masks step: mask menu item for the mask \"phone\"."
+      },
+      "address": {
+        "value": "架空の住所",
+        "location": "Tools → Masked Copy → Masks step: mask menu item for the mask \"address\"."
+      },
+      "city": {
+        "value": "架空の市区町村",
+        "location": "Tools → Masked Copy → Masks step: mask menu item for the mask \"city\"."
+      },
+      "company": {
+        "value": "架空の会社名",
+        "location": "Tools → Masked Copy → Masks step: mask menu item for the mask \"company\"."
+      },
+      "format": {
+        "value": "形式を保つ",
+        "location": "Tools → Masked Copy → Masks step: mask menu: letters become other letters and digits other digits."
+      },
+      "hash": {
+        "value": "ハッシュ",
+        "location": "Tools → Masked Copy → Masks step: mask menu: replace with a keyed hash."
+      },
+      "date_shift": {
+        "value": "日付をずらす",
+        "location": "Tools → Masked Copy → Masks step: mask menu: move the date by some days."
+      },
+      "filler": {
+        "value": "ダミーテキスト",
+        "location": "Tools → Masked Copy → Masks step: mask menu: replace text with meaningless words of the same length."
+      },
+      "redact": {
+        "value": "パターンを伏せる",
+        "location": "Tools → Masked Copy → Masks step: mask menu: replace email addresses, numbers and tokens inside text."
+      },
+      "json": {
+        "value": "JSON の値をマスク",
+        "location": "Tools → Masked Copy → Masks step: mask menu: mask the values and keep the keys."
+      },
+      "intro": {
+        "value": "提案は列名と値のサンプルに基づいています。すべて確認してください。",
+        "location": "Tools → Masked Copy → Masks step: line above the columns."
+      },
+      "suggest_button": {
+        "value": "新しい列のマスクを提案",
+        "location": "Tools → Masked Copy → Masks step: button shown when the plan lacks tables or columns the database has."
+      },
+      "value_label": {
+        "value": "値",
+        "location": "Tools → Masked Copy → Masks step: field for the fixed value."
+      },
+      "values_label": {
+        "value": "値 (カンマ区切り)",
+        "location": "Tools → Masked Copy → Masks step: field for the list to pick from."
+      },
+      "days_label": {
+        "value": "ずらす最大日数",
+        "location": "Tools → Masked Copy → Masks step: field for the largest date shift."
+      },
+      "by_label": {
+        "value": "同じ日数だけずらす単位の列",
+        "location": "Tools → Masked Copy → Masks step: field naming a column, such as customer_id, whose equal values get the same date shift."
+      },
+      "keep_label": {
+        "value": "マスクしない値",
+        "location": "Tools → Masked Copy → Masks step: field for patterns of values that stay as they are."
+      },
+      "keep_placeholder": {
+        "value": "*@ourcompany.com",
+        "location": "Tools → Masked Copy → Masks step: example in the field for patterns that stay unmasked."
+      },
+      "checked_button": {
+        "value": "提案を確認済みにする",
+        "location": "Tools → Masked Copy → Masks: button beside the table name that confirms suggested columns"
+      },
+      "mask_fields_label": {
+        "value": "承認されていないフィールド名をマスクする",
+        "location": "Tools → Masked Copy → Masks: checkbox under a JSON column that also masks unapproved field names"
+      },
+      "fields_title": {
+        "value": "コピーしてよいフィールド名にチェックを入れてください。フィールド名として使われているログイン名や人名は選ばないでください。",
+        "location": "Tools → Masked Copy → Masks: line above the list of JSON field names of the selected column"
+      },
+      "fields_none": {
+        "value": "サンプルに JSON フィールド名はありません。実行中に見つかったものは結果に表示されます。",
+        "location": "Tools → Masked Copy → Masks: shown under a JSON column when the sample held no field names"
+      },
+      "approve_fields_button": {
+        "value": "表示中のものをすべて承認",
+        "location": "Tools → Masked Copy → Masks: button beside the JSON field names that ticks every listed one"
+      },
+      "fields_more": {
+        "value": "ほかに {count} 件あります (非表示)。種類が非常に多い名前はたいていデータそのものなので、マスクしてください。",
+        "location": "Tools → Masked Copy → Masks: line under the JSON field names when some are not listed"
+      }
+    },
+    "rows": {
+      "mode_label": {
+        "value": "コピーする行",
+        "location": "Tools → Masked Copy → Rows step: label of the menu that says how a table takes part."
+      },
+      "mode_start": {
+        "value": "ここから開始",
+        "location": "Tools → Masked Copy → Rows step: menu: rows are chosen here and related rows follow."
+      },
+      "mode_related": {
+        "value": "関連する行",
+        "location": "Tools → Masked Copy → Rows step: menu: only rows that belong to copied rows."
+      },
+      "mode_all": {
+        "value": "すべての行",
+        "location": "Tools → Masked Copy → Rows step: menu: the whole table."
+      },
+      "mode_none": {
+        "value": "除外",
+        "location": "Tools → Masked Copy → Rows step: menu: the table is not copied."
+      },
+      "row_count": {
+        "value": "{row_count} 行",
+        "location": "Tools → Masked Copy → Rows step: table list: rows a copy would take from the table."
+      },
+      "condition_label": {
+        "value": "行の条件",
+        "location": "Tools → Masked Copy → Rows step: field for a SQL condition."
+      },
+      "condition_placeholder": {
+        "value": "created_at > '2026-01-01'",
+        "location": "Tools → Masked Copy → Rows step: example SQL condition."
+      },
+      "order_label": {
+        "value": "並び順",
+        "location": "Tools → Masked Copy → Rows step: field for the order the row limit uses."
+      },
+      "order_placeholder": {
+        "value": "created_at DESC",
+        "location": "Tools → Masked Copy → Rows step: example SQL order."
+      },
+      "limit_label": {
+        "value": "最大行数",
+        "location": "Tools → Masked Copy → Rows step: field for the row limit of a starting table."
+      },
+      "percent_label": {
+        "value": "行の割合 (%)",
+        "location": "Tools → Masked Copy → Rows step: field for the share of a starting table."
+      },
+      "follow_children": {
+        "value": "コピーした行を参照する行も含める",
+        "location": "Tools → Masked Copy → Rows step: checkbox: orders of a copied customer come along."
+      },
+      "max_rows_label": {
+        "value": "中止する行数",
+        "location": "Tools → Masked Copy → Rows step: field for the largest total number of rows."
+      },
+      "count_button": {
+        "value": "行数を数える",
+        "location": "Tools → Masked Copy → Rows step: button that works out how many rows a copy takes."
+      },
+      "count_total": {
+        "value": "{table_count} テーブル、{row_count} 行",
+        "location": "Tools → Masked Copy → Rows step: result of counting."
+      },
+      "links_heading": {
+        "value": "リレーションシップ",
+        "location": "Tools → Masked Copy → Rows step: heading above the relationships of the table."
+      },
+      "link_both": {
+        "value": "両方向にたどる",
+        "location": "Tools → Masked Copy → Rows step: relationship menu: parents and children."
+      },
+      "link_parents": {
+        "value": "親のみ",
+        "location": "Tools → Masked Copy → Rows step: relationship menu: only from child to parent."
+      },
+      "link_ignored": {
+        "value": "無視",
+        "location": "Tools → Masked Copy → Rows step: relationship menu: do not follow."
+      },
+      "link_remove": {
+        "value": "削除",
+        "location": "Tools → Masked Copy → Rows step: relationship menu: delete a relationship the user added."
+      },
+      "link_add_hint": {
+        "value": "データベースで宣言されていないリレーションシップを追加します。",
+        "location": "Tools → Masked Copy → Rows step: line above the fields for a new relationship."
+      },
+      "link_columns_label": {
+        "value": "このテーブルの列",
+        "location": "Tools → Masked Copy → Rows step: new relationship for \"link columns label\"."
+      },
+      "link_parent_label": {
+        "value": "参照先テーブル",
+        "location": "Tools → Masked Copy → Rows step: new relationship: parent table name."
+      },
+      "link_parent_columns_label": {
+        "value": "参照先の列",
+        "location": "Tools → Masked Copy → Rows step: new relationship: parent column names."
+      },
+      "link_condition_label": {
+        "value": "行の条件",
+        "location": "Tools → Masked Copy → Rows step: new relationship: optional SQL condition."
+      },
+      "link_add_button": {
+        "value": "リレーションシップを追加",
+        "location": "Tools → Masked Copy → Rows step: new relationship button."
+      },
+      "link_invalid": {
+        "value": "存在するテーブルと、両側で同じ数の存在する列を指定してください。",
+        "location": "Tools → Masked Copy → Rows step: error under a new relationship."
+      },
+      "unread_number": {
+        "value": "{field_name}: 「{value}」を数値として読み取れません。修正するまで何も実行されません。",
+        "location": "Tools → Masked Copy → Rows and Masks: message under the tabs when a number box holds something unreadable"
+      }
+    },
+    "databases": {
+      "intro": {
+        "value": "個人データをマスクした、開発用の小さなデータベースコピーを作成します。",
+        "location": "Tools → Masked Copy → Database step: first line for \"intro\"."
+      },
+      "source_heading": {
+        "value": "コピー元",
+        "location": "Tools → Masked Copy → Database step: heading above the source."
+      },
+      "connection_label": {
+        "value": "接続",
+        "location": "Tools → Masked Copy → Database step: label of the connection dropdown."
+      },
+      "database_label": {
+        "value": "データベース",
+        "location": "Tools → Masked Copy → Database step: label of the database dropdown."
+      },
+      "read_only_note": {
+        "value": "SQLly はソースを読み取るだけです。",
+        "location": "Tools → Masked Copy → Database step: note under the source."
+      },
+      "plan_heading": {
+        "value": "プラン",
+        "location": "Tools → Masked Copy → Database step: heading above the plan file."
+      },
+      "plan_new": {
+        "value": "新しいプラン (未保存)",
+        "location": "Tools → Masked Copy → Database step: shown when no plan file is open."
+      },
+      "open_plan_button": {
+        "value": "プランを開く…",
+        "location": "Tools → Masked Copy → Database step: button for \"open plan button\"."
+      },
+      "save_plan_button": {
+        "value": "プランを保存…",
+        "location": "Tools → Masked Copy → Database step: dialog button that saves the plan file."
+      },
+      "read_button": {
+        "value": "データベースを読み取る",
+        "location": "Tools → Masked Copy → Database step: button that reads tables and a sample of rows."
+      }
+    },
+    "preview": {
+      "show_button": {
+        "value": "サンプルを表示",
+        "location": "Tools → Masked Copy → Preview step: button for \"show button\"."
+      },
+      "masked_column": {
+        "value": "{column_name} (マスク後)",
+        "location": "Tools → Masked Copy → Preview step: grid header of a column after masking."
+      },
+      "empty": {
+        "value": "シークレットを入力し、テーブルを選んでサンプルを表示してください。",
+        "location": "Tools → Masked Copy → Preview step: shown before there is a sample."
+      }
+    },
+    "secret": {
+      "label": {
+        "value": "マスク用シークレット",
+        "location": "Tools → Masked Copy → masking secret: label of the secret field."
+      },
+      "new_button": {
+        "value": "新規",
+        "location": "Tools → Masked Copy → masking secret: button that makes a random secret."
+      },
+      "load_button": {
+        "value": "保存済み",
+        "location": "Tools → Masked Copy → masking secret: button that takes the secret saved in the keychain."
+      },
+      "hint": {
+        "value": "同じシークレットからは常に同じマスク値が得られます。コピーだけを受け取る人には渡さないでください。",
+        "location": "Tools → Masked Copy → masking secret: line under the secret field."
+      },
+      "remember": {
+        "value": "シークレットをシステムのキーチェーンに保存",
+        "location": "Tools → Masked Copy → masking secret: checkbox for \"remember\"."
+      },
+      "none_saved": {
+        "value": "このデータベース用に保存されたシークレットはありません。",
+        "location": "Tools → Masked Copy → masking secret: error after pressing Saved."
+      },
+      "save_failed": {
+        "value": "シークレットを保存できませんでした: {error}",
+        "location": "Tools → Masked Copy → masking secret: error when the keychain refuses the secret."
+      }
+    },
+    "copy": {
+      "target_heading": {
+        "value": "コピー先",
+        "location": "Tools → Masked Copy → Copy step: heading above the target."
+      },
+      "to_script": {
+        "value": "データベースではなく SQL スクリプトに書き込む",
+        "location": "Tools → Masked Copy → Copy step: checkbox for \"to script\"."
+      },
+      "no_file": {
+        "value": "ファイル未選択",
+        "location": "Tools → Masked Copy → Copy step: shown before a script file is chosen."
+      },
+      "file_button": {
+        "value": "ファイルを選択…",
+        "location": "Tools → Masked Copy → Copy step: button for \"file button\"."
+      },
+      "create_structure": {
+        "value": "先にテーブル、ビュー、ルーチンを作成する (コピー先にテーブルがないこと)",
+        "location": "Tools → Masked Copy → Copy step: checkbox for \"create structure\"."
+      },
+      "replace_rows": {
+        "value": "これらのテーブルにすでにある行を先に削除する",
+        "location": "Tools → Masked Copy → Copy step: checkbox for \"replace rows\"."
+      },
+      "undo_on_leak": {
+        "value": "コピー内に元の値が見つかったら取り消す",
+        "location": "Tools → Masked Copy → Copy step: checkbox for \"undo on leak\"."
+      },
+      "confirm_replace": {
+        "value": "{database_name} にある、プラン対象テーブルのすべての行が削除され、置き換えられます。",
+        "location": "Tools → Masked Copy → Copy step: warning before the second press."
+      },
+      "confirm_button": {
+        "value": "行を削除してコピー",
+        "location": "Tools → Masked Copy → Copy step: red confirm button."
+      },
+      "confirm_write": {
+        "value": "マスク済みのコピーが {connection_name} の {database_name} に書き込まれます。",
+        "location": "Tools → Masked Copy → Copy step: names the target database before the second press that writes to it."
+      },
+      "write_button": {
+        "value": "コピーを書き込む",
+        "location": "Tools → Masked Copy → Copy step: second-press button that starts writing to the named database."
+      },
+      "copy_button": {
+        "value": "コピーを作成",
+        "location": "Tools → Masked Copy → Copy step: main button for \"copy button\"."
+      },
+      "stop_button": {
+        "value": "停止",
+        "location": "Tools → Masked Copy → Copy step: dialog button that stops the work under way."
+      },
+      "read_first": {
+        "value": "先にコピー元データベースを読み取ってください。",
+        "location": "Tools → Masked Copy → Copy step: reason the button is off while no source has been read."
+      },
+      "choose_file": {
+        "value": "スクリプトのファイルを選んでください。",
+        "location": "Tools → Masked Copy → Copy step: reason the button is off while no script file is chosen."
+      },
+      "choose_target": {
+        "value": "コピー先データベースを選んでください。",
+        "location": "Tools → Masked Copy → Copy step: reason the button is off while no target database is chosen."
+      },
+      "not_anonymous": {
+        "value": "マスクしたデータは仮名化されたものであり、匿名ではありません。残った情報から個人が分かる場合があります。",
+        "location": "Tools → Masked Copy → Copy step: last line for \"not anonymous\"."
+      },
+      "replica_note": {
+        "value": "ソースがレプリカの場合、ターゲットがその複製元サーバーでないことを確認してください。そこの行が削除されます。",
+        "location": "Tools → Masked Copy → Copy: warning under the option that deletes rows, MySQL targets"
+      }
+    },
+    "report": {
+      "undone": {
+        "value": "元の値が見つかったため、コピーを取り消しました。",
+        "location": "Tools → Masked Copy → Copy step → result: result heading."
+      },
+      "table_rows": {
+        "value": "{table_name}: {row_count} 行",
+        "location": "Tools → Masked Copy → Copy step → result: result line per table."
+      },
+      "leak_heading": {
+        "value": "漏えいチェック",
+        "location": "Tools → Masked Copy → Copy step → result: heading in the result."
+      },
+      "leak_checked": {
+        "value": "元の値 {original_count} 件を、コピーの {cell_count} セルと比較しました。",
+        "location": "Tools → Masked Copy → Copy step → result: how much the leak check compared."
+      },
+      "leak_none": {
+        "value": "比較した値は 1 つも見つかりませんでした。",
+        "location": "Tools → Masked Copy → Copy step → result: the leak check found nothing."
+      },
+      "leak_found": {
+        "value": "{column_name}: {cell_count} セルに {origin_name} の値が含まれています",
+        "location": "Tools → Masked Copy → Copy step → result: one column where the leak check found original values."
+      },
+      "leak_skipped": {
+        "value": "マスクされた {value_count} 個の値は比較されていません（短い値、小さな数値、日付、金額、バイナリデータ）。",
+        "location": "Tools → Masked Copy → Copy step → result: number of masked values the leak check did not look for."
+      },
+      "leak_nothing": {
+        "value": "比較できるものがなかったため、このチェックからコピーについては何も言えません。",
+        "location": "Tools → Masked Copy → Copy step → result: warning when the leak check had no original value to compare."
+      },
+      "leak_whole_only": {
+        "value": "値全体としてのみ比較し、長いテキスト内は検索していないもの: {value_count}。短い値、短い数値、非常に長いテキストです。",
+        "location": "Tools → Masked Copy → result: how many originals were not searched for inside text"
+      },
+      "leak_limits": {
+        "value": "4 文字未満の名前、ニックネーム、つづりの誤りは検索されません。",
+        "location": "Tools → Masked Copy → Result: what the leak check never looks for, below its counts"
+      },
+      "points_heading": {
+        "value": "確認事項: {point_count}",
+        "location": "Tools → Masked Copy → Result: heading above the list of things no check can settle"
+      },
+      "accepted_heading": {
+        "value": "プランで承認済み: {point_count}",
+        "location": "Tools → Masked Copy → Result: heading above the points somebody accepted in the plan file."
+      },
+      "warnings_heading": {
+        "value": "その他の警告: {warning_count}",
+        "location": "Tools → Masked Copy → Result: heading above the warnings that are not points to check"
+      },
+      "unreviewed": {
+        "value": "SQLly の提案でそのまま残され、まだ誰も確認していない列: {column_names}",
+        "location": "Tools → Masked Copy → Result: columns kept on a suggestion that have points to check"
+      }
+    },
+    "status": {
+      "reading": {
+        "value": "コピー元を読み取り中…",
+        "location": "Tools → Masked Copy → progress and status: progress line for \"reading\"."
+      },
+      "counting": {
+        "value": "行数を計算中…",
+        "location": "Tools → Masked Copy → progress and status: progress line for \"counting\"."
+      },
+      "starting": {
+        "value": "開始中…",
+        "location": "Tools → Masked Copy → progress and status: progress line for \"starting\"."
+      },
+      "selecting": {
+        "value": "{table_name} を選択中: {row_count} 行",
+        "location": "Tools → Masked Copy → progress and status: progress line for \"selecting\"."
+      },
+      "creating": {
+        "value": "構造を作成中…",
+        "location": "Tools → Masked Copy → progress and status: progress line for \"creating\"."
+      },
+      "writing": {
+        "value": "{table_name} を書き込み中: {row_count} 行中 {done_count} 行",
+        "location": "Tools → Masked Copy → progress and status: progress line for \"writing\"."
+      },
+      "checking": {
+        "value": "{table_name} を確認中",
+        "location": "Tools → Masked Copy → progress and status: progress line for \"checking\"."
+      },
+      "finished": {
+        "value": "{row_count} 行をコピーしました。",
+        "location": "Tools → Masked Copy → progress and status: status bar and result heading."
+      },
+      "stopped": {
+        "value": "停止しました。コピー先は元のままです。",
+        "location": "Tools → Masked Copy → progress and status: shown after the user stops the work."
+      },
+      "plan_saved": {
+        "value": "プランを保存しました。",
+        "location": "Tools → Masked Copy → progress and status: status bar for \"plan saved\"."
+      },
+      "finished_leaks": {
+        "value": "{row_count} 行をコピーしましたが、コピーに元の値が見つかりました",
+        "location": "Tools → Masked Copy → Result: status and heading when a copy was kept although original values were found"
+      },
+      "finished_check": {
+        "value": "{row_count} 行をコピーしました (確認事項あり)",
+        "location": "Tools → Masked Copy → Result: status and heading when no original was found but something needs a look"
       }
     }
   }

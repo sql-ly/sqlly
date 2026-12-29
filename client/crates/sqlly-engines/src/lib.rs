@@ -14,6 +14,7 @@ pub mod connect_hint;
 pub mod databricks;
 pub mod driver;
 pub mod duckdb;
+pub mod fault;
 pub mod kusto;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lance;

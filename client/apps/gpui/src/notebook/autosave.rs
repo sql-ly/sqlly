@@ -22,10 +22,20 @@ thread_local! {
 }
 
 /// Points autosave, trust, audit and the notebook preferences at `root` for
-/// this test thread.
+/// this test thread. Taking the folder away, as each test does when it ends,
+/// waits for the local data work in it.
 #[cfg(test)]
 pub fn set_test_root(root: Option<PathBuf>) {
+    if root.is_none() {
+        super::local::run::local_work::finish();
+    }
     TEST_ROOT.with(|cell| *cell.borrow_mut() = root);
+}
+
+/// The folder set by [`set_test_root`], to hand on to another thread.
+#[cfg(test)]
+pub(super) fn test_root() -> Option<PathBuf> {
+    TEST_ROOT.with(|cell| cell.borrow().clone())
 }
 
 pub(super) fn data_root() -> PathBuf {

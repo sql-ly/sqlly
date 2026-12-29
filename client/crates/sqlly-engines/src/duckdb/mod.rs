@@ -160,6 +160,7 @@ fn quote_identifier(name: &str) -> String {
 /// cannot be opened (bad directory, locked by another process, not a
 /// DuckDB database).
 pub async fn open_client(profile: &ConnectionProfile) -> StudioResult<DuckDbClient> {
+    sqlly_core::saved_tunnel::refuse_relay(profile)?;
     let path = database_path(profile)?;
     let catalog = catalog_to_use(profile, &path);
     let (tx, rx) = mpsc::channel::<Request>(16);

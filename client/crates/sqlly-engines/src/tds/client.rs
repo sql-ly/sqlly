@@ -2,6 +2,7 @@
 //! LOGIN7 config, authentication (SQL login, Microsoft Entra, Azure SQL
 //! gateway login routing) — plus server-side cancellation of a running query.
 
+use crate::ssh::DialPoint;
 use sqlly_core::{AuthenticationType, ConnectionProfile, StudioError, StudioResult};
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::net::TcpStream;
@@ -21,14 +22,17 @@ pub struct TdsClient {
     inner: Client<Compat<TcpStream>>,
     cached_spid: Option<i16>,
     last_activity: std::time::Instant,
+    /// Where this session was dialed, for a cancel.
+    dial: DialPoint,
 }
 
 impl TdsClient {
-    fn new(inner: Client<Compat<TcpStream>>) -> Self {
+    fn new(inner: Client<Compat<TcpStream>>, dial: DialPoint) -> Self {
         Self {
             inner,
             cached_spid: None,
             last_activity: std::time::Instant::now(),
+            dial,
         }
     }
 
@@ -37,6 +41,7 @@ impl TdsClient {
     pub fn cached_cancel_handle(&self, profile: &ConnectionProfile) -> Option<TdsCancelHandle> {
         self.cached_spid.map(|spid| TdsCancelHandle {
             profile: profile.clone(),
+            dial: self.dial.clone(),
             spid,
         })
     }
@@ -107,6 +112,8 @@ async fn apply_startup_sql(
 /// silently degrades to client-side only — cancel is best-effort by design.
 pub struct TdsCancelHandle {
     profile: ConnectionProfile,
+    /// The same number is somebody else's session on another server.
+    dial: DialPoint,
     spid: i16,
 }
 
@@ -115,7 +122,7 @@ impl TdsCancelHandle {
     /// failure (most commonly missing KILL permission) means the statement
     /// keeps running server-side.
     pub async fn cancel(self) -> StudioResult<()> {
-        let mut side = connect(&self.profile).await?;
+        let mut side = connect_to(&self.dial, &self.profile).await?;
         side.simple_query(format!("KILL {}", self.spid))
             .await
             .map_err(|e| StudioError::QueryExecution(format!("cancel request failed: {e}")))?
@@ -156,14 +163,19 @@ pub async fn cancel_handle(
     client.touch();
     Ok(TdsCancelHandle {
         profile: profile.clone(),
+        dial: client.dial.clone(),
         spid,
     })
 }
 
 pub(crate) async fn connect(profile: &ConnectionProfile) -> StudioResult<TdsClient> {
-    let (host, port) = crate::ssh::TunnelManager::global()
-        .endpoint_for(profile)
-        .await?;
+    let dial = crate::ssh::TunnelManager::global().dial(profile).await?;
+    connect_to(&dial, profile).await
+}
+
+async fn connect_to(dial: &DialPoint, profile: &ConnectionProfile) -> StudioResult<TdsClient> {
+    let _open = dial.hold()?;
+    let (host, port) = (dial.host.as_str(), dial.port);
     // The config names the server (TLS certificate name, LOGIN7 server
     // name, Azure gateway routing); the socket goes to `host:port`, which is
     // the local end of an SSH tunnel or proxy when the profile has one.
@@ -175,7 +187,7 @@ pub(crate) async fn connect(profile: &ConnectionProfile) -> StudioResult<TdsClie
     // terminal frame (the client UI stuck on "Query Running" indefinitely).
     let attempt = async {
         let server = profile.server.trim();
-        match dial_and_login(&host, port, config, profile).await? {
+        match dial_and_login(host, port, config, profile).await? {
             Ok(client) => Ok(client),
             // A gateway (Azure SQL redirect policy, Fabric) may answer the
             // login with "connect to this host instead". tiberius leaves
@@ -184,7 +196,7 @@ pub(crate) async fn connect(profile: &ConnectionProfile) -> StudioResult<TdsClie
             Err(tiberius::error::Error::Routing {
                 host: target,
                 port: to_port,
-            }) if routing_allowed(profile, &host, port, routing_host(&target)) => {
+            }) if routing_allowed(profile, host, port, routing_host(&target)) => {
                 // Fabric routes to `host\instance`. Like Microsoft's own
                 // drivers, dial and check the certificate against the host
                 // and send the whole target as the login's server name, so
@@ -203,7 +215,7 @@ pub(crate) async fn connect(profile: &ConnectionProfile) -> StudioResult<TdsClie
     };
 
     match tokio::time::timeout(timeout, attempt).await {
-        Ok(result) => result,
+        Ok(result) => result.map(|inner| TdsClient::new(inner, dial.clone())),
         Err(_) => Err(StudioError::Connection(format!(
             "connection timed out after {}s",
             timeout.as_secs()
@@ -219,7 +231,7 @@ async fn dial_and_login(
     port: u16,
     config: Config,
     profile: &ConnectionProfile,
-) -> StudioResult<Result<TdsClient, tiberius::error::Error>> {
+) -> StudioResult<Result<Client<Compat<TcpStream>>, tiberius::error::Error>> {
     let tcp = TcpStream::connect(dial_address(host, port))
         .await
         .map_err(|err| connection_error(profile.server.trim(), &err.to_string()))?;
@@ -230,9 +242,7 @@ async fn dial_and_login(
     if let Err(err) = crate::tcp_keepalive::apply(&tcp) {
         tracing::warn!(server = %profile.server.trim(), %err, "could not enable TCP keepalive");
     }
-    Ok(Client::connect(config, tcp.compat_write())
-        .await
-        .map(TdsClient::new))
+    Ok(Client::connect(config, tcp.compat_write()).await)
 }
 
 /// Host suffixes of Microsoft-run SQL gateways whose routing redirects are
@@ -544,6 +554,52 @@ fn entra_access_token(server: &str) -> StudioResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Between the start and the cancel the connection was edited: KILL goes
+    /// to the server the session is on, or nowhere.
+    #[tokio::test]
+    async fn a_cancel_goes_to_the_server_the_session_is_on() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listen = async || {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let seen = std::sync::Arc::new(AtomicUsize::new(0));
+            let counter = seen.clone();
+            tokio::spawn(async move {
+                while listener.accept().await.is_ok() {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            (port, seen)
+        };
+        let (old_port, old) = listen().await;
+        let (new_port, new) = listen().await;
+        let mut profile = ConnectionProfile::sql_login(
+            "t",
+            "127.0.0.1",
+            "sa",
+            sqlly_core::SecretRef {
+                provider: sqlly_core::SecretProvider::InMemory,
+                key: "pw".into(),
+            },
+        );
+        profile.timeout_seconds = 1;
+        profile.port = old_port;
+        let dial = crate::ssh::TunnelManager::global()
+            .dial(&profile)
+            .await
+            .unwrap();
+        profile.port = new_port;
+        let handle = TdsCancelHandle {
+            profile,
+            dial,
+            spid: 57,
+        };
+        assert!(handle.cancel().await.is_err(), "nobody answers the login");
+        assert_eq!(old.load(Ordering::SeqCst), 1);
+        assert_eq!(new.load(Ordering::SeqCst), 0);
+    }
+
     use sqlly_core::{SecretProvider, SecretRef};
 
     #[test]

@@ -675,8 +675,7 @@ struct MonitorStop {
     profile: ConnectionProfile,
     /// The endpoint the monitor connection dialed (after tunnelling; the
     /// node on a cluster, the current master on a Sentinel profile).
-    host: String,
-    port: u16,
+    dial: crate::ssh::DialPoint,
     client_id: Option<i64>,
 }
 
@@ -686,11 +685,14 @@ impl Drop for MonitorStop {
             return;
         };
         let profile = self.profile.clone();
-        let host = std::mem::take(&mut self.host);
-        let port = self.port;
+        let dial = self.dial.clone();
         let client_id = self.client_id;
         runtime.spawn(async move {
-            let Ok(client) = super::build_client(&profile, &host, port) else {
+            // Closed: the monitor ended with it, and the port may lead elsewhere.
+            let Ok(_open) = dial.hold() else {
+                return;
+            };
+            let Ok(client) = super::build_client(&profile, &dial.host, dial.port) else {
                 return;
             };
             let timeout = profile.timeout();
@@ -784,6 +786,7 @@ async fn open_monitor_at(
     host: &str,
     port: u16,
 ) -> StudioResult<MonitorCapture> {
+    let dial = crate::ssh::TunnelManager::global().dial_point(profile, host, port);
     let client = super::build_client(profile, host, port)?;
     let timeout = profile.timeout();
     let setname = super::setname::setname_cmd(profile);
@@ -808,8 +811,7 @@ async fn open_monitor_at(
         stream: Box::pin(stream),
         _stop: vec![MonitorStop {
             profile: profile.clone(),
-            host: host.to_string(),
-            port,
+            dial,
             client_id,
         }],
     })

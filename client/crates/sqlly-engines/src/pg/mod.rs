@@ -38,6 +38,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use crate::driver::QueryStreamer;
+use crate::fault::StatementFault;
 use sqlly_core::{
     AuthenticationType, CellValue, ConnectionProfile, DatabaseSummary, EventBus,
     MaterializedResultSet, ResultColumn, RowSender, SqlParam, StudioError, StudioResult, TlsMode,
@@ -1182,16 +1183,50 @@ pub async fn query_rows_on_client(
     sql: &str,
     params: &[SqlParam],
 ) -> StudioResult<Vec<MaterializedResultSet>> {
+    query_rows(client, sql, params)
+        .await
+        .map_err(to_query_error)
+}
+
+/// [`query_rows_on_client`] for a caller that must not see the server's
+/// message, which can quote values.
+pub async fn query_rows_or_fault(
+    client: &PgClient,
+    sql: &str,
+) -> Result<Vec<MaterializedResultSet>, StatementFault> {
+    query_rows(client, sql, &[]).await.map_err(to_fault)
+}
+
+/// [`execute_batch_on_client`], likewise.
+pub async fn execute_batch_or_fault(client: &PgClient, sql: &str) -> Result<(), StatementFault> {
+    client.client.batch_execute(sql).await.map_err(to_fault)
+}
+
+/// The SQLSTATE alone.
+fn to_fault(error: tokio_postgres::Error) -> StatementFault {
+    match error.code() {
+        Some(state) => StatementFault::Server(state.code().to_string()),
+        None if error.is_closed()
+            || std::error::Error::source(&error)
+                .is_some_and(|cause| cause.is::<std::io::Error>()) =>
+        {
+            StatementFault::Connection
+        }
+        None => StatementFault::Other,
+    }
+}
+
+async fn query_rows(
+    client: &PgClient,
+    sql: &str,
+    params: &[SqlParam],
+) -> Result<Vec<MaterializedResultSet>, tokio_postgres::Error> {
     let bound = bind_params(params);
     let refs: Vec<&(dyn ToSql + Sync)> = bound
         .iter()
         .map(|b| b.as_ref() as &(dyn ToSql + Sync))
         .collect();
-    let rows = client
-        .client
-        .query(sql, &refs)
-        .await
-        .map_err(to_query_error)?;
+    let rows = client.client.query(sql, &refs).await?;
 
     let Some(first) = rows.first() else {
         return Ok(vec![MaterializedResultSet::default()]);

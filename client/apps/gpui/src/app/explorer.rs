@@ -4015,6 +4015,8 @@ impl AppView {
             #[cfg(not(target_arch = "wasm32"))]
             ExplorerTool::DataTransfer => self.handle_data_transfer(&DataTransfer, window, cx),
             #[cfg(not(target_arch = "wasm32"))]
+            ExplorerTool::MaskedCopy => self.handle_masked_copy(&MaskedCopyTool, window, cx),
+            #[cfg(not(target_arch = "wasm32"))]
             ExplorerTool::MigrationCheck => {
                 self.handle_migration_check(&MigrationCheck, window, cx);
             }

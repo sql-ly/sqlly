@@ -890,9 +890,29 @@ fn rights_are_patterns_only_where_the_server_says_so() {
     use super::types::Dialect;
     let schemas = ["app1db".to_string()];
     let patterns = sight_sql(Dialect::MySql, &schemas, true).unwrap();
-    assert!(patterns.contains(" LIKE CAST(p.table_schema AS BINARY)"));
+    let fold = |name: &str| format!("IF(@@lower_case_table_names = 0, {name}, LOWER({name}))");
+    let granted = fold("p.table_schema");
+    let named = fold("'app1db'");
+    assert!(patterns.contains(&format!(
+        "CAST({named} AS BINARY) LIKE CAST({granted} AS BINARY)"
+    )));
     let exact = sight_sql(Dialect::MySql, &schemas, false).unwrap();
-    assert!(!exact.contains("LIKE") && exact.contains("AS BINARY) = CAST(REPLACE("));
+    assert!(
+        !exact.contains("LIKE")
+            && exact.contains("AS BINARY) = CAST(IF(@@lower_case_table_names = 0, REPLACE(")
+    );
+    // Each right that fits has to include it.
+    assert!(patterns.contains("NOT EXISTS (SELECT 1 FROM information_schema.schema_privileges q"));
+}
+
+/// `'anna@corp.com'@'%'` is one login name: only the last `@` ends it.
+#[test]
+fn a_mysql_login_may_have_an_at_sign_in_its_name() {
+    use super::catalog::sight_sql;
+    use super::types::Dialect;
+    let sql = sight_sql(Dialect::MySql, &[], true).unwrap();
+    assert!(!sql.contains("'@', 1)"), "{sql}");
+    assert!(sql.contains("LEFT(CURRENT_USER(), "), "{sql}");
 }
 
 /// "Only SELECT" may be switched on for a connection, and a server's own words

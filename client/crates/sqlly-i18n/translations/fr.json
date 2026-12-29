@@ -11810,6 +11810,10 @@
           "value": "Oracle Enterprise Studio…",
           "location": "Command Palette → Commands list → Tools category: command name for Oracle connections that opens Oracle Enterprise Studio."
         },
+        "masked_copy": {
+          "value": "Copie masquée…",
+          "location": "Command Palette → Tools commands: opens Masked Copy"
+        },
         "query_profiler": {
           "location": "Command Palette → Tools commands: command title that opens the SQL Server Query Profiler.",
           "value": "Profileur de requêtes…"
@@ -20723,6 +20727,14 @@
         "value": "Oracle Enterprise Studio est uniquement disponible sur les connexions Oracle Database.",
         "location": "Tools menu → Capabilities tooltip: shown when Oracle Enterprise Studio is requested on a non-Oracle connection."
       },
+      "tool_masked_copy": {
+        "value": "Copie masquée",
+        "location": "Explorer → Tools and command palette: capability-gated command that opens Masked Copy"
+      },
+      "reason_masked_copy_unsupported": {
+        "value": "La copie masquée prend en charge SQL Server, Azure SQL, PostgreSQL, MySQL/MariaDB et SQLite",
+        "location": "Explorer → Masked Copy capability tooltip: supported engines"
+      },
       "tool_query_profiler": {
         "location": "Explorer → Tools and command palette: capability-gated command that opens the SQL Server Query Profiler.",
         "value": "Profileur de requêtes"
@@ -24246,6 +24258,10 @@
       "clickhouse_storage_studio": {
         "value": "Studio de stockage ClickHouse…",
         "location": "Object Explorer → Server / Database / Table context menu → Tools submenu: item that opens ClickHouse Storage Studio scoped to the selected ClickHouse database or MergeTree table."
+      },
+      "tool_masked_copy": {
+        "value": "Copie masquée…",
+        "location": "Explorer → Database context menu → Data: command opening Masked Copy"
       },
       "tool_query_profiler": {
         "location": "Explorer → SQL Server server or database context menu → Tools: command opening the Query Profiler.",
@@ -43667,6 +43683,28 @@
       }
     },
     "connection": {
+      "relay_needs_app": {
+        "value": "Cette connexion passe par un relais, que cet outil ne peut pas utiliser. Choisissez une connexion directe ou avec tunnel.",
+        "location": "Connection error (any tool that opens a saved connection itself) → relay: error shown when the picked connection is reached through a relay bridge."
+      },
+      "saved_tunnel": {
+        "missing": {
+          "value": "Le tunnel enregistré de cette connexion n'existe plus ou est vide. Choisissez un autre tunnel dans les paramètres de la connexion.",
+          "location": "Connection error (any tool that opens a saved connection) → saved tunnel: error shown when the connection uses a named tunnel that has since been deleted or has no hops."
+        },
+        "sign_in_failed": {
+          "value": "Le tunnel enregistré « {tunnel} » n'a pas pu s'authentifier : {detail}",
+          "location": "Connection error (any tool that opens a saved connection) → saved tunnel: error shown when the tunnel's SSH server or proxy refuses the sign-in, or its password cannot be read; {tunnel} is the tunnel's name, {detail} the reason."
+        },
+        "unreadable": {
+          "value": "Le tunnel enregistré de cette connexion n'a pas pu être lu ; SQLLY ne s'est donc pas connecté.",
+          "location": "Connection error (any tool that opens a saved connection) → saved tunnel: error shown when the list of saved tunnels cannot be read."
+        }
+      },
+      "tunnel_closed": {
+        "value": "Le tunnel utilisé par cette session est fermé.",
+        "location": "Connection error (any tool, or cancelling a query) → saved or inline tunnel: error shown when the tunnel a session went through was closed meanwhile."
+      },
       "ssm": {
         "aws_cli_not_found": {
           "value": "L'AWS CLI (aws) est introuvable. Installez AWS CLI v2 pour vous connecter via AWS Session Manager.",
@@ -59599,6 +59637,608 @@
         "key_pair_refused": {
           "value": "Snowflake a refusé la paire de clés. Exécutez DESC USER {user} dans Snowflake et comparez RSA_PUBLIC_KEY_FP avec {fingerprint}. Vérifiez aussi le compte ({account}), le nom d'utilisateur et l'horloge de cet ordinateur.",
           "location": "Snowflake → Connect with key pair: the server refused the signed token"
+        }
+      }
+    },
+    "masked_copy": {
+      "problems": {
+        "unknown_table": {
+          "value": "{table_name} : cette table est dans le plan mais pas dans la base source.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (unknown table)."
+        },
+        "unplanned_table": {
+          "value": "{table_name} : cette table n'est pas dans le plan. Choisissez s'il faut la copier.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (unplanned table)."
+        },
+        "unknown_column": {
+          "value": "{table_name}.{column_name} : cette colonne est dans le plan mais pas dans la base source.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (unknown column)."
+        },
+        "unplanned_column": {
+          "value": "{table_name}.{column_name} : cette colonne n'est pas dans le plan. Choisissez comment la masquer, ou conservez-la.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (unplanned column)."
+        },
+        "undecided_column": {
+          "value": "{table_name}.{column_name} : pas encore de décision. Choisissez un masque, ou conservez-la.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (undecided column)."
+        },
+        "looks_sensitive": {
+          "value": "{table_name}.{column_name} ressemble à des données personnelles et est copiée sans masquage.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (looks sensitive)."
+        },
+        "mask_type": {
+          "value": "{table_name}.{column_name} : ce masque ne fonctionne pas avec le type {type_name}.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (mask type)."
+        },
+        "mask_length": {
+          "value": "{table_name}.{column_name} : la valeur masquée ne tiendrait pas dans la colonne.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (mask length)."
+        },
+        "mask_unique": {
+          "value": "{table_name}.{column_name} : ce masque répéterait des valeurs, or la colonne doit être unique.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (mask unique)."
+        },
+        "mask_value": {
+          "value": "{table_name}.{column_name} : la valeur fixe ou la liste de valeurs manque ou ne convient pas au type {type_name}.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (mask value)."
+        },
+        "mask_not_null": {
+          "value": "{table_name}.{column_name} ne peut pas être NULL.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (mask not null)."
+        },
+        "mask_check": {
+          "value": "{table_name}.{column_name} a une contrainte CHECK. La base refusera les valeurs masquées qui ne la respectent pas.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (mask check)."
+        },
+        "follow_nothing": {
+          "value": "{table_name}.{column_name} doit suivre son parent, mais aucune relation ne l'utilise.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (follow nothing)."
+        },
+        "follow_differs": {
+          "value": "{table_name}.{column_name} fait référence à {parent_name} et doit donc suivre le masque du parent.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (follow differs)."
+        },
+        "shift_by_missing": {
+          "value": "{table_name}.{column_name} : le décalage de date utilise la colonne {link_name}, absente de cette table.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (shift by missing)."
+        },
+        "condition_invalid": {
+          "value": "{table_name} : la condition doit être une seule expression, sans commentaire, point-virgule ni instruction.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (condition invalid)."
+        },
+        "start_only": {
+          "value": "{table_name} : une limite de lignes, un pourcentage et un ordre ne fonctionnent que sur une table de départ.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (start only)."
+        },
+        "percent_range": {
+          "value": "{table_name} : le pourcentage doit être supérieur à 0 et d'au plus 100.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (percent range)."
+        },
+        "no_start": {
+          "value": "Choisissez au moins une table de départ, ou une table à copier en entier.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (no start)."
+        },
+        "relationship_unknown": {
+          "value": "Le plan mentionne une relation qui n'existe pas : {relationship_name}.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (relationship unknown)."
+        },
+        "relationship_needed": {
+          "value": "{relationship_name} : les lignes parentes ne sont pas copiées et la colonne ne peut pas être NULL, cette relation ne peut donc pas être ignorée.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (relationship needed)."
+        },
+        "unreadable": {
+          "value": "{table_name}.{column_name} : les valeurs de type {type_name} ne peuvent pas être copiées. Excluez la table.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (unreadable)."
+        },
+        "engine_mismatch": {
+          "value": "Le plan a été fait pour {plan_engine}, et la source est {source_engine}.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (engine mismatch)."
+        },
+        "version": {
+          "value": "Ce plan a été écrit par une version plus récente de SQLly.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (version)."
+        },
+        "secret_differs": {
+          "value": "Le secret n'est pas celui utilisé auparavant avec ce plan. Les valeurs masquées ne correspondront pas aux copies précédentes.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (secret differs)."
+        },
+        "no_row_key": {
+          "value": "{table_name} n'a ni clé primaire ni clé unique. Ses lignes sont gardées en mémoire pendant la copie.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (no row key)."
+        },
+        "follow_undecided": {
+          "value": "{table_name}.{column_name} suit {parent_name}, et personne n'a encore décidé pour cette colonne.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (follow undecided)."
+        },
+        "not_reviewed": {
+          "value": "{table_name} : copiées sans masquage sur suggestion de SQLly et pas encore vérifiées : {column_names}",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (not reviewed)."
+        },
+        "inherited": {
+          "value": "{table_name} : d'autres tables héritent de celle-ci, ses lignes ne peuvent donc pas être distinguées des leurs. Laissez-la de côté et copiez les autres tables.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (inherited)."
+        },
+        "fields_unapproved": {
+          "value": "{table_name}.{column_name} : personne n'a encore approuvé les noms de champs JSON. Ceux qui semblent personnels sont masqués, tous les autres sont copiés.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (fields_unapproved)."
+        },
+        "condition_writes": {
+          "value": "{table_name} : la condition ou le tri utilise un élément qui peut modifier des données ou le serveur. Seule la lecture est autorisée sur la source.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (condition_writes)."
+        },
+        "condition_function": {
+          "value": "{table_name} : la condition ou le tri appelle {function_names}, défini dans cette base de données. SQLly ne peut pas vérifier ce qu'il fait. Assurez-vous qu'il ne fait que lire, ou connectez-vous à la source avec un compte sans droit d'écriture.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (condition_function)."
+        },
+        "display_masked": {
+          "value": "{table_name}.{column_name} est masquée dans la grille de résultats, mais elle est copiée sans masquage. Les masques d'affichage ne s'appliquent pas aux copies.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (display masked)."
+        },
+        "condition_locks": {
+          "value": "{table_name} : la condition ou le tri demande des verrous. Cela pourrait bloquer d'autres utilisateurs de la source ; retirez l'indication ou la clause de verrouillage.",
+          "location": "Tools → Masked Copy → plan check: a problem or warning listed under the plan (condition locks)."
+        },
+        "rows_hidden": {
+          "value": "La sécurité au niveau des lignes cache à votre compte de connexion des lignes de ces tables : {table_names}. Elles manqueraient dans la copie sans que rien ne le signale. Connectez-vous à la source avec un compte qui voit toutes les lignes.",
+          "location": "Tools → Masked Copy → a problem under the plan, and the error that stops a run: row-level security applies to the login."
+        },
+        "values_hidden": {
+          "value": "SQL Server masque ces colonnes pour votre compte de connexion : {column_names}. La copie contiendrait le texte masqué comme s'il s'agissait de données. Connectez-vous à la source avec un compte qui possède l'autorisation UNMASK. Une colonne qui ne fait partie d'aucune clé peut aussi recevoir une valeur fixe ou NULL.",
+          "location": "Tools → Masked Copy → a problem under the plan, and the error that stops a run: SQL Server dynamic data masking applies to the login."
+        },
+        "row_policy": {
+          "value": "{table_name} : une stratégie de sécurité de la source filtre les lignes de cette table, et SQL Server n'indique pas si elle en cache à votre compte de connexion. Vérifiez que ce compte voit toutes les lignes, sinon il peut en manquer dans la copie.",
+          "location": "Tools → Masked Copy → a warning under the plan and a point to check in the result: SQL Server does not say whether the policy hides rows from the login."
+        },
+        "hiding_unknown": {
+          "value": "SQLly ne peut pas savoir si la source cache des tables, des lignes ou des valeurs à votre compte de connexion. Si c'est le cas, elles manquent dans la copie, ou celle-ci contient du texte masqué. Avec l'autorisation VIEW DEFINITION sur la base de données, SQLly peut le vérifier.",
+          "location": "Tools → Masked Copy → a warning under the plan and a point to check in the result: the login may not read security metadata."
+        },
+        "row_history": {
+          "value": "{table_name} : la copie reçoit les lignes actuelles de cette table versionnée par le système, mais pas l'historique de ses lignes.",
+          "location": "Tools → Masked Copy → a warning under the plan and in the result: system-versioned table on MariaDB or SQL Server."
+        },
+        "display_masks_unread": {
+          "value": "Les masques d'affichage enregistrés pour toute l'application n'ont pas pu être lus. Les colonnes qu'eux seuls cachent ne reçoivent ici ni suggestion ni avertissement. Vérifiez donc les colonnes que vous conservez.",
+          "location": "Tools → Masked Copy → a warning under the plan and in the result: the file with the display masks of the whole app is damaged."
+        }
+      },
+      "errors": {
+        "unsupported_engine": {
+          "value": "La copie masquée fonctionne avec SQL Server, Azure SQL, PostgreSQL, MySQL, MariaDB et SQLite, pas avec {engine_name}.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (unsupported engine)."
+        },
+        "different_engines": {
+          "value": "La source et la cible doivent être le même type de base de données. Utilisez le transfert de données pour passer d'un moteur à l'autre.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (different engines)."
+        },
+        "same_database": {
+          "value": "La source et la cible sont la même base de données. Rien n'a été modifié.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (same database)."
+        },
+        "production_target": {
+          "value": "{profile_name} est marquée comme production. La copie masquée n'écrit pas sur les connexions ainsi marquées.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (production target)."
+        },
+        "read_only_target": {
+          "value": "{profile_name} n'autorise que la lecture et ne peut donc pas être la cible.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (read only target)."
+        },
+        "rollback_target": {
+          "value": "{profile_name} annule tout ce qui y est exécuté et ne peut donc pas être la cible.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (rollback target)."
+        },
+        "relay_connection": {
+          "value": "{profile_name} passe par un relais. La copie masquée a besoin d'une connexion directe.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (relay connection)."
+        },
+        "plan_blocked": {
+          "value": "Problèmes à corriger avant de pouvoir exécuter le plan : {count}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (plan blocked)."
+        },
+        "plan_unreadable": {
+          "value": "Impossible de lire le fichier du plan : {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (plan unreadable)."
+        },
+        "plan_unwritable": {
+          "value": "Impossible d'enregistrer le fichier du plan : {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (plan unwritable)."
+        },
+        "secret_short": {
+          "value": "Le secret doit comporter au moins {min_length} caractères.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (secret short)."
+        },
+        "too_many_rows": {
+          "value": "La sélection a dépassé la limite de {limit} lignes pendant la lecture de {table_name}. Réduisez les lignes de départ, désactivez une relation ou augmentez la limite.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (too many rows)."
+        },
+        "orphan_rows": {
+          "value": "{relationship_name} : {count} lignes sources font référence à des parents inexistants, et la colonne ne peut pas être NULL. Excluez ces lignes avec une condition.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (orphan rows)."
+        },
+        "collision": {
+          "value": "{table_name}.{column_name} : deux valeurs différentes ont reçu le même masque. Utilisez Garder le format pour cette colonne.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (collision)."
+        },
+        "target_missing_table": {
+          "value": "La cible n'a pas de table {table_name}. Créez d'abord les tables, ou laissez SQLly les créer.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (target missing table)."
+        },
+        "target_missing_column": {
+          "value": "La table cible {table_name} n'a pas de colonne {column_name}.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (target missing column)."
+        },
+        "target_required_column": {
+          "value": "La table cible {table_name} exige une valeur pour {column_name}, absente de la source.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (target required column)."
+        },
+        "target_has_rows": {
+          "value": "La cible contient déjà des lignes dans {table_names}. Rien n'a été modifié.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (target has rows)."
+        },
+        "target_has_tables": {
+          "value": "La base cible contient déjà des tables, SQLly n'y créera donc pas la structure.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (target has tables)."
+        },
+        "target_referenced": {
+          "value": "{table_name} contient dans la cible des lignes qui font référence à des tables à remplacer. Rien n'a été modifié.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (target referenced)."
+        },
+        "target_triggers": {
+          "value": "La table cible {table_name} a des déclencheurs, et ce type de base ne peut pas les suspendre. Supprimez-les d'abord, ou laissez SQLly créer la structure dans une base vide.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (target triggers)."
+        },
+        "no_transactions": {
+          "value": "La table MySQL {table_name} utilise un moteur de stockage sans transactions, une copie échouée ne pourrait donc pas être annulée. Convertissez-la d'abord en InnoDB.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (no transactions)."
+        },
+        "table_failed": {
+          "value": "{table_name} : {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (table failed)."
+        },
+        "rolled_back": {
+          "value": "La copie a échoué et les lignes de la cible ont été annulées. {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (rolled back)."
+        },
+        "rolled_back_structure": {
+          "value": "La copie a échoué et les lignes de la cible ont été annulées. Les tables créées par SQLly sont toujours là, vides et sans leurs déclencheurs. Supprimez-les avant de relancer la copie. {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (rolled back structure)."
+        },
+        "commit_unknown": {
+          "value": "La connexion a échoué pendant la validation, la copie est donc peut-être incomplète. Vérifiez la cible avant de l'utiliser. {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (commit unknown)."
+        },
+        "structure_failed": {
+          "value": "La structure n'a pas pu être créée. La cible peut contenir quelques tables vides. {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (structure failed)."
+        },
+        "mode_refused": {
+          "value": "La cible n'accepte pas le sql_mode utilisé lors de sa création ({sql_mode}). {detail}",
+          "location": "Tools → Masked Copy → result: why a MySQL routine or trigger was not created, after its name."
+        },
+        "orphans_after": {
+          "value": "{relationship_name} : {count} lignes copiées n'ont pas de parent. La copie a été annulée.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (orphans after)."
+        },
+        "file_exists": {
+          "value": "Le fichier {file_name} existe déjà.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (file exists)."
+        },
+        "file_failed": {
+          "value": "Impossible d'écrire le script : {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (file failed)."
+        },
+        "same_unknown": {
+          "value": "SQLly n'a pas pu confirmer que la cible est une base de données différente de la source et n'y supprimera donc aucune ligne. Rien n'a été modifié.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (same unknown)."
+        },
+        "script_is_source": {
+          "value": "Ce fichier est la base de données source. Choisissez un autre fichier pour le script.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (script is source)."
+        },
+        "no_count": {
+          "value": "Le serveur n'a pas répondu à un comptage de lignes, SQLly s'est donc arrêté.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (no count)."
+        },
+        "stopped_structure": {
+          "value": "La copie a été arrêtée. Les tables créées par SQLly sont toujours dans la cible, vides et sans leurs déclencheurs. Supprimez-les avant de relancer la copie.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (stopped structure)."
+        },
+        "script_replace": {
+          "value": "Un script ne peut pas d'abord supprimer des lignes : il pourrait être exécuté dans la mauvaise base. Copiez directement dans la base, ou écrivez un script pour une base vide.",
+          "location": "Tools → Masked Copy: error shown when a run is refused or fails (script replace)."
+        },
+        "delete_circle": {
+          "value": "Ces tables se réfèrent mutuellement avec ON DELETE RESTRICT, leurs lignes ne peuvent donc être supprimées dans aucun ordre : {table_names}. Rien n'a été modifié.",
+          "location": "Tools → Masked Copy: error shown when a run is refused or fails (delete circle)."
+        },
+        "no_database": {
+          "value": "Aucune base de données n'est sélectionnée pour cette connexion : SQLly ne peut pas savoir quel code lui appartient. Choisissez une base de données.",
+          "location": "Tools → Masked Copy: error shown when a run is refused or fails (no_database)."
+        },
+        "table_left_out": {
+          "value": "{table_name} ne peut pas être copiée : sa définition accède à un autre serveur ou contient un mot de passe. Excluez la table ou créez d'abord les tables vous-même.",
+          "location": "Tools → Masked Copy: error shown when a run is refused or fails (table_left_out)."
+        },
+        "server_refused": {
+          "value": "La base de données a refusé l'instruction avec l'erreur {code}. SQLly n'affiche pas le message de la base, car il peut citer des valeurs de vos données.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (server refused)."
+        },
+        "connection_lost": {
+          "value": "La connexion à la base de données a été perdue.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (connection lost)."
+        },
+        "statement_failed": {
+          "value": "Le pilote de base de données n'a pas pu terminer l'instruction. SQLly n'affiche pas son message, car il peut citer des valeurs de vos données.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (statement failed)."
+        },
+        "startup_failed": {
+          "value": "Le SQL de démarrage de cette connexion a échoué. SQLly n'affiche pas le message de la base, car il peut citer des valeurs de vos données.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (startup failed)."
+        },
+        "condition_failed": {
+          "value": "{table_name} : la lecture des lignes avec cette condition ou ce tri a échoué : {condition}. {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (condition failed)."
+        },
+        "structure_unread": {
+          "value": "La structure de la source n'a pas pu être lue. SQLly n'affiche pas le message de la base, car il peut citer des valeurs de vos données.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (structure unread)."
+        },
+        "prepare_failed": {
+          "value": "Le chargement dans la cible n'a pas pu démarrer. {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (prepare failed)."
+        },
+        "pause_failed": {
+          "value": "{table_name} : {object_name} n'a pas pu être suspendu avant le chargement. {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (pause failed)."
+        },
+        "delete_failed": {
+          "value": "{table_name} : les lignes existantes n'ont pas pu être supprimées. {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (delete failed)."
+        },
+        "write_failed": {
+          "value": "{table_name} : des lignes n'ont pas pu être écrites dans la copie. {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (write failed)."
+        },
+        "identity_failed": {
+          "value": "{table_name} : le réglage d'écriture des valeurs d'identité n'a pas pu être modifié. {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (identity failed)."
+        },
+        "foreign_key_failed": {
+          "value": "{table_name} : la clé étrangère {constraint_name} vers {parent_name} n'a pas pu être vérifiée après le chargement. Une ligne copiée fait peut-être référence à une ligne absente de la copie. {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (foreign key failed)."
+        },
+        "constraints_failed": {
+          "value": "Les contraintes de la copie n'ont pas pu être vérifiées après le chargement. {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (constraints failed)."
+        },
+        "resume_failed": {
+          "value": "{table_name} : {object_name} n'a pas pu être rétabli après le chargement. {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (resume failed)."
+        },
+        "sequence_failed": {
+          "value": "{table_name}.{column_name} : le prochain numéro automatique n'a pas pu être défini. {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (sequence failed)."
+        },
+        "reference_check_failed": {
+          "value": "{relationship_name} : les références de la copie n'ont pas pu être vérifiées. {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (reference check failed)."
+        },
+        "read_back_failed": {
+          "value": "{table_name} : les lignes copiées n'ont pas pu être relues pour la recherche de fuites. {detail}",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (read back failed)."
+        },
+        "target_rows_hidden": {
+          "value": "La sécurité au niveau des lignes peut cacher à votre compte de connexion des lignes de ces tables de la cible : {table_names}. SQLly ne pourrait ni voir si elles sont vides, ni contrôler les lignes copiées. Connectez-vous à la cible avec un compte qui voit toutes les lignes.",
+          "location": "Tools → Masked Copy → error that stops a run: row-level security can hide rows of the target from the login."
+        },
+        "target_policy_referenced": {
+          "value": "{table_name} fait référence dans la cible à des tables à remplacer, et une stratégie de sécurité filtre ses lignes. SQL Server n'indique pas si elle cache des lignes à votre compte de connexion, et le remplacement de ces tables pourrait supprimer de telles lignes. Ajoutez cette table au plan, ou désactivez la stratégie pendant la copie. Rien n'a été modifié.",
+          "location": "Tools → Masked Copy → error that stops a run: a table outside the plan refers to a table being replaced, and a SQL Server security policy filters it."
+        },
+        "target_triggers_unseen": {
+          "value": "SQLly ne peut pas savoir si les tables de la cible ont des triggers que votre connexion ne voit pas. Ils s’exécuteraient pour chaque ligne copiée et pourraient la modifier. Accordez à la connexion le droit TRIGGER sur toute la base cible, directement et non par un rôle, ou laissez SQLly créer la structure dans une base vide. Rien n’a été modifié.",
+          "location": "Tools → Masked Copy → error that stops a run: a MySQL or MariaDB login may not see every trigger of the target tables."
+        },
+        "target_references_unseen": {
+          "value": "SQLly ne peut pas savoir si d’autres tables de la cible ont des lignes qui font référence aux lignes à remplacer dans : {table_names}. Le remplacement pourrait supprimer ou modifier des lignes que votre connexion ne voit pas. Connectez-vous avec un compte qui peut lire toutes les tables qui y font référence et qui voit toutes les définitions. Sur SQL Server, il faut l’autorisation VIEW DEFINITION sur toute la base cible ; sur MySQL et MariaDB, le droit SELECT sur toute la base, accordé directement et non par un rôle. Ou videz d’abord ces tables vous-même. Rien n’a été modifié.",
+          "location": "Tools → Masked Copy → error that stops a run: the login may not see every table of the target that refers to a table being replaced."
+        },
+        "target_values_hidden": {
+          "value": "SQL Server masque ces colonnes de la cible pour votre compte de connexion : {column_names}. Le contrôle des fuites ne pourrait pas lire ce qui a été copié. Connectez-vous à la cible avec un compte qui possède l'autorisation UNMASK.",
+          "location": "Tools → Masked Copy → error that stops a run: SQL Server dynamic data masking applies to the login in the target."
+        }
+      },
+      "warnings": {
+        "no_snapshot": {
+          "value": "L'isolation d'instantané est désactivée dans la base source, les lignes modifiées pendant la copie peuvent donc ne pas concorder.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (no snapshot)."
+        },
+        "orphans_nulled": {
+          "value": "{relationship_name} : {count} références à des lignes absentes de la copie ont été mises à NULL.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (orphans nulled)."
+        },
+        "orphans_kept": {
+          "value": "{relationship_name} : {count} lignes font référence à des parents qui n'existent pas dans la source.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (orphans kept)."
+        },
+        "object_skipped": {
+          "value": "{object_name} n'a pas été créé dans la cible : {detail}",
+          "location": "Tools → Masked Copy → result: warning listed with the result (object skipped)."
+        },
+        "names_source": {
+          "value": "{object_name} n’a pas été copié, car son code mentionne la base de données source.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (names source)."
+        },
+        "script_triggers_unseen": {
+          "value": "SQLly ne peut pas savoir si ces tables ont des triggers, car votre connexion ne les voit peut-être pas. Si les tables de la cible en ont, supprimez-les avant d’exécuter le script, sinon ils s’exécuteront pour chaque ligne copiée.",
+          "location": "Tools → Masked Copy → result: warning listed with the result of a script, when a MySQL or MariaDB login may not see every trigger."
+        },
+        "script_triggers": {
+          "value": "Certaines tables sources ont des déclencheurs. Si la cible en a aussi, supprimez-les avant d'exécuter le script, sinon ils se déclencheront.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (script triggers)."
+        },
+        "unchanged_values": {
+          "value": "{table_name}.{column_name} : {count} valeurs masquées sont par hasard identiques à l'original.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (unchanged values)."
+        },
+        "kept_values": {
+          "value": "{table_name}.{column_name} : {count} valeurs correspondaient à un motif à conserver et ont été copiées sans masquage.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (kept values)."
+        },
+        "undone_structure": {
+          "value": "Les tables créées par SQLly sont toujours dans la cible, vides et sans leurs déclencheurs. Supprimez-les avant de relancer la copie.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (undone structure)."
+        },
+        "rows_gone": {
+          "value": "{table_name} : {count} lignes choisies ont été supprimées de la source avant d'avoir pu être copiées.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (rows gone)."
+        },
+        "looks_personal": {
+          "value": "{table_name}.{column_name} : {count} valeurs ressemblent à une adresse e-mail, un numéro de téléphone ou similaire et ont été copiées sans masquage.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (looks personal)."
+        },
+        "not_redacted": {
+          "value": "{table_name}.{column_name} : dans {count} valeurs, le texte autour de ce que SQLly reconnaît a été copié tel quel. Il peut contenir des noms.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (not redacted)."
+        },
+        "long_numbers": {
+          "value": "{table_name}.{column_name} : {count} nombres ont neuf chiffres ou plus, comme les numéros de téléphone, fiscaux et de compte, et ont été copiés sans masquage.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (long numbers)."
+        },
+        "field_names": {
+          "value": "{table_name}.{column_name} : {count} noms de champs JSON ressemblaient à des données personnelles et ont été masqués.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (field names)."
+        },
+        "names_elsewhere": {
+          "value": "{object_name} n'a pas été copié, car son code accède à une autre base ou à un autre serveur.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (names elsewhere)."
+        },
+        "holds_password": {
+          "value": "{object_name} n'a pas été copié, car son code semble contenir un mot de passe ou une clé.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (holds password)."
+        },
+        "holds_personal": {
+          "value": "{object_name} n’a pas été copié, car sa définition contient du texte qui ressemble à des données personnelles.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (left out because of personal data)."
+        },
+        "table_personal": {
+          "value": "{object_name} : {kind} contient du texte qui ressemble à des données personnelles ou à un mot de passe. Il a été copié avec la définition de la table.",
+          "location": "Tools → Masked Copy → result: point to check, for text copied inside a table definition; kind is an SQL word such as CHECK."
+        },
+        "check_broken": {
+          "value": "{object_name} a été ajouté WITH NOCHECK, car {count} lignes copiées ne le respectent pas.",
+          "location": "Tools → Masked Copy → result: point to check, for a check that copied rows break."
+        },
+        "checks_in_script": {
+          "value": "Certaines contraintes CHECK ne peuvent être vérifiées qu'à l'exécution du script. Si des lignes n'en respectent pas une, le script l'ajoute WITH NOCHECK et le signale.",
+          "location": "Tools → Masked Copy → result: warning for a script with checks that are tested when it runs."
+        },
+        "structure_missing": {
+          "value": "{object_name} manque dans la copie ou y est différent.",
+          "location": "Tools → Masked Copy → result: point to check, for a column, key, constraint, index or trigger the copy lacks."
+        },
+        "structure_uncompared": {
+          "value": "SQLly n’a pas pu vérifier si la copie contient toutes les colonnes, clés, contraintes, index et déclencheurs : {detail}",
+          "location": "Tools → Masked Copy → result: point to check, when the structure of the copy could not be compared."
+        },
+        "structure_names_only": {
+          "value": "Pour un script, SQLly ne compare que les noms. Il n’a pas vérifié si les valeurs par défaut, NOT NULL et les définitions sont identiques à la source.",
+          "location": "Tools → Masked Copy → result: warning listed with the result of a copy written to a script."
+        },
+        "structure_personal": {
+          "value": "{object_name} : la définition contient du texte qui ressemble à des données personnelles ou à un mot de passe, et a été copiée telle quelle.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (structure personal)."
+        },
+        "fields_unapproved": {
+          "value": "{table_name}.{column_name} : {count} noms de champs JSON différents ont été copiés sans que personne ne les approuve : {field_names}",
+          "location": "Tools → Masked Copy → result: warning listed with the finished copy (fields_unapproved)."
+        },
+        "kept_text": {
+          "value": "{column_name} contient encore du texte écrit par des personnes. Un nom n'y est trouvé que s'il figurait aussi dans une colonne masquée.",
+          "location": "Tools → Masked Copy → result: warning listed with the finished copy (kept_text)."
+        },
+        "name_words": {
+          "value": "{table_name}.{column_name} : {count} valeurs contiennent un mot de {origin}. Ce peut être une partie d'un nom ou un mot ordinaire.",
+          "location": "Tools → Masked Copy → result: warning listed with the finished copy (name_words)."
+        },
+        "structure_original": {
+          "value": "{object_name} : la définition contient des valeurs masquées dans {column_names} et a été copiée telle quelle.",
+          "location": "Tools → Masked Copy → result: warning listed with the finished copy (structure_original)."
+        },
+        "depends_left_out": {
+          "value": "{object_name} n'a pas été copié, car il utilise un élément qui a été exclu.",
+          "location": "Tools → Masked Copy → result: warning listed with the finished copy (depends_left_out)."
+        },
+        "text_in_numbers": {
+          "value": "{table_name}.{column_name} : {count} valeurs de cette colonne numérique sont du texte et ont été copiées sans masquage.",
+          "location": "Tools → Masked Copy → result: warning listed with the finished copy (text_in_numbers)."
+        },
+        "structure_words": {
+          "value": "{object_name} : la définition contient un mot de {column_names}. Ce peut être une partie d'un nom ou un mot ordinaire.",
+          "location": "Tools → Masked Copy → result: warning listed with the finished copy (structure_words)."
+        },
+        "definition_unread": {
+          "value": "{object_name} : la définition n'a pas pu être lue dans la source et n'a pas été copiée.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (definition unread)."
+        },
+        "code_unseen": {
+          "value": "SQLly ne peut pas savoir si la source a des triggers ou des routines que votre connexion ne voit pas. Si c’est le cas, ils manquent dans la copie. Pour que SQLly puisse le vérifier, accordez à la connexion TRIGGER sur la base source, directement et non par un rôle. Pour les routines, il lui faut un autre droit, qui dépend de la version du serveur. La documentation donne les instructions exactes.",
+          "location": "Tools → Masked Copy → a point to check in the result: a MySQL or MariaDB login may not see every trigger and routine of the source."
+        },
+        "structure_incomplete": {
+          "value": "Une partie de la structure de la source n'a pas pu être lue, par exemple des séquences, des types, des clés étrangères ou des déclencheurs. Elle peut manquer dans la copie.",
+          "location": "Tools → Masked Copy → result: warning listed with the result (structure incomplete)."
+        },
+        "target_row_policy": {
+          "value": "{table_name} : une stratégie de sécurité de la cible filtre les lignes de cette table. Elle contenait peut-être déjà des lignes que votre compte ne voit pas, et le contrôle des fuites a pu manquer des lignes copiées. Examinez la table avec un compte qui voit toutes les lignes.",
+          "location": "Tools → Masked Copy → a point to check in the result: a security policy filters a table of the target."
+        },
+        "target_hiding_unknown": {
+          "value": "SQLly ne peut pas savoir si la cible cache des lignes à votre compte de connexion. Si c'est le cas, une table n'était peut-être pas vide et le contrôle des fuites a pu manquer des lignes copiées. Avec l'autorisation VIEW DEFINITION sur la base cible, SQLly peut le vérifier.",
+          "location": "Tools → Masked Copy → a point to check in the result: the login may not read security metadata of the target."
+        }
+      },
+      "suggestions": {
+        "name_match": {
+          "value": "Le nom de la colonne évoque des données personnelles.",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (name match)."
+        },
+        "value_match": {
+          "value": "{percent} % des valeurs échantillonnées ressemblent à des données personnelles.",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (value match)."
+        },
+        "free_text": {
+          "value": "Un texte libre peut contenir n'importe quoi.",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (free text)."
+        },
+        "few_values": {
+          "value": "Seulement {count} valeurs différentes dans l'échantillon.",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (few values)."
+        },
+        "structural": {
+          "value": "Les nombres, dates et indicateurs sont conservés sauf si le nom indique autre chose.",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (structural)."
+        },
+        "reference": {
+          "value": "Suit la colonne à laquelle elle fait référence.",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (reference)."
+        },
+        "unclear": {
+          "value": "Texte sans indice clair. À vous de décider.",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (unclear)."
+        },
+        "binary": {
+          "value": "Les fichiers, photos et autres données binaires peuvent contenir n'importe quoi. À vous de décider.",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (binary)."
+        },
+        "large_numbers": {
+          "value": "Les longs nombres peuvent être des numéros de téléphone ou de compte. À vous de décider.",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (large numbers)."
+        },
+        "display_mask": {
+          "value": "Cette colonne est masquée dans la grille de résultats.",
+          "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (display mask)."
         }
       }
     },
@@ -106126,6 +106766,558 @@
       "title": {
         "value": "Pas encore terminé",
         "location": "Report Servers tab → Copy and deploy section: heading above a list of earlier runs that can still be finished."
+      }
+    }
+  },
+  "masked_copy": {
+    "title": {
+      "value": "Copie masquée",
+      "location": "Tools → Masked Copy dialog: title of the dialog."
+    },
+    "steps": {
+      "databases": {
+        "value": "Base de données",
+        "location": "Tools → Masked Copy → step tabs: step tab: choose the source database and the plan."
+      },
+      "rows": {
+        "value": "Lignes",
+        "location": "Tools → Masked Copy → step tabs: step tab: which rows are copied."
+      },
+      "masks": {
+        "value": "Masques",
+        "location": "Tools → Masked Copy → step tabs: step tab: how each column is masked."
+      },
+      "preview": {
+        "value": "Aperçu",
+        "location": "Tools → Masked Copy → step tabs: step tab: values before and after masking."
+      },
+      "copy": {
+        "value": "Copie",
+        "location": "Tools → Masked Copy → step tabs: step tab: choose the target and run."
+      }
+    },
+    "masks": {
+      "undecided": {
+        "value": "À décider…",
+        "location": "Tools → Masked Copy → Masks step: mask menu button of a column nobody has decided on yet."
+      },
+      "keep": {
+        "value": "Conserver tel quel",
+        "location": "Tools → Masked Copy → Masks step: mask menu: copy the value unmasked."
+      },
+      "follow": {
+        "value": "Suivre son parent",
+        "location": "Tools → Masked Copy → Masks step: mask menu: foreign key column masked the same way as the column it refers to."
+      },
+      "null": {
+        "value": "Vide (NULL)",
+        "location": "Tools → Masked Copy → Masks step: mask menu: replace with NULL."
+      },
+      "constant": {
+        "value": "Valeur fixe",
+        "location": "Tools → Masked Copy → Masks step: mask menu: the same value in every row."
+      },
+      "pick": {
+        "value": "Choisir dans une liste",
+        "location": "Tools → Masked Copy → Masks step: mask menu: one of the values the user lists."
+      },
+      "full_name": {
+        "value": "Nom complet fictif",
+        "location": "Tools → Masked Copy → Masks step: mask menu item for the mask \"full name\"."
+      },
+      "first_name": {
+        "value": "Prénom fictif",
+        "location": "Tools → Masked Copy → Masks step: mask menu item for the mask \"first name\"."
+      },
+      "last_name": {
+        "value": "Nom de famille fictif",
+        "location": "Tools → Masked Copy → Masks step: mask menu item for the mask \"last name\"."
+      },
+      "email": {
+        "value": "E-mail fictif",
+        "location": "Tools → Masked Copy → Masks step: mask menu item for the mask \"email\"."
+      },
+      "phone": {
+        "value": "Téléphone fictif",
+        "location": "Tools → Masked Copy → Masks step: mask menu item for the mask \"phone\"."
+      },
+      "address": {
+        "value": "Adresse fictive",
+        "location": "Tools → Masked Copy → Masks step: mask menu item for the mask \"address\"."
+      },
+      "city": {
+        "value": "Ville fictive",
+        "location": "Tools → Masked Copy → Masks step: mask menu item for the mask \"city\"."
+      },
+      "company": {
+        "value": "Entreprise fictive",
+        "location": "Tools → Masked Copy → Masks step: mask menu item for the mask \"company\"."
+      },
+      "format": {
+        "value": "Garder le format",
+        "location": "Tools → Masked Copy → Masks step: mask menu: letters become other letters and digits other digits."
+      },
+      "hash": {
+        "value": "Hachage",
+        "location": "Tools → Masked Copy → Masks step: mask menu: replace with a keyed hash."
+      },
+      "date_shift": {
+        "value": "Décaler la date",
+        "location": "Tools → Masked Copy → Masks step: mask menu: move the date by some days."
+      },
+      "filler": {
+        "value": "Texte de remplissage",
+        "location": "Tools → Masked Copy → Masks step: mask menu: replace text with meaningless words of the same length."
+      },
+      "redact": {
+        "value": "Caviarder les motifs",
+        "location": "Tools → Masked Copy → Masks step: mask menu: replace email addresses, numbers and tokens inside text."
+      },
+      "json": {
+        "value": "Masquer les valeurs JSON",
+        "location": "Tools → Masked Copy → Masks step: mask menu: mask the values and keep the keys."
+      },
+      "intro": {
+        "value": "Les suggestions viennent des noms de colonnes et d'un échantillon de valeurs. Vérifiez-les toutes.",
+        "location": "Tools → Masked Copy → Masks step: line above the columns."
+      },
+      "suggest_button": {
+        "value": "Suggérer des masques pour les nouvelles colonnes",
+        "location": "Tools → Masked Copy → Masks step: button shown when the plan lacks tables or columns the database has."
+      },
+      "value_label": {
+        "value": "Valeur",
+        "location": "Tools → Masked Copy → Masks step: field for the fixed value."
+      },
+      "values_label": {
+        "value": "Valeurs, séparées par des virgules",
+        "location": "Tools → Masked Copy → Masks step: field for the list to pick from."
+      },
+      "days_label": {
+        "value": "Jusqu'à ce nombre de jours",
+        "location": "Tools → Masked Copy → Masks step: field for the largest date shift."
+      },
+      "by_label": {
+        "value": "Même décalage si égal",
+        "location": "Tools → Masked Copy → Masks step: field naming a column, such as customer_id, whose equal values get the same date shift."
+      },
+      "keep_label": {
+        "value": "Laisser sans masque",
+        "location": "Tools → Masked Copy → Masks step: field for patterns of values that stay as they are."
+      },
+      "keep_placeholder": {
+        "value": "*@ourcompany.com",
+        "location": "Tools → Masked Copy → Masks step: example in the field for patterns that stay unmasked."
+      },
+      "checked_button": {
+        "value": "Marquer les suggestions comme vérifiées",
+        "location": "Tools → Masked Copy → Masks: button beside the table name that confirms suggested columns"
+      },
+      "mask_fields_label": {
+        "value": "Masquer les noms de champs non approuvés",
+        "location": "Tools → Masked Copy → Masks: checkbox under a JSON column that also masks unapproved field names"
+      },
+      "fields_title": {
+        "value": "Cochez les noms de champs qui peuvent être copiés. Un identifiant ou le nom d'une personne utilisé comme champ ne devrait pas l'être.",
+        "location": "Tools → Masked Copy → Masks: line above the list of JSON field names of the selected column"
+      },
+      "fields_none": {
+        "value": "Aucun nom de champ JSON dans l'échantillon. Le résultat liste ceux trouvés pendant l'exécution.",
+        "location": "Tools → Masked Copy → Masks: shown under a JSON column when the sample held no field names"
+      },
+      "approve_fields_button": {
+        "value": "Approuver tous ceux affichés",
+        "location": "Tools → Masked Copy → Masks: button beside the JSON field names that ticks every listed one"
+      },
+      "fields_more": {
+        "value": "Et {count} autres non affichés. De nombreux noms différents sont en général des données : masquez-les.",
+        "location": "Tools → Masked Copy → Masks: line under the JSON field names when some are not listed"
+      }
+    },
+    "rows": {
+      "mode_label": {
+        "value": "Lignes à copier",
+        "location": "Tools → Masked Copy → Rows step: label of the menu that says how a table takes part."
+      },
+      "mode_start": {
+        "value": "Partir d'ici",
+        "location": "Tools → Masked Copy → Rows step: menu: rows are chosen here and related rows follow."
+      },
+      "mode_related": {
+        "value": "Lignes liées",
+        "location": "Tools → Masked Copy → Rows step: menu: only rows that belong to copied rows."
+      },
+      "mode_all": {
+        "value": "Toutes les lignes",
+        "location": "Tools → Masked Copy → Rows step: menu: the whole table."
+      },
+      "mode_none": {
+        "value": "Exclure",
+        "location": "Tools → Masked Copy → Rows step: menu: the table is not copied."
+      },
+      "row_count": {
+        "value": "{row_count} lignes",
+        "location": "Tools → Masked Copy → Rows step: table list: rows a copy would take from the table."
+      },
+      "condition_label": {
+        "value": "Seulement les lignes où",
+        "location": "Tools → Masked Copy → Rows step: field for a SQL condition."
+      },
+      "condition_placeholder": {
+        "value": "created_at > '2026-01-01'",
+        "location": "Tools → Masked Copy → Rows step: example SQL condition."
+      },
+      "order_label": {
+        "value": "Trier par",
+        "location": "Tools → Masked Copy → Rows step: field for the order the row limit uses."
+      },
+      "order_placeholder": {
+        "value": "created_at DESC",
+        "location": "Tools → Masked Copy → Rows step: example SQL order."
+      },
+      "limit_label": {
+        "value": "Lignes au maximum",
+        "location": "Tools → Masked Copy → Rows step: field for the row limit of a starting table."
+      },
+      "percent_label": {
+        "value": "Pourcentage de lignes",
+        "location": "Tools → Masked Copy → Rows step: field for the share of a starting table."
+      },
+      "follow_children": {
+        "value": "Inclure les lignes qui font référence aux lignes copiées",
+        "location": "Tools → Masked Copy → Rows step: checkbox: orders of a copied customer come along."
+      },
+      "max_rows_label": {
+        "value": "Arrêter au-delà de (lignes)",
+        "location": "Tools → Masked Copy → Rows step: field for the largest total number of rows."
+      },
+      "count_button": {
+        "value": "Compter les lignes",
+        "location": "Tools → Masked Copy → Rows step: button that works out how many rows a copy takes."
+      },
+      "count_total": {
+        "value": "{row_count} lignes dans {table_count} tables",
+        "location": "Tools → Masked Copy → Rows step: result of counting."
+      },
+      "links_heading": {
+        "value": "Relations",
+        "location": "Tools → Masked Copy → Rows step: heading above the relationships of the table."
+      },
+      "link_both": {
+        "value": "Suivre dans les deux sens",
+        "location": "Tools → Masked Copy → Rows step: relationship menu: parents and children."
+      },
+      "link_parents": {
+        "value": "Parents seulement",
+        "location": "Tools → Masked Copy → Rows step: relationship menu: only from child to parent."
+      },
+      "link_ignored": {
+        "value": "Ignorer",
+        "location": "Tools → Masked Copy → Rows step: relationship menu: do not follow."
+      },
+      "link_remove": {
+        "value": "Retirer",
+        "location": "Tools → Masked Copy → Rows step: relationship menu: delete a relationship the user added."
+      },
+      "link_add_hint": {
+        "value": "Ajoutez une relation que la base ne déclare pas.",
+        "location": "Tools → Masked Copy → Rows step: line above the fields for a new relationship."
+      },
+      "link_columns_label": {
+        "value": "Colonnes de cette table",
+        "location": "Tools → Masked Copy → Rows step: new relationship for \"link columns label\"."
+      },
+      "link_parent_label": {
+        "value": "Fait référence à la table",
+        "location": "Tools → Masked Copy → Rows step: new relationship: parent table name."
+      },
+      "link_parent_columns_label": {
+        "value": "Colonnes de l'autre table",
+        "location": "Tools → Masked Copy → Rows step: new relationship: parent column names."
+      },
+      "link_condition_label": {
+        "value": "Seulement les lignes où",
+        "location": "Tools → Masked Copy → Rows step: new relationship: optional SQL condition."
+      },
+      "link_add_button": {
+        "value": "Ajouter la relation",
+        "location": "Tools → Masked Copy → Rows step: new relationship button."
+      },
+      "link_invalid": {
+        "value": "Indiquez une table existante et le même nombre de colonnes existantes des deux côtés.",
+        "location": "Tools → Masked Copy → Rows step: error under a new relationship."
+      },
+      "unread_number": {
+        "value": "{field_name} : SQLly ne peut pas lire « {value} » comme un nombre. Rien ne s'exécute avant correction.",
+        "location": "Tools → Masked Copy → Rows and Masks: message under the tabs when a number box holds something unreadable"
+      }
+    },
+    "databases": {
+      "intro": {
+        "value": "Faites une copie plus petite d'une base de données pour le développement, avec les données personnelles masquées.",
+        "location": "Tools → Masked Copy → Database step: first line for \"intro\"."
+      },
+      "source_heading": {
+        "value": "Copier depuis",
+        "location": "Tools → Masked Copy → Database step: heading above the source."
+      },
+      "connection_label": {
+        "value": "Connexion",
+        "location": "Tools → Masked Copy → Database step: label of the connection dropdown."
+      },
+      "database_label": {
+        "value": "Base de données",
+        "location": "Tools → Masked Copy → Database step: label of the database dropdown."
+      },
+      "read_only_note": {
+        "value": "SQLly se contente de lire la source.",
+        "location": "Tools → Masked Copy → Database step: note under the source."
+      },
+      "plan_heading": {
+        "value": "Plan",
+        "location": "Tools → Masked Copy → Database step: heading above the plan file."
+      },
+      "plan_new": {
+        "value": "Nouveau plan, pas encore enregistré",
+        "location": "Tools → Masked Copy → Database step: shown when no plan file is open."
+      },
+      "open_plan_button": {
+        "value": "Ouvrir un plan…",
+        "location": "Tools → Masked Copy → Database step: button for \"open plan button\"."
+      },
+      "save_plan_button": {
+        "value": "Enregistrer le plan…",
+        "location": "Tools → Masked Copy → Database step: dialog button that saves the plan file."
+      },
+      "read_button": {
+        "value": "Lire la base",
+        "location": "Tools → Masked Copy → Database step: button that reads tables and a sample of rows."
+      }
+    },
+    "preview": {
+      "show_button": {
+        "value": "Afficher un échantillon",
+        "location": "Tools → Masked Copy → Preview step: button for \"show button\"."
+      },
+      "masked_column": {
+        "value": "{column_name} (masquée)",
+        "location": "Tools → Masked Copy → Preview step: grid header of a column after masking."
+      },
+      "empty": {
+        "value": "Saisissez le secret, choisissez une table et affichez un échantillon.",
+        "location": "Tools → Masked Copy → Preview step: shown before there is a sample."
+      }
+    },
+    "secret": {
+      "label": {
+        "value": "Secret de masquage",
+        "location": "Tools → Masked Copy → masking secret: label of the secret field."
+      },
+      "new_button": {
+        "value": "Nouveau",
+        "location": "Tools → Masked Copy → masking secret: button that makes a random secret."
+      },
+      "load_button": {
+        "value": "Enregistré",
+        "location": "Tools → Masked Copy → masking secret: button that takes the secret saved in the keychain."
+      },
+      "hint": {
+        "value": "Le même secret donne toujours les mêmes valeurs masquées. Ne le donnez pas à ceux qui ne reçoivent que la copie.",
+        "location": "Tools → Masked Copy → masking secret: line under the secret field."
+      },
+      "remember": {
+        "value": "Enregistrer le secret dans le trousseau du système",
+        "location": "Tools → Masked Copy → masking secret: checkbox for \"remember\"."
+      },
+      "none_saved": {
+        "value": "Aucun secret n'est enregistré pour cette base.",
+        "location": "Tools → Masked Copy → masking secret: error after pressing Saved."
+      },
+      "save_failed": {
+        "value": "Impossible d'enregistrer le secret : {error}",
+        "location": "Tools → Masked Copy → masking secret: error when the keychain refuses the secret."
+      }
+    },
+    "copy": {
+      "target_heading": {
+        "value": "Copier vers",
+        "location": "Tools → Masked Copy → Copy step: heading above the target."
+      },
+      "to_script": {
+        "value": "Écrire un script SQL au lieu d'une base de données",
+        "location": "Tools → Masked Copy → Copy step: checkbox for \"to script\"."
+      },
+      "no_file": {
+        "value": "Aucun fichier choisi",
+        "location": "Tools → Masked Copy → Copy step: shown before a script file is chosen."
+      },
+      "file_button": {
+        "value": "Choisir un fichier…",
+        "location": "Tools → Masked Copy → Copy step: button for \"file button\"."
+      },
+      "create_structure": {
+        "value": "Créer d'abord les tables, vues et routines (la cible ne doit contenir aucune table)",
+        "location": "Tools → Masked Copy → Copy step: checkbox for \"create structure\"."
+      },
+      "replace_rows": {
+        "value": "Supprimer d'abord les lignes déjà présentes dans ces tables",
+        "location": "Tools → Masked Copy → Copy step: checkbox for \"replace rows\"."
+      },
+      "undo_on_leak": {
+        "value": "Annuler la copie si des valeurs d'origine y sont trouvées",
+        "location": "Tools → Masked Copy → Copy step: checkbox for \"undo on leak\"."
+      },
+      "confirm_replace": {
+        "value": "Toutes les lignes des tables du plan dans {database_name} seront supprimées et remplacées.",
+        "location": "Tools → Masked Copy → Copy step: warning before the second press."
+      },
+      "confirm_button": {
+        "value": "Supprimer les lignes et copier",
+        "location": "Tools → Masked Copy → Copy step: red confirm button."
+      },
+      "confirm_write": {
+        "value": "La copie masquée sera écrite dans {database_name} sur {connection_name}.",
+        "location": "Tools → Masked Copy → Copy step: names the target database before the second press that writes to it."
+      },
+      "write_button": {
+        "value": "Écrire la copie",
+        "location": "Tools → Masked Copy → Copy step: second-press button that starts writing to the named database."
+      },
+      "copy_button": {
+        "value": "Faire la copie",
+        "location": "Tools → Masked Copy → Copy step: main button for \"copy button\"."
+      },
+      "stop_button": {
+        "value": "Arrêter",
+        "location": "Tools → Masked Copy → Copy step: dialog button that stops the work under way."
+      },
+      "read_first": {
+        "value": "Lisez d'abord la base source.",
+        "location": "Tools → Masked Copy → Copy step: reason the button is off while no source has been read."
+      },
+      "choose_file": {
+        "value": "Choisissez un fichier pour le script.",
+        "location": "Tools → Masked Copy → Copy step: reason the button is off while no script file is chosen."
+      },
+      "choose_target": {
+        "value": "Choisissez une base cible.",
+        "location": "Tools → Masked Copy → Copy step: reason the button is off while no target database is chosen."
+      },
+      "not_anonymous": {
+        "value": "Les données masquées sont pseudonymisées, pas anonymes. Il arrive qu'on puisse encore reconnaître des personnes d'après ce qui reste.",
+        "location": "Tools → Masked Copy → Copy step: last line for \"not anonymous\"."
+      },
+      "replica_note": {
+        "value": "Si la source est un réplica, assurez-vous que la cible n'est pas le serveur qu'il copie : les lignes y seraient supprimées.",
+        "location": "Tools → Masked Copy → Copy: warning under the option that deletes rows, MySQL targets"
+      }
+    },
+    "report": {
+      "undone": {
+        "value": "Des valeurs d'origine ont été trouvées, la copie a donc été annulée.",
+        "location": "Tools → Masked Copy → Copy step → result: result heading."
+      },
+      "table_rows": {
+        "value": "{table_name} : {row_count} lignes",
+        "location": "Tools → Masked Copy → Copy step → result: result line per table."
+      },
+      "leak_heading": {
+        "value": "Contrôle des fuites",
+        "location": "Tools → Masked Copy → Copy step → result: heading in the result."
+      },
+      "leak_checked": {
+        "value": "{original_count} valeurs d'origine comparées à {cell_count} cellules de la copie.",
+        "location": "Tools → Masked Copy → Copy step → result: how much the leak check compared."
+      },
+      "leak_none": {
+        "value": "Aucune des valeurs comparées n'a été trouvée.",
+        "location": "Tools → Masked Copy → Copy step → result: the leak check found nothing."
+      },
+      "leak_found": {
+        "value": "{column_name} : {cell_count} cellules contiennent des valeurs de {origin_name}",
+        "location": "Tools → Masked Copy → Copy step → result: one column where the leak check found original values."
+      },
+      "leak_skipped": {
+        "value": "{value_count} valeurs masquées n'ont pas été comparées : valeurs courtes, petits nombres, dates, montants et données binaires.",
+        "location": "Tools → Masked Copy → Copy step → result: number of masked values the leak check did not look for."
+      },
+      "leak_nothing": {
+        "value": "Il n'y avait rien à comparer, cette vérification ne dit donc rien sur la copie.",
+        "location": "Tools → Masked Copy → Copy step → result: warning when the leak check had no original value to compare."
+      },
+      "leak_whole_only": {
+        "value": "Comparées seulement comme valeurs entières, sans recherche dans des textes plus longs : {value_count}. Ce sont des valeurs courtes, des nombres courts et des textes très longs.",
+        "location": "Tools → Masked Copy → result: how many originals were not searched for inside text"
+      },
+      "leak_limits": {
+        "value": "Les noms de moins de quatre lettres, les surnoms et les fautes d'orthographe ne sont pas recherchés.",
+        "location": "Tools → Masked Copy → Result: what the leak check never looks for, below its counts"
+      },
+      "points_heading": {
+        "value": "Points à vérifier : {point_count}",
+        "location": "Tools → Masked Copy → Result: heading above the list of things no check can settle"
+      },
+      "accepted_heading": {
+        "value": "Acceptés dans le plan : {point_count}",
+        "location": "Tools → Masked Copy → Result: heading above the points somebody accepted in the plan file."
+      },
+      "warnings_heading": {
+        "value": "Autres avertissements : {warning_count}",
+        "location": "Tools → Masked Copy → Result: heading above the warnings that are not points to check"
+      },
+      "unreviewed": {
+        "value": "Conservées sur suggestion de SQLly et pas encore vérifiées : {column_names}",
+        "location": "Tools → Masked Copy → Result: columns kept on a suggestion that have points to check"
+      }
+    },
+    "status": {
+      "reading": {
+        "value": "Lecture de la source…",
+        "location": "Tools → Masked Copy → progress and status: progress line for \"reading\"."
+      },
+      "counting": {
+        "value": "Comptage des lignes…",
+        "location": "Tools → Masked Copy → progress and status: progress line for \"counting\"."
+      },
+      "starting": {
+        "value": "Démarrage…",
+        "location": "Tools → Masked Copy → progress and status: progress line for \"starting\"."
+      },
+      "selecting": {
+        "value": "Sélection de {table_name} : {row_count} lignes",
+        "location": "Tools → Masked Copy → progress and status: progress line for \"selecting\"."
+      },
+      "creating": {
+        "value": "Création de la structure…",
+        "location": "Tools → Masked Copy → progress and status: progress line for \"creating\"."
+      },
+      "writing": {
+        "value": "Écriture de {table_name} : {done_count} lignes sur {row_count}",
+        "location": "Tools → Masked Copy → progress and status: progress line for \"writing\"."
+      },
+      "checking": {
+        "value": "Contrôle de {table_name}",
+        "location": "Tools → Masked Copy → progress and status: progress line for \"checking\"."
+      },
+      "finished": {
+        "value": "{row_count} lignes copiées.",
+        "location": "Tools → Masked Copy → progress and status: status bar and result heading."
+      },
+      "stopped": {
+        "value": "Arrêté. La cible est restée telle quelle.",
+        "location": "Tools → Masked Copy → progress and status: shown after the user stops the work."
+      },
+      "plan_saved": {
+        "value": "Plan enregistré.",
+        "location": "Tools → Masked Copy → progress and status: status bar for \"plan saved\"."
+      },
+      "finished_leaks": {
+        "value": "{row_count} lignes copiées, mais des valeurs d'origine ont été trouvées dans la copie",
+        "location": "Tools → Masked Copy → Result: status and heading when a copy was kept although original values were found"
+      },
+      "finished_check": {
+        "value": "{row_count} lignes copiées, avec des points à vérifier",
+        "location": "Tools → Masked Copy → Result: status and heading when no original was found but something needs a look"
       }
     }
   }

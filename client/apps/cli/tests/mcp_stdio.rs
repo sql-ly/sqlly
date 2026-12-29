@@ -13,6 +13,14 @@ fn spawn_mcp(
     home: &tempfile::TempDir,
     policy_json: Option<&str>,
 ) -> (std::process::Child, mpsc::Receiver<String>) {
+    spawn_mcp_with(home, policy_json, &[])
+}
+
+fn spawn_mcp_with(
+    home: &tempfile::TempDir,
+    policy_json: Option<&str>,
+    env: &[(&str, &std::path::Path)],
+) -> (std::process::Child, mpsc::Receiver<String>) {
     let config = home.path().join("config").join("SQLLY");
     let data = home.path().join("data").join("SQLLY");
     std::fs::create_dir_all(&config).unwrap();
@@ -40,6 +48,7 @@ fn spawn_mcp(
         .env("SQLLY_MCP_AUDIT_DIR", data.join("mcp-audit"))
         .env("SQLLY_MCP_SETTINGS_DIR", &data)
         .env("SQLLY_MCP_MEMORY_PATH", data.join("mcp-memory.json"))
+        .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -282,6 +291,82 @@ fn readonly_query_over_stdio_returns_rows() {
     assert!(text.contains('2'));
     assert!(text.contains("truncated_rows=true"));
     let _ = child.kill();
+}
+
+/// `SQLLY mcp` and `sqlly-cli mcp` both start in `serve_mcp`: a connection
+/// with a saved tunnel goes through it, and never to its address directly.
+#[test]
+fn a_saved_tunnel_is_used_over_stdio() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listen = || {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let counter = seen.clone();
+        thread::spawn(move || {
+            while listener.accept().is_ok() {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        (port, seen)
+    };
+    let (direct_port, direct) = listen();
+    let (proxy_port, proxy) = listen();
+    let tunnel = Uuid::new_v4().to_string();
+    let profile = |name: &str, tunnel: &str| {
+        serde_json::json!({
+            "id": Uuid::new_v4().to_string(),
+            "name": name,
+            "server": "127.0.0.1",
+            "port": direct_port,
+            "database": "app",
+            "database_type": "Postgres",
+            "environment": "DEV",
+            "authentication": { "SqlLogin": { "username": "me", "secret_ref": { "provider": "InMemory", "key": "x" } } },
+            "encrypt": false,
+            "trust_server_certificate": true,
+            "timeout_seconds": 5,
+            "application_name": "SQLLY",
+            "tunnel_profile": tunnel
+        })
+    };
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("config").join("SQLLY");
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = serde_json::json!({
+        "version": 1,
+        "profiles": [
+            profile("tunneled", &tunnel),
+            profile("deleted", &Uuid::new_v4().to_string())
+        ],
+        "environments": [],
+        "tunnel_profiles": [{
+            "id": tunnel,
+            "name": "bastion",
+            "chain": { "proxy": { "kind": "socks5", "host": "127.0.0.1", "port": proxy_port } }
+        }]
+    });
+    std::fs::write(dir.join("connections.json"), store.to_string()).unwrap();
+
+    // The CLI's own lookup finds nothing, so only the MCP server's can help:
+    // `SQLLY mcp` has no other.
+    let missing = home.path().join("missing.json");
+    let (mut child, rx) = spawn_mcp_with(&home, None, &[("SQLLY_CONNECTIONS_FILE", &missing)]);
+    handshake(&mut child, &rx);
+    for (id, name) in [(3, "tunneled"), (4, "deleted")] {
+        let response = call_tool(
+            &mut child,
+            &rx,
+            id,
+            "run_readonly_query",
+            serde_json::json!({ "connection": name, "sql": "SELECT 1" }),
+        );
+        assert_ne!(response["result"]["isError"], false, "{name}: {response}");
+    }
+    let _ = child.kill();
+    assert!(proxy.load(Ordering::SeqCst) >= 1, "the tunnel was not used");
+    assert_eq!(direct.load(Ordering::SeqCst), 0, "connected directly");
 }
 
 #[test]

@@ -24,6 +24,7 @@ pub mod catalog;
 mod connect_error;
 
 use crate::driver::QueryStreamer;
+use crate::fault::StatementFault;
 use crate::sql_text::may_change_database;
 use futures::{FutureExt, StreamExt};
 use mysql_async::consts::{ColumnFlags, ColumnType};
@@ -47,6 +48,8 @@ pub struct MySqlClient {
     /// Set when a transport/protocol failure or failed rollback leaves this
     /// connection unusable so pooled callers drop it instead of reusing it.
     closed: std::sync::atomic::AtomicBool,
+    /// Where this session was dialed, for a cancel.
+    dial: crate::ssh::DialPoint,
 }
 
 impl MySqlClient {
@@ -220,10 +223,8 @@ pub async fn open_client_found_rows(profile: &ConnectionProfile) -> StudioResult
 }
 
 async fn open_with(profile: &ConnectionProfile, found_rows: bool) -> StudioResult<MySqlClient> {
-    let (host, port) = crate::ssh::TunnelManager::global()
-        .endpoint_for(profile)
-        .await?;
-    let mut opts = opts_from_profile(profile, &host, port)?;
+    let dial = crate::ssh::TunnelManager::global().dial(profile).await?;
+    let mut opts = opts_from_profile(profile, &dial.host, dial.port)?;
     if found_rows {
         opts = mysql_async::Opts::from(
             mysql_async::OptsBuilder::from_opts(opts).client_found_rows(true),
@@ -246,6 +247,7 @@ async fn open_with(profile: &ConnectionProfile, found_rows: bool) -> StudioResul
         conn: tokio::sync::Mutex::new(conn),
         left_profile_database: std::sync::atomic::AtomicBool::new(false),
         closed: std::sync::atomic::AtomicBool::new(false),
+        dial,
     };
     apply_startup_sql(&client, profile).await?;
     Ok(client)
@@ -270,6 +272,8 @@ async fn apply_startup_sql(client: &MySqlClient, profile: &ConnectionProfile) ->
 /// connections owned by the same user, so no extra privilege is required.
 pub struct MySqlCancelHandle {
     opts: mysql_async::Opts,
+    /// The same number is somebody else's session on another server.
+    dial: crate::ssh::DialPoint,
     connection_id: u32,
 }
 
@@ -277,6 +281,7 @@ impl MySqlCancelHandle {
     /// Ask the server to stop the connection's running statement. Best-effort:
     /// a failure means the statement runs to completion server-side.
     pub async fn cancel(self) -> StudioResult<()> {
+        let _open = self.dial.hold()?;
         let mut side = mysql_async::Conn::new(self.opts)
             .await
             .map_err(to_connection_error)?;
@@ -297,11 +302,10 @@ pub async fn cancel_handle(
     profile: &ConnectionProfile,
 ) -> StudioResult<MySqlCancelHandle> {
     let connection_id = client.conn.lock().await.id();
-    let (host, port) = crate::ssh::TunnelManager::global()
-        .endpoint_for(profile)
-        .await?;
+    let dial = client.dial.clone();
     Ok(MySqlCancelHandle {
-        opts: opts_from_profile(profile, &host, port)?,
+        opts: opts_from_profile(profile, &dial.host, dial.port)?,
+        dial,
         connection_id,
     })
 }
@@ -550,16 +554,47 @@ pub async fn query_rows_on_client(
     sql: &str,
     params: &[SqlParam],
 ) -> StudioResult<Vec<MaterializedResultSet>> {
-    let mut conn = client.conn.lock().await;
-    let mut result = conn
-        .exec_iter(sql, params_to_mysql(params))
+    query_rows(client, sql, params)
         .await
-        .map_err(to_query_error)?;
+        .map_err(to_query_error)
+}
+
+/// [`query_rows_on_client`] for a caller that must not see the server's
+/// message, which can quote values.
+pub async fn query_rows_or_fault(
+    client: &MySqlClient,
+    sql: &str,
+) -> Result<Vec<MaterializedResultSet>, StatementFault> {
+    query_rows(client, sql, &[]).await.map_err(to_fault)
+}
+
+/// [`execute_batch_on_client`], likewise.
+pub async fn execute_batch_or_fault(client: &MySqlClient, sql: &str) -> Result<(), StatementFault> {
+    let mut conn = client.conn.lock().await;
+    conn.query_drop(sql).await.map_err(to_fault)
+}
+
+/// The error number alone.
+fn to_fault(error: mysql_async::Error) -> StatementFault {
+    match error {
+        mysql_async::Error::Server(error) => StatementFault::Server(error.code.to_string()),
+        mysql_async::Error::Io(_) => StatementFault::Connection,
+        _ => StatementFault::Other,
+    }
+}
+
+async fn query_rows(
+    client: &MySqlClient,
+    sql: &str,
+    params: &[SqlParam],
+) -> Result<Vec<MaterializedResultSet>, mysql_async::Error> {
+    let mut conn = client.conn.lock().await;
+    let mut result = conn.exec_iter(sql, params_to_mysql(params)).await?;
     let columns: Vec<ResultColumn> = result
         .columns()
         .map(|cols| cols.iter().map(column_to_result_column).collect())
         .unwrap_or_default();
-    let rows: Vec<Row> = result.collect().await.map_err(to_query_error)?;
+    let rows: Vec<Row> = result.collect().await?;
     Ok(vec![MaterializedResultSet {
         columns,
         rows: rows.into_iter().map(row_to_cells).collect(),

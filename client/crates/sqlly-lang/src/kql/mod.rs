@@ -12,6 +12,7 @@ pub mod lexer;
 pub mod lost_row;
 pub mod pipeline;
 pub mod sql_to_kql;
+pub mod strict;
 mod tokens;
 pub mod what_if;
 

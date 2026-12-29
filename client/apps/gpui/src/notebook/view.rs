@@ -286,6 +286,9 @@ struct DragState {
     start_size: f32,
 }
 
+/// A write to a notebook's own file, to run on any thread.
+pub type FileWrite = Box<dyn FnOnce() + Send>;
+
 #[derive(Clone, Debug)]
 pub enum NotebookEvent {
     /// Create a live editor (and a results view, when the cell has none) for each cell.
@@ -555,7 +558,6 @@ impl NotebookView {
         self.doc.model().clone()
     }
 
-    #[cfg(test)]
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
@@ -654,12 +656,12 @@ impl NotebookView {
     }
 
     #[cfg(test)]
-    pub(super) fn doc_mut_for_test(&mut self) -> &mut ShellDoc {
+    pub(crate) fn doc_mut_for_test(&mut self) -> &mut ShellDoc {
         &mut self.doc
     }
 
     #[cfg(test)]
-    pub(super) fn mark_dirty_for_test(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn mark_dirty_for_test(&mut self, cx: &mut Context<Self>) {
         self.mark_dirty(cx);
     }
 
@@ -2210,24 +2212,61 @@ impl NotebookView {
         }
     }
 
-    /// The app is quitting: write what the debounce has not yet, so no
+    /// The app is quitting: keep what the debounce has not written yet, so no
     /// edit is lost. An unsaved notebook gets its recovery copy; a saved one
-    /// with changes is written to its file when file autosave may, else its
-    /// changes go to a recovery copy beside the file, offered on restore.
-    pub fn flush_for_quit(&mut self, cx: &mut Context<Self>) {
-        self.autosave_task = None;
-        if self.file_path.is_none() {
-            self.autosave_now(cx);
-            return;
+    /// with changes gets a copy of them in the local data folder, offered on
+    /// restore. When file autosave may also write the file itself, that write
+    /// is returned: the file can be on a network folder that no longer
+    /// answers, so the caller decides how long to wait.
+    pub fn flush_for_quit(&mut self, cx: &mut Context<Self>) -> Option<FileWrite> {
+        // The same notebook can be open in another window, with the same
+        // recovery copy: only a view with something new writes it, and none
+        // deletes it.
+        let pending = self.autosave_task.take().is_some() || self.save_state == SaveState::Dirty;
+        let offered = self.recovery_offer.is_some();
+        let Some(path) = self.file_path.clone() else {
+            if pending || !autosave::has_recovery(self.doc.id()) {
+                self.autosave_now(cx);
+            }
+            return None;
+        };
+        if !self.dirty {
+            return None;
         }
-        if self.dirty {
-            self.autosave_now(cx);
-        }
-        if self.dirty {
+        if !self.prefs.autosave_files || super::files::is_legacy_path(&path) {
             let _ = autosave::write_file_recovery(&self.model_for_save());
-        } else if self.recovery_offer.is_none() {
-            autosave::remove_file_recovery(self.doc.id());
+            return None;
         }
+        self.take_own_identity(cx);
+        let model = self.model_for_save();
+        // An offer not answered yet lives in the same recovery file: keep it
+        // unless this file cannot be written.
+        if !offered {
+            let _ = autosave::write_file_recovery(&model);
+        }
+        let known = self.file_stamp;
+        let trust = self.trust.clone();
+        #[cfg(test)]
+        let root = autosave::test_root();
+        Some(Box::new(move || {
+            #[cfg(test)]
+            autosave::set_test_root(root);
+            let text = super::files::file_text(&path, &model);
+            let file = std::path::Path::new(&path);
+            let saved = !autosave::changed_on_disk(file, known)
+                && super::files::write_text(&path, &text).is_ok();
+            if saved {
+                super::browser::write_through(&path, &text);
+                super::trust::record_save(&trust, &model, Some(file));
+                if !offered {
+                    autosave::remove_file_recovery(&model.notebook_id);
+                }
+            } else {
+                // Also when a copy was written before: another window that
+                // saved the same file has deleted it.
+                let _ = autosave::write_file_recovery(&model);
+            }
+        }))
     }
 
     /// Offer `doc`, this file's unsaved changes from the last session.
@@ -2317,7 +2356,6 @@ impl NotebookView {
         self.conflict
     }
 
-    #[cfg(test)]
     pub fn recovery_offered(&self) -> bool {
         self.recovery_offer.is_some()
     }

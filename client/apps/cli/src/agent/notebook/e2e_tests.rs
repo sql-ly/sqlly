@@ -122,6 +122,7 @@ fn fixture(extra_cells: Vec<serde_json::Value>) -> Fixture {
     std::fs::write(&notebook, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
     let env = RunEnv {
         store: StoreFile {
+            tunnel_profiles: Vec::new(),
             version: 1,
             profiles: vec![sales, crm],
             environments: vec![],
@@ -332,6 +333,7 @@ async fn dry_runs_and_selections_touch_nothing_extra() {
     );
     let lonely = RunEnv {
         store: StoreFile {
+            tunnel_profiles: Vec::new(),
             version: 1,
             profiles: vec![],
             environments: vec![],

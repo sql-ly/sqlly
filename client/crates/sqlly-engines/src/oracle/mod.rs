@@ -209,7 +209,7 @@ pub async fn open_client_manual_commit(profile: &ConnectionProfile) -> StudioRes
 /// descriptor, EZConnect string or `tnsnames.ora` alias whose address the
 /// client resolves itself (those stay untunnelled).
 async fn tunnelled_endpoint(profile: &ConnectionProfile) -> StudioResult<Option<(String, u16)>> {
-    if profile.inline_transport().is_empty() || !connect::uses_plain_endpoint(profile) {
+    if crate::ssh::hops_for(profile)?.is_empty() || !connect::uses_plain_endpoint(profile) {
         return Ok(None);
     }
     let (host, port) = crate::ssh::TunnelManager::global()

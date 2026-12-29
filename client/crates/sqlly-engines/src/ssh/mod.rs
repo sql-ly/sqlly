@@ -28,7 +28,8 @@ pub use ssm::{
     AwsTool, aws_cli_not_found_error, locate_aws_tool, open_ssm_forward, set_aws_tool_override,
     ssm_plugin_not_found_error,
 };
-pub use tunnel::{TunnelManager, open_chain};
+pub(crate) use tunnel::hops_for;
+pub use tunnel::{DialPoint, TunnelManager, open_chain};
 
 /// The server's own name when the driver dials somewhere else — the local
 /// end of an SSH tunnel, proxy or port-forward that

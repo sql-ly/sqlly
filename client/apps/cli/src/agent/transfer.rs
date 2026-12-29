@@ -390,6 +390,7 @@ mod tests {
         );
         profile.environment = ConnectionEnvironment::Production;
         let store = crate::agent::connections::StoreFile {
+            tunnel_profiles: Vec::new(),
             version: 1,
             profiles: vec![profile.clone()],
             environments: vec![],

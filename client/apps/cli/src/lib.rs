@@ -28,6 +28,7 @@ pub struct ServeArgs {
 
 /// Serves MCP over HTTP when an address is given, otherwise over stdio.
 pub async fn serve_mcp(args: ServeArgs) -> anyhow::Result<()> {
+    mcp::install_tunnel_resolver();
     match args.http {
         Some(addr) => {
             mcp::run_http(

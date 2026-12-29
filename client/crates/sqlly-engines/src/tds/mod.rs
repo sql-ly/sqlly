@@ -25,8 +25,9 @@ pub mod transport;
 
 pub use client::{TdsCancelHandle, TdsClient, azure_sql_login, cancel_handle, open_client};
 pub use execute::{
-    ExecuteOutcome, execute_batch_on_client, execute_on_client, execute_on_client_keep_transaction,
-    execute_params_on_client, planned_batches, policied_batch, query_rows_on_client,
+    ExecuteOutcome, execute_batch_on_client, execute_batch_or_fault, execute_on_client,
+    execute_on_client_keep_transaction, execute_params_on_client, planned_batches, policied_batch,
+    query_rows_on_client, query_rows_or_fault,
 };
 pub use transport::{ConnectionService, SqlServerTransport, TiberiusTransport};
 

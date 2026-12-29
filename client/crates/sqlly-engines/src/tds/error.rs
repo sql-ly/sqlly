@@ -1,11 +1,21 @@
 //! Error types plus the tiberius error mapping/formatting helpers used by the
 //! execution engine.
 
+use crate::fault::StatementFault;
 use sqlly_core::StudioError;
 
 /// Maps any tiberius error to a [`StudioError::QueryExecution`].
 pub(crate) fn to_query_error(error: tiberius::error::Error) -> StudioError {
     StudioError::QueryExecution(error.to_string())
+}
+
+/// The error number alone.
+pub(crate) fn to_fault(error: tiberius::error::Error) -> StatementFault {
+    match &error {
+        tiberius::error::Error::Server(token) => StatementFault::Server(token.code().to_string()),
+        error if is_transport_failure(error) => StatementFault::Connection,
+        _ => StatementFault::Other,
+    }
 }
 
 /// A server-returned SQL error (`Msg …` — syntax, constraint, permission). The

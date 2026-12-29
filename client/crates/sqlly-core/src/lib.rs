@@ -36,6 +36,7 @@ pub mod redis_keys;
 pub mod redis_sentinel;
 pub mod registered_servers;
 pub mod row_stream;
+pub mod saved_tunnel;
 pub mod secret_resolver;
 pub mod servers_explorer;
 pub mod session;

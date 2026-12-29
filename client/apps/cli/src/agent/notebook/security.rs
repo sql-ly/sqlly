@@ -327,6 +327,7 @@ mod tests {
         }))
         .unwrap();
         let store = StoreFile {
+            tunnel_profiles: Vec::new(),
             version: 1,
             profiles: vec![profile],
             environments: vec![],

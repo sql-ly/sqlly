@@ -421,6 +421,8 @@ pub enum ExplorerTool {
     #[cfg(not(target_arch = "wasm32"))]
     DataTransfer,
     #[cfg(not(target_arch = "wasm32"))]
+    MaskedCopy,
+    #[cfg(not(target_arch = "wasm32"))]
     MigrationCheck,
     QueryInsights,
     DiskUsage,
@@ -461,6 +463,8 @@ impl ExplorerTool {
             Self::DataCompare => "explorer.menus.tool_data_compare",
             #[cfg(not(target_arch = "wasm32"))]
             Self::DataTransfer => "explorer.menus.tool_data_transfer",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::MaskedCopy => "explorer.menus.tool_masked_copy",
             #[cfg(not(target_arch = "wasm32"))]
             Self::MigrationCheck => "explorer.menus.tool_migration_check",
             Self::QueryInsights => "explorer.menus.tool_query_insights",
@@ -546,6 +550,8 @@ pub const DATABASE_TOOLS: &[ExplorerTool] = &[
     ExplorerTool::DataCompare,
     #[cfg(not(target_arch = "wasm32"))]
     ExplorerTool::DataTransfer,
+    #[cfg(not(target_arch = "wasm32"))]
+    ExplorerTool::MaskedCopy,
     #[cfg(not(target_arch = "wasm32"))]
     ExplorerTool::MigrationCheck,
     ExplorerTool::QueryInsights,
@@ -1955,7 +1961,7 @@ pub(crate) fn database_menu_entries(
         M::Separator,
     ];
     #[cfg(not(target_arch = "wasm32"))]
-    data.push(tool(T::DataTransfer));
+    data.extend([tool(T::DataTransfer), tool(T::MaskedCopy)]);
     data.push(tool(T::DataCompare));
     #[cfg(not(target_arch = "wasm32"))]
     data.push(tool(T::MigrationCheck));

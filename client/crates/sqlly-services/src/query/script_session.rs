@@ -38,7 +38,7 @@ pub(super) fn claim(
     let Some(session) = session else {
         return Ok(None);
     };
-    let key = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
+    let key = crate::tds_pool::TdsPool::pinned_key(session, profile);
     if !pinned.follows_use(&key) {
         return Ok(None);
     }

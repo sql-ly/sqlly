@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 use crate::driver::QueryStreamer;
+use crate::fault::StatementFault;
 use rusqlite::types::ValueRef;
 use sqlly_core::{
     CellValue, ConnectionProfile, DatabaseSummary, EventBus, MaterializedResultSet, ResultColumn,
@@ -35,9 +36,44 @@ enum Item {
     Row(Vec<CellValue>),
     /// A statement that produced no result set, with its affected-row count.
     Affected(u64),
-    Error(String),
+    Error(Failure),
     /// The batch is over. A channel that closes without it lost its thread.
     Done,
+}
+
+/// An error as it crosses from the connection thread.
+#[derive(Debug)]
+struct Failure {
+    text: String,
+    /// SQLite's extended result code.
+    code: Option<i32>,
+}
+
+impl From<rusqlite::Error> for Failure {
+    fn from(error: rusqlite::Error) -> Self {
+        let code = match &error {
+            rusqlite::Error::SqlInputError { error, .. } => Some(error.extended_code),
+            error => error.sqlite_error().map(|error| error.extended_code),
+        };
+        Self {
+            text: error.to_string(),
+            code,
+        }
+    }
+}
+
+impl From<Failure> for StudioError {
+    fn from(failure: Failure) -> Self {
+        Self::QueryExecution(failure.text)
+    }
+}
+
+impl From<Failure> for StatementFault {
+    fn from(failure: Failure) -> Self {
+        failure
+            .code
+            .map_or(Self::Other, |code| Self::Server(code.to_string()))
+    }
 }
 
 enum Request {
@@ -48,7 +84,7 @@ enum Request {
     QueryRows {
         sql: String,
         params: Vec<SqlParam>,
-        respond: oneshot::Sender<Result<Vec<MaterializedResultSet>, String>>,
+        respond: oneshot::Sender<Result<Vec<MaterializedResultSet>, Failure>>,
     },
     ExecuteParams {
         sql: String,
@@ -130,6 +166,7 @@ pub fn database_path(profile: &ConnectionProfile) -> StudioResult<String> {
 /// Open a client for the profile's database file. Fails fast if the file
 /// cannot be opened (bad path, locked, not a database).
 pub async fn open_client(profile: &ConnectionProfile) -> StudioResult<SqliteClient> {
+    sqlly_core::saved_tunnel::refuse_relay(profile)?;
     let path = database_path(profile)?;
     let (tx, rx) = mpsc::channel::<Request>(16);
     let (ready_tx, ready_rx) = oneshot::channel::<Result<rusqlite::InterruptHandle, String>>();
@@ -162,7 +199,7 @@ pub async fn execute_batch_on_client(client: &SqliteClient, sql: &str) -> Studio
         .map_err(|_| StudioError::Connection("sqlite connection thread gone".to_string()))?;
     while let Some(item) = items_rx.recv().await {
         match item {
-            Item::Error(message) => return Err(StudioError::QueryExecution(message)),
+            Item::Error(failure) => return Err(failure.into()),
             Item::Done => return Ok(()),
             _ => {}
         }
@@ -254,7 +291,7 @@ async fn stream_batch(
                 }
             }
             Item::Affected(n) => streamer.statement_completed(n)?,
-            Item::Error(message) => {
+            Item::Error(Failure { text: message, .. }) => {
                 failure = Some(StudioError::QueryExecution(message));
                 break;
             }
@@ -287,7 +324,54 @@ pub async fn query_rows_on_client(
         .map_err(|_| StudioError::Connection("sqlite connection thread gone".to_string()))?;
     rx.await
         .map_err(|_| StudioError::Connection("sqlite connection thread gone".to_string()))?
-        .map_err(StudioError::QueryExecution)
+        .map_err(StudioError::from)
+}
+
+/// [`query_rows_on_client`] for a caller that must not see SQLite's message,
+/// which can quote values.
+pub async fn query_rows_or_fault(
+    client: &SqliteClient,
+    sql: &str,
+) -> Result<Vec<MaterializedResultSet>, StatementFault> {
+    let (tx, rx) = oneshot::channel();
+    let request = Request::QueryRows {
+        sql: sql.to_string(),
+        params: Vec::new(),
+        respond: tx,
+    };
+    client
+        .requests
+        .send(request)
+        .await
+        .map_err(|_| StatementFault::Connection)?;
+    rx.await
+        .map_err(|_| StatementFault::Connection)?
+        .map_err(StatementFault::from)
+}
+
+/// [`execute_batch_on_client`], likewise.
+pub async fn execute_batch_or_fault(
+    client: &SqliteClient,
+    sql: &str,
+) -> Result<(), StatementFault> {
+    let (items, mut received) = mpsc::channel::<Item>(16);
+    let request = Request::Execute {
+        sql: sql.to_string(),
+        items,
+    };
+    client
+        .requests
+        .send(request)
+        .await
+        .map_err(|_| StatementFault::Connection)?;
+    while let Some(item) = received.recv().await {
+        match item {
+            Item::Error(failure) => return Err(failure.into()),
+            Item::Done => return Ok(()),
+            _ => {}
+        }
+    }
+    Err(StatementFault::Connection)
 }
 
 /// Parameterized non-query on an open client; returns affected rows.
@@ -490,7 +574,7 @@ fn run_batch(conn: &rusqlite::Connection, sql: &str, items: &mpsc::Sender<Item>)
             Ok(Some(stmt)) => stmt,
             Ok(None) => return,
             Err(e) => {
-                let _ = items.blocking_send(Item::Error(e.to_string()));
+                let _ = items.blocking_send(Item::Error(e.into()));
                 return;
             }
         };
@@ -502,7 +586,7 @@ fn run_batch(conn: &rusqlite::Connection, sql: &str, items: &mpsc::Sender<Item>)
                     }
                 }
                 Err(e) => {
-                    let _ = items.blocking_send(Item::Error(e.to_string()));
+                    let _ = items.blocking_send(Item::Error(e.into()));
                     return;
                 }
             }
@@ -525,7 +609,7 @@ fn run_batch(conn: &rusqlite::Connection, sql: &str, items: &mpsc::Sender<Item>)
         let mut rows = match stmt.query([]) {
             Ok(rows) => rows,
             Err(e) => {
-                let _ = items.blocking_send(Item::Error(e.to_string()));
+                let _ = items.blocking_send(Item::Error(e.into()));
                 return;
             }
         };
@@ -541,7 +625,7 @@ fn run_batch(conn: &rusqlite::Connection, sql: &str, items: &mpsc::Sender<Item>)
                 }
                 Ok(None) => break,
                 Err(e) => {
-                    let _ = items.blocking_send(Item::Error(e.to_string()));
+                    let _ = items.blocking_send(Item::Error(e.into()));
                     return;
                 }
             }
@@ -553,8 +637,8 @@ fn run_query_rows(
     conn: &rusqlite::Connection,
     sql: &str,
     params: &[SqlParam],
-) -> Result<Vec<MaterializedResultSet>, String> {
-    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+) -> Result<Vec<MaterializedResultSet>, Failure> {
+    let mut stmt = conn.prepare(sql).map_err(Failure::from)?;
     let columns: Vec<ResultColumn> = stmt
         .columns()
         .map(|c| ResultColumn {
@@ -567,7 +651,7 @@ fn run_query_rows(
     let values = params.iter().map(param_to_value).collect::<Vec<_>>();
     let mut rows = stmt
         .query(rusqlite::params_from_iter(values))
-        .map_err(|e| e.to_string())?;
+        .map_err(Failure::from)?;
     let mut out_rows = Vec::new();
     loop {
         match rows.next() {
@@ -577,7 +661,7 @@ fn run_query_rows(
                     .collect(),
             ),
             Ok(None) => break,
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.into()),
         }
     }
     Ok(vec![MaterializedResultSet {
@@ -688,6 +772,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The same for a batch whose error text is not wanted.
+    #[tokio::test]
+    async fn a_lost_connection_thread_is_a_fault() {
+        let (requests, mut asked) = mpsc::channel(1);
+        std::thread::spawn(move || {
+            if let Some(Request::Execute { items, .. }) = asked.blocking_recv() {
+                let _ = items.blocking_send(Item::Affected(1));
+            }
+        });
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let client = SqliteClient {
+            requests,
+            interrupt: std::sync::Arc::new(conn.get_interrupt_handle()),
+        };
+        let run = execute_batch_or_fault(&client, "SELECT 1").await;
+        assert!(matches!(run, Err(StatementFault::Connection)), "{run:?}");
     }
 
     fn memory_profile() -> ConnectionProfile {

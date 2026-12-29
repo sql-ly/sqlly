@@ -13,11 +13,13 @@ use sqlly_lang::sqlmodel::Dialect;
 use std::time::Instant;
 use tiberius::{ColumnData, DoneKind, QueryItem};
 
+use crate::fault::StatementFault;
 use crate::sql_text::{may_change_database, may_open_transaction};
 use crate::tds::client::TdsClient;
 use crate::tds::convert::{column_data_to_cell, column_type_to_sql_name};
 use crate::tds::error::{
-    format_server_error, is_recoverable_server_error, is_transport_failure, to_query_error,
+    format_server_error, is_recoverable_server_error, is_transport_failure, to_fault,
+    to_query_error,
 };
 
 // Batch coalescing size and partial-batch flush cadence come from the shared
@@ -789,13 +791,20 @@ impl tiberius::ToSql for TdsParam<'_> {
 /// after EXECUTE indicates a mismatching number of BEGIN and COMMIT"). No
 /// safety policy is applied; no result rows are returned.
 pub async fn execute_batch_on_client(client: &mut TdsClient, sql: &str) -> StudioResult<()> {
-    client
-        .simple_query(sql)
-        .await
-        .map_err(to_query_error)?
-        .into_results()
-        .await
-        .map_err(to_query_error)?;
+    execute_batch(client, sql).await.map_err(to_query_error)
+}
+
+/// [`execute_batch_on_client`] for a caller that must not see the server's
+/// message, which can quote values.
+pub async fn execute_batch_or_fault(
+    client: &mut TdsClient,
+    sql: &str,
+) -> Result<(), StatementFault> {
+    execute_batch(client, sql).await.map_err(to_fault)
+}
+
+async fn execute_batch(client: &mut TdsClient, sql: &str) -> Result<(), tiberius::error::Error> {
+    client.simple_query(sql).await?.into_results().await?;
     client.touch();
     Ok(())
 }
@@ -812,13 +821,32 @@ pub async fn query_rows_on_client(
     sql: &str,
     params: &[SqlParam],
 ) -> StudioResult<Vec<sqlly_core::MaterializedResultSet>> {
+    query_rows(client, sql, params)
+        .await
+        .map_err(to_query_error)
+}
+
+/// [`query_rows_on_client`] for a caller that must not see the server's
+/// message, which can quote values.
+pub async fn query_rows_or_fault(
+    client: &mut TdsClient,
+    sql: &str,
+) -> Result<Vec<sqlly_core::MaterializedResultSet>, StatementFault> {
+    query_rows(client, sql, &[]).await.map_err(to_fault)
+}
+
+async fn query_rows(
+    client: &mut TdsClient,
+    sql: &str,
+    params: &[SqlParam],
+) -> Result<Vec<sqlly_core::MaterializedResultSet>, tiberius::error::Error> {
     let wrapped: Vec<TdsParam<'_>> = params.iter().map(TdsParam).collect();
     let refs: Vec<&dyn tiberius::ToSql> =
         wrapped.iter().map(|p| p as &dyn tiberius::ToSql).collect();
     let mut sets: Vec<sqlly_core::MaterializedResultSet> = Vec::new();
     {
-        let mut stream = client.query(sql, &refs).await.map_err(to_query_error)?;
-        while let Some(item) = stream.try_next().await.map_err(to_query_error)? {
+        let mut stream = client.query(sql, &refs).await?;
+        while let Some(item) = stream.try_next().await? {
             match item {
                 QueryItem::Metadata(metadata) => {
                     sets.push(sqlly_core::MaterializedResultSet {

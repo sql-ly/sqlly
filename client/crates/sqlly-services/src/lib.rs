@@ -68,6 +68,8 @@ pub mod intellisense;
 pub mod lance_util;
 pub mod local_analytics;
 pub mod maintenance;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod masked_copy;
 pub mod masking;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mcp;

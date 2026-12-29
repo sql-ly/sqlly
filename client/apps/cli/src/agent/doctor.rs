@@ -380,6 +380,7 @@ mod tests {
         );
         profile.environment = ConnectionEnvironment::Dev;
         let store = StoreFile {
+            tunnel_profiles: Vec::new(),
             version: 1,
             profiles: vec![profile],
             environments: vec![],

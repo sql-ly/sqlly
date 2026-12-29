@@ -286,7 +286,7 @@ fn warm_attempt_was_silent(probe: &mut EventSubscription) -> bool {
 }
 
 fn pinned_pool_key(session: &str, profile: &ConnectionProfile) -> String {
-    TdsPool::pool_key(Some(session), profile)
+    TdsPool::pinned_key(session, profile)
 }
 
 async fn run_on_pinned_tds(

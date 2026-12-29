@@ -1201,6 +1201,51 @@ fn quitting_writes_the_edits_the_autosave_debounce_has_not_yet(cx: &mut TestAppC
     );
 }
 
+// The file may be on a network folder that no longer answers: its changes are
+// in the local copy before the write to the file starts.
+#[gpui::test]
+fn quitting_keeps_a_local_copy_until_the_notebook_file_is_written(cx: &mut TestAppContext) {
+    use super::autosave::FileRecovery;
+
+    let _root = AutosaveRoot::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("report.sqllynb");
+    let path_text = path.display().to_string();
+    let model = sql_cells(&["SELECT 1"]);
+    std::fs::write(&path, model.to_canonical_json()).unwrap();
+    trust_here(&model);
+    let (view, cx) = open(cx, model.clone(), NotebookOpening::File);
+    let write = view
+        .update(cx, |nb, cx| {
+            nb.opened_from(path_text.clone(), cx);
+            nb.set_autosave_files(true, cx);
+            nb.doc_mut_for_test()
+                .set_source("cell_1", "SELECT 'typed just now'");
+            nb.mark_dirty_for_test(cx);
+            nb.flush_for_quit(cx)
+        })
+        .expect("file autosave writes the file");
+    let id = view.read_with(cx, |nb, _| nb.doc().id().to_string());
+    match super::autosave::file_recovery(&id, &path_text) {
+        FileRecovery::Newer(doc) => {
+            assert_eq!(doc.cells[0].source, "SELECT 'typed just now'")
+        }
+        other => panic!("expected the local copy, got {other:?}"),
+    }
+    assert!(std::fs::read_to_string(&path).unwrap().contains("SELECT 1"));
+
+    write();
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("SELECT 'typed just now'")
+    );
+    assert_eq!(
+        super::autosave::file_recovery(&id, &path_text),
+        FileRecovery::None
+    );
+}
+
 #[gpui::test]
 fn file_autosave_never_rewrites_a_legacy_notebook_file(cx: &mut TestAppContext) {
     let _root = AutosaveRoot::new();

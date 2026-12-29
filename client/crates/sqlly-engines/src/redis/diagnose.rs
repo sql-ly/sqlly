@@ -240,7 +240,7 @@ async fn bounded<T>(
 }
 
 fn describe_chain(profile: &ConnectionProfile, local: (&str, u16)) -> String {
-    let chain = profile.inline_transport();
+    let chain = crate::ssh::hops_for(profile).unwrap_or_default();
     let mut hops = Vec::new();
     if let Some(proxy) = &chain.proxy {
         let kind = match proxy.kind {
@@ -336,7 +336,7 @@ pub async fn trace_connection(
     let first_seed = super::cluster::single_host(profile);
     let profile = first_seed.as_ref();
     let limit = profile.timeout();
-    let tunneled = !profile.inline_transport().is_empty();
+    let tunneled = !crate::ssh::hops_for(profile).is_ok_and(|hops| hops.is_empty());
     let server = profile.server.trim().to_string();
     let server_port = if profile.port == 0 {
         DEFAULT_PORT
@@ -454,7 +454,7 @@ pub async fn trace_cluster_node(
     let limit = node.timeout();
     let (advertised_host, advertised_port) = advertised;
     let (dial_host, dial_port) = dial;
-    let tunneled = !node.inline_transport().is_empty();
+    let tunneled = !crate::ssh::hops_for(node).is_ok_and(|hops| hops.is_empty());
     let started = Instant::now();
     if tunneled {
         rec.push(

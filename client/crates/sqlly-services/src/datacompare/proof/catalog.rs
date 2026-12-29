@@ -100,10 +100,12 @@ fn schema_filter(dialect: Dialect, column: &str, schemas: &[String]) -> String {
         let list: Vec<String> = schemas
             .iter()
             .map(|s| {
-                if dialect == Dialect::MySql {
-                    my_text(s)
-                } else {
-                    literal(s)
+                match dialect {
+                    Dialect::MySql => my_text(s),
+                    // Without the N the server first turns the name into the
+                    // code page of the database, and another alphabet is lost.
+                    Dialect::SqlServer => format!("N{}", literal(s)),
+                    _ => literal(s),
                 }
             })
             .collect();
@@ -177,10 +179,13 @@ pub fn hidden_sql(dialect: Dialect, schemas: &[String]) -> Vec<String> {
         Dialect::SqlServer => {
             let filter = schema_filter(dialect, "s.name", schemas);
             vec![
-                // Rights to single tables and columns came in 2022; asking an
-                // older server for them gives NULL.
+                // Where rights to single columns exist, the answer for the
+                // column counts, because it includes what is denied below a
+                // right to the whole database. They came in 2022 (16) and to
+                // Azure, whose editions are not 1 to 4; elsewhere only the
+                // right to the database exists.
                 format!(
-                    "SELECT 'mask', s.name, t.name, c.name FROM sys.masked_columns c JOIN sys.tables t ON t.object_id = c.object_id JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE c.is_masked = 1 AND COALESCE(HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), 'DATABASE', 'UNMASK'), 0) = 0 AND COALESCE(HAS_PERMS_BY_NAME(QUOTENAME(s.name) + '.' + QUOTENAME(t.name), 'OBJECT', 'UNMASK', QUOTENAME(c.name), 'COLUMN'), 0) = 0 AND {filter}"
+                    "SELECT 'mask', s.name, t.name, c.name FROM sys.masked_columns c JOIN sys.tables t ON t.object_id = c.object_id JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE c.is_masked = 1 AND COALESCE(CASE WHEN CONVERT(int, SERVERPROPERTY('EngineEdition')) NOT IN (1, 2, 3, 4) OR CONVERT(int, SERVERPROPERTY('ProductMajorVersion')) >= 16 THEN HAS_PERMS_BY_NAME(QUOTENAME(s.name) + '.' + QUOTENAME(t.name), 'OBJECT', 'UNMASK', QUOTENAME(c.name), 'COLUMN') END, HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), 'DATABASE', 'UNMASK'), 0) = 0 AND {filter}"
                 ),
                 // Predicate type 0 filters reads; the others stop writes.
                 format!(
@@ -230,9 +235,35 @@ pub fn oracle_redaction_grants(login: &str) -> String {
 
 pub const ORACLE_LOGIN: &str = "SELECT SYS_CONTEXT('USERENV', 'SESSION_USER') FROM dual";
 
+/// SQL Server: a definition is kept from this user below a right to the whole
+/// database, which that right does not tell. Whoever has the right sees what is
+/// denied to others too, so only the user itself, `public` and its own roles
+/// count. A grantee without a visible name may be one of those. Nothing can be
+/// denied to `dbo`.
+const DEFINITION_DENIED: &str = "(DATABASE_PRINCIPAL_ID() <> 1 AND EXISTS (SELECT 1 FROM sys.database_permissions p LEFT JOIN sys.database_principals g ON g.principal_id = p.grantee_principal_id WHERE p.state = 'D' AND p.class IN (0, 1, 3) AND p.type IN ('VW', 'CL') AND (p.grantee_principal_id IN (0, DATABASE_PRINCIPAL_ID()) OR g.principal_id IS NULL OR (g.type IN ('R', 'G', 'X') AND COALESCE(IS_MEMBER(g.name), 1) = 1))))";
+
+/// `DENY VIEW SECURITY DEFINITION` can keep a user's own `DENY` entries from it. It
+/// hides nothing else that is asked about here. The right came in 2022 and to
+/// Azure, like those in `hidden_sql`; nobody asks an older server about it.
+const DENIALS_SHOWN: &str = "CASE WHEN CONVERT(int, SERVERPROPERTY('EngineEdition')) NOT IN (1, 2, 3, 4) OR CONVERT(int, SERVERPROPERTY('ProductMajorVersion')) >= 16 THEN COALESCE(HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), 'DATABASE', 'VIEW SECURITY DEFINITION'), 1) ELSE 1 END = 1";
+
+/// The same for a login without the right to every definition, which never has
+/// that other right: when it is denied, the login does not even see its own user.
+/// Somebody who comes in through a Windows or Entra group may have no user, and
+/// sees the group instead. That part is not tested against a server.
+const OWN_USER_SHOWN: &str = "EXISTS (SELECT 1 FROM sys.database_principals u WHERE u.principal_id = DATABASE_PRINCIPAL_ID() OR (u.type IN ('G', 'X') AND IS_MEMBER(u.name) = 1))";
+
 /// Whether tables may exist that the catalog keeps from this login (1 or 0).
-/// On SQL Server also whether it would say so if rows were kept back. On MySQL
-/// `patterns` says that `_` and `%` in a right stand for other characters,
+///
+/// SQL Server has a second answer, whatever `schemas` names. 1: this login sees
+/// every definition in the whole database, so also every security policy, table
+/// and foreign key. 0: something may be hidden, or it cannot be known. A `DENY`
+/// of `VIEW DEFINITION` or `CONTROL` on any schema or object makes it 0 when it
+/// applies to this login, directly, through a role or through `public`. One for
+/// somebody else does not. Neither can it be known when the login may not see what
+/// is denied to it.
+///
+/// On MySQL `patterns` says that `_` and `%` in a right stand for other characters,
 /// which they stop doing once rights can be taken back in part.
 pub fn sight_sql(dialect: Dialect, schemas: &[String], patterns: bool) -> Option<String> {
     Some(match dialect {
@@ -243,7 +274,10 @@ pub fn sight_sql(dialect: Dialect, schemas: &[String], patterns: bool) -> Option
                 format!("COALESCE(HAS_PERMS_BY_NAME({on}, '{class}', '{what}'), 0) = 1")
             };
             let database = "QUOTENAME(DB_NAME())";
-            let definitions = may(database, "DATABASE", "VIEW DEFINITION");
+            let definitions = format!(
+                "({} AND {DENIALS_SHOWN} AND NOT {DEFINITION_DENIED})",
+                may(database, "DATABASE", "VIEW DEFINITION")
+            );
             let mut sees = vec![may(database, "DATABASE", "SELECT")];
             if !schemas.is_empty() {
                 let each: Vec<String> = schemas
@@ -260,32 +294,51 @@ pub fn sight_sql(dialect: Dialect, schemas: &[String], patterns: bool) -> Option
                 sees.push(format!("({})", each.join(" AND ")));
             }
             format!(
-                "SELECT CASE WHEN {definitions} OR (({}) AND NOT EXISTS (SELECT 1 FROM sys.database_permissions p WHERE p.state = 'D' AND p.class IN (0, 1, 3))) THEN 0 ELSE 1 END, CASE WHEN {definitions} THEN 1 ELSE 0 END",
+                "SELECT CASE WHEN {definitions} OR ({OWN_USER_SHOWN} AND ({}) AND NOT EXISTS (SELECT 1 FROM sys.database_permissions p WHERE p.state = 'D' AND p.class IN (0, 1, 3))) THEN 0 ELSE 1 END, CASE WHEN {definitions} THEN 1 ELSE 0 END",
                 sees.join(" OR ")
             )
         }
         // Rights held through a role do not show here; then it may be hidden.
-        // Compared byte for byte: `App` and `app` can be two schemas.
+        // Compared byte for byte, because `App` and `app` can be two schemas,
+        // unless the server itself does not tell the case of names apart.
         Dialect::MySql => {
-            let who = "CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')";
+            let who = MYSQL_GRANTEE;
             let mut names: Vec<String> = schemas.iter().map(|s| my_text(s)).collect();
             if names.is_empty() {
                 names.push("DATABASE()".to_string());
             }
             // A name may still be written with the escapes; CHAR(92) is the
             // backslash in every mode of the server.
-            let (like, granted) = if patterns {
-                ("LIKE", "p.table_schema")
-            } else {
-                (
-                    "=",
-                    "REPLACE(REPLACE(p.table_schema, CONCAT(CHAR(92), '_'), '_'), CONCAT(CHAR(92), '%'), '%')",
+            let fold =
+                |name: &str| format!("IF(@@lower_case_table_names = 0, {name}, LOWER({name}))");
+            let fits = |name: &str, of: &str| {
+                let (like, granted) = if patterns {
+                    ("LIKE", format!("{of}.table_schema"))
+                } else {
+                    (
+                        "=",
+                        format!(
+                            "REPLACE(REPLACE({of}.table_schema, CONCAT(CHAR(92), '_'), '_'), CONCAT(CHAR(92), '%'), '%')"
+                        ),
+                    )
+                };
+                format!(
+                    "{of}.grantee = {who} AND CAST({} AS BINARY) {like} CAST({} AS BINARY)",
+                    fold(name),
+                    fold(&granted)
                 )
             };
+            // Of several rights that fit, the server uses one and not their sum.
+            // Which one differs between servers, so each of them has to do.
+            let list = "FROM information_schema.schema_privileges";
             let each: Vec<String> = names
                 .iter()
                 .map(|name| {
-                    format!("EXISTS (SELECT 1 FROM information_schema.schema_privileges p WHERE p.grantee = {who} AND p.privilege_type = 'SELECT' AND CAST({name} AS BINARY) {like} CAST({granted} AS BINARY))")
+                    format!(
+                        "EXISTS (SELECT 1 {list} p WHERE {} AND p.privilege_type = 'SELECT') AND NOT EXISTS (SELECT 1 {list} q WHERE {} AND NOT EXISTS (SELECT 1 {list} s WHERE s.grantee = q.grantee AND CAST(s.table_schema AS BINARY) = CAST(q.table_schema AS BINARY) AND s.privilege_type = 'SELECT'))",
+                        fits(name, "p"),
+                        fits(name, "q")
+                    )
                 })
                 .collect();
             format!(
@@ -304,6 +357,9 @@ pub fn sight_sql(dialect: Dialect, schemas: &[String], patterns: bool) -> Option
 /// MySQL lists what is taken away from a right to every schema only here, in
 /// lines that start with REVOKE.
 pub const MYSQL_GRANTS: &str = "SHOW GRANTS";
+/// This login as the lists of rights write it. Its name may hold an `@` too, so
+/// only the last one ends it.
+pub const MYSQL_GRANTEE: &str = "CONCAT('''', LEFT(CURRENT_USER(), CHAR_LENGTH(CURRENT_USER()) - CHAR_LENGTH(SUBSTRING_INDEX(CURRENT_USER(), '@', -1)) - 1), '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')";
 pub const MYSQL_REVOKES: &str = "SELECT @@global.partial_revokes";
 pub const MYSQL_VERSION: &str = "SELECT VERSION()";
 
@@ -880,5 +936,45 @@ mod tests {
     fn schema_names_are_quoted_as_values() {
         let sql = columns_sql(Dialect::Postgres, &["o'brien".into()]);
         assert!(sql.contains("IN ('o''brien')"), "{sql}");
+    }
+
+    #[test]
+    fn a_right_to_every_definition_counts_only_when_none_is_denied() {
+        for schemas in [vec![], vec!["dbo".to_string()]] {
+            let sql = sight_sql(Dialect::SqlServer, &schemas, false).unwrap();
+            // Both answers rest on that right: hidden tables, hidden policies.
+            let right = "'DATABASE', 'VIEW DEFINITION'), 0) = 1";
+            assert_eq!(sql.matches(right).count(), 2, "{sql}");
+            let whole = format!("{right} AND {DENIALS_SHOWN} AND NOT {DEFINITION_DENIED}");
+            assert_eq!(sql.matches(&whole).count(), 2, "{sql}");
+        }
+    }
+
+    #[test]
+    fn the_right_to_one_column_is_only_asked_where_it_exists() {
+        let [masks, _] = &hidden_sql(Dialect::SqlServer, &[])[..] else {
+            panic!("two questions");
+        };
+        let (before, _) = masks.split_once("'COLUMN')").expect("the column");
+        let (_, condition) = before.rsplit_once("CASE WHEN ").expect("a condition");
+        assert!(
+            DENIALS_SHOWN.starts_with(&format!(
+                "CASE WHEN {}",
+                condition.split(" THEN ").next().unwrap()
+            )),
+            "{condition}"
+        );
+        assert!(
+            condition.starts_with("CONVERT(int, SERVERPROPERTY('EngineEdition')) NOT IN (1, 2, 3, 4) OR CONVERT(int, SERVERPROPERTY('ProductMajorVersion')) >= 16 THEN HAS_PERMS_BY_NAME("),
+            "{condition}"
+        );
+    }
+
+    #[test]
+    fn sql_server_gets_schema_names_in_any_alphabet() {
+        let schemas = ["продажи".to_string(), "o'brien".to_string()];
+        for sql in hidden_sql(Dialect::SqlServer, &schemas) {
+            assert!(sql.contains("IN (N'продажи', N'o''brien')"), "{sql}");
+        }
     }
 }

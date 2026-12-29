@@ -231,7 +231,12 @@ pub fn read_only_violation(db: DatabaseType, sql: &str) -> Option<ReadOnlyViolat
         let found = super::kusto::first_non_read(sql)?;
         return Some(ReadOnlyViolation {
             name: format!("line {}: {}", found.line, found.name),
-            reason: "it changes the cluster or its data (only queries and .show commands may run)",
+            reason: match found.is_unclear() {
+                true => "it could hide a command; retype the line or remove the character",
+                false => {
+                    "it changes the cluster or its data (only queries and .show commands may run)"
+                }
+            },
             span: BlockedSpan {
                 start: found.start,
                 end: found.end,
