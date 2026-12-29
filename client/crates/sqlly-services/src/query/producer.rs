@@ -726,7 +726,7 @@ async fn maybe_repool_pg_on_error(
     // PostgreSQL in an aborted transaction (`25P02`). Clear it before check-in;
     // if cleanup fails, drop the connection.
     if matches!(err, StudioError::QueryExecution(_))
-        && (profile.auto_wrap_rollback || profile.enforce_read_only)
+        && (profile.auto_wrap_rollback || profile.enforces_read_only())
         && (sqlly_engines::pg::execute_batch_on_client(&client, "ROLLBACK")
             .await
             .is_err()

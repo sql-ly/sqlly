@@ -205,13 +205,24 @@ struct Side {
 }
 
 impl Side {
-    /// The profile pointed at the chosen database.
+    /// The profile pointed at the chosen database, with the safety settings its
+    /// connection has at this moment: they may have changed since the pane
+    /// opened.
     fn chosen(&self) -> Option<ConnectionProfile> {
-        let mut profile = self.profile.clone()?;
+        let mut profile = ConnectionStore::global().current(self.profile.as_ref()?)?;
         if profile.database_type != DatabaseType::Sqlite {
             profile.database = Some(self.database.clone()?);
         }
         Some(profile)
+    }
+}
+
+impl Side {
+    /// Whether the chosen connection was deleted or leads elsewhere by now.
+    fn gone(&self) -> bool {
+        self.profile
+            .as_ref()
+            .is_some_and(|held| ConnectionStore::global().current(held).is_none())
     }
 }
 
@@ -313,6 +324,7 @@ fn profile_label(profile: &ConnectionProfile) -> String {
 fn guarded(mut profile: ConnectionProfile, store: &ConnectionStore) -> (ConnectionProfile, bool) {
     let safety = SafetyFeatures::effective_for_profile(&profile, store);
     profile.block_all_but_select |= safety.only_allow_select;
+    profile.require_approved_changes |= safety.require_approved_changes;
     profile.auto_wrap_rollback |= safety.use_outer_transaction_rollback_scope;
     (profile, safety.is_production)
 }
@@ -363,7 +375,7 @@ impl MaskedCopyPane {
             database_select: cx.new(|cx| SelectState::new(Vec::new(), None, window, cx)),
         };
         let source = side(
-            Some(context.profile.clone()),
+            Some(ConnectionStore::global().with_its_tunnel(context.profile.clone())),
             context.profile.database.clone(),
         );
         // The target stays empty: where to write is a decision, not a default.
@@ -409,7 +421,8 @@ impl MaskedCopyPane {
                         .profiles
                         .iter()
                         .find(|profile| profile_label(profile) == *label)
-                        .cloned();
+                        // As it is saved now, not as when the pane opened.
+                        .map(|p| ConnectionStore::global().picked(p));
                     let side = this.side_mut(which);
                     side.database = found.as_ref().and_then(|p| p.database.clone());
                     side.profile = found;
@@ -935,8 +948,18 @@ impl MaskedCopyPane {
         self.error = Some(text);
     }
 
+    /// The chosen source. Says so if its connection is gone.
+    fn reachable_source(&mut self, cx: &mut Context<Self>) -> Option<ConnectionProfile> {
+        if self.source.gone() {
+            self.error = Some(tr("masked_copy.copy.source_gone"));
+            cx.notify();
+            return None;
+        }
+        self.source.chosen()
+    }
+
     fn read_source(&mut self, cx: &mut Context<Self>) {
-        let Some(profile) = self.source.chosen() else {
+        let Some(profile) = self.reachable_source(cx) else {
             return;
         };
         self.start(
@@ -982,7 +1005,7 @@ impl MaskedCopyPane {
         if self.unread_text().is_some() {
             return;
         }
-        let (Some(profile), Some(plan)) = (self.source.chosen(), self.plan.clone()) else {
+        let (Some(profile), Some(plan)) = (self.reachable_source(cx), self.plan.clone()) else {
             return;
         };
         self.start(
@@ -1004,7 +1027,7 @@ impl MaskedCopyPane {
             return;
         }
         let (Some(profile), Some(plan), Some(key), Some(table)) = (
-            self.source.chosen(),
+            self.reachable_source(cx),
             self.plan.clone(),
             self.key(cx),
             self.table.clone(),
@@ -1030,6 +1053,9 @@ impl MaskedCopyPane {
 
     /// Why a copy cannot start, or `None`.
     fn refusal(&self, cx: &gpui::App) -> Option<String> {
+        if self.source.gone() {
+            return Some(tr("masked_copy.copy.source_gone"));
+        }
         if self.plan.is_none() || self.inspection.is_none() {
             return Some(tr("masked_copy.copy.read_first"));
         }
@@ -1054,6 +1080,9 @@ impl MaskedCopyPane {
                 .script
                 .is_none()
                 .then(|| tr("masked_copy.copy.choose_file"));
+        }
+        if self.target.gone() {
+            return Some(tr("masked_copy.copy.target_gone"));
         }
         match self.target.chosen() {
             Some(target) => target_refusal(target, ConnectionStore::global()),
@@ -1091,6 +1120,9 @@ impl MaskedCopyPane {
 
     fn copy(&mut self, cx: &mut Context<Self>) {
         if self.refusal(cx).is_some() {
+            // What was confirmed no longer holds.
+            self.confirming = false;
+            cx.notify();
             return;
         }
         if !self.confirmed() {
@@ -1148,11 +1180,20 @@ impl MaskedCopyPane {
             undo_on_leak: self.undo_on_leak,
         };
         self.outcome = None;
+        let running = crate::quit_question::begin(
+            if self.to_script {
+                crate::quit_question::Work::MaskedScript
+            } else {
+                crate::quit_question::Work::MaskedCopy
+            },
+            cx,
+        );
         self.start(
             tr("masked_copy.status.starting"),
             true,
             cx,
             move |cancel, events| async move {
+                let _running = running;
                 masked_copy::run_copy(&services, &request, &cancel, &events).await
             },
             |this, result, cx| match result {
@@ -1590,7 +1631,10 @@ impl MaskedCopyPane {
                         Button::new("masked-copy-read")
                             .primary()
                             .label(tr("masked_copy.databases.read_button"))
-                            .disabled(self.busy.is_some() || self.source.chosen().is_none())
+                            .disabled(
+                                self.busy.is_some()
+                                    || self.source.chosen().is_none() && !self.source.gone(),
+                            )
                             .on_click(cx.listener(|this, _, _, cx| this.read_source(cx))),
                     ),
             );
@@ -2727,6 +2771,16 @@ mod tests {
                 safety,
             });
         }
+        store.upsert_client(crate::connection::ClientEntity {
+            id: uuid::Uuid::new_v4(),
+            name: "approved".into(),
+            color_hex: None,
+            image_path: None,
+            safety: crate::connection::SafetyFeatures {
+                require_approved_changes: true,
+                ..Default::default()
+            },
+        });
         let mut target =
             crate::tool_dialog::unreachable_tool_context(DatabaseType::SqlServer).profile;
         let refused = |target: &ConnectionProfile| target_refusal(target.clone(), &store);
@@ -2734,6 +2788,7 @@ mod tests {
             ("undone", Some("rollback_target")),
             ("look", Some("read_only_target")),
             ("live", Some("production_target")),
+            ("approved", Some("approved_target")),
             ("free", None),
         ] {
             target.client = Some(client.into());
@@ -2747,6 +2802,181 @@ mod tests {
         }
         target.auto_wrap_rollback = true;
         assert!(refused(&target).is_some());
+    }
+
+    /// Protecting a connection counts for a pane that is open already.
+    #[gpui::test]
+    fn an_open_pane_follows_the_settings_of_its_target(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open(cx);
+        let store = ConnectionStore::global();
+        let mut saved =
+            crate::tool_dialog::unreachable_tool_context(DatabaseType::SqlServer).profile;
+        saved.id = sqlly_core::ConnectionId::new();
+        store.add(saved.clone());
+        let id = saved.id.0;
+        view.update(cx, |pane, _| {
+            pane.target.profile = Some(saved.clone());
+            pane.target.database = Some("shop_dev".into());
+        });
+        let refused = |cx: &mut gpui::VisualTestContext| {
+            let target = view.read_with(cx, |pane, _| pane.target.chosen())?;
+            assert_eq!(target.database.as_deref(), Some("shop_dev"));
+            target_refusal(target, store)
+        };
+        assert_eq!(refused(cx), None);
+        type Set = fn(&mut ConnectionProfile);
+        let settings: [(Set, &str); 4] = [
+            (|p| p.require_approved_changes = true, "approved_target"),
+            (|p| p.block_all_but_select = true, "read_only_target"),
+            (|p| p.production_override = Some(true), "production_target"),
+            (|p| p.auto_wrap_rollback = true, "rollback_target"),
+        ];
+        for (set, key) in settings {
+            let mut now = saved.clone();
+            set(&mut now);
+            store.update(id, now);
+            let wanted = tr_with(
+                &format!("services.masked_copy.errors.{key}"),
+                &[("profile_name", &saved.name)],
+            );
+            assert_eq!(refused(cx), Some(wanted), "{key}");
+        }
+        store.update(id, saved.clone());
+        assert_eq!(refused(cx), None);
+        store.remove(id);
+        view.read_with(cx, |pane, _| {
+            assert!(pane.target.chosen().is_none() && pane.target.gone());
+        });
+    }
+
+    /// A connected source keeps its token and its tunnel. A connection that
+    /// leads elsewhere by now counts as gone.
+    #[gpui::test]
+    fn a_connected_source_keeps_its_token_and_its_tunnel(cx: &mut gpui::TestAppContext) {
+        use sqlly_core::{ProxyHop, ProxyKind, TransportChain};
+        let (view, cx) = open(cx);
+        let store = ConnectionStore::global();
+        let mut tunnel = sqlly_core::TunnelProfile {
+            id: uuid::Uuid::new_v4(),
+            name: "bastion".into(),
+            chain: TransportChain {
+                proxy: Some(ProxyHop {
+                    kind: ProxyKind::Socks5,
+                    host: "bastion.example.com".into(),
+                    port: 1080,
+                    username: None,
+                    password: None,
+                }),
+                ..Default::default()
+            },
+        };
+        store.upsert_tunnel_profile(tunnel.clone());
+        let mut saved =
+            crate::tool_dialog::unreachable_tool_context(DatabaseType::SqlServer).profile;
+        saved.id = sqlly_core::ConnectionId::new();
+        saved.tunnel_profile = Some(tunnel.id);
+        store.add(saved.clone());
+        let mut connected = saved.clone();
+        ConnectionStore::resolve_tunnel_profile(&mut connected).unwrap();
+        connected.runtime_entra_access_token = Some("token".into());
+        let mut protected = saved.clone();
+        protected.require_approved_changes = true;
+        store.update(saved.id.0, protected);
+        view.update(cx, |pane, cx| {
+            pane.source.profile = Some(connected.clone());
+            let source = pane.source.chosen().expect("the source");
+            assert_eq!(source.runtime_entra_access_token.as_deref(), Some("token"));
+            assert_eq!(source.inline_transport(), tunnel.chain);
+            assert!(source.require_approved_changes);
+
+            type Move = fn(&mut ConnectionProfile);
+            for (what, to) in [
+                ("server", (|p| p.server = "other".into()) as Move),
+                ("port", |p| p.port += 1),
+                ("engine", |p| p.database_type = DatabaseType::Postgres),
+                ("no tunnel", |p| p.tunnel_profile = None),
+                ("another tunnel", |p| {
+                    p.tunnel_profile = Some(uuid::Uuid::new_v4())
+                }),
+            ] {
+                let mut moved = saved.clone();
+                to(&mut moved);
+                store.update(saved.id.0, moved);
+                assert!(pane.source.gone(), "{what}");
+                pane.confirming = true;
+                pane.copy(cx);
+                assert!(!pane.confirming, "{what}");
+                assert_eq!(pane.refusal(cx), Some(tr("masked_copy.copy.source_gone")));
+                pane.read_source(cx);
+                assert!(pane.busy.is_none());
+                assert_eq!(pane.error.take(), Some(tr("masked_copy.copy.source_gone")));
+            }
+            store.update(saved.id.0, saved.clone());
+            assert!(!pane.source.gone());
+            // The same tunnel by name, leading through another host.
+            tunnel.chain.proxy.as_mut().unwrap().host = "elsewhere.example.com".into();
+            store.upsert_tunnel_profile(tunnel.clone());
+            assert!(pane.source.gone());
+        });
+        store.remove(saved.id.0);
+        store.remove_tunnel_profile(tunnel.id);
+    }
+
+    /// A saved tunnel is edited under its name, so what was picked and
+    /// confirmed is compared by the hops, not by the name.
+    #[gpui::test]
+    fn a_picked_target_whose_tunnel_was_edited_is_gone(cx: &mut gpui::TestAppContext) {
+        use sqlly_core::{ProxyHop, ProxyKind, TransportChain};
+        let (view, cx) = open(cx);
+        let store = ConnectionStore::global();
+        let mut tunnel = sqlly_core::TunnelProfile {
+            id: uuid::Uuid::new_v4(),
+            name: "bastion".into(),
+            chain: TransportChain {
+                proxy: Some(ProxyHop {
+                    kind: ProxyKind::Socks5,
+                    host: "127.0.0.1".into(),
+                    port: 1,
+                    username: None,
+                    password: None,
+                }),
+                ..Default::default()
+            },
+        };
+        store.upsert_tunnel_profile(tunnel.clone());
+        let mut saved =
+            crate::tool_dialog::unreachable_tool_context(DatabaseType::SqlServer).profile;
+        saved.id = sqlly_core::ConnectionId::new();
+        saved.tunnel_profile = Some(tunnel.id);
+        store.add(saved.clone());
+        // What choosing it in the list sends.
+        let pick = |cx: &mut gpui::VisualTestContext| {
+            let label = profile_label(&saved);
+            let list = view.read_with(cx, |pane, _| pane.target.profile_select.clone());
+            list.update(cx, |_, cx| cx.emit(SelectEvent::Confirm(Some(label))));
+        };
+        view.update(cx, |pane, _| pane.profiles.push(saved.clone()));
+        pick(cx);
+        view.update(cx, |pane, cx| {
+            pane.busy = None;
+            pane.target.database = Some("shop_dev".into());
+            assert!(!pane.target.gone());
+            assert!(!pane.confirmed(), "the first press only asks");
+            tunnel.chain.proxy.as_mut().unwrap().host = "localhost".into();
+            store.upsert_tunnel_profile(tunnel.clone());
+            assert!(pane.target.gone() && pane.target.chosen().is_none());
+            pane.copy(cx);
+            assert!(!pane.confirming && pane.busy.is_none());
+        });
+        // Choosing it again is a new decision.
+        pick(cx);
+        view.update(cx, |pane, _| {
+            pane.target.database = Some("shop_dev".into());
+            assert!(!pane.target.gone());
+            assert!(!pane.confirmed(), "the new way is confirmed anew");
+        });
+        store.remove(saved.id.0);
+        store.remove_tunnel_profile(tunnel.id);
     }
 
     #[gpui::test]

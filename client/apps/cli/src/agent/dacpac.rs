@@ -1343,6 +1343,9 @@ fn connection_profile(
             Some("use the app's production unlock, or a non-production connection".into()),
         ));
     }
+    if writes {
+        super::connections::ensure_direct_writes(&profile)?;
+    }
     Ok((store, profile))
 }
 
@@ -1350,7 +1353,7 @@ fn database_or_default(
     profile: &ConnectionProfile,
     database: Option<String>,
 ) -> Result<String, CliError> {
-    effective_database(&apply_database_override(profile.clone(), database))
+    effective_database(&apply_database_override(profile.clone(), database)?)
 }
 
 /// Rejects a missing target as a usage error before `service()`, which fails

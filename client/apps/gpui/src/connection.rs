@@ -5,7 +5,7 @@ use sqlly_core::{
     AuthenticationType, ConnectionId, ConnectionProfile, ExportedClientEntity,
     ExportedEnvironmentEntity, ExportedProjectEntity, ExportedSafetyFeatures,
     ExportedSqlAuthAccount, ProfileExportBundle, SecretProvider, SecretRef, TransportChain,
-    TunnelProfile, TunnelProfileId,
+    TunnelProfile, TunnelProfileId, saved_tunnel::hops_text,
 };
 #[cfg(test)]
 use sqlly_core::{PROFILE_EXPORT_VERSION, export_profile};
@@ -34,6 +34,8 @@ pub struct SafetyFeatures {
     pub use_confirmation_dialog: bool,
     #[serde(default)]
     pub require_ai_review_for_data_changes: bool,
+    #[serde(default)]
+    pub require_approved_changes: bool,
     #[serde(default)]
     pub allow_unconstrained_update: bool,
     #[serde(default)]
@@ -309,6 +311,7 @@ pub(crate) fn carry_hidden_fields(
         timeout_seconds: _,
         auto_wrap_rollback,
         block_all_but_select,
+        require_approved_changes: _,
         entra_account: _,
         startup_sql: _,
         notes: _,
@@ -588,6 +591,12 @@ impl ConnectionStore {
     /// is unreadable. Saving stays blocked for the session while this is set.
     pub fn load_error(&self) -> Option<&str> {
         self.load_error.as_deref()
+    }
+
+    /// The saved connections file.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.path
     }
 
     fn persist_blocked(&self) -> bool {
@@ -1082,6 +1091,53 @@ impl ConnectionStore {
         Some(profile.masking.clone())
     }
 
+    /// `held` with the safety settings its connection has now. How it connects
+    /// stays as held: a connected profile carries its token and its tunnel.
+    /// `None` if the saved connection is gone or leads elsewhere by now. One
+    /// that was never saved stays as it is.
+    pub fn current(&self, held: &ConnectionProfile) -> Option<ConnectionProfile> {
+        let Some(saved) = self.get(held.id.0) else {
+            let deleted = self.departed.read().contains_key(&held.id.0);
+            return (!deleted).then(|| held.clone());
+        };
+        if !self.leads_to_the_same(held, &saved) {
+            return None;
+        }
+        Some(ConnectionProfile {
+            require_approved_changes: saved.require_approved_changes,
+            block_all_but_select: saved.block_all_but_select,
+            enforce_read_only: held.enforce_read_only || saved.enforce_read_only,
+            auto_wrap_rollback: saved.auto_wrap_rollback,
+            production_override: saved.production_override,
+            client: saved.client,
+            project: saved.project,
+            environment: saved.environment,
+            ..held.clone()
+        })
+    }
+
+    fn leads_to_the_same(&self, held: &ConnectionProfile, saved: &ConnectionProfile) -> bool {
+        let named = match saved.tunnel_profile {
+            Some(id) => match self.tunnel_profile(id) {
+                Some(tunnel) => Some(tunnel.chain),
+                None => return false,
+            },
+            None => None,
+        };
+        // `held` has its saved tunnel filled in, as it was then. A connected
+        // profile has its passwords loaded as well: those are not the way.
+        let way = named.unwrap_or_else(|| saved.inline_transport());
+        // A SQLite file without a server is named by the database.
+        let same_file = !held.server.trim().is_empty() || held.database == saved.database;
+        hops_text(&held.inline_transport()) == hops_text(&way)
+            && same_file
+            && held.tunnel_profile == saved.tunnel_profile
+            && held.route == saved.route
+            && held.database_type == saved.database_type
+            && held.server.trim() == saved.server.trim()
+            && held.port == saved.port
+    }
+
     /// `profile` with its masks as saved now.
     pub fn with_current_masking(&self, mut profile: ConnectionProfile) -> ConnectionProfile {
         if let Some(masking) = self.masking(profile.id.0) {
@@ -1474,6 +1530,7 @@ impl ConnectionStore {
             application_name: "SQLLY".to_string(),
             auto_wrap_rollback: false,
             block_all_but_select: false,
+            require_approved_changes: false,
             confirm_data_changes: false,
             allow_unbounded_mutations: true,
             confirm_redis_flush_commands: true,
@@ -1518,6 +1575,25 @@ impl ConnectionStore {
         sqlly_core::saved_tunnel::install_tunnel_resolver(std::sync::Arc::new(|id| {
             Ok(ConnectionStore::global().tunnel_profile(id))
         }));
+    }
+
+    /// `listed` as it is saved now, with its saved tunnel filled in, for a tool
+    /// that keeps it. [`Self::current`] tells by the hops whether the tunnel
+    /// was edited since.
+    pub fn picked(&self, listed: &ConnectionProfile) -> ConnectionProfile {
+        self.with_its_tunnel(self.get(listed.id.0).unwrap_or_else(|| listed.clone()))
+    }
+
+    /// A tunnel that no longer exists stays unfilled; connecting then fails.
+    pub fn with_its_tunnel(&self, mut profile: ConnectionProfile) -> ConnectionProfile {
+        if let Some(tunnel) = profile
+            .tunnel_profile
+            .and_then(|id| self.tunnel_profile(id))
+        {
+            profile.transport = tunnel.chain;
+            profile.ssh_tunnel = profile.transport.ssh.clone();
+        }
+        profile
     }
 
     /// Resolves a named tunnel profile into `profile.transport` before connect/test.
@@ -1934,6 +2010,7 @@ pub(crate) fn export_safety_features(safety: &SafetyFeatures) -> ExportedSafetyF
         only_allow_select: safety.only_allow_select,
         use_confirmation_dialog: safety.use_confirmation_dialog,
         require_ai_review_for_data_changes: safety.require_ai_review_for_data_changes,
+        require_approved_changes: safety.require_approved_changes,
         allow_unconstrained_update: safety.allow_unconstrained_update,
         allow_unconstrained_delete: safety.allow_unconstrained_delete,
         require_touch_id_to_connect: safety.require_touch_id_to_connect,
@@ -1948,6 +2025,7 @@ fn import_safety_features(safety: &ExportedSafetyFeatures) -> SafetyFeatures {
         only_allow_select: safety.only_allow_select,
         use_confirmation_dialog: safety.use_confirmation_dialog,
         require_ai_review_for_data_changes: safety.require_ai_review_for_data_changes,
+        require_approved_changes: safety.require_approved_changes,
         allow_unconstrained_update: safety.allow_unconstrained_update,
         allow_unconstrained_delete: safety.allow_unconstrained_delete,
         require_touch_id_to_connect: safety.require_touch_id_to_connect,
@@ -2338,6 +2416,7 @@ mod tests {
                 application_name: "SQLLY".to_string(),
                 auto_wrap_rollback: false,
                 block_all_but_select: false,
+                require_approved_changes: false,
                 confirm_data_changes: false,
                 allow_unbounded_mutations: false,
                 confirm_redis_flush_commands: true,
@@ -2525,6 +2604,7 @@ mod tests {
                 application_name: "SQLLY".to_string(),
                 auto_wrap_rollback: false,
                 block_all_but_select: false,
+                require_approved_changes: false,
                 confirm_data_changes: false,
                 allow_unbounded_mutations: false,
                 confirm_redis_flush_commands: true,
@@ -2620,6 +2700,7 @@ mod tests {
                 application_name: "SQLLY".to_string(),
                 auto_wrap_rollback: false,
                 block_all_but_select: false,
+                require_approved_changes: false,
                 confirm_data_changes: false,
                 allow_unbounded_mutations: false,
                 confirm_redis_flush_commands: true,
@@ -3336,6 +3417,70 @@ mod tests {
         assert!(ids.contains(&incoming_id));
         assert_eq!(store.get(saved_id).unwrap().name, "saved");
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// Connecting replaces a reference to the credential store with the
+    /// password itself. That is still the same tunnel.
+    #[test]
+    fn loaded_passwords_are_not_another_way() {
+        use sqlly_core::{SshAuth, SshHop, SshTunnelConfig};
+        let secret = |provider, key: &str| SecretRef {
+            provider,
+            key: key.into(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConnectionStore::from_path(dir.path().join("connections.json"));
+        let mut saved = ConnectionProfile::sql_login(
+            "shop",
+            "localhost",
+            "ann",
+            secret(SecretProvider::InMemory, "k"),
+        );
+        let hop = |host: &str, password: &str| SshTunnelConfig {
+            target: SshHop {
+                host: host.into(),
+                port: 22,
+                username: "ann".into(),
+                auth: SshAuth::Password {
+                    secret_ref: secret(SecretProvider::InMemory, password),
+                },
+            },
+            jump: None,
+            keepalive: Default::default(),
+        };
+        // From before `transport` existed.
+        saved.ssh_tunnel = Some(hop("bastion", "reference"));
+        store.add(saved.clone());
+        let mut held = saved.clone();
+        held.ssh_tunnel = Some(hop("bastion", "the password"));
+        assert!(store.current(&held).is_some());
+        held.transport = held.inline_transport();
+        assert!(store.current(&held).is_some());
+        held.transport.ssh = Some(hop("elsewhere", "the password"));
+        assert!(store.current(&held).is_none());
+    }
+
+    #[test]
+    fn another_sqlite_file_is_another_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConnectionStore::from_path(dir.path().join("connections.json"));
+        let secret = SecretRef {
+            provider: SecretProvider::InMemory,
+            key: "k".into(),
+        };
+        let mut saved = ConnectionProfile::sql_login("shop", "", "", secret);
+        saved.database_type = sqlly_core::DatabaseType::Sqlite;
+        saved.database = Some("/data/shop.db".into());
+        store.add(saved.clone());
+        assert!(store.current(&saved).is_some());
+        let mut held = saved.clone();
+        held.database = Some("/data/other.db".into());
+        assert!(store.current(&held).is_none());
+        // With the file in `server`, the database is only the one in use.
+        saved.server = "/data/shop.db".into();
+        store.update(saved.id.0, saved.clone());
+        held.server = saved.server.clone();
+        assert!(store.current(&held).is_some());
     }
 
     #[test]

@@ -28,7 +28,7 @@ pub async fn run(args: ContextArgs, json: bool) -> ExitCode {
     let result = async {
         let store = load_store(&store_path())?;
         let mut profile = resolve_connection(&store, &args.connection)?;
-        profile = apply_database_override(profile, args.database);
+        profile = apply_database_override(profile, args.database)?;
         let _database = effective_database(&profile)?;
 
         let catalog = DefaultCatalogService::new();

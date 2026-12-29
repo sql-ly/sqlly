@@ -288,6 +288,9 @@ pub struct SafetyFeatures {
     /// default).
     pub use_confirmation_dialog: bool,
     pub require_ai_review_for_data_changes: bool,
+    /// Data changes only through an approved change request. Kept apart from
+    /// `only_allow_select`: no timed unlock lifts it.
+    pub require_approved_changes: bool,
     pub allow_unconstrained_update: bool,
     pub allow_unconstrained_delete: bool,
     /// Confirm a Redis command that discards every key of a database, come
@@ -304,6 +307,7 @@ impl Default for SafetyFeatures {
             is_production: false,
             use_confirmation_dialog: false,
             require_ai_review_for_data_changes: false,
+            require_approved_changes: false,
             allow_unconstrained_update: false,
             allow_unconstrained_delete: false,
             confirm_redis_wholesale: true,
@@ -317,6 +321,7 @@ impl SafetyFeatures {
         Self {
             use_outer_transaction_rollback_scope: profile.auto_wrap_rollback,
             only_allow_select: profile.block_all_but_select,
+            require_approved_changes: profile.require_approved_changes,
             use_confirmation_dialog: profile.confirm_data_changes,
             allow_unconstrained_update: profile.allow_unbounded_mutations,
             allow_unconstrained_delete: profile.allow_unbounded_mutations,
@@ -343,6 +348,7 @@ impl SafetyFeatures {
             safety.is_production |= entity.is_production;
             safety.use_confirmation_dialog |= entity.use_confirmation_dialog;
             safety.require_ai_review_for_data_changes |= entity.require_ai_review_for_data_changes;
+            safety.require_approved_changes |= entity.require_approved_changes;
         };
         if let Some(client) = profile
             .client
@@ -376,6 +382,11 @@ impl SafetyFeatures {
         safety
     }
 
+    /// Whether direct writes are refused, whatever the reason.
+    pub fn selects_only(&self) -> bool {
+        self.only_allow_select || self.require_approved_changes
+    }
+
     pub fn production_guard(&self) -> sqlly_intel::query::safety::ProductionGuard {
         sqlly_intel::query::safety::ProductionGuard {
             is_production: self.is_production,
@@ -391,7 +402,7 @@ impl SafetyFeatures {
         if production == sqlly_intel::query::safety::ProductionDecision::WritesUnlocked {
             return true;
         }
-        if self.only_allow_select {
+        if self.selects_only() {
             return true;
         }
         if self.use_confirmation_dialog {
@@ -413,9 +424,31 @@ impl SafetyFeatures {
     }
 }
 
-/// OR inherited client/project/environment SELECT-only and rollback-wrap flags
-/// onto a per-run profile clone. Does not persist changes to the connection
-/// store or `active_profile`.
+/// Whether `profile`, or a client, project or environment it belongs to,
+/// takes data changes only through an approved change request.
+pub fn requires_approved_changes(profile: &ConnectionProfile) -> bool {
+    profile.require_approved_changes
+        || SafetyFeatures::effective_for_profile(
+            profile,
+            crate::connection::ConnectionStore::global(),
+        )
+        .require_approved_changes
+}
+
+/// `profile` carrying an inherited approved-request rule itself, for tools
+/// that hand it to a driver without going through the editor's run path.
+pub fn with_approved_changes_policy(mut profile: ConnectionProfile) -> ConnectionProfile {
+    profile.require_approved_changes = requires_approved_changes(&profile);
+    profile
+}
+
+/// Why a write was refused when the connection needs approved requests.
+pub fn approved_changes_refusal() -> String {
+    crate::localization::text("shell.approved_changes.refusal")
+}
+
+/// Lift the SELECT-only flag while a timed unlock is active. The
+/// approved-request rule stays: only an approved request writes there.
 pub fn apply_read_only_unlock(
     profile: &mut ConnectionProfile,
     unlock: Option<&sqlly_intel::query::safety::WriteUnlock>,
@@ -426,6 +459,9 @@ pub fn apply_read_only_unlock(
     }
 }
 
+/// OR inherited client/project/environment SELECT-only, approved-request and
+/// rollback-wrap flags onto a per-run profile clone. Does not persist changes
+/// to the connection store or `active_profile`.
 pub fn apply_inherited_execution_policy(
     profile: &mut ConnectionProfile,
     store: &crate::connection::ConnectionStore,
@@ -434,6 +470,7 @@ pub fn apply_inherited_execution_policy(
 ) {
     let safety = SafetyFeatures::effective_for_profile(profile, store);
     profile.block_all_but_select |= safety.only_allow_select;
+    profile.require_approved_changes |= safety.require_approved_changes;
     profile.block_all_but_select |= safety.production_guard().forces_select_only(unlock, now);
     profile.auto_wrap_rollback |= safety.use_outer_transaction_rollback_scope;
 }
@@ -707,6 +744,41 @@ mod effective_safety_tests {
         profile.environment = sqlly_core::connection::ConnectionEnvironment::Production;
         apply_inherited_execution_policy(&mut profile, &store, None, now());
         assert!(profile.block_all_but_select);
+    }
+
+    #[test]
+    fn approved_request_rule_is_inherited_and_no_unlock_lifts_it() {
+        let (_dir, store) = store_with_client(
+            "Acme",
+            crate::connection::SafetyFeatures {
+                require_approved_changes: true,
+                ..Default::default()
+            },
+        );
+        let mut profile = ConnectionProfile::sql_login(
+            "p",
+            "server",
+            "sa",
+            sqlly_core::SecretRef {
+                provider: sqlly_core::SecretProvider::InMemory,
+                key: "pw".into(),
+            },
+        );
+        profile.client = Some("Acme".to_string());
+        let effective = SafetyFeatures::effective_for_profile(&profile, &store);
+        assert!(effective.selects_only() && !effective.only_allow_select);
+
+        let unlock = WriteUnlock::start(UnlockWindow::FiveMinutes, now());
+        apply_inherited_execution_policy(&mut profile, &store, Some(&unlock), now());
+        apply_read_only_unlock(&mut profile, Some(&unlock), now());
+        // The two rules stay apart, so an approved request can tell them apart.
+        assert!(profile.require_approved_changes && !profile.block_all_but_select);
+        let policy = sqlly_intel::query::safety::apply_connection_policy_for;
+        let refusal = policy(&profile, "DELETE FROM t WHERE id = 1")
+            .expect_err("DELETE should be refused")
+            .to_string();
+        assert!(refusal.contains("approved change request"), "{refusal}");
+        policy(&profile, "SELECT 1").expect("reads still run");
     }
 
     #[test]

@@ -143,7 +143,7 @@ pub(crate) async fn dispatch_request(
             // Proxy mode enforces the catalog's SELECT-only policy here, before
             // a driver is even chosen: the browser's copy of the flag is
             // untrusted, and a refused statement must never reach the server.
-            if pool.proxy.is_some() && profile.block_all_but_select {
+            if pool.proxy.is_some() && profile.selects_only() {
                 let verdict = sqlly_intel::query::safety::classify_select_only_for(
                     profile.database_type,
                     &sql,
@@ -152,12 +152,12 @@ pub(crate) async fn dispatch_request(
                     frames
                         .send(EngineFrame::RequestFailed {
                             id,
-                            error: read_only_policy_error(verdict.reason.as_deref()),
+                            error: read_only_policy_error(&profile, verdict.reason.as_deref()),
                         })
                         .await;
                     return true;
                 }
-                if profile.enforce_read_only {
+                if profile.enforces_read_only() {
                     use sqlly_intel::query::safety;
                     // The driver would refuse the same text, in words meant
                     // for an AI session.
@@ -171,7 +171,7 @@ pub(crate) async fn dispatch_request(
                         frames
                             .send(EngineFrame::RequestFailed {
                                 id,
-                                error: read_only_policy_error(Some(reason)),
+                                error: read_only_policy_error(&profile, Some(reason)),
                             })
                             .await;
                         return true;
@@ -181,7 +181,7 @@ pub(crate) async fn dispatch_request(
                     // session and calls nothing, so on its own it runs
                     // without.
                     if safety::is_session_set_batch(profile.database_type, &sql) {
-                        profile.enforce_read_only = false;
+                        profile.set_read_only_mode(false);
                     }
                 }
             }
@@ -367,13 +367,13 @@ pub(crate) async fn dispatch_request(
             payload,
         } => {
             let profile = resolve_profile!(connection, id, frames, pool);
-            // Row editing is a data mutation: a SELECT-only proxied connection
-            // refuses every row-edit op outright.
-            if pool.proxy.is_some() && profile.block_all_but_select {
+            // Row editing is a data mutation: a SELECT-only or read-only
+            // proxied connection refuses every row-edit op outright.
+            if pool.proxy.is_some() && (profile.selects_only() || profile.enforces_read_only()) {
                 frames
                     .send(EngineFrame::RequestFailed {
                         id,
-                        error: read_only_policy_error(Some("row editing changes data")),
+                        error: read_only_policy_error(&profile, Some("row editing changes data")),
                     })
                     .await;
                 return true;

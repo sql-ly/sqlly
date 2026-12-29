@@ -377,6 +377,8 @@ fn tools_menu(connected: bool) -> Menu {
             action!("menu.tools.object_properties", OpenObjectProperties),
             action!("menu.tools.import_clipboard", ImportFromClipboard),
             action!("menu.tools.object_browser", ObjectBrowserTool),
+            #[cfg(not(target_arch = "wasm32"))]
+            action!("menu.tools.data_change", crate::app::DataChange),
             action!("menu.tools.result_snapshots", ResultSnapshots),
             action!("menu.tools.saved_charts", SavedCharts),
             action!("menu.tools.chart_dashboard", ChartDashboardTool),

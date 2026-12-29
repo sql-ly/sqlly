@@ -140,6 +140,51 @@ pub fn sql_for_dialect(
     }
 }
 
+/// [`MetadataQuery::AllColumns`] with each type written out in full:
+/// `decimal(38,10)`, `varchar(50)`, `int unsigned`. For tables that are made
+/// again elsewhere; the listing itself keeps the short names.
+pub fn full_column_types_sql(db: DatabaseType) -> Result<String, MetadataUnsupported> {
+    let sql = sql_for_engine(&MetadataQuery::AllColumns, db)?;
+    let (short, full) = match MetadataDialect::for_database_type(db) {
+        // An alias type counts as the type it stands for.
+        Some(MetadataDialect::SqlServer) => (
+            "t.name AS type_name",
+            "(SELECT b.name + CASE \
+             WHEN b.name IN (N'decimal', N'numeric') THEN CONCAT(N'(', c.precision, N',', c.scale, N')') \
+             WHEN b.name IN (N'datetime2', N'datetimeoffset', N'time') THEN CONCAT(N'(', c.scale, N')') \
+             WHEN b.name NOT IN (N'char', N'varchar', N'nchar', N'nvarchar', N'binary', N'varbinary') THEN N'' \
+             WHEN c.max_length = -1 THEN N'(max)' \
+             WHEN b.name IN (N'nchar', N'nvarchar') THEN CONCAT(N'(', c.max_length / 2, N')') \
+             ELSE CONCAT(N'(', c.max_length, N')') END \
+             FROM (SELECT COALESCE((SELECT s.name FROM sys.types s WHERE s.user_type_id = c.system_type_id), t.name) AS name) b) \
+             AS type_name",
+        ),
+        // These columns see through domains. They show a scale of -2 as 2046.
+        Some(MetadataDialect::Postgres) => (
+            "c.data_type AS type_name",
+            "CASE WHEN c.data_type = 'numeric' AND c.numeric_precision IS NOT NULL \
+             THEN 'numeric(' || c.numeric_precision::text || ',' || (CASE WHEN c.numeric_scale > 1000 THEN c.numeric_scale - 2048 ELSE c.numeric_scale END)::text || ')' \
+             WHEN c.data_type IN ('character varying', 'character') AND c.character_maximum_length IS NOT NULL \
+             THEN c.data_type || '(' || c.character_maximum_length::text || ')' \
+             ELSE c.data_type END AS type_name",
+        ),
+        Some(MetadataDialect::MySql) => ("c.data_type AS type_name", "c.column_type AS type_name"),
+        Some(MetadataDialect::Oracle) => (
+            "c.data_type AS type_name",
+            "CASE WHEN c.data_type = 'NUMBER' AND c.data_precision IS NOT NULL \
+             THEN 'NUMBER(' || c.data_precision || ',' || NVL(c.data_scale, 0) || ')' \
+             WHEN c.data_type = 'NUMBER' AND c.data_scale = 0 THEN 'NUMBER(38,0)' \
+             WHEN c.data_type IN ('CHAR', 'NCHAR', 'VARCHAR2', 'NVARCHAR2') \
+             THEN c.data_type || '(' || c.char_length || ')' \
+             ELSE c.data_type END AS type_name",
+        ),
+        // The others list their types in full already.
+        _ => return Ok(sql),
+    };
+    debug_assert_eq!(sql.matches(short).count(), 1, "{db:?}");
+    Ok(sql.replacen(short, full, 1))
+}
+
 /// Like [`sql_for_dialect`], but applies engine-specific catalog fallbacks
 /// (for example CockroachDB routine definitions) when the profile's
 /// [`DatabaseType`] is known.
@@ -702,8 +747,9 @@ fn mysql_package_from(schema: &str, name: &str) -> String {
 
 fn mysql_sql(query: &MetadataQuery) -> String {
     // `information_schema.*_privileges.grantee` is the quoted `'user'@'host'`
-    // form, which CURRENT_USER() returns unquoted — rebuild it to compare.
-    let current_grantee = "CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')";
+    // form, which CURRENT_USER() returns unquoted — rebuild it to compare. The
+    // user name can hold an `@` itself; the host cannot.
+    let current_grantee = "CONCAT('''', SUBSTRING(CURRENT_USER(), 1, CHAR_LENGTH(CURRENT_USER()) - CHAR_LENGTH(SUBSTRING_INDEX(CURRENT_USER(), '@', -1)) - 1), '''@''', SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''')";
     match query {
         MetadataQuery::Schemas => "SELECT DATABASE() AS name".to_string(),
         MetadataQuery::SchemaObjectCounts => "SELECT DATABASE() AS name, (SELECT COUNT(*) FROM information_schema.tables t WHERE t.table_schema = DATABASE()) + (SELECT COUNT(*) FROM information_schema.routines r WHERE r.routine_schema = DATABASE() AND r.routine_type <> 'PACKAGE BODY') AS object_count".to_string(),
@@ -1821,6 +1867,20 @@ fn oracle_sql(query: &MetadataQuery) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mysql_login_with_an_at_sign_finds_its_own_grants() {
+        for query in [
+            MetadataQuery::ServerPermissions,
+            MetadataQuery::DatabasePermissions {
+                database: "shop".into(),
+            },
+        ] {
+            let sql = sql_for_dialect(&query, MetadataDialect::MySql).unwrap();
+            assert!(!sql.contains("'@', 1)"), "splits at the first @: {sql}");
+            assert!(sql.contains("SUBSTRING_INDEX(CURRENT_USER(), '@', -1)"));
+        }
+    }
 
     // Regression (lazysql #251, https://github.com/jorgerojas26/lazysql/issues/251):
     // the PostgreSQL constraints listing reads pg_constraint directly, so
@@ -3367,6 +3427,31 @@ mod tests {
                 !sql.to_ascii_uppercase().contains("COUNT(*)"),
                 "{dialect:?} must not count rows: {sql}"
             );
+        }
+    }
+
+    #[test]
+    fn full_types_change_only_the_type_of_the_listing() {
+        use DatabaseType::*;
+        for (db, part) in [
+            (SqlServer, "c.precision, N',', c.scale"),
+            (AzureSqlDatabase, "c.max_length / 2"),
+            (Postgres, "c.numeric_scale - 2048"),
+            (CockroachDb, "c.character_maximum_length::text"),
+            (MySql, "c.column_type AS type_name"),
+            (MariaDb, "c.column_type AS type_name"),
+            (Oracle, "NVL(c.data_scale, 0)"),
+        ] {
+            let short = sql_for_engine(&MetadataQuery::AllColumns, db).unwrap();
+            let full = full_column_types_sql(db).unwrap();
+            assert!(full.contains(part), "{db:?}: {full}");
+            assert!(!short.contains(part), "{db:?}: the listing stays short");
+            let end = |sql: &str| sql[sql.rfind("AS type_name").unwrap()..].to_string();
+            assert_eq!(end(&short), end(&full), "{db:?}");
+        }
+        for db in [Sqlite, DuckDb, ClickHouse, Redshift] {
+            let short = sql_for_engine(&MetadataQuery::AllColumns, db).unwrap();
+            assert_eq!(full_column_types_sql(db).unwrap(), short, "{db:?}");
         }
     }
 }

@@ -742,6 +742,159 @@ fn redshift_wrap_rolls_back_and_refuses_truncate() {
     assert!(refused(db, "DELETE FROM t; COMMIT").contains("COMMIT"));
 }
 
+/// A connection that takes data changes only through an approved request reads
+/// on every engine family and refuses each write, naming the way through.
+#[test]
+fn approved_changes_rule_reads_and_refuses_writes_on_every_engine_family() {
+    for db in [
+        DatabaseType::SqlServer,
+        DatabaseType::Postgres,
+        DatabaseType::Redshift,
+        DatabaseType::MySql,
+        DatabaseType::Sqlite,
+        DatabaseType::LibSql,
+        DatabaseType::DuckDb,
+        DatabaseType::ClickHouse,
+        DatabaseType::Oracle,
+        DatabaseType::Snowflake,
+        DatabaseType::BigQuery,
+        DatabaseType::Databricks,
+        DatabaseType::Kusto,
+        DatabaseType::Redis,
+    ] {
+        let (read, write) = match db {
+            DatabaseType::Kusto => ("Events | take 1", ".drop table Events"),
+            DatabaseType::Redis => ("GET k", "SET k 1"),
+            _ => ("SELECT 1 AS n", "DELETE FROM t WHERE id = 1"),
+        };
+        let mut p = profile(db);
+        p.require_approved_changes = true;
+        if let Err(error) = apply_connection_policy_for(&p, read) {
+            panic!("{db:?} should read: {error}");
+        }
+        let message = apply_connection_policy_for(&p, write)
+            .expect_err("a write needs an approved request")
+            .to_string();
+        assert!(
+            message.contains(APPROVED_CHANGES_REFUSAL),
+            "{db:?}: {message}"
+        );
+
+        // With the plain lock on as well, the plain lock is what is named.
+        p.block_all_but_select = true;
+        let message = apply_connection_policy_for(&p, write)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            !message.contains(APPROVED_CHANGES_REFUSAL),
+            "{db:?}: {message}"
+        );
+    }
+}
+
+/// Snowflake runs every part of a `->>` chain, and there is no read-only mode
+/// behind the check.
+#[test]
+fn approved_changes_refuse_a_write_later_in_a_snowflake_chain() {
+    let mut p = profile(DatabaseType::Snowflake);
+    p.require_approved_changes = true;
+    for sql in [
+        "SELECT 1 ->> DELETE FROM t WHERE id = 1",
+        "SELECT 1; DELETE FROM t WHERE id = 1",
+    ] {
+        let error = apply_connection_policy_for(&p, sql).expect_err(sql);
+        assert!(error.to_string().contains(APPROVED_CHANGES_REFUSAL));
+    }
+}
+
+/// A function can write from inside a SELECT, which no parser sees. Where the
+/// database has a read-only mode, a connection that needs approved requests
+/// runs in it, exactly as SQL composed by AI does.
+#[test]
+fn approved_changes_use_the_databases_own_read_only_mode() {
+    let sql = "SELECT purge_orders()";
+    for db in [
+        DatabaseType::SqlServer,
+        DatabaseType::Postgres,
+        DatabaseType::CockroachDb,
+        DatabaseType::Redshift,
+        DatabaseType::MySql,
+        DatabaseType::MariaDb,
+        DatabaseType::Sqlite,
+        DatabaseType::DuckDb,
+        DatabaseType::ClickHouse,
+        DatabaseType::Oracle,
+        DatabaseType::Snowflake,
+        DatabaseType::BigQuery,
+        DatabaseType::Databricks,
+    ] {
+        let mut p = profile(db);
+        p.block_all_but_select = false;
+        p.require_approved_changes = true;
+        let guarded = apply_connection_policy_for(&p, sql).map_err(|e| e.to_string());
+        p.require_approved_changes = false;
+        p.block_all_but_select = true;
+        p.enforce_read_only = true;
+        let enforced = apply_connection_policy_for(&p, sql).map_err(|e| e.to_string());
+        assert_eq!(guarded.is_ok(), enforced.is_ok(), "{db:?}");
+        if let (Ok(guarded), Ok(enforced)) = (guarded, enforced) {
+            assert_eq!(guarded, enforced, "{db:?}");
+        }
+    }
+    let mut p = profile(DatabaseType::Postgres);
+    p.require_approved_changes = true;
+    let sent = apply_connection_policy_for(&p, sql).unwrap();
+    assert!(sent.starts_with("BEGIN READ ONLY"), "{sent}");
+    // The screen names the rule the person can do something about.
+    let refused = apply_connection_policy_for(&p, "SELECT pg_terminate_backend(1)")
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains(APPROVED_CHANGES_REFUSAL), "{refused}");
+}
+
+/// These act outside the read-only transaction, so only their name stops them.
+#[test]
+fn approved_changes_refuse_postgres_functions_that_leave_the_transaction() {
+    for sql in [
+        "SELECT dblink_connect('c', 'dbname=x')",
+        "SELECT dblink_connect_u('c', 'dbname=x')",
+        "SELECT dblink_send_query('c', 'DELETE FROM t')",
+        "SELECT dblink_exec('c', 'DELETE FROM t')",
+        "SELECT dblink_open('c', 'x', 'DELETE FROM t RETURNING 1')",
+        "SELECT * FROM dblink_get_result('c') AS r(x text)",
+        "SELECT public.dblink_exec('c', 'DELETE FROM t')",
+        "SELECT \"dblink_exec\"('c', 'DELETE FROM t')",
+        "SELECT dblink_exec /* x */ ('c', 'DELETE FROM t')",
+        r#"SELECT U&"dblink\005fexec"('c', 'DELETE FROM t')"#,
+        r#"SELECT u&"dblink\005fsend\005fquery"('c', 'DELETE FROM t')"#,
+        r#"SELECT public.U&"dblink!005fexec" UESCAPE '!' ('c', 'DELETE FROM t')"#,
+        r#"SELECT * FROM U&"\0074"  WHERE 1 = 1"#,
+        "SELECT lo_export(1, '/tmp/x')",
+        "SELECT pg_catalog.lo_export(1, '/tmp/x')",
+        "SELECT pg_file_write('x', 'y', false)",
+        "SELECT pg_file_unlink('x')",
+        "SELECT pg_file_rename('x', 'y')",
+        "SELECT pg_file_sync('x')",
+    ] {
+        for db in [
+            DatabaseType::Postgres,
+            DatabaseType::CockroachDb,
+            DatabaseType::YugabyteDb,
+        ] {
+            let mut p = profile(db);
+            p.block_all_but_select = false;
+            p.require_approved_changes = true;
+            let refused = apply_connection_policy_for(&p, sql)
+                .expect_err(sql)
+                .to_string();
+            assert!(
+                refused.contains(APPROVED_CHANGES_REFUSAL),
+                "{sql}: {refused}"
+            );
+        }
+    }
+}
+
 /// T-SQL needs no `;` between statements, so a verb after a finished SELECT
 /// runs. These words are reserved there: bare, they are never a name.
 #[test]
@@ -1309,4 +1462,41 @@ fn many_findings_are_judged_in_proportion_to_the_text() {
             "{db:?}: 64 KB {small:?}, 256 KB {large:?}"
         );
     }
+}
+
+/// `--` needs a space to be a comment on MySQL and MariaDB, and nowhere else.
+/// ClickHouse and BigQuery share other parts of the MySQL dialect.
+#[test]
+fn two_minus_signs_are_read_as_the_engine_reads_them() {
+    let refused = |db: DatabaseType, sql: &str| {
+        let mut p = profile(db);
+        p.require_approved_changes = true;
+        check_connection_policy_for(&p, sql).is_err()
+    };
+    for db in [DatabaseType::MySql, DatabaseType::MariaDb] {
+        for sql in [
+            "SELECT 5--1; DELETE FROM t WHERE id = 1",
+            "--DELETE FROM a; DELETE FROM t WHERE id = 1",
+            "SELECT 5 # x\n; DELETE FROM t WHERE id = 1",
+            "SELECT 5 /*! ; DELETE FROM t WHERE id = 1 */",
+        ] {
+            assert!(refused(db, sql), "{db:?}: {sql}");
+        }
+        assert!(!refused(db, "SELECT 5 -- 1; DELETE FROM t"), "{db:?}");
+        assert!(!refused(db, "SELECT 5--1"), "{db:?}");
+    }
+    for db in [DatabaseType::ClickHouse, DatabaseType::BigQuery] {
+        for sql in ["SELECT 5--1; DELETE FROM t", "--DELETE FROM a;\nSELECT 5"] {
+            assert!(!refused(db, sql), "{db:?}: a comment: {sql}");
+        }
+        for sql in [
+            "SELECT 5--1\n; DELETE FROM t WHERE id = 1",
+            "--SELECT 1;\nDELETE FROM t WHERE id = 1",
+        ] {
+            assert!(refused(db, sql), "{db:?}: {sql}");
+        }
+    }
+    // Not known: every reading counts.
+    let any = "SELECT 5--1; DELETE FROM t WHERE id = 1";
+    assert!(!classify_select_only(any).select_only);
 }

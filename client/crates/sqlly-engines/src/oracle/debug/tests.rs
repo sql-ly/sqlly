@@ -519,10 +519,11 @@ fn protected_connections_are_refused() {
     assert!(debug_refusal(&profile, true, true).is_none());
     // Confirming production never unlocks a read-only connection.
     type Protect = fn(&mut ConnectionProfile);
-    let protections: [Protect; 3] = [
+    let protections: [Protect; 4] = [
         |p| p.block_all_but_select = true,
         |p| p.enforce_read_only = true,
         |p| p.auto_wrap_rollback = true,
+        |p| p.require_approved_changes = true,
     ];
     for protect in protections {
         let mut protected = profile.clone();

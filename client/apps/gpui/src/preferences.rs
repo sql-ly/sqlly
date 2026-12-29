@@ -64,7 +64,7 @@ fn result_formatting_path() -> PathBuf {
     p
 }
 
-fn masking_rules_path() -> PathBuf {
+pub(crate) fn masking_rules_path() -> PathBuf {
     let mut p = preferences_path();
     p.push("masking-rules.json");
     p

@@ -11814,6 +11814,10 @@
           "value": "マスクコピー…",
           "location": "Command Palette → Tools commands: opens Masked Copy"
         },
+        "data_change": {
+          "value": "データ変更…",
+          "location": "Command Palette → Tools commands: command title that opens the Data Change window for previewed and approved UPDATE and DELETE statements."
+        },
         "query_profiler": {
           "location": "Command Palette → Tools commands: command title that opens the SQL Server Query Profiler.",
           "value": "クエリ プロファイラー…"
@@ -12997,6 +13001,10 @@
         "value": "SELECT 以外をすべてブロックする",
         "location": "New/Edit Connection dialog → Connection options: checkbox label among the safety checkboxes; when ticked, only SELECT (read) statements are allowed to run on this connection. Forced on for Production environments."
       },
+      "approved_changes_label": {
+        "value": "データ変更には承認済みの申請が必要",
+        "location": "New/Edit Connection dialog → Connection options: checkbox label under “Block all but SELECT”; when ticked, direct data changes are refused on this connection and only an approved change request can change data."
+      },
       "browse_private_key_button": {
         "value": "参照…",
         "location": "New/Edit Connection dialog → Tunnel / Proxy → SSH tunnel: button beside the Private key file field (key-file authentication) that opens a file picker to choose the SSH private key."
@@ -13568,6 +13576,10 @@
       "summary_select_only": {
         "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: the guardrail that blocks everything but SELECT is on.",
         "value": "SELECT のみ"
+      },
+      "summary_approved_changes": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: data changes need an approved change request.",
+        "value": "承認済みの変更のみ"
       },
       "summary_rollback": {
         "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: the guardrail that wraps execution in a transaction and rolls it back is on.",
@@ -14857,9 +14869,17 @@
         "value": "データを変更するステートメントを実行する前に、AI によって生成されたレビューを要求します。",
         "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: grey explanation under the “Require AI review for data changes” checkbox; data-changing statements must get an AI-written review before they run."
       },
+      "safety_approved_changes_description": {
+        "value": "データの直接変更を拒否します。ここでは承認済みの変更申請だけがデータを変更できます。",
+        "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: grey explanation under the “Require an approved request for data changes” checkbox."
+      },
       "safety_ai_review_label": {
         "value": "データ変更には AI レビューが必要",
         "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: checkbox label (also a row label in Connection Management’s entity editor) that requires an AI review before INSERT, UPDATE, DELETE and similar statements run."
+      },
+      "safety_approved_changes_label": {
+        "value": "データ変更には承認済みの申請が必要",
+        "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: checkbox label (also a row label in Connection Management’s entity editor) that refuses direct data changes on every connection of this client, project or environment."
       },
       "safety_confirmation_description": {
         "value": "データ変更ステートメントを実行する前に確認を求めます。",
@@ -16023,9 +16043,17 @@
         "value": "SELECT のみ",
         "location": "Connections & Settings dialog → Connections pane → Connection list: small badge on a saved connection row that has “Block all but SELECT” turned on, meaning only read queries are allowed; keep SELECT as the SQL keyword."
       },
+      "approved_changes_badge": {
+        "value": "承認済みの変更のみ",
+        "location": "Connections & Settings dialog → Connections pane → Connection list: small badge on a saved connection row that has “Require an approved request for data changes” turned on."
+      },
       "select_only_label": {
         "value": "SELECT 以外をすべてブロック",
         "location": "Connections & Settings dialog → Connections pane → Connection form → Safety group: checkbox label; when on, the connection refuses any statement other than SELECT. Keep SELECT as the SQL keyword."
+      },
+      "approved_changes_label": {
+        "value": "データ変更には承認済みの申請が必要",
+        "location": "Connections & Settings dialog → Connections pane → Connection form → Safety group: checkbox label under “Block all but SELECT”; when on, direct data changes are refused and only an approved change request can change data."
       },
       "select_project_to_remove": {
         "value": "削除するプロジェクトを選択してください。",
@@ -18000,6 +18028,10 @@
       "strip_code": {
         "value": "コードからSQLを取り出す",
         "location": "Query editor → right-click menu → Program Code submenu, and Settings → Keybindings: replaces a selected string literal from program code with the SQL inside it."
+      },
+      "change_data_safely": {
+        "value": "データを安全に変更…",
+        "location": "Editor → Right-click menu (standard commands): command: open the Data Change window with the selected UPDATE or DELETE, or the one under the caret, to preview it before anything changes."
       }
     },
     "date_helper": {
@@ -33876,6 +33908,10 @@
       "report_servers": {
         "value": "レポート サーバー",
         "location": "Menu bar → Tools menu: item opening the Report Servers tab for SQL Server Reporting Services and Power BI Report Server."
+      },
+      "data_change": {
+        "value": "データ変更…",
+        "location": "Application menu bar → Tools menu: menu item that opens the Data Change window, where one UPDATE or DELETE is previewed, approved, run and undone."
       }
     },
     "view": {
@@ -37179,6 +37215,10 @@
         "value": "データ転送にはターゲットへの直接接続が必要です",
         "location": "Tools → Data Transfer dialog → Plan summary box: red blocking error (Run transfer disabled) when the chosen target connection is routed through a relay instead of connecting directly."
       },
+      "target_gone": {
+        "location": "Data Transfer → error below the form: shown when the chosen target connection was deleted, or leads to another server, while the window was open.",
+        "value": "ターゲット接続が削除されたか、現在は別のサーバーを指しています。ターゲットを選び直してください。"
+      },
       "empty_table_instructions": {
         "value": "テーブル一覧を表示するには、ソースのデータベースを選択してください。",
         "location": "Tools → Data Transfer dialog → Table list: dimmed hint shown in the empty table checklist before a source database is chosen, telling the user to pick one so its tables appear."
@@ -37254,6 +37294,18 @@
       "plan_row_estimate_unknown": {
         "value": "推定行数：不明",
         "location": "Tools → Data Transfer dialog → Plan summary box: line of the planned-transfer preview saying the number of rows to copy is not known in advance."
+      },
+      "plan_target_database": {
+        "location": "Tools → Data Transfer dialog → Plan summary box: first line for a target without schemas, several tables.",
+        "value": "{table_count}テーブル → {profile_name} / {database_name}"
+      },
+      "schema_is_another_database": {
+        "location": "Data Transfer → Plan summary box: note shown when the schema field names another database than the chosen target on MySQL, MariaDB or ClickHouse.",
+        "value": "「ターゲットスキーマ」はターゲットデータベース {database_name} ではなく、データベース {schema_name} を指しています。行は {schema_name} に書き込まれます。"
+      },
+      "plan_target_database_one": {
+        "location": "Tools → Data Transfer dialog → Plan summary box: first line for a target without schemas, one table.",
+        "value": "{table_count}テーブル → {profile_name} / {database_name}"
       },
       "plan_target_summary": {
         "value": "{table_count}テーブル → {profile_name} / {database_name}.{schema_name}",
@@ -44313,6 +44365,10 @@
         "value": "サーバーの機能に対応していません：{detail}",
         "location": "Engine-aware actions → Capability error: wrapper shown when the connected server cannot perform the requested operation."
       },
+      "approved_changes_only": {
+        "value": "この接続では、承認済みの変更申請によるデータ変更のみを受け付けます",
+        "location": "Bulk writes outside the query editor (data transfer, restore from file, DACPAC publish, BACPAC import) → error detail, shown after a “Permission denied:” prefix, when the target connection only accepts data changes through an approved change request."
+      },
       "connection": {
         "value": "接続エラー：{detail}",
         "location": "Connection operations → Error presentation: wrapper shown when a server connection fails; preserve the raw diagnostic detail."
@@ -44702,6 +44758,10 @@
       "wallet_folder_invalid": {
         "value": "ウォレットのフォルダー「{folder}」に Oracle で使えない文字が含まれています。",
         "location": "Oracle Connection → Wallet: error when the wallet folder path has a quote or control character that a connect descriptor cannot carry."
+      },
+      "service_name_invalid": {
+        "value": "\"{database}\" は有効な Oracle サービス名または SID ではありません。英字、数字、_ $ # . - のみを使用するか、サーバーに完全な接続文字列を入力してください。",
+        "location": "Connection editor → Oracle → Test connection and Connect: error that the service name or SID has a character that Oracle reads as part of the address; {database} is what was entered."
       }
     },
     "pg": {
@@ -56155,12 +56215,20 @@
         "select_only": {
           "value": "この接続では、SELECT文のみを使用できます。",
           "location": "Row Editor → Connection Policy: reason shown when the SELECT-only connection policy prevents row editing."
+        },
+        "approved_changes": {
+          "value": "この接続では、承認済みの変更申請によるデータ変更のみを受け付けます",
+          "location": "Row Editor → Connection Policy: reason shown when row editing is unavailable because the connection only accepts data changes through an approved change request."
         }
       },
       "errors": {
         "select_only_blocked": {
           "value": "アクセスが拒否されました：この接続ではSELECT文のみを使用できます。",
           "location": "Results grid → Row editing → Save or delete row: error when the connection's SELECT-only policy refuses a row insert, update, or delete."
+        },
+        "approved_changes_blocked": {
+          "value": "アクセスが拒否されました：この接続では、承認済みの変更申請によるデータ変更のみを受け付けます",
+          "location": "Results grid → Row editing → Save or delete row: error when a row insert, update or delete is refused because the connection only accepts data changes through an approved change request."
         },
         "auto_rollback_blocked": {
           "value": "アクセスが拒否されました：この接続はデータの変更を自動的にロールバックするため、行の編集は保存されません。",
@@ -57328,6 +57396,38 @@
           "value": "{table_name}：ClickHouseにはアップサートがありません（行は追加されるだけで、重複はマージされません）。AppendまたはTruncateを使用してから挿入してください",
           "location": "Data Transfer → ClickHouse Upsert: capability guidance shown when upsert is requested for ClickHouse."
         },
+        "same_table": {
+          "location": "Data Transfer → Safety Error: the transfer was refused because a table would be written into itself; {table_name} is the source table.",
+          "value": "{table_name} は転送元と転送先が同じテーブルです。何も変更していません。別の転送先データベースまたはスキーマを選んでください。"
+        },
+        "same_target": {
+          "location": "Data Transfer → Safety Error: refused because two chosen source tables have the same target table.",
+          "value": "{first_table} と {second_table} が同じ転送先テーブルに入り、2 つ目が 1 つ目を置き換えてしまいます。何も変更していません。別々のスキーマへ 1 つずつ転送してください。"
+        },
+        "commit_unknown": {
+          "location": "Data Transfer → Table Error: shown when the final save of a table failed, so its result is not known; keep {detail} last.",
+          "value": "{table_name}: 保存がエラーで終わったため、行が保存されたかどうかわかりません。もう一度転送する前に転送先のテーブルを確認してください。{detail}"
+        },
+        "maybe_same_table": {
+          "location": "Data Transfer → Safety Error: emptying was refused because both servers may hold the same table; {table_name} is the source table.",
+          "value": "転送先の {table_name} が転送元と同じテーブルかどうかを判別できません。空にすると転送元の行が消えるおそれがあるため、何も変更していません。転送先が転送元そのものでも、転送元と同期されるコピーでもないことを確認してください。そのうえで転送先のテーブルをご自分で空にしてから、追加モードを使ってください。"
+        },
+        "delete_changes_child": {
+          "location": "Data Transfer → Safety Error: emptying a MySQL table was refused because of a cascading foreign key; {child_table} is the other table.",
+          "value": "{table_name}: 転送先テーブルを空にすると、外部キーが連動する {child_table} の行も削除または変更されます。何も変更していません。アップサートモードを使うか、先に外部キーを変更してください。"
+        },
+        "mixed_timestamps": {
+          "location": "Data Transfer → MySQL Check: refusal before the first write; TIMESTAMP and DATETIME are MySQL types and stay as they are.",
+          "value": "{table_name}、列 {column_name}: ターゲット列は TIMESTAMP ですが、ソース列にはタイムゾーンがありません。タイムゾーン付きの列と一緒に転送すると時刻がずれます。何も変更されていません。ターゲット列を DATETIME に変更するか、新しいテーブルに転送してください。"
+        },
+        "value_would_change": {
+          "location": "Data Transfer → Value Error: a value would not stay the same in the target column; {data_type} is the type of the target column.",
+          "value": "{table_name}、列 {column_name}: {value} は値を変えずに {data_type} として保存できません"
+        },
+        "column_failed": {
+          "location": "Data Transfer → Value Error: the server refused a value; {detail} is the server's own message, kept as it is.",
+          "value": "{table_name}、列 {column_name}: {detail}"
+        },
         "unsupported_upsert": {
           "location": "Data Transfer → Upsert: capability guidance shown when upsert is requested for a database engine that does not support it.",
           "value": "{table_name}：このデータベースエンジンはアップサートをサポートしていません。AppendまたはTruncateを使用してから挿入してください"
@@ -57342,6 +57442,10 @@
         }
       },
       "mapping": {
+        "default_scale": {
+          "location": "Data Transfer → Type Mapping Warnings: the source column has no precision, so the target type is a guess; more decimal places than it has are rounded.",
+          "value": "{table_name}.{column_name}: {source_type} → {target_type} (精度が不明なため、これより多い小数桁は丸められます)"
+        },
         "encoded": {
           "value": "{table_name}.{column_name}: {source_type} → {target_type}（{storage}としてエンコード）",
           "location": "Data Transfer → Type Mapping Warnings: notice showing the storage encoding selected for a column."
@@ -57367,6 +57471,22 @@
         "identity_not_recreated": {
           "value": "ID/自動増分はターゲット側で再作成されません",
           "location": "Data Transfer → Create Table Warnings: notice shown when identity or auto-increment behavior is omitted."
+        },
+        "mysql_delete": {
+          "location": "Data Transfer → Plan summary box: note for MySQL and MariaDB targets in the truncate mode, shown before the start. Keep SQL words.",
+          "value": "古い行はコピーと同じトランザクションで削除されるため、失敗すると元に戻ります。AUTO_INCREMENT は続きから数えます。テーブルに削除トリガーがある場合、CASCADE なしで自分自身を参照する外部キーがある場合、エンジンがトランザクションに対応していない場合、またはログインからすべての外部キーが見えない可能性がある場合は、元に戻せない TRUNCATE を使います。"
+        },
+        "truncate_not_undone": {
+          "location": "Data Transfer → Truncate Warnings: notice for one MySQL table, shown before it is emptied and in the summary. Keep TRUNCATE.",
+          "value": "{table_name}: TRUNCATE で空にしました。転送が失敗しても、転送先の古い行は戻りません。"
+        },
+        "time_rounded": {
+          "location": "Data Transfer → Value Conversion Warnings: notice shown when a source time has more decimal places than the target keeps.",
+          "value": "{table_name}.{column_name}: 時刻をマイクロ秒に丸めました。転送先が保存できる最小単位です"
+        },
+        "stored_as_utc": {
+          "location": "Data Transfer → Value Conversion Warnings: the target has no type with a time zone, so moments are stored in UTC.",
+          "value": "{table_name}: 転送先はタイムゾーンを保持しないため、タイムゾーン付きの時刻は UTC で保存されます"
         },
         "non_finite_null": {
           "value": "非有限の浮動小数点値はNULLとして送信されました",
@@ -59820,6 +59940,10 @@
           "value": "{profile_name} は本番環境としてタグ付けされています。マスクコピーは、このタグが付いた接続には書き込みません。",
           "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (production target)."
         },
+        "approved_target": {
+          "value": "{profile_name} は承認された申請による変更だけを受け付けるため、コピー先にできません。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (approved target)."
+        },
         "read_only_target": {
           "value": "{profile_name} は読み取り専用のため、コピー先にできません。",
           "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (read only target)."
@@ -60239,6 +60363,366 @@
         "display_mask": {
           "value": "この列は結果グリッドでマスクされています。",
           "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (display mask)."
+        }
+      }
+    },
+    "data_change": {
+      "errors": {
+        "already_run": {
+          "value": "この申請はすでに実行されています。もう一度データを変更するには、新しい申請を作成してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request was run before."
+        },
+        "already_undone": {
+          "value": "その変更はすでに元に戻されています",
+          "location": "Data Change window and sqlly-cli change commands → error message: the run was undone before."
+        },
+        "ambiguous": {
+          "value": "このステートメントの一部は、サーバーの設定によって意味が変わります（多くは値に含まれるバックスラッシュまたは二重引用符が原因です）。別の書き方にしてください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL can be read in two ways, depending on the server's settings."
+        },
+        "assignment": {
+          "value": "{column} の新しい値は「列 = 値」の形で書いてください",
+          "location": "Data Change window and sqlly-cli change commands → error message: a part of the SET list is not “column = value”; {column} is a column name."
+        },
+        "busy": {
+          "value": "このコンピューターで別の変更が実行中です。完了するまで待ってください",
+          "location": "Data Change window and sqlly-cli change commands → error message: a second change was started while one is running."
+        },
+        "cancelled": {
+          "value": "何もコミットされないうちに停止しました",
+          "location": "Data Change window and sqlly-cli change commands → error message: the person cancelled the preview or the run in time."
+        },
+        "clock": {
+          "value": "この申請の日付は、このコンピューターの時刻と矛盾しています。時計を確認してから、申請を作成し直してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request's creation or expiry date cannot be right."
+        },
+        "column_twice": {
+          "value": "列 {column} が 2 回設定されています",
+          "location": "Data Change window and sqlly-cli change commands → error message: a column appears twice in the SET list; {column} is its name."
+        },
+        "column_type": {
+          "value": "SQLLY は {column} を安全に変更できません。データベースが生成する列か、SQLLY が正確に記録できない型の列です",
+          "location": "Data Change window and sqlly-cli change commands → error message: a column cannot be changed through a request; {column} is its name."
+        },
+        "database": {
+          "value": "データベースがエラーを報告しました: {detail}",
+          "location": "Data Change window and sqlly-cli change commands → error message: an error the database returned; {detail} is its own message."
+        },
+        "drifted": {
+          "value": "確認後にデータが変更されたため、承認の内容と一致しません。もう一度プレビューしてください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the rows no longer hold the values that were reviewed."
+        },
+        "engine_unsupported": {
+          "value": "{engine_name} では変更申請を使用できません。不一致があった場合のロールバックを SQLLY が保証できないためです",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection's database engine is not supported; {engine_name} is the product name."
+        },
+        "expired": {
+          "value": "この申請は有効期限が切れています。変更をもう一度プレビューして、新しい申請を作成してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request's expiry date has passed."
+        },
+        "hidden_characters": {
+          "value": "ステートメントに、画面上の見え方を変える不可視文字が含まれています。削除してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL contains characters that cannot be seen."
+        },
+        "history_damaged": {
+          "value": "変更履歴の {line} 行目が編集されたか、破損しています: {path}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the history file was tampered with or is broken; {line} is a line number, {path} the file."
+        },
+        "instead_trigger": {
+          "value": "トリガー {name} がこのステートメントを独自の処理に置き換えるため、何が変更されるか SQLLY にはわかりません",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table has an INSTEAD OF trigger; {name} is the trigger's name."
+        },
+        "key_changed": {
+          "value": "{column} は主キーの一部です。行を追跡できなくなるため、変更申請では変更できません",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement sets a primary key column; {column} is its name."
+        },
+        "key_not_unique": {
+          "value": "一致した 2 つの行のキーが同じため、SQLLY は区別できません",
+          "location": "Data Change window and sqlly-cli change commands → error message: two matching rows share a key."
+        },
+        "key_type": {
+          "value": "SQLLY はキー列 {column} を正確に読み取れません",
+          "location": "Data Change window and sqlly-cli change commands → error message: the key column's type is not supported; {column} is its name."
+        },
+        "keyring": {
+          "value": "変更申請には、このコンピューターの資格情報ストアが必要です: {detail}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the system credential store failed; {detail} is its own message."
+        },
+        "left_to_right": {
+          "value": "{column} は、同じステートメントが先に変更する {used_column} を使用しています。MySQL ではそこで新しい値が使われます。SET リストで {column} を前に移すか、変更を分割してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: MySQL would use a value the same UPDATE has just changed; {column} is set from {used_column}."
+        },
+        "no_column": {
+          "value": "{table} に列 {column} はありません",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement sets a column that does not exist; {table} and {column} are names."
+        },
+        "no_count": {
+          "value": "一致する行数をデータベースが返しませんでした",
+          "location": "Data Change window and sqlly-cli change commands → error message: the row count came back empty."
+        },
+        "no_images": {
+          "value": "この実行の以前の値は、このコンピューターにないか、読み取れなくなっています",
+          "location": "Data Change window and sqlly-cli change commands → error message: the values needed for undo or for checking an outcome are missing."
+        },
+        "no_key": {
+          "value": "{table} には主キーがないため、SQLLY は行を区別することも元に戻すこともできません",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table has no primary key; {table} is its name."
+        },
+        "no_name": {
+          "value": "申請者と承認者がほかの人にわかるように、先に名前を入力してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: a request or decision was signed before a name was entered."
+        },
+        "no_reason": {
+          "value": "この変更が必要な理由を入力してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: a request was created without a reason."
+        },
+        "no_rows": {
+          "value": "一致する行がないため、申請する内容がありません",
+          "location": "Data Change window and sqlly-cli change commands → error message: a request was created although nothing matches the WHERE clause."
+        },
+        "no_run": {
+          "value": "その実行は履歴にありません",
+          "location": "Data Change window and sqlly-cli change commands → error message: the run to look up does not exist."
+        },
+        "no_table": {
+          "value": "このデータベースにテーブル {table} がないか、このログインからは見えません",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table was not found; {table} is the name as written."
+        },
+        "no_where": {
+          "value": "このステートメントには WHERE 句がないため、すべての行が変更されます。変更申請には WHERE 句が必要です",
+          "location": "Data Change window and sqlly-cli change commands → error message: the UPDATE or DELETE has no WHERE clause."
+        },
+        "not_a_request": {
+          "value": "SQLLY が読み取れる変更申請ではありません: {detail}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the chosen file is not a request file; {detail} says what is wrong."
+        },
+        "not_approved": {
+          "value": "この変更には、先に別の人の承認が必要です",
+          "location": "Data Change window and sqlly-cli change commands → error message: nobody has approved the request yet."
+        },
+        "not_transactional": {
+          "value": "{table} は、SQLLY がロックしてロールバックできる通常のテーブルではありません（ビュー、書き換えルール付きのテーブル、またはトランザクション非対応のストレージエンジン）",
+          "location": "Data Change window and sqlly-cli change commands → error message: the object is a view or a table without transactions; {table} is its name."
+        },
+        "other_database": {
+          "value": "テーブルは「スキーマ.テーブル」の形で指定してください。変更申請の対象は、接続先のデータベースだけです",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement names a table in another database."
+        },
+        "other_images": {
+          "value": "記録されたこれらの値は、別の実行のものです",
+          "location": "Data Change window and sqlly-cli change commands → error message: an undo file was given that does not fit the run."
+        },
+        "other_target": {
+          "value": "この申請は {target} 向けのもので、この接続向けではありません",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request belongs to another server or database; {target} names it."
+        },
+        "outcome_open": {
+          "value": "この申請の以前の実行は、データベースから明確な応答がないまま終了しました。先に履歴でその結果を確認してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: an earlier run of the same request has an unknown result."
+        },
+        "own_request": {
+          "value": "この申請はあなたが作成したため、別の人が承認する必要があります",
+          "location": "Data Change window and sqlly-cli change commands → error message: the author tried to approve their own request."
+        },
+        "person_key": {
+          "value": "SQLLY の署名鍵ではありません。「データ変更 > メンバー」からコピーするよう同僚に依頼してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the text entered as a colleague's key is not a key. “Data Change > People” is where it is found."
+        },
+        "person_known": {
+          "value": "その鍵は {name} としてすでに一覧にあります",
+          "location": "Data Change window and sqlly-cli change commands → error message: the key to add is already trusted; {name} is the name it has in the list."
+        },
+        "person_name": {
+          "value": "その人の名前を入力してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: a colleague was added without a name."
+        },
+        "read_only": {
+          "value": "この接続は現在読み取り専用です。承認では解除されません。先に書き込みのロックを解除するか、接続の安全設定を変更してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection refuses writes: SELECT-only, or production not unlocked."
+        },
+        "rejected": {
+          "value": "{name} がこの申請を却下しました",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request was turned down; {name} is the person."
+        },
+        "relayed": {
+          "value": "変更申請には直接接続が必要です。この接続はリレーを経由しています",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection goes through a SQLLY relay."
+        },
+        "rollback_wrap": {
+          "value": "この接続はすべての変更をロールバックするため、承認された変更も保存されません",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection's settings undo every change after it ran."
+        },
+        "row_count": {
+          "value": "ステートメントは {changed} 行を変更しましたが、承認されたのは {expected} 行です",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement hit another number of rows, so nothing was kept; {changed} and {expected} are numbers."
+        },
+        "rows_now": {
+          "value": "現在 {found} 行が一致しますが、承認されたのは {expected} 行です",
+          "location": "Data Change window and sqlly-cli change commands → error message: another number of rows matches than at the review; {found} and {expected} are numbers."
+        },
+        "rows_unexpected": {
+          "value": "ステートメントの実行後、行が確認済みの状態になっていませんでした",
+          "location": "Data Change window and sqlly-cli change commands → error message: the rows read back before the commit were not as reviewed, so nothing was kept."
+        },
+        "shape_changed": {
+          "value": "テーブルの列、トリガー、または外部キーがプレビュー時と異なります。変更されたか、このログインに見えるものが違います。もう一度プレビューしてください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table definition is not the one that was previewed."
+        },
+        "statement_part": {
+          "value": "変更申請に {part} を含めることはできません。どの行が変更されるかを SQLLY が正確に示せないためです",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL uses something a request does not allow; {part} is an SQL word such as LIMIT or a function name."
+        },
+        "statement_shape": {
+          "value": "変更申請は、1 つのテーブルに対する WHERE 句付きの UPDATE または DELETE 1 つです",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL is not a single UPDATE or DELETE."
+        },
+        "statement_too_long": {
+          "value": "ステートメントが長すぎて変更申請にできません（上限は 256 KB）",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL is larger than a request may be."
+        },
+        "storage": {
+          "value": "SQLLY は変更の記録を読み書きできませんでした: {detail}",
+          "location": "Data Change window and sqlly-cli change commands → error message: a file of the history, the people list or a request could not be read or written; {detail} is the system's message."
+        },
+        "stored_differently": {
+          "value": "データベースが {column} に、確認済みの値とは異なる値を保存しました（トリガーや型変換などが原因です）",
+          "location": "Data Change window and sqlly-cli change commands → error message: a stored value is not the reviewed one, so nothing was kept; {column} is a column name."
+        },
+        "tampered": {
+          "value": "この申請は署名後に変更されたため、署名が一致しません。承認も実行もできません",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request file was edited by hand after it was signed."
+        },
+        "too_many_rows": {
+          "value": "{row_count} 行が一致しました。1 つの変更申請で扱えるのは最大 {limit} 行です。小さく分割してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement matches more rows than allowed; {row_count} and {limit} are numbers."
+        },
+        "too_much_data": {
+          "value": "一致した行のデータが 64 MB を超えており、元に戻すための記録ができません。変更を小さく分割してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the matching rows are too large to store for undo."
+        },
+        "undo_conflict": {
+          "value": "何も元に戻していません。実行後に次の行が変更されています: {rows}",
+          "location": "Data Change window and sqlly-cli change commands → error message: rows were changed again after the run, so undo was refused; {rows} lists their keys."
+        },
+        "undo_conflict_masked": {
+          "value": "何も元に戻していません。実行後に変更された行があります。キーがマスクされているため、この変更の行の中での位置を 1 から数えて示します: {rows}",
+          "location": "Data Change window and sqlly-cli change commands → error message: rows were changed again after the run and their key is masked; {rows} lists their positions, such as 2, 5."
+        },
+        "undo_file_exists": {
+          "value": "元に戻すためのファイルがすでに存在します。以前のファイルを失わないように、新しい名前を選択してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the file chosen for the recorded values is already there."
+        },
+        "undo_insert": {
+          "value": "復元した行を「元に戻す」で再び削除することはできません。代わりに新しい DELETE の申請を作成してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: an undo of an undone DELETE was requested."
+        },
+        "undo_shape": {
+          "value": "実行後にテーブルの列またはキーが変更されたため、記録した値が合わなくなっています",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table definition no longer fits the recorded values."
+        },
+        "unknown_approver": {
+          "value": "{name} が承認しましたが、その鍵は信頼するメンバーの一覧にありません。本人と鍵のフィンガープリントを照合してから追加してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the approver's key is not trusted here; {name} is the name they claim."
+        },
+        "unknown_author": {
+          "value": "作成者の鍵（{name}）は信頼するメンバーの一覧にないため、作成者と承認者が別人かどうかを SQLLY は判断できません",
+          "location": "Data Change window and sqlly-cli change commands → error message: the author's key is not trusted here; {name} is the name they claim."
+        },
+        "version": {
+          "value": "この申請は別のバージョンの SQLLY で作成されました。双方を更新してから、作成し直してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request file has another format version."
+        },
+        "was_rolled_back": {
+          "value": "行は以前の値のままなので、変更は保存されていません",
+          "location": "Data Change window and sqlly-cli change commands → error message: the outcome check found that the run was not kept."
+        },
+        "key_checks_off": {
+          "value": "この接続で外部キーのチェックをオンにできませんでした。オフのまま変更すると、他のテーブルに参照先のない行が残ることがあります",
+          "location": "Tools menu → Data Change window: refusal when a MySQL connection does not keep foreign key checks switched on."
+        },
+        "other_warnings": {
+          "value": "行は確認時と同じですが、警告が異なります。このログインや接続では見えるものや動作が違うか、トリガーまたは関連するテーブルが変更された可能性があります。もう一度プレビューしてください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the reviewed rows are the same, but the list of warnings differs from the approved one."
+        },
+        "outcome_contradicted": {
+          "value": "データベースの応答と行の内容からは、この申請の以前の実行がどう終わったかを判断できません。「結果を確認」でも判断できない場合は、行を直接確認して新しい申請を作成してください。この申請は再実行できません",
+          "location": "Data Change window and sqlly-cli change commands → error message: a request cannot run again because an earlier run ended with contradictory answers."
+        },
+        "masked_by_server": {
+          "value": "データベースはこのログインに対して {columns} の実際の値を隠しているため、SQLLY は表示も復元もできません。値を参照できるログインを使用してください",
+          "location": "Tools menu → Data Change window: refusal when SQL Server masks or encrypts columns for this login; {columns} lists them."
+        },
+        "masked_undo": {
+          "value": "この接続でマスクされている列: {columns}。スクリプトには記録した値が表示されます。「元に戻す」なら値を表示せずに復元できます。実行後に行が変更されたため拒否された場合は、結果の列メニューでこれらの列に「この接続ではマスクしない」を選ぶか、設定でマスクをオフにしてから、もう一度スクリプトを取得してください",
+          "location": "Data Change window → History tab → Copy Undo Script, and sqlly-cli change undo --script: refusal because the script would show masked values; {columns} lists the masked columns."
+        },
+        "connections_damaged": {
+          "value": "{file} に保存された接続を読み取れないため、SQLLY はどの列がマスクされているか判断できません: {detail}。ファイルを修復するかバックアップから復元し、SQLLY を再起動してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the file with the saved connections is damaged; {file} is its path, {detail} the system's message."
+        },
+        "run_masks_unknown": {
+          "value": "この実行の接続はもう保存されておらず、マスクされた列も記録されていないため、SQLLY はどの値を隠すべきか判断できません。マスクを設定した接続を追加し直してから、スクリプトを取得してください。「元に戻す」は引き続き使えます",
+          "location": "Data Change window → History tab → Copy Undo Script, and sqlly-cli change undo --script: refusal for a run whose connection was deleted and whose record does not name its masked columns."
+        },
+        "masking_rules_damaged": {
+          "value": "{file} のマスクルールを読み取れないため、SQLLY はどの値を隠すべきか判断できません: {detail}。バックアップからファイルを復元するか、ファイルを削除して組み込みのルールからやり直してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the file with the masking rules is damaged or cannot be opened; {file} is its path, {detail} the system's message."
+        },
+        "masks_changed": {
+          "value": "このプレビューの作成後にマスクされた列: {columns}。値が除外されるように、変更をもう一度プレビューしてください",
+          "location": "Data Change window → Save Request or Run → error message: a masking rule or connection mask was added after the preview; {columns} lists the columns it hides now."
+        },
+        "masked_undo_off": {
+          "value": "マスクされた値のコピーを含む可能性がある列: {columns}。スクリプトには記録した値が表示されます。「元に戻す」なら値を表示せずに復元できます。実行後に行が変更されたため拒否された場合は、設定でマスクをオフにしてスクリプトを取得し、その後マスクをオンに戻してください",
+          "location": "Data Change window → History tab → Copy Undo Script, and sqlly-cli change undo --script: refusal because a changed column may hold a copy of a masked value and no exception would help; {columns} lists the changed columns."
+        },
+        "masked_undo_file": {
+          "value": "この接続でマスクされている列: {columns}。元に戻すためのファイルには記録した値が平文で保存されます。値を暗号化して保管する資格情報ストアのあるコンピューターで実行するか、これらの列に「この接続ではマスクしない」を選んでください",
+          "location": "Terminal → sqlly-cli change run → --undo-file error message: refusal because the readable undo file would hold masked values; {columns} lists the masked columns."
+        },
+        "row_function": {
+          "value": "ここでの {name} が列なのか、関数 {name}() の呼び出しなのかを SQLLY は判断できません。サブクエリの列である場合は、サブクエリ内で列の名前を変更してください。関数を使う場合は {name}(…) と書いてください",
+          "location": "Data Change window → Preview and sqlly-cli change commands → error message: PostgreSQL could read p.name as a column or as a function called with the row p; {name} is that name from the SQL."
+        },
+        "masked_undo_file_off": {
+          "value": "マスクされた値のコピーを含む可能性がある列: {columns}。元に戻すためのファイルには記録した値が平文で保存されます。値を暗号化して保管する資格情報ストアのあるコンピューターで実行するか、この実行の間だけ設定でマスクをオフにしてください",
+          "location": "Terminal → sqlly-cli change run → --undo-file error message: refusal because a changed column may hold a copy of a masked value and no exception would help; {columns} lists the changed columns."
+        },
+        "transaction": {
+          "value": "データベースが SQLLY の要求どおりにトランザクションを扱わなかったため、ロールバックを保証できませんでした",
+          "location": "Tools menu → Data Change window: refusal when the server opened or closed transactions differently than asked."
+        },
+        "trigger_unreadable": {
+          "value": "SQLLY はトリガー {name} を読み取れないため、ロールバックが有効かどうかを確認できません。テーブルに対する VIEW DEFINITION 権限を持つログインを使用してください",
+          "location": "Tools menu → Data Change window: refusal when SQL Server hides a trigger's text from this login; {name} is the trigger's name."
+        },
+        "encoding": {
+          "value": "このデータベースはテキストを {encoding} で保存しています。SQLLY は正確に元に戻すことを保証できません",
+          "location": "Data Change window and sqlly-cli change commands → error message: the database keeps text in an encoding SQLLY cannot restore byte for byte; {encoding} is its name, such as SQL_ASCII."
+        },
+        "identity_one_sided": {
+          "value": "サーバーが自身を識別したのはプレビュー時か現在のどちらか一方だけのため、SQLLY は同じサーバーかどうか判断できません。同じ権限のログインを使うか、もう一度プレビューしてください",
+          "location": "Data Change window and sqlly-cli change commands → error message: the server gave an identity either when the change was previewed or now, but not both times."
+        },
+        "inherited": {
+          "value": "他のテーブルが {table} を継承しており、その行も変更されます。行を保持しているテーブルを指定してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: PostgreSQL table inheritance; {table} is the parent table."
+        },
+        "every_column": {
+          "value": "このログインは {table} のすべての列を読み取れないため、SQLLY は削除した行を完全には元に戻せません。すべての列を読み取れるログインを使用してください",
+          "location": "Data Change window and sqlly-cli change commands → error message: a DELETE is refused because the database login may not read every column; {table} is a table name."
+        },
+        "key_lookup": {
+          "value": "一致した行のうち {row_count} 行をキーで再び見つけられなかったため、SQLLY は結果の確認も取り消しもできません",
+          "location": "Data Change window and sqlly-cli change commands → error message: matching rows were not found again when looked up by primary key; {row_count} is how many."
+        },
+        "text_not_exact": {
+          "value": "{column} には、読み取って書き戻すと変わってしまうテキストが含まれているため、SQLLY は正確に復元できません",
+          "location": "Data Change window and sqlly-cli change commands → error message: a text value would change if it were read and written back; {column} is a column name."
+        },
+        "tunnel_missing": {
+          "value": "この接続は保存済みのトンネルを使いますが、ここでは利用できないため、SQLLY が別のサーバーに接続するおそれがあります",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection names a saved tunnel that this computer or the command line cannot use."
         }
       }
     },
@@ -67532,6 +68016,12 @@
         "location": "Query tab → AI summary strip: small button at the end of the summary band that regenerates the short and long AI summaries of the current query text."
       }
     },
+    "approved_changes": {
+      "refusal": {
+        "value": "この接続では、承認済みの変更申請によるデータ変更のみを受け付けます。",
+        "location": "Workbench → Status bar and tool dialogs → Refused write: reason shown when a write is refused on a connection that needs approved change requests (also the transaction mode tooltip, Maintenance and Object Editor, Redis key dialogs, Data Transfer, DACPAC, Restore from File and Lance tables)."
+      }
+    },
     "azure": {
       "arc_probing": {
         "location": "Status bar → Azure discovery → Link & Connect on an Arc instance: shown while SQLly checks which of an Azure Arc SQL Server's host names or IP addresses answers from this network before connecting; {name} is MACHINE or MACHINE\\INSTANCE.",
@@ -67870,6 +68360,34 @@
       "ai_catalog_unavailable": {
         "value": "AIカタログのメンテナンスは利用できません",
         "location": "Workbench → Status bar: message shown in the browser preview when the Build AI Cache and Embeddings or Clear AI Catalog Data command is run; names the feature that the browser build does not support."
+      },
+      "change_quit_title": {
+        "location": "Quit confirmation dialog → data change in progress: dialog title shown when the user quits SQLLY while a change or its undo is still running.",
+        "value": "データの変更がまだ実行中です"
+      },
+      "copy_quit_title": {
+        "location": "Quit confirmation dialog → masked copy in progress: dialog title shown when the user quits SQLLY while a masked copy is still running.",
+        "value": "マスクコピーがまだ実行中です"
+      },
+      "copy_quit_description": {
+        "location": "Quit confirmation dialog → masked copy in progress: body text shown when the user quits SQLLY while a masked copy into a database is still running.",
+        "value": "今終了すると、マスクコピーは未完了のまま停止します。行が取り消されることがあり、作成されたテーブルがコピー先に残ることがあります。コピーをやり直す前にコピー先を確認してください。"
+      },
+      "script_quit_description": {
+        "location": "Quit confirmation dialog → masked copy in progress: body text shown when the user quits SQLLY while a masked copy that writes a script file is still running.",
+        "value": "今終了すると、マスクコピーはスクリプトファイルを書き出さずに停止し、最初からやり直す必要があります。"
+      },
+      "change_quit_description": {
+        "location": "Quit confirmation dialog → data change in progress: body text shown when the user quits SQLLY while a change or its undo is still running.",
+        "value": "今終了すると、変更がロールバックされることがあります。その後、データ変更ウィンドウの「履歴」タブにある「結果を確認」で、どうなったかを確認できます。そこに変更が表示されていない場合、SQLLY はまだコミットしていませんでした。"
+      },
+      "change_quit_confirm": {
+        "location": "Quit confirmation dialog → data change in progress: button that quits at once shown when the user quits SQLLY while a change or its undo is still running.",
+        "value": "このまま終了"
+      },
+      "change_quit_cancel": {
+        "location": "Quit confirmation dialog → data change in progress: button that closes the dialog and lets the change finish shown when the user quits SQLLY while a change or its undo is still running.",
+        "value": "待機"
       },
       "ai_quit_cancel": {
         "value": "待機",
@@ -72000,6 +72518,10 @@
       "locked": {
         "value": "読み取り専用",
         "location": "Workbench → status bar → read-only connection chip while writes are locked: connection mode label."
+      },
+      "approved_changes": {
+        "value": "承認済みの変更のみ",
+        "location": "Workbench → Status bar → Read-only connection chip: label shown instead of “Read-only” when the connection, or its client, project or environment, only accepts data changes through an approved change request."
       },
       "unlocked": {
         "value": "読み取り専用 ロック解除中 {remaining}",
@@ -107203,6 +107725,14 @@
         "value": "コピー先データベースを選んでください。",
         "location": "Tools → Masked Copy → Copy step: reason the button is off while no target database is chosen."
       },
+      "source_gone": {
+        "value": "ソース接続が削除されたか、現在は別のサーバーを指しています。ソースを選び直してください。",
+        "location": "Tools → Masked Copy → Copy step: reason the button is off when the source connection was deleted or leads to another server since it was chosen."
+      },
+      "target_gone": {
+        "value": "ターゲット接続が削除されたか、現在は別のサーバーを指しています。ターゲットを選び直してください。",
+        "location": "Tools → Masked Copy → Copy step: reason the button is off when the target connection was deleted or leads to another server since it was chosen."
+      },
       "not_anonymous": {
         "value": "マスクしたデータは仮名化されたものであり、匿名ではありません。残った情報から個人が分かる場合があります。",
         "location": "Tools → Masked Copy → Copy step: last line for \"not anonymous\"."
@@ -107318,6 +107848,702 @@
       "finished_check": {
         "value": "{row_count} 行をコピーしました (確認事項あり)",
         "location": "Tools → Masked Copy → Result: status and heading when no original was found but something needs a look"
+      }
+    }
+  },
+  "data_change": {
+    "window": {
+      "title": {
+        "value": "データ変更",
+        "location": "Tools menu → Data Change window: text in the title bar."
+      },
+      "change_tab": {
+        "value": "変更",
+        "location": "Data Change window → first tab: write, preview, request and run a change."
+      },
+      "history_tab": {
+        "value": "履歴",
+        "location": "Data Change window → second tab: list of the changes run on this computer."
+      },
+      "people_tab": {
+        "value": "メンバー",
+        "location": "Data Change window → third tab: your signing key and the colleagues whose approval you trust."
+      },
+      "open_request": {
+        "value": "申請を開く…",
+        "location": "Data Change window → footer button: choose a change request file, usually from a colleague, to review or run."
+      },
+      "still_running": {
+        "value": "変更はまだ実行中です。結果を待つか、キャンセルしてください。",
+        "location": "Data Change window → message bar: the window was asked to close, or to take another statement, while a change is running."
+      }
+    },
+    "connection": {
+      "label": {
+        "value": "接続",
+        "location": "Data Change window → connection list: accessible name for screen readers."
+      },
+      "placeholder": {
+        "value": "接続を選択",
+        "location": "Data Change window → connection list: text shown while no connection is chosen."
+      },
+      "production": {
+        "value": "本番環境の接続です。ここでの変更は実データに反映されます。",
+        "location": "Tools menu → Data Change window: red banner under the connection when it is a production connection."
+      }
+    },
+    "busy": {
+      "connecting": {
+        "value": "接続しています…",
+        "location": "Data Change window → progress line: checking the connection's settings and signing in, before the work starts."
+      },
+      "previewing": {
+        "value": "変更対象の行を読み込んでいます…",
+        "location": "Data Change window → progress line: reading the rows a statement would change."
+      },
+      "running": {
+        "value": "変更を実行しています…",
+        "location": "Data Change window → progress line: the approved change is running in the database."
+      },
+      "stopping": {
+        "value": "停止しています。データベースの応答を待っています…",
+        "location": "Data Change window → progress line after Cancel was pressed during a run: waiting for the database to say how it ended."
+      },
+      "checking": {
+        "value": "実行の結果を確認しています…",
+        "location": "Data Change window → progress line: looking in the database whether an earlier run was kept."
+      },
+      "cancel": {
+        "value": "キャンセル",
+        "location": "Data Change window → button beside the progress line: stop the preview or the run."
+      }
+    },
+    "change": {
+      "statement_label": {
+        "value": "ステートメント",
+        "location": "Data Change window → Change tab: label of the SQL editor."
+      },
+      "statement_placeholder": {
+        "value": "UPDATE customers SET city = 'Lyon' WHERE id = 42",
+        "location": "Data Change window → Change tab → SQL editor: example shown while it is empty. Keep the SQL as it is."
+      },
+      "statement_rules": {
+        "value": "主キーのある 1 つのテーブルに対する、WHERE 句付きの UPDATE または DELETE を 1 つ。プレビューでは何も変更されません。",
+        "location": "Data Change window → Change tab: grey text under the SQL editor. UPDATE, DELETE and WHERE are SQL words."
+      },
+      "preview": {
+        "value": "プレビュー",
+        "location": "Data Change window → footer button: read the rows the statement would change, without changing them."
+      },
+      "save_request": {
+        "value": "申請を保存…",
+        "location": "Data Change window → footer button: sign the previewed change and save it as a file for a colleague."
+      },
+      "run_now": {
+        "value": "実行",
+        "location": "Data Change window → footer button: run the previewed change without a second person."
+      },
+      "run_needs_approval": {
+        "value": "申請を保存し、別の人に承認を依頼してください。",
+        "location": "Data Change window → footer, beside the disabled Run button of a preview: why it cannot run yet."
+      },
+      "reason_label": {
+        "value": "理由",
+        "location": "Data Change window → Change tab: label of the required text field for why the change is needed."
+      },
+      "reason_placeholder": {
+        "value": "この変更が必要な理由",
+        "location": "Data Change window → Change tab → Reason field: hint shown while it is empty."
+      },
+      "reason_needed": {
+        "value": "保存または実行するには理由を入力してください。",
+        "location": "Data Change window → Change tab: grey text shown while the Reason field is empty and the change can be neither saved nor run."
+      },
+      "ticket_label": {
+        "value": "チケット（任意）",
+        "location": "Data Change window → Change tab: label of the optional field for an issue-tracker number."
+      },
+      "ticket_placeholder": {
+        "value": "例: OPS-1234",
+        "location": "Data Change window → Change tab → Ticket field: hint shown while it is empty, an example issue number."
+      },
+      "second_person": {
+        "value": "別の人の承認が必要",
+        "location": "Data Change window → Change tab: checkbox label; when ticked, a colleague must approve the change before it can run."
+      },
+      "second_person_forced": {
+        "value": "この接続の設定では、すべてのデータ変更に承認済みの申請が必要です。",
+        "location": "Data Change window → Change tab: grey text under the ticked, disabled “Needs a second person” checkbox."
+      },
+      "undo_title": {
+        "value": "{table} への変更を元に戻す",
+        "location": "Data Change window → Change tab: heading of an undo that was just prepared from the history; {table} is the table's name."
+      },
+      "undo_detail": {
+        "value": "実行前に記録した値に戻します。これは新しい申請であり、改めて承認と実行が必要です。",
+        "location": "Data Change window → Change tab: grey text under the heading of a prepared undo."
+      },
+      "discard_undo": {
+        "value": "取り消しを破棄",
+        "location": "Data Change window → Change tab: button that drops the prepared undo and returns to the SQL editor."
+      }
+    },
+    "rows": {
+      "update": {
+        "value": "更新する行: {count}",
+        "location": "Tools menu → Data Change window: row count of an UPDATE; {count} is a number."
+      },
+      "delete": {
+        "value": "削除する行: {count}",
+        "location": "Tools menu → Data Change window: row count of a DELETE; {count} is a number."
+      },
+      "insert": {
+        "value": "元に戻す行: {count}",
+        "location": "Tools menu → Data Change window: row count of an undo that puts deleted rows back; {count} is a number."
+      },
+      "all_columns": {
+        "value": "すべての列を表示",
+        "location": "Data Change window → checkbox above the grid: show unchanged columns as well."
+      },
+      "partial": {
+        "value": "{total} 行のうち最初の {shown} 行を表示しています。件数と検証はすべての行が対象です。",
+        "location": "Tools menu → Data Change window: grey text above the grid when it leaves rows out; {shown} and {total} are numbers."
+      }
+    },
+    "grid": {
+      "key": {
+        "value": "{column}（キー）",
+        "location": "Tools menu → Data Change window: grid heading of a primary key column; {column} is its name."
+      },
+      "before": {
+        "value": "{column}（変更前）",
+        "location": "Tools menu → Data Change window: grid heading of a changed column's current value; {column} is its name."
+      },
+      "after": {
+        "value": "{column}（変更後）",
+        "location": "Tools menu → Data Change window: grid heading of a changed column's new value; {column} is its name."
+      },
+      "decided_at_run": {
+        "value": "実行時に決定",
+        "location": "Tools menu → Data Change window: grid cell of a new value the database works out only when the change runs, such as the current time."
+      }
+    },
+    "warning": {
+      "trigger": {
+        "value": "トリガー {name} も実行されます。元に戻しても、トリガーの処理は取り消されません。",
+        "location": "Tools menu → Data Change window: warning about a table trigger; {name} is the trigger's name."
+      },
+      "cascade": {
+        "value": "{action} は {table} にも及びます（行数: {count}）。元に戻しても復元されません。それらに依存する行も変わる可能性があります。",
+        "location": "Tools menu → Data Change window: warning about a foreign key; {action} is SQL such as ON DELETE CASCADE, {count} a number, {table} the other table."
+      },
+      "cascade_uncounted": {
+        "value": "{action} は {table} にも及びますが、SQLLY は行数を数えられませんでした。元に戻しても復元されません。それらに依存する行も変わる可能性があります。",
+        "location": "Tools menu → Data Change window: warning about a foreign key whose rows could not be counted; {action} is SQL such as ON DELETE CASCADE, {table} the other table."
+      },
+      "decided_at_run": {
+        "value": "{column} の値は変更の実行時に決まるため、プレビューには表示できません。",
+        "location": "Tools menu → Data Change window: warning about a new value that is not known yet, such as the current time; {column} is a column name."
+      },
+      "filter_decided_at_run": {
+        "value": "WHERE 句は読み取るたびに別の行に一致する可能性があります。実行時にそうなった場合は、何も変更されません。",
+        "location": "Tools menu → Data Change window: warning about a WHERE clause that uses the current time or user, or takes only some rows (LIMIT, TOP)."
+      },
+      "not_recorded": {
+        "value": "SQLLY は {column} を記録できないため、元に戻しても復元されません。",
+        "location": "Tools menu → Data Change window: warning about a column whose type cannot be stored exactly; {column} is a column name."
+      },
+      "undo_limits": {
+        "value": "元に戻せるのは、この変更の一部だけです。",
+        "location": "Tools menu → Data Change window: last warning when triggers, cascades or unrecorded columns are involved."
+      },
+      "hidden": {
+        "value": "マスクされ、申請ファイルに含まれない列: {columns}。ステートメント自体は、含まれる値も含めてそのまま保存されます。",
+        "location": "Tools menu → Data Change window: warning about masked columns; {columns} is a list of column names."
+      },
+      "automatic": {
+        "value": "データベースは {column} も自動的に更新します。元に戻す操作ではこの列は復元されません。",
+        "location": "Tools menu → Data Change window: warning about a column MySQL updates by itself; {column} is a column name."
+      },
+      "hidden_triggers": {
+        "value": "このログインにはテーブルのすべてのトリガーが表示されない場合があります。ほかのトリガーも実行される可能性があります。",
+        "location": "Tools menu → Data Change window: warning when this login has no right to see all triggers of the table."
+      },
+      "server_changed": {
+        "value": "フェールオーバー後などで、このアドレスで応答しているサーバーが変更の実行時とは異なります。SQLLY は記録されたすべての値をそこの行と比較しました。",
+        "location": "Tools menu → Data Change window: warning on an undo when a different server answers at the same address, for example after a failover."
+      },
+      "row_policy": {
+        "value": "行ポリシーにより、このテーブルの一部の行がこのログインから見えない場合があります。見えない行は数えられず、変更もされません。",
+        "location": "Tools menu → Data Change window: warning when row-level security is active on the table for this login."
+      },
+      "key_checks_were_off": {
+        "value": "この接続では外部キーのチェックがオフになっています。この変更では SQLLY がオンにします。",
+        "location": "Tools menu → Data Change window: warning when the startup SQL or the MySQL server had switched off foreign key checks."
+      },
+      "replica_role": {
+        "value": "このセッションのロールは replica のため、外部キーと通常のトリガーは動作しません。他のテーブルに参照先のない行が残ることがあります。",
+        "location": "Tools menu → Data Change window: warning when a PostgreSQL session runs with session_replication_role set to replica."
+      },
+      "unrecognized": {
+        "value": "新しいバージョンの SQLLY が、このバージョンでは認識できない警告を記録しました。",
+        "location": "Tools menu → Data Change window → History: stands for a warning kind that a newer version of the app wrote to the history file."
+      },
+      "cascade_triggers": {
+        "value": "{warning}そのテーブルのトリガーも実行される可能性があります。",
+        "location": "Tools menu → Data Change window: {warning} is the whole warning about a foreign key; this adds a sentence about triggers on the other table."
+      },
+      "hidden_row_policies": {
+        "value": "行ポリシーがこのテーブルの行を隠しているかどうかを、SQLLY では判断できません。見えない行は数えられず、変更もされません。",
+        "location": "Tools menu → Data Change window: warning when SQLLY has no way to find out whether a row-level security policy applies to the table."
+      },
+      "hidden_foreign_keys": {
+        "value": "このテーブルを参照する外部キーがほかにもあるかどうかを、SQLLY では判断できません。他のテーブルの行も削除または変更されることがあります。",
+        "location": "Tools menu → Data Change window: warning when SQLLY has no way to find out whether other tables have foreign keys that refer to this one."
+      },
+      "already_set": {
+        "value": "すでに新しい値になっている行: {count}。件数には含まれますが、変更されません。",
+        "location": "Tools menu → Data Change window: warning about matching rows whose values the change would not alter; {count} is a number."
+      }
+    },
+    "who": {
+      "you": {
+        "value": "あなた",
+        "location": "Tools menu → Data Change window: stands for the person using this computer wherever an author, approver or runner is named."
+      },
+      "unknown_key": {
+        "value": "不明な鍵 {fingerprint}",
+        "location": "Tools menu → Data Change window: stands for a person whose signing key is not in the trusted list; {fingerprint} is a short code."
+      }
+    },
+    "errors": {
+      "connection_gone": {
+        "value": "この接続はもう保存されていません。別の接続を選択してください。",
+        "location": "Data Change window → error: the chosen connection was deleted from the saved connections, or none is chosen."
+      },
+      "sign_in": {
+        "value": "SQLLY はこの接続にサインインできませんでした。理由はステータスバーに表示されています。",
+        "location": "Data Change window → error: loading the password or signing in failed; the reason is in the main window's status bar."
+      },
+      "file_changed": {
+        "value": "ファイルの内容が、表示中の申請とは別のものになっています。もう一度開いてください。",
+        "location": "Data Change window → error: the request file on disk now holds a different change than the one on screen."
+      },
+      "blocked": {
+        "value": "この変更は現在実行できません。",
+        "location": "Data Change window → error: a general refusal of the run by the workbench, without a more exact reason."
+      },
+      "tenant_check": {
+        "value": "ここではテナントの絞り込みが必須ですが、ステートメントを検査できませんでした: {error}",
+        "location": "Data Change window → error: the required check for a tenant filter could not be made, so the change does not run; {error} is the reason."
+      }
+    },
+    "request": {
+      "change_title": {
+        "value": "{table} の変更申請",
+        "location": "Tools menu → Data Change window: heading of an opened request for an UPDATE or DELETE; {table} is the table's name."
+      },
+      "undo_title": {
+        "value": "{table} への変更を元に戻す申請",
+        "location": "Tools menu → Data Change window: heading of an opened request that undoes an earlier run; {table} is the table's name."
+      },
+      "back": {
+        "value": "ステートメントに戻る",
+        "location": "Data Change window → button beside an opened request's heading: close the request and return to the SQL editor."
+      },
+      "target": {
+        "value": "対象",
+        "location": "Data Change window → opened request: label before the server and database it was made for."
+      },
+      "reason": {
+        "value": "理由",
+        "location": "Data Change window → opened request: label before the reason its author gave."
+      },
+      "ticket": {
+        "value": "チケット",
+        "location": "Data Change window → opened request: label before the issue-tracker number its author gave."
+      },
+      "author": {
+        "value": "作成者",
+        "location": "Data Change window → opened request: label before the person who signed the request."
+      },
+      "created": {
+        "value": "作成日時",
+        "location": "Data Change window → opened request: label before the date it was made."
+      },
+      "expires": {
+        "value": "有効期限",
+        "location": "Data Change window → opened request: label before the date after which it can no longer run."
+      },
+      "file": {
+        "value": "ファイル",
+        "location": "Data Change window → opened request: label before the path of its file."
+      },
+      "saved": {
+        "value": "申請を保存しました。承認する人にファイルを送ってください。",
+        "location": "Tools menu → Data Change window: message bar after a request was saved."
+      },
+      "approval_title": {
+        "value": "承認",
+        "location": "Data Change window → opened request: heading above its approval state and decisions."
+      },
+      "checking": {
+        "value": "申請を確認しています…",
+        "location": "Tools menu → Data Change window: footer, beside the disabled Run button, while an opened request's signatures are verified."
+      },
+      "checking_signatures": {
+        "value": "署名を確認しています…",
+        "location": "Data Change window → opened request → Approval: shown while its signatures are verified."
+      },
+      "state_not_required": {
+        "value": "この申請は、別の人の承認なしで実行できます。",
+        "location": "Data Change window → opened request → Approval: no second person is needed."
+      },
+      "state_approved": {
+        "value": "信頼するメンバーが承認しました。",
+        "location": "Data Change window → opened request → Approval: a trusted person approved it."
+      },
+      "state_waiting": {
+        "value": "別の人の承認を待っています。",
+        "location": "Data Change window → opened request → Approval: nobody has approved it yet."
+      },
+      "state_rejected": {
+        "value": "却下されました。",
+        "location": "Data Change window → opened request → Approval: somebody turned it down."
+      },
+      "approved_line": {
+        "value": "承認: {who}、{time}",
+        "location": "Data Change window → opened request: one approval; {who} is a trusted name, “You” or an unknown key, {time} a date and time."
+      },
+      "rejected_line": {
+        "value": "却下: {who}、{time}",
+        "location": "Data Change window → opened request: one rejection; {who} is a trusted name, “You” or an unknown key, {time} a date and time."
+      },
+      "ran_line": {
+        "value": "実行・コミット済み: {who}、{time}、行数: {count}",
+        "location": "Data Change window → opened request: note that it was run and kept; {who} is a trusted name, “You” or an unknown key, {time} a date and time, {count} a number of rows."
+      },
+      "ran_unknown_line": {
+        "value": "実行済み、結果不明: {who}、{time}",
+        "location": "Data Change window → opened request: note that it was run but the database never confirmed the result; {who} is a trusted name, “You” or an unknown key, {time} a date and time."
+      },
+      "comment_label": {
+        "value": "コメント",
+        "location": "Data Change window → opened request: label of the text field for a comment with an approval or rejection."
+      },
+      "comment_placeholder": {
+        "value": "判断に添えるメモ（任意）",
+        "location": "Data Change window → opened request → Comment field: hint shown while it is empty."
+      },
+      "approve": {
+        "value": "承認",
+        "location": "Data Change window → opened request: button that signs an approval into the file."
+      },
+      "reject": {
+        "value": "却下",
+        "location": "Data Change window → opened request: button that signs a rejection into the file."
+      },
+      "own_request": {
+        "value": "この申請はあなたが作成したため、別の人の承認が必要です。却下することはできます。",
+        "location": "Data Change window → opened request: grey text beside the disabled Approve button of your own request."
+      },
+      "approval_saved": {
+        "value": "承認をファイルに保存しました。実行する人にファイルを返送してください。",
+        "location": "Tools menu → Data Change window: message bar after approving a request."
+      },
+      "rejection_saved": {
+        "value": "却下をファイルに保存しました。",
+        "location": "Tools menu → Data Change window: message bar after rejecting a request."
+      },
+      "run": {
+        "value": "申請を実行",
+        "location": "Data Change window → footer button of an opened request: run the change in the database."
+      },
+      "already_run": {
+        "value": "この申請はすでに実行されています。",
+        "location": "Data Change window → footer, beside the disabled Run button: the request on screen was just run, or its outcome is not known yet."
+      },
+      "choose_connection": {
+        "value": "実行する接続を選択してください。",
+        "location": "Data Change window → footer, beside the disabled Run button: no connection is chosen."
+      },
+      "was_rejected": {
+        "value": "この申請は却下されました。",
+        "location": "Data Change window → why a request cannot run: it was turned down. The person is listed separately."
+      },
+      "unknown_author": {
+        "value": "作成者の鍵 {fingerprint} は信頼するメンバーの一覧にないため、作成者と承認者が別人かどうかを SQLLY は判断できません。作成者とフィンガープリントを照合してから、「メンバー」で鍵を追加してください。",
+        "location": "Data Change window → why a request cannot run: its author's key is not in the trusted list; {fingerprint} is a short code. People is the tab's name."
+      },
+      "unknown_approver": {
+        "value": "鍵 {fingerprint} で承認されていますが、この鍵は信頼するメンバーの一覧にありません。承認者とフィンガープリントを照合してから、「メンバー」で鍵を追加してください。",
+        "location": "Data Change window → why a request cannot run: the key that approved it is not in the trusted list; {fingerprint} is a short code. People is the tab's name."
+      },
+      "unseen": {
+        "value": "このファイルには変更対象の行や値の一部が含まれていないため、すべてが見えているわけではありません。残りを確認するには、自分の接続でこのステートメントをプレビューしてください。",
+        "location": "Tools menu → Data Change window: warning above the Approve button when the file does not hold every row or value."
+      },
+      "unseen_masked": {
+        "value": "マスクのルールにより、このファイルが変更する値の一部が隠れているため、すべては表示されていません。表示するには、それらの列に「この接続ではマスクしない」を選んでください。このアドレスを使う保存済みの接続が複数ある場合は、それぞれの接続で選んでください。",
+        "location": "Tools menu → Data Change window: warning above the Approve button when the reader's own masking rules hide values the file does hold."
+      },
+      "accept_unseen": {
+        "value": "このファイルですべてを確認できないまま承認する",
+        "location": "Tools menu → Data Change window: checkbox that enables Approve when the file leaves rows or values out."
+      }
+    },
+    "review": {
+      "title": {
+        "value": "この変更を実行しますか？",
+        "location": "Tools menu → Data Change window: heading of the confirmation shown before a change runs."
+      },
+      "production_title": {
+        "value": "この変更を本番環境で実行しますか？",
+        "location": "Tools menu → Data Change window: heading of the confirmation shown before a change runs on a production connection."
+      },
+      "unbounded": {
+        "value": "このステートメントは、テーブルのすべての行を変更する可能性があります。",
+        "location": "Data Change window → confirmation: warning that the statement has no real filter."
+      },
+      "ai_reading": {
+        "value": "この接続で必須の AI レビューを待っています…",
+        "location": "Data Change window → confirmation: waiting for the AI review this connection requires."
+      },
+      "ai_answer": {
+        "value": "AI レビュー",
+        "location": "Data Change window → confirmation: label above the AI's review of the statement."
+      },
+      "ai_failed": {
+        "value": "この接続では AI レビューが必須ですが、失敗したため何も実行されませんでした: {error}",
+        "location": "Data Change window → error: the AI review this connection requires could not be made, so the change does not run; {error} is the reason."
+      },
+      "cancel": {
+        "value": "実行しない",
+        "location": "Data Change window → confirmation: button that does not run the change."
+      },
+      "run": {
+        "value": "変更を実行",
+        "location": "Data Change window → confirmation: button that runs the change."
+      }
+    },
+    "outcome": {
+      "committed": {
+        "value": "コミットしました。この変更の対象行: {count}",
+        "location": "Tools menu → Data Change window: result after a run that was kept; {count} is the number of rows the request covers, including rows that already held the new values."
+      },
+      "rolled_back": {
+        "value": "この変更はロールバックされました。",
+        "location": "Tools menu → Data Change window: result after a run that was not kept; the reason follows on the next line."
+      },
+      "unknown": {
+        "value": "結果不明",
+        "location": "Tools menu → Data Change window: result when the connection broke during the commit."
+      },
+      "unknown_detail": {
+        "value": "この変更が保存されたかどうかを SQLLY は判断できません。ほかの操作をする前に結果を確認してください。",
+        "location": "Tools menu → Data Change window: text under “Outcome unknown” after a run."
+      },
+      "check_outcome": {
+        "value": "結果を確認",
+        "location": "Data Change window → button under “Outcome unknown” after a run: look in the database whether the change was kept."
+      },
+      "trigger_wrote": {
+        "value": "トリガーが独自に何かを書き込んだ可能性があります。",
+        "location": "Tools menu → Data Change window: line under “This change was rolled back.” when the table has a trigger, which can write something that is not part of the change."
+      },
+      "also_changed": {
+        "value": "ほかの列も変更されました（通常はトリガーによるもの）: {columns}。元に戻しても、これらの列はそのままです。",
+        "location": "Data Change window → result after a run: columns the statement did not set but that changed, usually through a trigger; {columns} is a list of names."
+      },
+      "receipt_not_saved": {
+        "value": "実行は完了しましたが、申請ファイルに記録できませんでした: {error}",
+        "location": "Data Change window → result after a run: the run is over, but the note saying so could not be written to the request file; {error} is the reason."
+      }
+    },
+    "settled": {
+      "committed": {
+        "value": "確認しました: 変更は保存されています。",
+        "location": "Data Change window → message bar after Check Outcome: the change is in the database."
+      },
+      "rolled_back": {
+        "value": "確認しました: 変更は保存されていません。行は以前の値のままです。",
+        "location": "Data Change window → message bar after Check Outcome: the change is not in the database."
+      },
+      "unknown": {
+        "value": "確認しましたが、まだ不明です: 行を見ても変更が保存されたかどうかわかりません。直接確認してください。",
+        "location": "Data Change window → message bar after Check Outcome: the rows do not settle it."
+      }
+    },
+    "history": {
+      "loading": {
+        "value": "履歴を読み込んでいます…",
+        "location": "Data Change window → History tab: shown while the list is read."
+      },
+      "empty": {
+        "value": "このコンピューターではまだ変更が実行されていません。実行すると、申請者、承認者、元に戻す方法とともにここに表示されます。",
+        "location": "Data Change window → History tab: shown when no change was ever run on this computer."
+      },
+      "undo_note": {
+        "value": "「元に戻す」と「結果を確認」は上で選択した接続を使用します。「元に戻す」は新しい申請を準備するだけで、それ自体は何も変更しません。",
+        "location": "Data Change window → History tab: grey text above the list."
+      },
+      "committed": {
+        "value": "コミット済み",
+        "location": "Data Change window → History tab: outcome of a run whose change was kept."
+      },
+      "rolled_back": {
+        "value": "ロールバック済み",
+        "location": "Data Change window → History tab: outcome of a run whose change was rolled back."
+      },
+      "unknown": {
+        "value": "結果不明",
+        "location": "Data Change window → History tab: outcome of a run the database never confirmed."
+      },
+      "undone": {
+        "value": "元に戻しました",
+        "location": "Data Change window → History tab: outcome of a run that a later run has undone."
+      },
+      "people_approved": {
+        "value": "申請者: {author}。承認者: {approver}。",
+        "location": "Data Change window → History tab: who was involved in a run; {author} and {approver} are names, “You” or an unknown key."
+      },
+      "people_unapproved": {
+        "value": "申請者: {author}。別の人の承認なし。",
+        "location": "Data Change window → History tab: who asked for a run that needed no approval; {author} is a name, “You” or an unknown key."
+      },
+      "details": {
+        "value": "詳細",
+        "location": "Data Change window → History tab: button that shows a run's statement and other details."
+      },
+      "hide_details": {
+        "value": "詳細を隠す",
+        "location": "Data Change window → History tab: button that hides a run's details again."
+      },
+      "check_outcome": {
+        "value": "結果を確認",
+        "location": "Data Change window → History tab: button on a run with an unknown outcome: look in the database whether the change was kept."
+      },
+      "undo": {
+        "value": "元に戻す…",
+        "location": "Data Change window → History tab: button that prepares a request to put a run's previous values back."
+      },
+      "copy_script": {
+        "value": "元に戻すスクリプトをコピー",
+        "location": "Data Change window → History tab: button that copies the SQL that would put a run's previous values back."
+      },
+      "script_copied": {
+        "value": "元に戻すスクリプトをコピーしました。記録した値が入っています。",
+        "location": "Tools menu → Data Change window: message bar after Copy Undo Script."
+      },
+      "show_more": {
+        "value": "以前の実行を表示（{count}）",
+        "location": "Data Change window → History tab: button under the list; {count} is how many older runs are not shown yet."
+      },
+      "was_undo": {
+        "value": "この実行は、以前の実行で記録された値を元に戻しました。",
+        "location": "Tools menu → Data Change window → History tab: details of a run that put back the values of an earlier run."
+      },
+      "ticket": {
+        "value": "チケット: {ticket}",
+        "location": "Data Change window → History tab → details of a run: the issue-tracker number; {ticket} is what the author typed."
+      },
+      "ran_by": {
+        "value": "実行者: {name}",
+        "location": "Data Change window → History tab → details of a run: the person at this computer who ran it; {name} is their name."
+      },
+      "run_id": {
+        "value": "実行 ID: {id}",
+        "location": "Data Change window → History tab → details of a run: its identifier, used by the command-line tool; {id} is a UUID."
+      },
+      "warnings_then": {
+        "value": "実行前に表示された内容：",
+        "location": "Data Change window → History tab → details of a run: heading above the warnings that were shown before the run, such as a trigger that will also run."
+      }
+    },
+    "people": {
+      "me_title": {
+        "value": "あなた",
+        "location": "Data Change window → People tab: heading of the part about the person using this computer."
+      },
+      "my_name_label": {
+        "value": "あなたの名前",
+        "location": "Data Change window → People tab: label of the field for your own name."
+      },
+      "my_name_placeholder": {
+        "value": "同僚に通じる名前",
+        "location": "Data Change window → People tab → Your name field: hint shown while it is empty."
+      },
+      "save_name": {
+        "value": "名前を保存",
+        "location": "Data Change window → People tab: button that saves your name and makes your signing key if there is none."
+      },
+      "name_saved": {
+        "value": "名前を保存しました。",
+        "location": "Tools menu → Data Change window: message bar after your name was saved."
+      },
+      "no_key": {
+        "value": "署名鍵はまだありません。名前を保存すると、このコンピューターの資格情報ストアに作成されます。",
+        "location": "Data Change window → People tab: shown while this computer has no signing key."
+      },
+      "my_key": {
+        "value": "あなたの鍵です。あなたの申請や承認を受け入れる同僚に渡してください。秘密の情報ではありません。",
+        "location": "Data Change window → People tab: grey text above your public signing key."
+      },
+      "copy_key": {
+        "value": "鍵をコピー",
+        "location": "Data Change window → People tab: button that copies your public signing key."
+      },
+      "key_copied": {
+        "value": "鍵をコピーしました。",
+        "location": "Tools menu → Data Change window: message bar after Copy Key."
+      },
+      "fingerprint": {
+        "value": "フィンガープリント: {fingerprint}",
+        "location": "Data Change window → People tab: short form of a key that two people can compare by voice; {fingerprint} is a short code."
+      },
+      "trusted_title": {
+        "value": "信頼するメンバー",
+        "location": "Data Change window → People tab: heading of the list of colleagues whose signatures count here."
+      },
+      "compare": {
+        "value": "追加する前に、本人と直接または電話でフィンガープリントを照合してください。ここで承認が有効になるのは、その鍵がこの一覧にある場合だけです。",
+        "location": "Data Change window → People tab: advice above the list of trusted colleagues."
+      },
+      "nobody": {
+        "value": "まだ誰もいないため、このコンピューターで有効な承認はありません。",
+        "location": "Data Change window → People tab: shown while the list of trusted colleagues is empty."
+      },
+      "person_name_label": {
+        "value": "同僚の名前",
+        "location": "Data Change window → People tab: label of the field for the name of a colleague to add."
+      },
+      "person_name_placeholder": {
+        "value": "この鍵に表示する名前",
+        "location": "Data Change window → People tab → Colleague's name field: hint shown while it is empty."
+      },
+      "person_key_label": {
+        "value": "同僚の鍵",
+        "location": "Data Change window → People tab: label of the field for the key of a colleague to add."
+      },
+      "person_key_placeholder": {
+        "value": "相手がこのタブからコピーした鍵を貼り付け",
+        "location": "Data Change window → People tab → Colleague's key field: hint shown while it is empty."
+      },
+      "add": {
+        "value": "メンバーを追加",
+        "location": "Data Change window → People tab: button that adds the colleague to the trusted list."
+      },
+      "remove": {
+        "value": "削除",
+        "location": "Data Change window → People tab: button on a trusted colleague that takes them off the list."
+      },
+      "person_added": {
+        "value": "信頼するメンバーに追加しました。",
+        "location": "Tools menu → Data Change window: message bar after a colleague was added."
+      },
+      "person_removed": {
+        "value": "削除しました。この人の承認は、このコンピューターでは無効になります。",
+        "location": "Tools menu → Data Change window: message bar after a colleague was taken off the list."
       }
     }
   }

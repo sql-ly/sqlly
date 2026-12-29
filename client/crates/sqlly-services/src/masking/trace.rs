@@ -1254,6 +1254,12 @@ fn is_known_function(name: &str) -> bool {
     in_list(KNOWN, name)
 }
 
+/// Whether the tracer knows what the function `name`, in lower case, reads.
+/// One it does not know may look anything up.
+pub(crate) fn is_followed_function(name: &str) -> bool {
+    is_known_function(name) || is_count(name)
+}
+
 /// Counts say nothing about any one value, whatever they count.
 fn is_count(name: &str) -> bool {
     matches!(

@@ -173,10 +173,15 @@ impl TransactionChip {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadOnlyChip {
     pub unlocked_remaining: Option<String>,
+    /// Changes go through approved requests here; no timed unlock applies.
+    pub approved_changes_only: bool,
 }
 
 impl ReadOnlyChip {
     pub fn label(&self) -> String {
+        if self.approved_changes_only {
+            return crate::localization::text("status_bar.read_only.approved_changes");
+        }
         match self.unlocked_remaining.as_deref() {
             Some(remaining) => crate::localization::format(
                 "status_bar.read_only.unlocked",
@@ -445,17 +450,29 @@ pub fn resolve_transaction_chip(tab: Option<&crate::tabs::QueryTab>) -> Option<T
 /// Resolve the read-only chip for the active profile.
 pub fn resolve_read_only_chip(
     profile: Option<&ConnectionProfile>,
+    store: &crate::connection::ConnectionStore,
     unlock: Option<&sqlly_intel::query::safety::WriteUnlock>,
     now: sqlly_intel::query::safety::Instant,
 ) -> Option<ReadOnlyChip> {
     let profile = profile?;
+    if crate::mutation_review::SafetyFeatures::effective_for_profile(profile, store)
+        .require_approved_changes
+    {
+        return Some(ReadOnlyChip {
+            unlocked_remaining: None,
+            approved_changes_only: true,
+        });
+    }
     if !profile.block_all_but_select {
         return None;
     }
     let unlocked_remaining = unlock
         .filter(|u| u.is_active(now))
         .map(|u| u.remaining_label(now));
-    Some(ReadOnlyChip { unlocked_remaining })
+    Some(ReadOnlyChip {
+        unlocked_remaining,
+        approved_changes_only: false,
+    })
 }
 
 /// Resolve the route indicator for the focused profile.
@@ -1719,12 +1736,22 @@ mod tests {
         let mut profile = profile("My DB", "host", None);
         profile.block_all_but_select = true;
         let unlock = WriteUnlock::start(UnlockWindow::FiveMinutes, std::time::Instant::now());
-        let chip = resolve_read_only_chip(Some(&profile), Some(&unlock), std::time::Instant::now())
-            .expect("chip");
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            crate::connection::ConnectionStore::from_path(dir.path().join("connections.json"));
+        let now = std::time::Instant::now();
+        let chip =
+            resolve_read_only_chip(Some(&profile), &store, Some(&unlock), now).expect("chip");
         assert!(chip.label().starts_with("Read-only unlocked "));
-        let locked =
-            resolve_read_only_chip(Some(&profile), None, std::time::Instant::now()).expect("chip");
+        let locked = resolve_read_only_chip(Some(&profile), &store, None, now).expect("chip");
         assert_eq!(locked.label(), "Read-only");
+
+        // The approved-request rule shows whether or not writes are unlocked.
+        profile.require_approved_changes = true;
+        for unlock in [None, Some(&unlock)] {
+            let chip = resolve_read_only_chip(Some(&profile), &store, unlock, now).expect("chip");
+            assert_eq!(chip.label(), "Approved changes only");
+        }
     }
 
     #[test]

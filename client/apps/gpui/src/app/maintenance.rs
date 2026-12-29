@@ -55,6 +55,9 @@ pub(super) fn maintenance_run_block(
     if safety.only_allow_select {
         return Some(RunBlock::SelectOnly);
     }
+    if safety.require_approved_changes {
+        return Some(RunBlock::NeedsApproval);
+    }
     if safety.production_guard().decide(unlock, now)
         == sqlly_intel::query::safety::ProductionDecision::ReadOnly
     {
@@ -407,6 +410,17 @@ mod tests {
                 sqlly_intel::query::safety::Instant::now()
             ),
             Some(RunBlock::SelectOnly)
+        );
+        profile.block_all_but_select = false;
+        profile.require_approved_changes = true;
+        assert_eq!(
+            maintenance_run_block(
+                &profile,
+                &store,
+                None,
+                sqlly_intel::query::safety::Instant::now()
+            ),
+            Some(RunBlock::NeedsApproval)
         );
     }
 }

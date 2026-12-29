@@ -318,6 +318,13 @@ impl NativeRestoreDialog {
             });
             return;
         }
+        if self.context.profile.require_approved_changes {
+            cx.emit(ToolDialogEvent::Status {
+                level: StatusLevel::Error,
+                message: crate::mutation_review::approved_changes_refusal(),
+            });
+            return;
+        }
         if self.model.kind == Some(RestoreKind::PlainSql) {
             let path = PathBuf::from(self.model.path.trim());
             cx.emit(ToolDialogEvent::RunSqlFile { path });

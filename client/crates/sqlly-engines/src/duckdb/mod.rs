@@ -573,19 +573,28 @@ impl Drop for SharedDatabase {
     /// same file concurrently (index corruption on Linux, a sharing
     /// violation on Windows).
     fn drop(&mut self) {
+        // Dropped last, and also when closing panics: an entry left behind
+        // would keep the file shut for the rest of the process.
+        let _closed = self.key.as_deref().map(Closed);
         drop(self.root.take());
-        if let Some(key) = &self.key {
-            let mut registry = REGISTRY.lock();
-            if registry
-                .files
-                .get(key)
-                .is_some_and(|weak| weak.strong_count() == 0)
-            {
-                registry.files.remove(key);
-            }
-            drop(registry);
-            INSTANCE_CLOSED.notify_all();
+    }
+}
+
+/// Tells the registry that the file's instance is gone.
+struct Closed<'a>(&'a Path);
+
+impl Drop for Closed<'_> {
+    fn drop(&mut self) {
+        let mut registry = REGISTRY.lock();
+        if registry
+            .files
+            .get(self.0)
+            .is_some_and(|weak| weak.strong_count() == 0)
+        {
+            registry.files.remove(self.0);
         }
+        drop(registry);
+        INSTANCE_CLOSED.notify_all();
     }
 }
 
@@ -606,8 +615,47 @@ static REGISTRY: LazyLock<parking_lot::Mutex<Registry>> =
 static INSTANCE_CLOSED: parking_lot::Condvar = parking_lot::Condvar::new();
 
 /// How long `acquire` waits for this process's previous instance of a file to
-/// finish closing before opening anyway.
-const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// finish closing. The close writes a checkpoint, which takes a while after a
+/// large import or on a busy disk.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+const STILL_CLOSING: &str =
+    "SQLly is still writing earlier changes to this file. Try again in a moment.";
+
+/// How soon a wait notices that nobody needs the file any more.
+const ABANDONED_CHECK: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Wait until no instance of the file `key` is closing any more. A dead entry
+/// means that its last client is gone and the connection thread is still
+/// closing it. Ends early with an error once `abandoned` says that whoever
+/// asked has gone, so a cancelled open does not open the file later.
+fn wait_for_close(
+    registry: &mut parking_lot::MutexGuard<'_, Registry>,
+    key: &Path,
+    wait: std::time::Duration,
+    abandoned: &dyn Fn() -> bool,
+) -> ::duckdb::Result<()> {
+    let deadline = std::time::Instant::now() + wait;
+    let closing = |registry: &Registry| {
+        let entry = registry.files.get(key);
+        entry.is_some_and(|weak| weak.strong_count() == 0)
+    };
+    while closing(registry) {
+        let look = deadline.min(std::time::Instant::now() + ABANDONED_CHECK);
+        INSTANCE_CLOSED.wait_until(registry, look);
+        let over = std::time::Instant::now() >= deadline || abandoned();
+        if over && closing(registry) {
+            // Never open it anyway: DuckDB would take the checkpoint being
+            // written for one that a crash cut short, and repair the file
+            // while the other instance still writes it.
+            return Err(::duckdb::Error::DuckDBFailure(
+                ::duckdb::ffi::Error::new(::duckdb::ffi::DuckDBError),
+                Some(STILL_CLOSING.to_string()),
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// Open (or join) the database instance for `path` and hand back a private
 /// connection on it plus the instance it must keep alive.
@@ -619,7 +667,16 @@ const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// clones connections off it. `:memory:` is one shared scratch database for
 /// the whole process, so a table created in one editor tab is visible to
 /// the next query, the explorer, and IntelliSense.
+#[cfg(test)]
 fn acquire(path: &str) -> ::duckdb::Result<(Arc<SharedDatabase>, ::duckdb::Connection)> {
+    acquire_within(path, CLOSE_WAIT, &|| false)
+}
+
+fn acquire_within(
+    path: &str,
+    close_wait: std::time::Duration,
+    abandoned: &dyn Fn() -> bool,
+) -> ::duckdb::Result<(Arc<SharedDatabase>, ::duckdb::Connection)> {
     let mut registry = REGISTRY.lock();
     let shared = if path == MEMORY_DATABASE {
         match &registry.memory {
@@ -635,28 +692,12 @@ fn acquire(path: &str) -> ::duckdb::Result<(Arc<SharedDatabase>, ::duckdb::Conne
         }
     } else {
         let key = registry_key(path);
-        // A dead entry means this process's previous instance of the file is
-        // still closing on its connection thread: wait for it to finish, so
-        // two instances never hold the same file at once.
-        let deadline = std::time::Instant::now() + CLOSE_WAIT;
-        while registry
-            .files
-            .get(&key)
-            .is_some_and(|weak| weak.strong_count() == 0)
-        {
-            if INSTANCE_CLOSED
-                .wait_until(&mut registry, deadline)
-                .timed_out()
-            {
-                break;
-            }
-        }
+        wait_for_close(&mut registry, &key, close_wait, abandoned)?;
         match registry.files.get(&key).and_then(Weak::upgrade) {
             Some(shared) => shared,
             None => {
-                let own_instance_closing = registry.files.contains_key(&key);
                 let shared = Arc::new(SharedDatabase::new(
-                    open_file(path, own_instance_closing)?,
+                    ::duckdb::Connection::open(path)?,
                     Some(key.clone()),
                 ));
                 // Dead entries are removed by their own instance's `Drop`
@@ -672,38 +713,6 @@ fn acquire(path: &str) -> ::duckdb::Result<(Arc<SharedDatabase>, ::duckdb::Conne
     drop(registry);
     let conn = shared.root().lock().try_clone()?;
     Ok((shared, conn))
-}
-
-/// Open a database file. When this process's own previous instance of the
-/// same file is still closing (its last client just dropped and the
-/// connection thread is releasing it), Windows reports the file as locked by
-/// "another process" until that close finishes, so wait briefly for it.
-/// Any other failure, including a lock held by a different program, is
-/// returned at once.
-fn open_file(path: &str, own_instance_closing: bool) -> ::duckdb::Result<::duckdb::Connection> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        match ::duckdb::Connection::open(path) {
-            Ok(conn) => return Ok(conn),
-            Err(err)
-                if own_instance_closing
-                    && is_file_lock_conflict(&err.to_string())
-                    && std::time::Instant::now() < deadline =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(err) => return Err(err),
-        }
-    }
-}
-
-/// Whether a DuckDB open error is a file-lock conflict (Windows sharing
-/// violation or DuckDB's own lock), as opposed to a missing file or a
-/// corrupt database.
-fn is_file_lock_conflict(message: &str) -> bool {
-    message.contains("being used by another process")
-        || message.contains("Could not set lock")
-        || message.contains("Conflicting lock")
 }
 
 /// Whether this process currently holds the DuckDB file at `path` open (a
@@ -741,7 +750,7 @@ fn connection_thread(
     mut requests: mpsc::Receiver<Request>,
     ready: oneshot::Sender<Result<Arc<::duckdb::InterruptHandle>, String>>,
 ) {
-    let (_shared, conn) = match acquire(&path) {
+    let (_shared, conn) = match acquire_within(&path, CLOSE_WAIT, &|| ready.is_closed()) {
         Ok(opened) => opened,
         Err(e) => {
             let _ = ready.send(Err(format!("cannot open '{path}': {e}")));
@@ -1789,22 +1798,6 @@ mod tests {
         assert!(!file_in_use(&profile.server));
     }
 
-    #[test]
-    fn file_lock_conflicts_are_told_apart_from_other_open_errors() {
-        assert!(is_file_lock_conflict(
-            "IO Error: Cannot open file \"C:\\t\\edit.duckdb\": The process cannot access the file because it is being used by another process."
-        ));
-        assert!(is_file_lock_conflict(
-            "IO Error: Could not set lock on file \"/t/edit.duckdb\": Conflicting lock is held"
-        ));
-        assert!(!is_file_lock_conflict(
-            "IO Error: Cannot open file \"/nope/x.duckdb\": No such file or directory"
-        ));
-        assert!(!is_file_lock_conflict(
-            "Serialization Error: not a DuckDB database file"
-        ));
-    }
-
     /// DuckDB's block checksum (`duckdb/common/checksum.cpp`) over whole
     /// 8-byte words, enough for the 4 KiB main header.
     fn duckdb_checksum(bytes: &[u8]) -> u64 {
@@ -1834,13 +1827,44 @@ mod tests {
         bytes[..8].copy_from_slice(&sum.to_le_bytes());
         std::fs::write(&path, &bytes).unwrap();
 
-        let message = match open_file(&path, false) {
+        let message = match ::duckdb::Connection::open(&path) {
             Ok(_) => panic!("a future storage version must not open"),
             Err(err) => err.to_string(),
         };
         assert!(message.contains("12345"), "{message}");
         assert!(message.contains("version"), "{message}");
-        assert!(!is_file_lock_conflict(&message), "{message}");
+    }
+
+    /// DuckDB would repair the file while the closing instance still writes it.
+    #[test]
+    fn a_file_that_is_still_closing_is_never_opened_a_second_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("closing.duckdb");
+        let path = path.to_str().unwrap();
+        let key = registry_key(path);
+        // What a last client leaves while its close is still running.
+        REGISTRY.lock().files.insert(key.clone(), Weak::new());
+        let wait = std::time::Duration::from_millis(50);
+        let Err(error) = acquire_within(path, wait, &|| false) else {
+            panic!("opened a second instance");
+        };
+        assert_eq!(error.to_string(), STILL_CLOSING);
+        assert!(!Path::new(path).exists(), "the file was not touched");
+
+        // Whoever asked has gone: the wait ends long before its limit.
+        let start = std::time::Instant::now();
+        assert!(acquire_within(path, CLOSE_WAIT, &|| true).is_err());
+        assert!(start.elapsed() < CLOSE_WAIT / 2);
+        assert!(!Path::new(path).exists(), "the file was not touched");
+
+        // The close ends while somebody waits.
+        std::thread::scope(|threads| {
+            let waiting = threads.spawn(|| acquire(path).map(drop));
+            std::thread::sleep(wait);
+            drop(Closed(&key));
+            waiting.join().unwrap().expect("opens after the close");
+        });
+        assert!(!REGISTRY.lock().files.contains_key(&key));
     }
 
     #[test]

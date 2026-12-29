@@ -5,7 +5,8 @@ use std::fmt::Write as _;
 
 use crate::scripting::{ScriptObject, topological_order};
 use sqlly_lang::sqlmodel::{
-    ConnectionKind, DatabaseType, MappingNote, SqlOperation, UpsertPattern, map_column_type,
+    ConnectionKind, DatabaseType, MappedColumnType, MappingNote, SqlOperation, UpsertPattern,
+    map_column_type,
 };
 
 pub const BATCH_ROWS: usize = 1000;
@@ -16,6 +17,12 @@ pub const OTHER_MAX_PARAMS: usize = 30_000;
 /// whose parse time grows with the number of branches; a small bind budget
 /// keeps each one quick.
 pub const ORACLE_MAX_PARAMS: usize = 1000;
+
+/// Where rows go: the names of the columns, and a query that would read them.
+pub struct InsertTarget {
+    pub columns: Vec<String>,
+    pub select: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferMode {
@@ -76,41 +83,65 @@ pub fn apply_casing(name: &str, casing: NameCasing) -> String {
     }
 }
 
-fn table_key(table: &TransferTable) -> String {
-    let schema = table.schema.as_deref().unwrap_or("").to_ascii_lowercase();
-    let name = table.name.to_ascii_lowercase();
-    if schema.is_empty() {
-        name
-    } else {
-        format!("{schema}.{name}")
+/// Exact: a server can have `Orders` and `orders` side by side.
+fn table_key(schema: &str, name: &str) -> String {
+    match schema {
+        "" => name.to_string(),
+        schema => format!("{schema}.{name}"),
     }
+}
+
+/// The parents of `table` among the `chosen` tables, for
+/// [`TransferTable::depends_on`]. Foreign key metadata can spell a name in
+/// another case than the table list does. That counts if only one table fits.
+pub fn chosen_parents(
+    table: (&str, &str),
+    chosen: &[(&str, &str)],
+    foreign_keys: &[crate::metadata::ForeignKeyRow],
+) -> Vec<String> {
+    let find = |schema: &str, name: &str| {
+        if chosen.contains(&(schema, name)) {
+            return Some((schema.to_string(), name.to_string()));
+        }
+        let mut close = chosen
+            .iter()
+            .filter(|(s, n)| s.eq_ignore_ascii_case(schema) && n.eq_ignore_ascii_case(name));
+        let (schema, name) = close.next().filter(|_| close.next().is_none())?;
+        Some((schema.to_string(), name.to_string()))
+    };
+    let is_table = |(schema, name): (String, String)| (schema.as_str(), name.as_str()) == table;
+    foreign_keys
+        .iter()
+        // Cheap, and leaves few.
+        .filter(|key| key.from_table.eq_ignore_ascii_case(table.1))
+        .filter(|key| find(&key.from_schema, &key.from_table).is_some_and(is_table))
+        .filter_map(|key| find(&key.to_schema, &key.to_table))
+        .map(|(schema, name)| table_key(&schema, &name))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 pub fn ordered_tables(
     plan: &TransferPlan,
 ) -> (Vec<&TransferTable>, Vec<sqlly_core::DisplayMessage>) {
-    let mut by_key: HashMap<String, &TransferTable> = HashMap::with_capacity(plan.tables.len());
+    let mut by_key: HashMap<String, Vec<&TransferTable>> = HashMap::new();
     let mut objects = Vec::with_capacity(plan.tables.len());
     for table in &plan.tables {
-        let key = table_key(table);
-        by_key.entry(key.clone()).or_insert(table);
-        objects.push(ScriptObject::new(
-            key,
-            table
-                .depends_on
-                .iter()
-                .map(|k| k.to_ascii_lowercase())
-                .collect(),
-        ));
+        let key = table_key(table.schema.as_deref().unwrap_or(""), &table.name);
+        // `a.b` + `c` and `a` + `b.c` are two tables with one key.
+        let same_key = by_key.entry(key.clone()).or_default();
+        let known = same_key
+            .iter()
+            .any(|known| known.schema == table.schema && known.name == table.name);
+        if !known {
+            same_key.push(table);
+        }
+        objects.push(ScriptObject::new(key, table.depends_on.clone()));
     }
     let order = topological_order(&objects);
-    let mut ordered = Vec::with_capacity(order.order.len());
-    for key in &order.order {
-        if let Some(&table) = by_key.get(key) {
-            ordered.push(table);
-        }
-    }
-    (ordered, order.warnings)
+    let ordered = order.order.iter().filter_map(|key| by_key.get(key));
+    (ordered.flatten().copied().collect(), order.warnings)
 }
 
 fn max_params(target: DatabaseType) -> usize {
@@ -137,25 +168,68 @@ pub fn placeholder(target: DatabaseType, n: usize) -> String {
     }
 }
 
+/// Engines that call a database a schema. A table's schema in the source says
+/// nothing about where it goes there.
+pub fn schema_is_database(db: DatabaseType) -> bool {
+    matches!(
+        db.connection_kind(),
+        ConnectionKind::MySqlWire | ConnectionKind::ClickHouseHttp
+    )
+}
+
+/// The schema a statement names on the target. `None` leaves it to the
+/// session: its default schema, or the chosen database of an engine whose
+/// schemas are databases.
+pub fn target_schema(plan: &TransferPlan, table: &TransferTable) -> Option<String> {
+    if matches!(plan.target, DatabaseType::Sqlite | DatabaseType::LibSql) {
+        return None;
+    }
+    let schema = match plan.target_schema.as_deref() {
+        Some(schema) => schema,
+        None if schema_is_database(plan.target) => "",
+        None => table.schema.as_deref().unwrap_or(""),
+    };
+    let schema = schema.trim();
+    // The name of a database that exists stays as it is.
+    if schema_is_database(plan.target) {
+        return (!schema.is_empty()).then(|| schema.to_string());
+    }
+    (!schema.is_empty()).then(|| apply_casing(schema, plan.casing))
+}
+
+pub(super) fn truncate_not_undone(table: &str) -> sqlly_core::DisplayMessage {
+    sqlly_core::DisplayMessage::new(
+        "services.transfer.warnings.truncate_not_undone",
+        format!(
+            "{table}: emptied with TRUNCATE. If the transfer fails, the old rows of the target do not come back."
+        ),
+    )
+    .with_arg("table_name", table)
+}
+
 pub fn qualified_target(plan: &TransferPlan, table: &TransferTable) -> String {
-    let schema = plan
-        .target_schema
-        .as_deref()
-        .or(table.schema.as_deref())
-        .unwrap_or("");
     let name = apply_casing(&table.name, plan.casing);
     let table_q = plan.target.quote_identifier(&name);
-    if schema.trim().is_empty()
-        || matches!(plan.target, DatabaseType::Sqlite | DatabaseType::LibSql)
-    {
-        table_q
-    } else {
-        format!(
-            "{}.{}",
-            plan.target
-                .quote_identifier(&apply_casing(schema, plan.casing)),
-            table_q
-        )
+    match target_schema(plan, table) {
+        Some(schema) => format!("{}.{table_q}", plan.target.quote_identifier(&schema)),
+        None => table_q,
+    }
+}
+
+/// Where a table goes, for people: `source table → target table`. `database`
+/// is the one the target connection opens.
+pub fn route_label(plan: &TransferPlan, table: &TransferTable, database: &str) -> String {
+    let name = apply_casing(&table.name, plan.casing);
+    let schema = target_schema(plan, table)
+        .or_else(|| schema_is_database(plan.target).then(|| database.to_string()))
+        .filter(|schema| !schema.trim().is_empty());
+    let target = match schema {
+        Some(schema) => format!("{schema}.{name}"),
+        None => name,
+    };
+    match table.schema.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(schema) => format!("{schema}.{} → {target}", table.name),
+        None => format!("{} → {target}", table.name),
     }
 }
 
@@ -175,7 +249,17 @@ pub fn select_sql(plan: &TransferPlan, table: &TransferTable) -> String {
     let cols: Vec<String> = table
         .columns
         .iter()
-        .map(|c| plan.source.quote_identifier(&c.name))
+        .map(|c| {
+            let name = plan.source.quote_identifier(&c.name);
+            // The driver reads `money` as a float, which rounds large amounts.
+            let money = plan.source.connection_kind() == ConnectionKind::Tds
+                && c.source_type.trim().eq_ignore_ascii_case("money");
+            if money {
+                format!("CAST({name} AS decimal(19, 4)) AS {name}")
+            } else {
+                name
+            }
+        })
         .collect();
     format!(
         "SELECT {} FROM {}",
@@ -208,6 +292,10 @@ fn mapping_warning(
             "services.transfer.mapping.encoded",
             format!("encoded as {storage:?}"),
         ),
+        MappingNote::DefaultScale => (
+            "services.transfer.mapping.default_scale",
+            "no precision is known — more decimal places are rounded".to_string(),
+        ),
         MappingNote::Unknown => (
             "services.transfer.mapping.unknown",
             "unknown type — stored as text".to_string(),
@@ -227,6 +315,22 @@ fn mapping_warning(
     }
 }
 
+pub(super) fn column_type(plan: &TransferPlan, column: &TransferColumn) -> MappedColumnType {
+    map_column_type(&column.source_type, plan.source, plan.target)
+}
+
+/// Whether the `varchar` columns could pass the 65,535 bytes that MySQL allows
+/// a row, with four bytes for a character.
+fn wider_than_a_row(plan: &TransferPlan, table: &TransferTable) -> bool {
+    let length = |column| {
+        let ddl = column_type(plan, column).target_ddl;
+        let length = ddl.strip_prefix("varchar(")?.strip_suffix(')')?;
+        length.parse::<usize>().ok()
+    };
+    plan.target.connection_kind() == ConnectionKind::MySqlWire
+        && table.columns.iter().filter_map(length).sum::<usize>() * 4 > 60_000
+}
+
 pub fn create_table_sql(
     plan: &TransferPlan,
     table: &TransferTable,
@@ -241,8 +345,12 @@ pub fn create_table_sql(
         plan.target.connection_kind(),
         ConnectionKind::ClickHouseHttp
     );
+    let wide = wider_than_a_row(plan, table);
     for column in &table.columns {
-        let mapped = map_column_type(&column.source_type, plan.source, plan.target);
+        let mut mapped = column_type(plan, column);
+        if wide && column.pk_ordinal.is_none() && mapped.target_ddl.starts_with("varchar(") {
+            mapped.target_ddl = "longtext".into();
+        }
         if let Some(note) = &mapped.note {
             warnings.push(mapping_warning(
                 &table_name,
@@ -366,6 +474,19 @@ fn quoted_columns(plan: &TransferPlan, table: &TransferTable) -> Vec<String> {
                 .quote_identifier(&apply_casing(&c.name, plan.casing))
         })
         .collect()
+}
+
+/// The target columns of [`insert_sql`], in its order.
+pub fn insert_target(plan: &TransferPlan, table: &TransferTable) -> InsertTarget {
+    let names = table.columns.iter();
+    InsertTarget {
+        columns: names.map(|c| apply_casing(&c.name, plan.casing)).collect(),
+        select: format!(
+            "SELECT {} FROM {}",
+            quoted_columns(plan, table).join(", "),
+            qualified_target(plan, table)
+        ),
+    }
 }
 
 pub fn insert_sql(plan: &TransferPlan, table: &TransferTable, rows: usize) -> String {
@@ -687,8 +808,24 @@ pub fn statements_for(
         }
         TransferMode::TruncateThenInsert => {
             let q = qualified_target(plan, table);
-            if plan.target.supports_operation(SqlOperation::TruncateTable) {
+            if plan.target.connection_kind() == ConnectionKind::MySqlWire {
+                // The runner takes TRUNCATE instead where this would change
+                // other tables.
+                pre.push(format!("DELETE FROM {q}"));
+                if plan.tables.first() == Some(table) {
+                    warnings.push(sqlly_core::DisplayMessage::new(
+                        "services.transfer.warnings.mysql_delete",
+                        "The old rows are deleted in one transaction with the copy, so they come back if it fails. AUTO_INCREMENT goes on counting. SQLly uses TRUNCATE, which cannot be undone, if the table has delete triggers, a foreign key to itself without CASCADE or an engine without transactions, or if your login may not see every foreign key.",
+                    ));
+                }
+            } else if plan.target.supports_operation(SqlOperation::TruncateTable) {
                 pre.push(format!("TRUNCATE TABLE {q}"));
+                if matches!(
+                    plan.target.connection_kind(),
+                    ConnectionKind::OracleNet | ConnectionKind::ClickHouseHttp
+                ) {
+                    warnings.push(truncate_not_undone(&table.name));
+                }
             } else {
                 pre.push(format!("DELETE FROM {q}"));
             }
@@ -913,7 +1050,7 @@ mod tests {
         let sql = insert_sql(&plan, &sample_table(), 2);
         assert_eq!(
             sql,
-            "INSERT INTO \"HR\".\"ITEMS\" (\"ID\", \"NAME\")\n  SELECT CAST(:1 AS number(10)), CAST(:2 AS varchar2(50)) FROM DUAL\n  UNION ALL SELECT CAST(:3 AS number(10)), CAST(:4 AS varchar2(50)) FROM DUAL"
+            "INSERT INTO \"HR\".\"ITEMS\" (\"ID\", \"NAME\")\n  SELECT CAST(:1 AS number(10)), CAST(:2 AS varchar2(50 char)) FROM DUAL\n  UNION ALL SELECT CAST(:3 AS number(10)), CAST(:4 AS varchar2(50 char)) FROM DUAL"
         );
         // Every load mode that is not an upsert uses the same shape; there is
         // never an INSERT ALL (its sequence defaults repeat per statement).
@@ -963,7 +1100,7 @@ mod tests {
         );
         assert!(
             sql.contains(
-                "USING (SELECT CAST(:1 AS number(10)) AS \"ID\", CAST(:2 AS varchar2(50)) AS \"NAME\" FROM DUAL UNION ALL SELECT CAST(:3 AS number(10)) AS \"ID\", CAST(:4 AS varchar2(50)) AS \"NAME\" FROM DUAL) src"
+                "USING (SELECT CAST(:1 AS number(10)) AS \"ID\", CAST(:2 AS varchar2(50 char)) AS \"NAME\" FROM DUAL UNION ALL SELECT CAST(:3 AS number(10)) AS \"ID\", CAST(:4 AS varchar2(50 char)) AS \"NAME\" FROM DUAL) src"
             ),
             "{sql}"
         );
@@ -1062,7 +1199,10 @@ mod tests {
         };
         let (ddl, _) = create_table_sql(&plan, &table);
         assert!(ddl.starts_with("CREATE TABLE \"ORDERS\" ("), "{ddl}");
-        assert!(ddl.contains("\"TITLE\" varchar2(120) NOT NULL"), "{ddl}");
+        assert!(
+            ddl.contains("\"TITLE\" varchar2(120 char) NOT NULL"),
+            "{ddl}"
+        );
         // A length-less character type must still get a length on Oracle.
         assert!(ddl.contains("\"LABEL\" varchar2(4000)"), "{ddl}");
         assert!(ddl.contains("\"PRICE\" number(10,2)"), "{ddl}");
@@ -1141,7 +1281,34 @@ mod tests {
             ..plan
         };
         let stmts = statements_for(&truncate, &truncate.tables[0]).unwrap();
-        assert_eq!(stmts.pre, vec!["TRUNCATE TABLE `dbo`.`items`".to_string()]);
+        // `dbo` is where the source keeps it; here the chosen database counts.
+        assert_eq!(stmts.pre, vec!["TRUNCATE TABLE `items`".to_string()]);
+    }
+
+    #[test]
+    fn mysql_writes_to_the_chosen_database_unless_a_schema_is_typed() {
+        let plan = |target, target_schema: Option<&str>| TransferPlan {
+            source: DatabaseType::MySql,
+            target,
+            target_schema: target_schema.map(Into::into),
+            mode: TransferMode::TruncateThenInsert,
+            casing: NameCasing::AsIs,
+            tables: vec![sample_table()],
+        };
+        for target in [DatabaseType::MySql, DatabaseType::MariaDb] {
+            let blank = plan(target, None);
+            let stmts = statements_for(&blank, &blank.tables[0]).unwrap();
+            assert_eq!(stmts.pre, ["DELETE FROM `items`"], "{target:?}");
+            assert!(stmts.insert_sql.starts_with("INSERT INTO `items` ("));
+            let mut typed = plan(target, Some(" Copy "));
+            typed.casing = NameCasing::Upper;
+            assert_eq!(qualified_target(&typed, &typed.tables[0]), "`Copy`.`ITEMS`");
+        }
+        let postgres = plan(DatabaseType::Postgres, None);
+        assert_eq!(
+            qualified_target(&postgres, &postgres.tables[0]),
+            r#""dbo"."items""#
+        );
     }
 
     #[test]
@@ -1211,6 +1378,110 @@ mod tests {
         };
         let stmts = statements_for(&plan, &sample_table()).unwrap();
         assert_eq!(stmts.pre, vec![r#"DELETE FROM "items""#.to_string()]);
+    }
+
+    #[test]
+    fn many_long_texts_still_fit_a_mysql_row() {
+        let mut table = sample_table();
+        let text = |name: &str| TransferColumn {
+            name: name.into(),
+            source_type: "nvarchar(700)".into(),
+            nullable: true,
+            is_identity: false,
+            pk_ordinal: None,
+        };
+        let plan = |table: &TransferTable| TransferPlan {
+            source: DatabaseType::SqlServer,
+            target: DatabaseType::MySql,
+            target_schema: None,
+            mode: TransferMode::CreateTable,
+            casing: NameCasing::AsIs,
+            tables: vec![table.clone()],
+        };
+        table.columns.push(text("one"));
+        let (ddl, _) = create_table_sql(&plan(&table), &table);
+        assert!(ddl.contains("`one` varchar(700)"), "{ddl}");
+        table.columns[0].source_type = "nvarchar(50)".into();
+        for i in 0..22 {
+            table.columns.push(text(&format!("text{i}")));
+        }
+        let (ddl, _) = create_table_sql(&plan(&table), &table);
+        assert!(ddl.contains("`one` longtext"), "{ddl}");
+        assert!(ddl.contains("`id` varchar(50) NOT NULL"), "{ddl}");
+    }
+
+    #[test]
+    fn money_is_not_read_as_a_float() {
+        let mut table = sample_table();
+        table.columns.truncate(1);
+        table.columns[0].name = "cash".into();
+        table.columns[0].source_type = "money".into();
+        let mut plan = TransferPlan {
+            source: DatabaseType::SqlServer,
+            target: DatabaseType::Postgres,
+            target_schema: None,
+            mode: TransferMode::Append,
+            casing: NameCasing::AsIs,
+            tables: vec![table.clone()],
+        };
+        let select = select_sql(&plan, &table);
+        assert!(
+            select.contains("CAST([cash] AS decimal(19, 4)) AS [cash]"),
+            "{select}"
+        );
+        plan.source = DatabaseType::Postgres;
+        assert!(!select_sql(&plan, &table).contains("CAST"));
+    }
+
+    #[test]
+    fn names_that_differ_only_in_case_stay_two_tables() {
+        let table = |name: &str, depends_on: Vec<String>| TransferTable {
+            schema: Some("shop".into()),
+            name: name.into(),
+            columns: sample_table().columns,
+            depends_on,
+        };
+        let key = |from: &str, to: &str| crate::metadata::ForeignKeyRow {
+            constraint_name: "fk".into(),
+            from_schema: "shop".into(),
+            from_table: from.into(),
+            from_column: "id".into(),
+            to_schema: "shop".into(),
+            to_table: to.into(),
+            to_column: "id".into(),
+        };
+        let chosen = [("shop", "Orders"), ("shop", "orders"), ("shop", "Parent")];
+        let keys = [
+            key("Orders", "Parent"),
+            key("orders", "Orders"),
+            key("orders", "other"),
+        ];
+        let parents = |name: &str| chosen_parents(("shop", name), &chosen, &keys);
+        assert_eq!(parents("Orders"), ["shop.Parent"]);
+        assert_eq!(parents("orders"), ["shop.Orders"]);
+        // The key spells its tables differently, and only one table fits.
+        let keys = [key("PARENT", "ORDERS"), key("Orders", "parent")];
+        let parents = |name: &str| chosen_parents(("shop", name), &chosen, &keys);
+        assert!(parents("Parent").is_empty(), "two tables fit");
+        assert_eq!(parents("Orders"), ["shop.Parent"]);
+
+        let plan = TransferPlan {
+            source: DatabaseType::MySql,
+            target: DatabaseType::MySql,
+            target_schema: Some("copy".into()),
+            mode: TransferMode::Append,
+            casing: NameCasing::AsIs,
+            tables: vec![
+                table("orders", vec!["shop.Orders".into()]),
+                table("Orders", vec!["shop.Parent".into()]),
+                table("Parent", Vec::new()),
+                table("Parent", Vec::new()),
+            ],
+        };
+        let (ordered, warnings) = ordered_tables(&plan);
+        let names: Vec<_> = ordered.iter().map(|table| table.name.as_str()).collect();
+        assert_eq!(names, ["Parent", "Orders", "orders"]);
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]

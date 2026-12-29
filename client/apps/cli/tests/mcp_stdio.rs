@@ -293,6 +293,62 @@ fn readonly_query_over_stdio_returns_rows() {
     let _ = child.kill();
 }
 
+/// A connection to a file reads that file only, whatever `database` says.
+#[test]
+fn a_tool_does_not_open_another_file() {
+    let home = tempfile::tempdir().unwrap();
+    let own = home.path().join("own.sqlite");
+    let other = home.path().join("other.sqlite");
+    for (file, value) in [(&own, 11), (&other, 22)] {
+        let sql = format!("CREATE TABLE t(a INT); INSERT INTO t VALUES ({value});");
+        Connection::open(file).unwrap().execute_batch(&sql).unwrap();
+    }
+    write_connections(&home, &own);
+    let missing = home.path().join("missing.sqlite");
+    let same = home.path().join("data/../own.sqlite");
+
+    let (mut child, rx) = spawn_mcp(&home, Some(r#"{"mode":"read_write_confirm"}"#));
+    handshake(&mut child, &rx);
+    let mut id = 10;
+    let mut ask = |tool: &str, database: &str, arguments: serde_json::Value| {
+        let mut arguments = arguments;
+        arguments["connection"] = "dev".into();
+        arguments["database"] = database.into();
+        id += 1;
+        let answer = call_tool(&mut child, &rx, id, tool, arguments);
+        let text = answer["result"]["content"][0]["text"].to_string();
+        (answer["result"]["isError"] == true, text)
+    };
+    let read = serde_json::json!({ "sql": "SELECT a FROM t" });
+    for file in [&other, &missing] {
+        let file = file.to_str().unwrap();
+        for (tool, arguments) in [
+            ("run_readonly_query", read.clone()),
+            ("list_tables", serde_json::json!({})),
+            ("describe_table", serde_json::json!({ "table": "t" })),
+            (
+                "propose_write",
+                serde_json::json!({ "sql": "DELETE FROM t WHERE a = 1" }),
+            ),
+            ("open_in_app", read.clone()),
+            ("open_result_window", read.clone()),
+            ("open_diagram", serde_json::json!({ "tables": [] })),
+        ] {
+            let (refused, text) = ask(tool, file, arguments);
+            assert!(
+                refused && text.contains("cannot name another"),
+                "{tool}: {text}"
+            );
+        }
+    }
+    assert!(!missing.exists());
+    for name in [own.to_str().unwrap(), same.to_str().unwrap(), "main", "  "] {
+        let (refused, text) = ask("run_readonly_query", name, read.clone());
+        assert!(!refused && text.contains("11"), "{name}: {text}");
+    }
+    let _ = child.kill();
+}
+
 /// `SQLLY mcp` and `sqlly-cli mcp` both start in `serve_mcp`: a connection
 /// with a saved tunnel goes through it, and never to its address directly.
 #[test]

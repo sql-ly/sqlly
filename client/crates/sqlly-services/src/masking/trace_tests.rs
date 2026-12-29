@@ -711,17 +711,28 @@ fn an_ordinary_kusto_query_shows_what_is_not_masked() {
 #[test]
 fn an_error_of_a_kusto_query_quotes_no_value() {
     use crate::masking::{mask_error_values_on, why_all_is_masked};
-    let error = "Could not convert 'ann@x.org' near 'id'";
+    let error = "Near 'id': could not convert 'ann@x.org'";
+    // The value could be `ann@x.org' near 'id`: one that holds quotes itself
+    // looks the same. So all that follows is hidden, and only the start stays.
+    let unclear_end = "Could not convert 'ann@x.org' near 'id'";
     let (rules, own) = (MaskingRules::default(), email_masked());
     for sql in [
         "users | where toint(id) > 1",
         "users | where toint(['em' 'ail']) > id",
         "users | invoke f(id)",
     ] {
-        let on = mask_error_values_on(DatabaseType::Kusto, &rules, &own, sql, error);
-        for said in [on, mask_error_values(&rules, &own, sql, error)] {
-            assert!(!said.contains("ann@"), "{said}");
-            assert!(said.contains("'id'"), "{said}");
+        let both = |error| {
+            [
+                mask_error_values_on(DatabaseType::Kusto, &rules, &own, sql, error),
+                mask_error_values(&rules, &own, sql, error),
+            ]
+        };
+        for said in both(error) {
+            assert_eq!(said, "Near 'id': could not convert '[masked]'");
+        }
+        for said in both(unclear_end) {
+            assert!(!said.contains("ann@") && !said.contains("x.org"), "{said}");
+            assert!(said.starts_with("Could not convert '[masked]"), "{said}");
         }
     }
     let why = |sql| why_all_is_masked(DatabaseType::Kusto, &rules, &own, sql);
@@ -1058,6 +1069,36 @@ fn a_table_column_is_masked_in_any_case_and_script() {
         assert!(!masked(&[name], name), "{name}");
         assert!(masked(&[name], rule), "{rule}");
     }
+}
+
+/// No metadata lists the keys of a JSON value, so they go by their names.
+#[test]
+fn a_masked_key_in_brackets_is_hidden() {
+    use sqlparser::dialect::{Dialect, DuckDbDialect, PostgreSqlDialect};
+    let mut shown = Vec::new();
+    for value in [
+        "data['email']",
+        "(data['email'])",
+        "data['a']['email']",
+        "(data)['email']",
+        "u.data['email']",
+    ] {
+        let sql = format!("SELECT {value} AS x FROM users u");
+        let dialects: [(&str, &dyn Dialect); 2] = [
+            ("PostgreSQL", &PostgreSqlDialect {}),
+            ("DuckDB", &DuckDbDialect),
+        ];
+        for (engine, dialect) in dialects {
+            let parsed = sqlparser::parser::Parser::parse_sql(dialect, &sql);
+            assert!(parsed.is_ok(), "{engine}: {sql}: {parsed:?}");
+        }
+        let own = email_masked();
+        let traced = columns_for_ai(&MaskingRules::default(), &own, &sql, &names(&["x"]));
+        if traced.hidden != [true] {
+            shown.push(sql);
+        }
+    }
+    assert!(shown.is_empty(), "{shown:#?}");
 }
 
 #[test]

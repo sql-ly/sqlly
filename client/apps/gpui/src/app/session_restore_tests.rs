@@ -1403,6 +1403,101 @@ fn quitting_waits_for_the_last_edits_to_be_saved(cx: &mut TestAppContext) {
     assert_eq!(first_tab_on_disk().as_deref(), Some("SELECT 'last'"));
 }
 
+/// It can hold rows the leak check has not looked at yet.
+#[gpui::test]
+fn quitting_deletes_a_masked_copy_script_that_is_not_finished(cx: &mut TestAppContext) {
+    use sqlly_services::masked_copy::{
+        ColumnRule, CopyCancel, CopyEvent, CopyRequest, CopyTarget, MaskKey, MaskKind, RowMode,
+        inspect, run_copy, suggest,
+    };
+    // Quitting is final for the whole process, and other tests here quit too.
+    const ALONE: &str = "SQLLY_TEST_QUITS_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let name = std::thread::current().name().expect("test name").to_owned();
+        let ran = std::process::Command::new(std::env::current_exe().expect("test program"))
+            .args([name.as_str(), "--exact"])
+            .env(ALONE, "1")
+            .output()
+            .expect("run alone");
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    let _file = SessionFileGuard::with(&session_of_one_tab());
+    let (_app, cx) = open_app(cx);
+    let folder = tempfile::tempdir().expect("tempdir");
+    let database = folder.path().join("source.db");
+    rusqlite::Connection::open(&database)
+        .and_then(|source| {
+            source.execute_batch(
+                "CREATE TABLE notes (id INTEGER PRIMARY KEY, note TEXT);
+                 INSERT INTO notes WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n
+                 WHERE i < 200000) SELECT i, 'a note' FROM n;",
+            )
+        })
+        .expect("source");
+    let scripts = folder.path().join("scripts");
+    std::fs::create_dir(&scripts).expect("folder");
+    let files = || {
+        std::fs::read_dir(&scripts)
+            .expect("list")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect::<Vec<_>>()
+    };
+
+    let mut profile = sqlly_core::ConnectionProfile::sql_login(
+        "source",
+        database.to_string_lossy(),
+        "",
+        sqlly_core::SecretRef {
+            provider: sqlly_core::SecretProvider::InMemory,
+            key: String::new(),
+        },
+    );
+    profile.database_type = sqlly_core::DatabaseType::Sqlite;
+    let path = scripts.join("copy.sql");
+    let (events, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let copy = std::thread::spawn(move || {
+        let work = async move {
+            let cancel = CopyCancel::default();
+            let schema = inspect(&profile, &cancel).await.expect("inspect").schema;
+            let mut plan = suggest::new_plan(&schema);
+            for table in plan.tables.values_mut() {
+                table.rows = RowMode::All;
+                for column in ["id", "note"] {
+                    let keep = ColumnRule::new(MaskKind::Keep);
+                    table.columns.insert(column.into(), keep);
+                }
+            }
+            let request = CopyRequest {
+                source: profile,
+                plan,
+                key: MaskKey::new("a secret for this test").expect("key"),
+                target: CopyTarget::Script {
+                    path,
+                    overwrite: false,
+                },
+                create_structure: true,
+                replace_rows: false,
+                undo_on_leak: true,
+            };
+            let services = sqlly_services::Services::new();
+            run_copy(&services, &request, &cancel, &events).await
+        };
+        tokio::runtime::Runtime::new()
+            .expect("runtime")
+            .block_on(work)
+    });
+    while !matches!(seen.blocking_recv(), Some(CopyEvent::Writing { .. })) {
+        assert!(!copy.is_finished(), "{:?}", copy.join());
+    }
+    assert_eq!(files().len(), 1, "the unfinished script");
+    cx.cx.update(|cx| cx.shutdown());
+    assert!(files().is_empty(), "{:?}", files());
+    copy.join().expect("copy").expect_err("the app is gone");
+    assert!(files().is_empty(), "{:?}", files());
+}
+
 #[gpui::test]
 fn a_save_that_hangs_does_not_keep_the_app_open(cx: &mut TestAppContext) {
     let _file = SessionFileGuard::with(&session_of_one_tab());

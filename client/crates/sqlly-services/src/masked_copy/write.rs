@@ -17,6 +17,7 @@ use super::plan::AcceptedPoint;
 use super::run::TableCount;
 use super::schema::{Column, DatabaseSchema, Relationship, Table, TableId, text};
 use super::session::Session;
+use super::unfinished::Unfinished;
 
 /// One statement stays below this, well under every server's packet limit.
 const MAX_STATEMENT_BYTES: usize = 1024 * 1024;
@@ -28,7 +29,7 @@ pub(super) enum Output {
 
 pub(super) struct Script {
     engine: CopyEngine,
-    file: std::io::BufWriter<tempfile::NamedTempFile>,
+    file: std::io::BufWriter<Unfinished>,
     path: PathBuf,
     /// Inside the transaction, where SQL Server needs help to stop.
     guarded: bool,
@@ -45,7 +46,7 @@ impl Script {
             Some(folder) if !folder.as_os_str().is_empty() => folder,
             _ => Path::new("."),
         };
-        let file = tempfile::NamedTempFile::new_in(folder).map_err(file_failure)?;
+        let file = Unfinished::create_in(folder).map_err(file_failure)?;
         let mut script = Self {
             engine,
             file: std::io::BufWriter::new(file),
@@ -127,7 +128,7 @@ impl Script {
 
     pub fn finish(self) -> StudioResult<PathBuf> {
         let file = self.file.into_inner().map_err(file_failure)?;
-        file.persist(&self.path).map_err(file_failure)?;
+        file.finish(&self.path).map_err(file_failure)?;
         Ok(self.path)
     }
 }

@@ -192,7 +192,7 @@ pub async fn open_client(profile: &ConnectionProfile) -> StudioResult<OracleClie
     // `ROLLBACK`, which only means something when statements are not
     // committed as they run; everywhere else Oracle behaves like the other
     // network engines (each statement commits).
-    let autocommit = !(profile.auto_wrap_rollback || profile.enforce_read_only);
+    let autocommit = !(profile.auto_wrap_rollback || profile.enforces_read_only());
     open_client_with_autocommit(profile, autocommit).await
 }
 

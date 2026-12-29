@@ -807,7 +807,8 @@ impl LanceTableView {
     pub fn adopt_saved_profile(&mut self, saved: &ConnectionProfile, cx: &mut Context<Self>) {
         if saved.id != self.profile.id
             || (saved.enforce_read_only == self.profile.enforce_read_only
-                && saved.block_all_but_select == self.profile.block_all_but_select)
+                && saved.block_all_but_select == self.profile.block_all_but_select
+                && saved.require_approved_changes == self.profile.require_approved_changes)
         {
             return;
         }

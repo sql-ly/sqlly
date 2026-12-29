@@ -1399,7 +1399,7 @@ async fn look_up(
             profile.name
         )));
     }
-    let profile = apply_database_override(profile, database.or_else(|| object.database.clone()));
+    let profile = apply_database_override(profile, database.or_else(|| object.database.clone()))?;
     let services = sqlly_services::Services::new();
     let rows = text_rows(&services, &profile, &dependents_query(object)).await?;
     Lookup::from_rows(&rows, object).map_err(error)

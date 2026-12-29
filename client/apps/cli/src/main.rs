@@ -94,6 +94,28 @@ enum McpSubcommand {
     },
 }
 
+#[derive(clap::Args)]
+struct QueryLegacyArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    #[arg(short, long)]
+    text: String,
+    /// When set, rows are streamed over a bounded (back-pressured) channel
+    /// and spilled to disk under `<data_dir>/SQLLY/spill/` (e.g.
+    /// `~/Library/Application Support/SQLLY/spill/` on macOS) instead of
+    /// being printed inline, so neither the CLI nor the caller materializes
+    /// the full result set in memory. Lifecycle events and a final
+    /// per-result-set summary are printed to stdout; read row pages back
+    /// with `result-page`.
+    #[arg(long)]
+    spill: bool,
+    /// Channel buffer size (number of row batches) governing backpressure
+    /// when `--spill` is set. The producer blocks once this many batches are
+    /// queued, guaranteeing zero dropped rows.
+    #[arg(long, default_value_t = 1024)]
+    spill_buffer: usize,
+}
+
 #[derive(Subcommand)]
 enum Commands {
     /// Run SQL against a saved connection and print the results.
@@ -164,6 +186,11 @@ enum Commands {
         #[command(subcommand)]
         action: AgentConnectionsAction,
     },
+    /// Preview, approve, run and undo a change to production data.
+    Change {
+        #[command(subcommand)]
+        action: Box<agent::change::ChangeAction>,
+    },
     /// List the databases on a saved connection.
     Databases {
         #[command(subcommand)]
@@ -182,26 +209,7 @@ enum Commands {
     /// Report CLI health: config paths, keyring, drivers, and saved connections.
     Doctor,
     /// Copy table rows (and optionally structure) from one saved connection to another.
-    Transfer {
-        /// Saved source connection name or id (see `connections list`).
-        connection: String,
-        #[arg(long)]
-        database: Option<String>,
-        /// Saved target connection name or id.
-        #[arg(long)]
-        target_profile: String,
-        #[arg(long)]
-        target_database: Option<String>,
-        #[arg(long)]
-        target_schema: Option<String>,
-        #[arg(long, value_parser = ["create", "append", "truncate", "upsert"])]
-        mode: String,
-        #[arg(long, default_value = "as-is", value_parser = ["as-is", "lower", "upper"])]
-        casing: String,
-        /// Table to copy (`schema.name` or bare name; default schema `dbo`). Repeat for multiple tables.
-        #[arg(long, required = true)]
-        table: Vec<String>,
-    },
+    Transfer(Box<agent::transfer::TransferArgs>),
     /// Make a smaller development copy of a database with personal data masked.
     MaskedCopy {
         #[command(subcommand)]
@@ -395,26 +403,7 @@ enum Commands {
     #[command(hide = true)]
     ListDatabases(ConnectionArgs),
     #[command(name = "query-legacy", hide = true)]
-    QueryLegacy {
-        #[command(flatten)]
-        connection: ConnectionArgs,
-        #[arg(short, long)]
-        text: String,
-        /// When set, rows are streamed over a bounded (back-pressured) channel
-        /// and spilled to disk under `<data_dir>/SQLLY/spill/` (e.g.
-        /// `~/Library/Application Support/SQLLY/spill/` on macOS) instead of
-        /// being printed inline, so neither the CLI nor the caller materializes
-        /// the full result set in memory. Lifecycle events and a final
-        /// per-result-set summary are printed to stdout; read row pages back
-        /// with `result-page`.
-        #[arg(long)]
-        spill: bool,
-        /// Channel buffer size (number of row batches) governing backpressure
-        /// when `--spill` is set. The producer blocks once this many batches are
-        /// queued, guaranteeing zero dropped rows.
-        #[arg(long, default_value_t = 1024)]
-        spill_buffer: usize,
-    },
+    QueryLegacy(Box<QueryLegacyArgs>),
     #[command(hide = true)]
     CancelTest {
         #[command(flatten)]
@@ -815,6 +804,9 @@ enum SafetyAction {
         /// Block all statements except SELECT.
         #[arg(long)]
         block_all_but_select: bool,
+        /// Accept data changes only through an approved change request.
+        #[arg(long)]
+        require_approved_changes: bool,
         /// Wrap execution in a transaction that rolls back.
         #[arg(long)]
         auto_wrap_rollback: bool,
@@ -1210,12 +1202,13 @@ async fn run_legacy(command: Commands, json: bool) -> anyhow::Result<std::proces
             print_pending_events(&mut subscription)?;
             println!("{}", serde_json::to_string_pretty(&databases)?);
         }
-        Commands::QueryLegacy {
-            connection,
-            text,
-            spill,
-            spill_buffer,
-        } => {
+        Commands::QueryLegacy(args) => {
+            let QueryLegacyArgs {
+                connection,
+                text,
+                spill,
+                spill_buffer,
+            } = *args;
             let mut profile = profile_from_args(connection);
             mint_cloud_iam_token_if_needed(&mut profile).await?;
             match spill {
@@ -1313,11 +1306,13 @@ async fn run_legacy(command: Commands, json: bool) -> anyhow::Result<std::proces
                     sql,
                     environment,
                     block_all_but_select,
+                    require_approved_changes,
                     auto_wrap_rollback,
                 } => commands::safety_preview(
                     &sql,
                     &environment,
                     block_all_but_select,
+                    require_approved_changes,
                     auto_wrap_rollback,
                 )?,
             };

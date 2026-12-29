@@ -487,7 +487,7 @@ fn profile(
     database: Option<String>,
 ) -> Result<(bool, bool, sqlly_core::ConnectionProfile), CliError> {
     let store = load_store(&store_path())?;
-    let profile = apply_database_override(resolve_connection(&store, connection)?, database);
+    let profile = apply_database_override(resolve_connection(&store, connection)?, database)?;
     if !matches!(
         profile.database_type,
         DatabaseType::SqlServer | DatabaseType::AzureSqlDatabase

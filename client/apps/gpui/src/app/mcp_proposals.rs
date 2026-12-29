@@ -398,6 +398,7 @@ impl AppView {
             });
         } else {
             let services_sim = self.services_for_profile(&profile);
+            let profile = crate::mutation_review::with_approved_changes_policy(profile);
             let modal_sim = modal.downgrade();
             cx.spawn(async move |_app, cx| {
                 let sim =

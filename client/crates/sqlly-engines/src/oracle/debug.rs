@@ -223,6 +223,12 @@ pub fn debug_refusal(
     production: bool,
     confirmed: bool,
 ) -> Option<StudioError> {
+    if profile.require_approved_changes {
+        return Some(StudioError::PermissionDeniedMessage(keyed(
+            "shell.approved_changes.refusal",
+            "This connection only accepts data changes through an approved change request.",
+        )));
+    }
     if profile.block_all_but_select || profile.enforce_read_only || profile.auto_wrap_rollback {
         return Some(StudioError::PermissionDeniedMessage(keyed(
             "services.plsql_debug.read_only_connection",

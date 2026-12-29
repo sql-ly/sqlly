@@ -556,6 +556,12 @@ pub fn policy_block_message(profile: &ConnectionProfile) -> Option<sqlly_core::D
             "this connection allows SELECT statements only",
         ));
     }
+    if profile.require_approved_changes {
+        return Some(sqlly_core::DisplayMessage::new(
+            "services.row_editing.policy.approved_changes",
+            "this connection only accepts data changes through an approved change request",
+        ));
+    }
     if profile.auto_wrap_rollback {
         return Some(sqlly_core::DisplayMessage::new(
             "services.row_editing.policy.auto_rollback",

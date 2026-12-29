@@ -3264,7 +3264,7 @@ pub(crate) fn find_object_path(
 
 /// Expand the node with `id` (wherever it sits) so its children render.
 pub(crate) fn mutations_allowed(safety: crate::mutation_review::SafetyFeatures) -> bool {
-    !safety.only_allow_select
+    !safety.selects_only()
 }
 
 /// Append the tree's [`MenuEntry`] list to a [`PopupMenu`] under

@@ -84,7 +84,7 @@ fn finish_outcome(json: bool, outcome: ScriptOutcome) -> ExitCode {
 async fn run_inner(args: RunFileArgs) -> Result<ScriptOutcome, CliError> {
     let store = load_store(&store_path())?;
     let mut profile = resolve_connection(&store, &args.connection)?;
-    profile = apply_database_override(profile, args.database.clone());
+    profile = apply_database_override(profile, args.database.clone())?;
 
     if is_production(&store, &profile) {
         return Err(CliError::policy(

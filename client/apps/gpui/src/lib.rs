@@ -147,6 +147,8 @@ pub mod connection_health;
 mod connection_management;
 mod count_query;
 #[cfg(not(target_arch = "wasm32"))]
+mod data_change;
+#[cfg(not(target_arch = "wasm32"))]
 mod data_transfer;
 mod database_disk_usage;
 mod ddl_navigation;
@@ -158,6 +160,8 @@ mod designer;
 #[cfg(not(target_arch = "wasm32"))]
 mod masked_copy_pane;
 mod oracle_enterprise_studio;
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+mod quit_question;
 mod recent_filters;
 mod redis_key_filters;
 #[cfg(not(target_arch = "wasm32"))]
@@ -983,6 +987,12 @@ pub fn init_ui(services: Services, cx: &mut App) {
 
         // App-level action handlers (Quit, About)
         cx.on_action(|_: &Quit, cx| {
+            // No workbench window took it: another kind of window is in front,
+            // or none is open.
+            #[cfg(not(target_arch = "wasm32"))]
+            if crate::app::AppView::asks_before_quitting(cx) {
+                return;
+            }
             cx.quit();
         });
         #[cfg(not(target_arch = "wasm32"))]

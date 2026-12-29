@@ -83,6 +83,9 @@ pub(super) fn catalog_context_label(id: &str) -> Option<String> {
     Some(match id {
         "Go to Definition" => crate::localization::text("editor.context_menu.go_to_definition"),
         "Run Statement" => crate::localization::text("editor.context_menu.run_statement"),
+        "Change Data Safely…" => {
+            crate::localization::text("editor.context_menu.change_data_safely")
+        }
         "Change All Occurrences" => {
             crate::localization::text("editor.context_menu.change_all_occurrences")
         }

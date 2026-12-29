@@ -2139,6 +2139,22 @@ impl CommandRegistry {
                 CommandCategory::Tools,
                 &["data", "compare", "diff", "sync", "rows", "table"],
             ),
+            #[cfg(not(target_arch = "wasm32"))]
+            (
+                "tools.dataChange",
+                "Data Change…",
+                CommandCategory::Tools,
+                &[
+                    "data",
+                    "change",
+                    "request",
+                    "approve",
+                    "approval",
+                    "undo",
+                    "production",
+                    "safe",
+                ],
+            ),
             (
                 "tools.dataTransfer",
                 "Data Transfer…",

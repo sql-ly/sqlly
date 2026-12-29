@@ -169,6 +169,10 @@ const TEXTS: &[(&str, &str)] = &[
         "{profile_name} is tagged as production. Masked Copy does not write to connections with that tag.",
     ),
     (
+        "services.masked_copy.errors.approved_target",
+        "{profile_name} only takes changes through an approved request, so it cannot be the target.",
+    ),
+    (
         "services.masked_copy.errors.read_only_target",
         "{profile_name} only allows reading, so it cannot be the target.",
     ),

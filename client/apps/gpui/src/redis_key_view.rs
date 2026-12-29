@@ -443,10 +443,7 @@ pub fn write_block_for(
     profile: &sqlly_core::ConnectionProfile,
     production: ProductionDecision,
 ) -> Option<String> {
-    crate::redis_bulk::write_block_reason(
-        profile.enforce_read_only || profile.block_all_but_select,
-        production,
-    )
+    crate::redis_bulk::profile_write_block(profile, production)
 }
 
 /// Whether the editor's run gate would make the user confirm `text` with

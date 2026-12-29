@@ -511,6 +511,7 @@ pub struct ConnectionEditor {
     tls_mode_select: Entity<SelectState<Vec<String>>>,
     tls_mode_select_stale: bool,
     block_select: bool,
+    approved_changes: bool,
     rollback: bool,
     confirm_changes: bool,
     allow_unbounded: bool,
@@ -1865,6 +1866,7 @@ impl ConnectionEditor {
             tls_mode_select,
             tls_mode_select_stale: false,
             block_select: false,
+            approved_changes: false,
             rollback: false,
             confirm_changes: false,
             // Unbounded-statement protections are opt-in: new connections
@@ -2062,6 +2064,7 @@ impl ConnectionEditor {
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
         editor.block_select = profile.block_all_but_select;
+        editor.approved_changes = profile.require_approved_changes;
         editor.rollback = profile.auto_wrap_rollback;
         editor.confirm_changes = profile.confirm_data_changes;
         editor.allow_unbounded = profile.allow_unbounded_mutations;
@@ -3058,6 +3061,7 @@ impl ConnectionEditor {
             tls_trust_os_roots: self.tls_trust_os_roots,
             tls_direct: self.tls_direct,
             block_select: self.block_select,
+            approved_changes: self.approved_changes,
             rollback: self.rollback,
             confirm_changes: self.confirm_changes,
             allow_unbounded: self.allow_unbounded,
@@ -3233,6 +3237,7 @@ impl ConnectionEditor {
             tls_trust_os_roots: self.tls_trust_os_roots,
             tls_direct: self.tls_direct,
             block_select: self.block_select,
+            approved_changes: self.approved_changes,
             rollback: self.rollback,
             confirm_changes: self.confirm_changes,
             allow_unbounded: self.allow_unbounded,
@@ -3321,6 +3326,7 @@ impl ConnectionEditor {
         SectionSignals {
             environment: self.environment,
             block_select: self.block_select,
+            approved_changes: self.approved_changes,
             rollback: self.rollback,
             confirm_changes: self.confirm_changes,
             allow_unbounded: self.allow_unbounded,
@@ -4418,6 +4424,11 @@ impl ConnectionEditor {
 
     fn toggle_block_select(&mut self, checked: bool, _: &mut Window, cx: &mut Context<Self>) {
         self.block_select = checked;
+        cx.notify();
+    }
+
+    fn toggle_approved_changes(&mut self, checked: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.approved_changes = checked;
         cx.notify();
     }
 
@@ -7254,7 +7265,7 @@ impl ConnectionEditor {
     /// deliberately excluded so async loads can't fake an edit.
     fn editable_fingerprint(&self, cx: &gpui::App) -> String {
         format!(
-            "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|\
+            "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|\
              {:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|\
              {:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|\
              {:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
@@ -7289,6 +7300,7 @@ impl ConnectionEditor {
             self.tls_client_cert_file,
             self.tls_client_key_file,
             self.block_select,
+            self.approved_changes,
             self.rollback,
             self.confirm_changes,
             self.allow_unbounded,
@@ -7411,6 +7423,7 @@ impl Render for ConnectionEditor {
         let encrypt = self.encrypt || tls_required;
         let trust = self.trust_certificate;
         let block_select = self.block_select;
+        let approved_changes = self.approved_changes;
         let rollback = self.rollback;
         let confirm_changes = self.confirm_changes;
         let allow_unbounded = self.allow_unbounded;
@@ -7711,6 +7724,14 @@ impl Render for ConnectionEditor {
                         false,
                         cx,
                         Self::toggle_block_select,
+                    ))
+                    .child(Self::render_checkbox(
+                        "ce-cb-approved-changes",
+                        &crate::localization::text("connections.editor.approved_changes_label"),
+                        approved_changes,
+                        false,
+                        cx,
+                        Self::toggle_approved_changes,
                     ))
                     .child(Self::render_checkbox(
                         "ce-cb-rollback",
@@ -8189,6 +8210,16 @@ impl Render for ConnectionEditor {
                                             crate::engine_form::lance_write_enabled_note()
                                         }),
                                 )
+                                .child(Self::render_checkbox(
+                                    "ce-cb-lance-approved-changes",
+                                    &crate::localization::text(
+                                        "connections.editor.approved_changes_label",
+                                    ),
+                                    approved_changes,
+                                    false,
+                                    cx,
+                                    Self::toggle_approved_changes,
+                                ))
                             })
                             // Fabric Eventhouses aren't ARM resources, so Azure
                             // discovery can't list them: say where Fabric
@@ -8926,6 +8957,9 @@ fn summary_text(key: &str, args: &[(&'static str, String)]) -> String {
         "connections.editor.summary_select_only" => {
             crate::localization::text("connections.editor.summary_select_only")
         }
+        "connections.editor.summary_approved_changes" => {
+            crate::localization::text("connections.editor.summary_approved_changes")
+        }
         "connections.editor.summary_sentinel" => {
             crate::localization::text("connections.editor.summary_sentinel")
         }
@@ -9008,6 +9042,7 @@ struct ProfileInputs {
     tls_trust_os_roots: bool,
     tls_direct: bool,
     block_select: bool,
+    approved_changes: bool,
     rollback: bool,
     confirm_changes: bool,
     allow_unbounded: bool,
@@ -9194,6 +9229,7 @@ fn assemble_lance_profile(input: ProfileInputs) -> Result<ConnectionProfile, Str
     profile.timeout_seconds = if timeout == 0 { 30 } else { timeout };
     profile.display_time_zone = input.display_time_zone;
     profile.notes = opt(&input.notes);
+    profile.require_approved_changes = input.approved_changes;
     // Clearing Select-only is a local profile's explicit write opt-in; cloud
     // locations stay read-only whatever the checkbox says.
     if !profile.is_lance_remote() {
@@ -9376,6 +9412,7 @@ fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
         ),
     };
     profile.block_all_but_select = input.block_select;
+    profile.require_approved_changes = input.approved_changes;
     profile.auto_wrap_rollback = input.rollback;
     profile.confirm_data_changes = input.confirm_changes;
     profile.allow_unbounded_mutations = input.allow_unbounded;
@@ -10717,6 +10754,7 @@ mod tests {
             tls_trust_os_roots: false,
             tls_direct: false,
             block_select: false,
+            approved_changes: false,
             rollback: false,
             confirm_changes: false,
             allow_unbounded: false,
@@ -12100,6 +12138,26 @@ mod tests {
         })
         .unwrap_err();
         assert!(error.contains(".lance"), "{error}");
+    }
+
+    #[test]
+    fn assemble_profile_keeps_the_approved_request_rule_apart_from_select_only() {
+        for (database_type, server) in [
+            (DatabaseType::Postgres, "localhost"),
+            (DatabaseType::LanceDb, "/tmp/vectors"),
+        ] {
+            let built = assemble_profile(ProfileInputs {
+                database_type,
+                name: "Orders".into(),
+                server: server.into(),
+                database: "main".into(),
+                approved_changes: true,
+                ..inputs()
+            })
+            .unwrap();
+            assert!(built.require_approved_changes, "{database_type:?}");
+            assert!(!built.block_all_but_select, "{database_type:?}");
+        }
     }
 
     #[test]

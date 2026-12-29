@@ -50,6 +50,7 @@ impl ConnectionManagement {
             .unwrap_or_default();
         self.sync_tls_inputs(window, cx);
         self.block_select = profile.block_all_but_select;
+        self.approved_changes = profile.require_approved_changes;
         self.rollback = profile.auto_wrap_rollback;
         self.host_validation = if crate::engine_form::is_file_engine(profile.database_type) {
             HostValidationResult::Valid
@@ -288,6 +289,7 @@ impl ConnectionManagement {
         self.tls_client_key_file = String::new();
         self.sync_tls_inputs(window, cx);
         self.block_select = false;
+        self.approved_changes = false;
         self.rollback = false;
         self.selected = None;
         self.test_result = None;
@@ -586,6 +588,7 @@ impl ConnectionManagement {
             application_name: "SQLLY".to_string(),
             auto_wrap_rollback: self.rollback && !self.database_type.is_lance(),
             block_all_but_select: self.block_select,
+            require_approved_changes: self.approved_changes,
             validation_errors: Vec::new(),
         }
     }
@@ -662,6 +665,7 @@ impl ConnectionManagement {
         profile.notes = opt(&self.notes);
         // Cloud locations are read-only whatever the local toggle says.
         profile.block_all_but_select = self.block_select || profile.is_lance_remote();
+        profile.require_approved_changes = self.approved_changes;
         // Clearing Select-only is a local profile's explicit write opt-in;
         // the constructor's runtime read-only request follows that choice.
         profile.enforce_read_only = profile.block_all_but_select;
@@ -757,6 +761,7 @@ impl ConnectionManagement {
             (!text.is_empty()).then(|| text.to_string())
         };
         profile.block_all_but_select = self.block_select;
+        profile.require_approved_changes = self.approved_changes;
         profile.auto_wrap_rollback = self.rollback;
 
         if crate::engine_form::uses_tls_modes(self.database_type) {
@@ -1129,6 +1134,17 @@ impl ConnectionManagement {
         cx: &mut Context<Self>,
     ) {
         self.block_select = checked;
+        self.mark_dirty();
+        cx.notify();
+    }
+
+    pub(super) fn toggle_approved_changes(
+        &mut self,
+        checked: bool,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.approved_changes = checked;
         self.mark_dirty();
         cx.notify();
     }

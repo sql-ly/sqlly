@@ -161,6 +161,8 @@ pub struct ConnectionOptionsForm {
     pub application_name: String,
     pub auto_wrap_rollback: bool,
     pub block_all_but_select: bool,
+    #[serde(default)]
+    pub require_approved_changes: bool,
     pub validation_errors: Vec<ConnectionOptionsValidationError>,
 }
 
@@ -537,6 +539,7 @@ impl ConnectionOptionsForm {
             application_name: profile.application_name.clone(),
             auto_wrap_rollback: profile.auto_wrap_rollback,
             block_all_but_select: profile.block_all_but_select,
+            require_approved_changes: profile.require_approved_changes,
             validation_errors: Vec::new(),
         };
         form.validation_errors = form.validate();
@@ -604,6 +607,9 @@ fn safety_badges(profile: &ConnectionProfile) -> Vec<String> {
     let mut badges = Vec::new();
     if profile.block_all_but_select {
         badges.push("SELECT only".to_string());
+    }
+    if profile.require_approved_changes {
+        badges.push("Approved changes only".to_string());
     }
     if profile.auto_wrap_rollback {
         badges.push("Rollback wrap".to_string());

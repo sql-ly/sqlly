@@ -248,10 +248,10 @@ pub async fn run_preflight(
         .then(|| explain_sql(db, sql))
         .flatten();
     let mut explain_profile = profile.clone();
-    explain_profile.enforce_read_only = !matches!(
+    explain_profile.set_read_only_mode(!matches!(
         db.connection_kind(),
         sqlly_core::ConnectionKind::Tds | sqlly_core::ConnectionKind::OracleNet
-    );
+    ));
     if let Some(explain) = explain {
         match run_bounded_query(services, &explain_profile, &explain).await {
             Ok(outcome) => {

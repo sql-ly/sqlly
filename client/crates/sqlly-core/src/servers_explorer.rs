@@ -593,6 +593,9 @@ fn connection_badges(profile: &ConnectionProfile) -> Vec<String> {
     if profile.block_all_but_select {
         badges.push("SELECT only".to_string());
     }
+    if profile.require_approved_changes {
+        badges.push("Approved changes only".to_string());
+    }
     if profile.auto_wrap_rollback {
         badges.push("Rollback wrap".to_string());
     }

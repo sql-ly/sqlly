@@ -1,7 +1,8 @@
 //! `sqlly-cli plsql-debug`: a scripted run of the PL/SQL debugger.
 
 use crate::agent::connections::{
-    StoreFile, inherited_rollback, inherited_safety, load_store, resolve_connection, store_path,
+    StoreFile, inherited_approved_changes, inherited_rollback, inherited_safety, load_store,
+    resolve_connection, store_path,
 };
 use crate::agent::{CliError, ExitCode};
 use serde_json::{Value, json};
@@ -120,6 +121,7 @@ fn refusal(store: &StoreFile, profile: &ConnectionProfile) -> Option<CliError> {
     let mut protected = profile.clone();
     protected.block_all_but_select = select_only;
     protected.auto_wrap_rollback = inherited_rollback(store, profile);
+    protected.require_approved_changes = inherited_approved_changes(store, profile);
     debug_refusal(&protected, production, false)
         .map(|refusal| CliError::policy(refusal.to_string(), None))
 }
@@ -480,6 +482,32 @@ fn print_stop(stop: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connection_that_wants_requests_is_not_debugged_on() {
+        let store = |safety: Value| -> StoreFile {
+            serde_json::from_value(json!({
+                "version": 1,
+                "clients": [{ "name": "Acme", "safety": safety }],
+            }))
+            .unwrap()
+        };
+        let mut profile = ConnectionProfile::sql_login(
+            "demo",
+            "localhost",
+            "app",
+            sqlly_core::SecretRef {
+                provider: sqlly_core::SecretProvider::InMemory,
+                key: "pw".into(),
+            },
+        );
+        profile.client = Some("Acme".into());
+        profile.block_all_but_select = false;
+        assert!(refusal(&store(json!({})), &profile).is_none());
+        let inherited = store(json!({ "require_approved_changes": true }));
+        let error = refusal(&inherited, &profile).unwrap();
+        assert!(error.body.message.contains("approved change request"));
+    }
 
     #[test]
     fn breakpoints_name_a_unit_and_a_line() {

@@ -92,6 +92,8 @@ pub struct CredentialSafety {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_allow_select: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_approved_changes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_confirmation_dialog: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub require_ai_review_for_data_changes: Option<bool>,
@@ -120,6 +122,10 @@ impl CredentialSafety {
             self.use_outer_transaction_rollback_scope,
         );
         set(&mut target.only_allow_select, self.only_allow_select);
+        set(
+            &mut target.require_approved_changes,
+            self.require_approved_changes,
+        );
         set(
             &mut target.use_confirmation_dialog,
             self.use_confirmation_dialog,
@@ -469,6 +475,8 @@ pub struct CredentialConnectionSafety {
     pub auto_wrap_rollback: bool,
     #[serde(default)]
     pub block_all_but_select: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_approved_changes: bool,
     /// Run every statement in the database's own read-only mode as well (see
     /// `ConnectionProfile::enforce_read_only`). The team server sets it for
     /// read-only grants.
@@ -488,6 +496,7 @@ impl Default for CredentialConnectionSafety {
         Self {
             auto_wrap_rollback: false,
             block_all_but_select: false,
+            require_approved_changes: false,
             enforce_read_only: false,
             confirm_data_changes: false,
             allow_unbounded_mutations: true,
@@ -1327,6 +1336,7 @@ fn plan_connection(
     let safety = &connection.safety;
     profile.auto_wrap_rollback = safety.auto_wrap_rollback;
     profile.block_all_but_select = engine.is_lance() || safety.block_all_but_select;
+    profile.require_approved_changes = safety.require_approved_changes;
     profile.enforce_read_only |= safety.enforce_read_only;
     profile.confirm_data_changes = safety.confirm_data_changes;
     profile.allow_unbounded_mutations = safety.allow_unbounded_mutations;
@@ -1524,6 +1534,7 @@ pub fn safety_export(features: &ExportedSafetyFeatures) -> CredentialSafety {
     CredentialSafety {
         use_outer_transaction_rollback_scope: Some(features.use_outer_transaction_rollback_scope),
         only_allow_select: Some(features.only_allow_select),
+        require_approved_changes: Some(features.require_approved_changes),
         use_confirmation_dialog: Some(features.use_confirmation_dialog),
         require_ai_review_for_data_changes: Some(features.require_ai_review_for_data_changes),
         allow_unconstrained_update: Some(features.allow_unconstrained_update),
@@ -1744,6 +1755,7 @@ pub fn export_connection(
         safety: CredentialConnectionSafety {
             auto_wrap_rollback: profile.auto_wrap_rollback,
             block_all_but_select: profile.block_all_but_select,
+            require_approved_changes: profile.require_approved_changes,
             enforce_read_only: profile.enforce_read_only && !profile.database_type.is_lance(),
             confirm_data_changes: profile.confirm_data_changes,
             allow_unbounded_mutations: profile.allow_unbounded_mutations,

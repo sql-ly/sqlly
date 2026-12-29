@@ -16,7 +16,7 @@ use sqlly_services::{
     query::{QueryEvent, QueryExecutor, QueryHandle},
     transfer::{
         plan::{NameCasing, TransferColumn, TransferMode, TransferPlan, TransferTable},
-        run::{TransferCancel, TransferProgress, run_transfer},
+        run::{TransferCancel, TransferOutcome, TransferProgress, run_transfer},
         sink::RecordingSink,
     },
 };
@@ -287,7 +287,7 @@ async fn sqlite_truncate_uses_delete() {
     let mut table = three_col_table("t");
     table.schema = None;
     let plan = TransferPlan {
-        source: DatabaseType::Sqlite,
+        source: DatabaseType::Postgres,
         target: DatabaseType::Sqlite,
         target_schema: None,
         mode: TransferMode::TruncateThenInsert,
@@ -366,6 +366,35 @@ async fn cancel_before_second_batch() {
     assert!(cancel_flag.load(Ordering::SeqCst));
 }
 
+/// Stopped while the checks still ran: nothing is emptied.
+#[tokio::test]
+async fn stop_before_the_first_table_empties_nothing() {
+    let executor = Arc::new(FakeQueryExecutor {
+        total_rows: 10,
+        cancel_flag: Arc::new(AtomicBool::new(false)),
+    });
+    let services = services(executor);
+    let mut plan = append_plan(DatabaseType::SqlServer, three_col_table("t"));
+    plan.source = DatabaseType::Postgres;
+    plan.mode = TransferMode::TruncateThenInsert;
+    let cancel = TransferCancel::default();
+    cancel.request();
+    let mut sink = RecordingSink {
+        db: DatabaseType::SqlServer,
+        ..Default::default()
+    };
+    let (tx, mut rx) = mpsc::channel(64);
+    let outcome = run_transfer(&services, &test_profile(), &mut sink, &plan, tx, cancel).await;
+    assert!(outcome.cancelled);
+    assert_eq!(outcome.error, None);
+    assert!(sink.statements.is_empty(), "{:?}", sink.statements);
+    let mut finished = false;
+    while let Ok(event) = rx.try_recv() {
+        finished |= matches!(event, TransferProgress::Finished(_));
+    }
+    assert!(finished);
+}
+
 struct CancelAfterFirstBatchSink {
     inner: RecordingSink,
     cancel: TransferCancel,
@@ -397,6 +426,10 @@ impl sqlly_services::transfer::sink::TransferSink for CancelAfterFirstBatchSink 
             self.cancel.request();
         }
         Ok(result)
+    }
+
+    async fn query(&mut self, sql: &str) -> StudioResult<Vec<Vec<CellValue>>> {
+        self.inner.query(sql).await
     }
 
     async fn begin(&mut self) -> StudioResult<()> {
@@ -538,4 +571,154 @@ async fn progress_emits_rows_and_finished() {
     }
     assert!(row_events >= 2);
     assert_eq!(finished, 1);
+}
+
+/// What the runner does with a MySQL table in the truncate mode, by what the
+/// server says about it.
+async fn mysql_truncate(
+    answers: Vec<(&'static str, Vec<Vec<CellValue>>)>,
+) -> (RecordingSink, TransferOutcome) {
+    let services = services(Arc::new(FakeQueryExecutor {
+        total_rows: 1,
+        cancel_flag: Arc::new(AtomicBool::new(false)),
+    }));
+    let plan = TransferPlan {
+        source: DatabaseType::Postgres,
+        target: DatabaseType::MySql,
+        target_schema: None,
+        mode: TransferMode::TruncateThenInsert,
+        casing: NameCasing::AsIs,
+        tables: vec![three_col_table("t")],
+    };
+    let mut sink = RecordingSink {
+        db: DatabaseType::MySql,
+        answers,
+        ..Default::default()
+    };
+    let (tx, _rx) = mpsc::channel(64);
+    let cancel = TransferCancel::default();
+    let outcome = run_transfer(&services, &test_profile(), &mut sink, &plan, tx, cancel).await;
+    (sink, outcome)
+}
+
+#[tokio::test]
+async fn mysql_deletes_in_the_transaction_of_the_copy() {
+    let yes = vec![("ENGINES", vec![vec![CellValue::I64(1)]])];
+    let (sink, outcome) = mysql_truncate(yes).await;
+    assert_eq!(outcome.error, None);
+    assert_eq!(sink.statements[1].0, "SET SESSION foreign_key_checks = 1");
+    assert_eq!(sink.statements[2].0, "DELETE FROM `t`");
+    assert_eq!(sink.tx_events, ["begin", "commit"]);
+}
+
+#[tokio::test]
+async fn mysql_truncates_and_says_so_when_a_delete_could_reach_further() {
+    let (sink, outcome) = mysql_truncate(Vec::new()).await;
+    assert_eq!(outcome.error, None);
+    assert_eq!(sink.statements[1].0, "SET SESSION foreign_key_checks = 1");
+    assert_eq!(sink.statements[2].0, "TRUNCATE TABLE `t`");
+    // TRUNCATE ended the first transaction.
+    assert_eq!(sink.tx_events, ["begin", "begin", "commit"]);
+    let warned = outcome
+        .warnings
+        .iter()
+        .any(|w| w.contains("emptied with TRUNCATE"));
+    assert!(warned, "{:?}", outcome.warnings);
+}
+
+#[tokio::test]
+async fn mysql_refuses_when_a_foreign_key_would_follow() {
+    let child = vec![vec![CellValue::String("shop.lines".into())]];
+    let (sink, outcome) = mysql_truncate(vec![("REFERENTIAL_CONSTRAINTS", child)]).await;
+    assert!(outcome.error.unwrap().contains("shop.lines"));
+    assert!(sink.statements.is_empty() && sink.tx_events.is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_commit_may_have_saved_the_rows() {
+    let services = services(Arc::new(FakeQueryExecutor {
+        total_rows: 1,
+        cancel_flag: Arc::new(AtomicBool::new(false)),
+    }));
+    let plan = append_plan(DatabaseType::SqlServer, three_col_table("t"));
+    let mut sink = RecordingSink {
+        db: DatabaseType::SqlServer,
+        fail_on_commit: true,
+        ..Default::default()
+    };
+    let (tx, _rx) = mpsc::channel(64);
+    let cancel = TransferCancel::default();
+    let outcome = run_transfer(&services, &test_profile(), &mut sink, &plan, tx, cancel).await;
+    assert!(
+        outcome
+            .error
+            .unwrap()
+            .contains("may have been saved or not")
+    );
+    assert!(outcome.tables.is_empty());
+}
+
+/// The second would empty what the first has just copied.
+#[tokio::test]
+async fn two_sources_for_one_target_are_refused() {
+    let services = services(Arc::new(FakeQueryExecutor {
+        total_rows: 1,
+        cancel_flag: Arc::new(AtomicBool::new(false)),
+    }));
+    let mut plan = append_plan(DatabaseType::Postgres, three_col_table("orders"));
+    let mut other = plan.tables[0].clone();
+    plan.tables[0].schema = Some("a".into());
+    other.schema = Some("b".into());
+    plan.tables.push(other);
+    plan.source = DatabaseType::SqlServer;
+    plan.target_schema = Some("public".into());
+    for (mode, refused) in [
+        (TransferMode::TruncateThenInsert, true),
+        (TransferMode::CreateTable, true),
+        (TransferMode::Append, false),
+    ] {
+        plan.mode = mode;
+        let mut sink = RecordingSink {
+            db: DatabaseType::Postgres,
+            ..Default::default()
+        };
+        let (tx, _rx) = mpsc::channel(64);
+        let cancel = TransferCancel::default();
+        let outcome = run_transfer(&services, &test_profile(), &mut sink, &plan, tx, cancel).await;
+        let error = outcome.error.map(|e| e.to_string()).unwrap_or_default();
+        assert_eq!(
+            error.contains("a.orders and b.orders"),
+            refused,
+            "{mode:?} {error}"
+        );
+        assert_eq!(sink.statements.is_empty(), refused, "{mode:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_source_that_may_be_the_target_is_not_emptied() {
+    let services = services(Arc::new(FakeQueryExecutor {
+        total_rows: 1,
+        cancel_flag: Arc::new(AtomicBool::new(false)),
+    }));
+    let mut plan = append_plan(DatabaseType::SqlServer, three_col_table("t"));
+    plan.source = DatabaseType::SqlServer;
+    plan.target_schema = plan.tables[0].schema.clone();
+    plan.mode = TransferMode::TruncateThenInsert;
+    let mut sink = RecordingSink {
+        db: DatabaseType::SqlServer,
+        ..Default::default()
+    };
+    let (tx, _rx) = mpsc::channel(64);
+    let cancel = TransferCancel::default();
+    let outcome = run_transfer(&services, &test_profile(), &mut sink, &plan, tx, cancel).await;
+    assert!(outcome.error.unwrap().contains("cannot tell"));
+    assert!(sink.statements.is_empty());
+
+    plan.mode = TransferMode::Append;
+    let (tx, _rx) = mpsc::channel(64);
+    let cancel = TransferCancel::default();
+    let outcome = run_transfer(&services, &test_profile(), &mut sink, &plan, tx, cancel).await;
+    assert_eq!(outcome.error, None);
+    assert_eq!(sink.tx_events, ["begin", "commit"]);
 }

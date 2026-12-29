@@ -262,10 +262,7 @@ pub fn parse_dump(outcome: &ToolQueryOutcome) -> Result<(Vec<u8>, i64), String> 
 /// Why a write must not run on `profile` (read-only policy, locked
 /// production), or `None`.
 fn write_block(profile: &ConnectionProfile, production: ProductionDecision) -> Option<String> {
-    crate::redis_bulk::write_block_reason(
-        profile.enforce_read_only || profile.block_all_but_select,
-        production,
-    )
+    crate::redis_bulk::profile_write_block(profile, production)
 }
 
 fn target_label(profile: &ConnectionProfile) -> String {

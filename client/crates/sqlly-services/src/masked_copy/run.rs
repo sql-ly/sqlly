@@ -331,6 +331,12 @@ pub fn check_target(profile: &ConnectionProfile, production: bool) -> StudioResu
             &[("profile_name", &profile.name)],
         ));
     }
+    if profile.require_approved_changes {
+        return Err(failure(
+            "errors.approved_target",
+            &[("profile_name", &profile.name)],
+        ));
+    }
     if profile.block_all_but_select || profile.enforce_read_only {
         return Err(failure(
             "errors.read_only_target",

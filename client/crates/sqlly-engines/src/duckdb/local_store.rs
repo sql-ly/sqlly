@@ -959,7 +959,7 @@ impl LocalWorkspace {
         if !self.delete_on_close {
             return false;
         }
-        if !wait_until_closed(&self.db_path, super::CLOSE_WAIT) {
+        if !wait_until_closed(&self.db_path, CLOSE_WAIT) {
             tracing::warn!(
                 notebook = %self.notebook_id,
                 "notebook workspace still open elsewhere; not deleting it"
@@ -1030,6 +1030,10 @@ fn touch_last_used(dir: &Path) {
 
 // ── Opening through the registry ────────────────────────────────────────
 
+/// How long a notebook waits for its file to finish closing. Shorter than for
+/// a connection, because the worker that waits cannot be told to stop.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// `acquire` for a workspace file: join this process's live instance of the
 /// file, or open one (plain, or as an encrypted attachment of a private
 /// in-memory instance) and register it under the file's key so every other
@@ -1043,32 +1047,19 @@ fn acquire_workspace(
     let text = path_text(path);
     let key = super::registry_key(&text);
     let mut registry = super::REGISTRY.lock();
-    let deadline = std::time::Instant::now() + super::CLOSE_WAIT;
-    while registry
-        .files
-        .get(&key)
-        .is_some_and(|weak| weak.strong_count() == 0)
-    {
-        if super::INSTANCE_CLOSED
-            .wait_until(&mut registry, deadline)
-            .timed_out()
-        {
-            break;
-        }
-    }
+    super::wait_for_close(&mut registry, &key, CLOSE_WAIT, &|| false)?;
     let opened = match registry.files.get(&key).and_then(Weak::upgrade) {
         Some(shared) => Ok((shared, false)),
         None => {
-            let own_instance_closing = registry.files.contains_key(&key);
             let root = match encryption {
-                None => super::open_file(&text, own_instance_closing).map_err(|error| {
+                None => ::duckdb::Connection::open(&text).map_err(|error| {
                     if error.to_string().contains("encrypted database") {
                         LocalStoreError::EncryptionKey
                     } else {
                         error.into()
                     }
                 }),
-                Some(secret) => open_encrypted(&text, secret, own_instance_closing),
+                Some(secret) => open_encrypted(&text, secret),
             };
             root.map(|root| {
                 let shared = Arc::new(SharedDatabase::new(root, Some(key.clone())));
@@ -1086,11 +1077,7 @@ fn acquire_workspace(
 /// A private in-memory instance with the encrypted workspace file attached
 /// as [`ENCRYPTED_CATALOG`]. The key goes to DuckDB as a literal in the
 /// ATTACH statement only.
-fn open_encrypted(
-    path: &str,
-    secret: &EncryptionKey,
-    own_instance_closing: bool,
-) -> LocalResult<::duckdb::Connection> {
+fn open_encrypted(path: &str, secret: &EncryptionKey) -> LocalResult<::duckdb::Connection> {
     let conn = ::duckdb::Connection::open_in_memory()?;
     let attach = format!(
         "ATTACH {} AS {} (ENCRYPTION_KEY {})",
@@ -1098,29 +1085,17 @@ fn open_encrypted(
         quote_ident(ENCRYPTED_CATALOG),
         quote_literal(&secret.0)
     );
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        match conn.execute_batch(&attach) {
-            Ok(()) => return Ok(conn),
-            Err(error) => {
-                let message = error.to_string();
-                if message.contains("is not encrypted") {
-                    return Err(LocalStoreError::NotEncrypted);
-                }
-                if message.contains("encryption key") || message.contains("encrypted database") {
-                    return Err(LocalStoreError::EncryptionKey);
-                }
-                if own_instance_closing
-                    && super::is_file_lock_conflict(&message)
-                    && std::time::Instant::now() < deadline
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                    continue;
-                }
-                return Err(LocalStoreError::Engine(message));
-            }
-        }
+    let Err(error) = conn.execute_batch(&attach) else {
+        return Ok(conn);
+    };
+    let message = error.to_string();
+    if message.contains("is not encrypted") {
+        return Err(LocalStoreError::NotEncrypted);
     }
+    if message.contains("encryption key") || message.contains("encrypted database") {
+        return Err(LocalStoreError::EncryptionKey);
+    }
+    Err(LocalStoreError::Engine(message))
 }
 
 fn setting(conn: &::duckdb::Connection, name: &str) -> LocalResult<String> {

@@ -9,6 +9,7 @@ use sqlly_core::{CellValue, ConnectionProfile, ObjectKind, StudioError, StudioRe
 use sqlly_intel::metadata::{
     MetadataDialect, MetadataQuery, ObjectPropertiesSpec,
     ddl::render_sql_type,
+    full_column_types_sql,
     insert_columns::{IdentityKind, InsertColumn, insert_columns_sql},
     object_properties_spec, sql_for_engine,
 };
@@ -194,6 +195,17 @@ pub trait MetadataService: Send + Sync {
     ) -> StudioResult<Vec<BulkColumnRow>> {
         let _ = (profile, database);
         Err(StudioError::NotImplemented("list_all_columns"))
+    }
+
+    /// [`list_all_columns`](Self::list_all_columns) with each type written out
+    /// in full, `decimal(38,10)` instead of `decimal`: what a table needs to
+    /// be made again elsewhere.
+    async fn list_full_columns(
+        &self,
+        profile: &ConnectionProfile,
+        database: &str,
+    ) -> StudioResult<Vec<BulkColumnRow>> {
+        self.list_all_columns(profile, database).await
     }
 
     /// Every foreign-key column mapping in `database` in a single round trip.
@@ -465,6 +477,37 @@ impl DefaultMetadataService {
         sql_for_engine(query, profile.database_type)
             .map_err(|unsupported| StudioError::CapabilityNotSupported(unsupported.to_string()))
     }
+
+    async fn bulk_columns(
+        &self,
+        profile: &ConnectionProfile,
+        database: &str,
+        sql: &str,
+    ) -> StudioResult<Vec<BulkColumnRow>> {
+        let rows = self
+            .collect_rows(profile_with_db(profile, database), sql)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let mut cells = row.into_iter();
+                let schema = cell_to_string(cells.next())?;
+                let object = cell_to_string(cells.next())?;
+                let column = cell_to_string(cells.next())?;
+                let type_name = cell_to_string(cells.next()).filter(|t| !t.is_empty());
+                let nullable = cell_to_bool(cells.next());
+                let is_identity = cell_to_bool(cells.next()).unwrap_or(false);
+                Some(BulkColumnRow {
+                    schema,
+                    object,
+                    column,
+                    type_name,
+                    nullable,
+                    is_identity,
+                })
+            })
+            .collect())
+    }
 }
 
 impl Clone for DefaultMetadataService {
@@ -666,29 +709,22 @@ impl MetadataService for DefaultMetadataService {
             return lance::list_all_columns(profile, database).await;
         }
         let sql = Self::sql(profile, &MetadataQuery::AllColumns)?;
-        let rows = self
-            .collect_rows(profile_with_db(profile, database), &sql)
-            .await?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|row| {
-                let mut cells = row.into_iter();
-                let schema = cell_to_string(cells.next())?;
-                let object = cell_to_string(cells.next())?;
-                let column = cell_to_string(cells.next())?;
-                let type_name = cell_to_string(cells.next()).filter(|t| !t.is_empty());
-                let nullable = cell_to_bool(cells.next());
-                let is_identity = cell_to_bool(cells.next()).unwrap_or(false);
-                Some(BulkColumnRow {
-                    schema,
-                    object,
-                    column,
-                    type_name,
-                    nullable,
-                    is_identity,
-                })
-            })
-            .collect())
+        self.bulk_columns(profile, database, &sql).await
+    }
+
+    async fn list_full_columns(
+        &self,
+        profile: &ConnectionProfile,
+        database: &str,
+    ) -> StudioResult<Vec<BulkColumnRow>> {
+        if profile.database_type.is_lance() {
+            return self.list_all_columns(profile, database).await;
+        }
+        // Refuses engines without a catalog, in words for the user.
+        Self::sql(profile, &MetadataQuery::AllColumns)?;
+        let sql = full_column_types_sql(profile.database_type)
+            .map_err(|unsupported| StudioError::CapabilityNotSupported(unsupported.to_string()))?;
+        self.bulk_columns(profile, database, &sql).await
     }
 
     async fn list_insert_columns(

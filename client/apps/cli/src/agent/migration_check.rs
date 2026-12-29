@@ -240,11 +240,11 @@ fn side(
     connection: &str,
     database: Option<String>,
 ) -> Result<(Side, String, String), CliError> {
-    let profile = apply_database_override(resolve_connection(store, connection)?, database);
+    let profile = apply_database_override(resolve_connection(store, connection)?, database)?;
     let database = effective_database(&profile)?;
     // Named even when it is the login's default, so that the same database
     // has the same key whether or not the plan spells it out.
-    let profile = apply_database_override(profile, Some(database.clone()));
+    let profile = apply_database_override(profile, Some(database.clone()))?;
     let identity = connection_key(&profile);
     let engine = profile.database_type.display_name();
     let masking = FileRules.masking();

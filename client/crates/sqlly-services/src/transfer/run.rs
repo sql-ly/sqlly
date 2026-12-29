@@ -1,5 +1,6 @@
 //! Transfer runner: stream rows from the source query port into the sink.
 
+use std::collections::HashMap;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -9,8 +10,15 @@ use sqlly_core::{CellValue, ConnectionProfile, SqlParam};
 
 use crate::query::{QueryEvent, STOPPED_EARLY};
 use crate::services::Services;
-use crate::transfer::plan::{TransferPlan, insert_sql, ordered_tables, select_sql, statements_for};
-use crate::transfer::sink::TransferSink;
+use crate::transfer::place::{Emptying, emptying, maybe_same_table, refuse_own_source};
+use crate::transfer::plan::{
+    TransferMode, TransferPlan, TransferTable, apply_casing, column_type, insert_sql,
+    insert_target, ordered_tables, qualified_target, select_sql, statements_for, target_schema,
+    truncate_not_undone,
+};
+use crate::transfer::sink::{InsertError, InsertTarget, TransferSink};
+use crate::transfer::times::{Times, Unreadable};
+use sqlly_lang::sqlmodel::ConnectionKind;
 
 #[derive(Debug, Clone)]
 pub enum TransferProgress {
@@ -52,7 +60,7 @@ impl TransferCancel {
     }
 }
 
-fn table_label(table: &crate::transfer::plan::TransferTable) -> String {
+pub(super) fn table_label(table: &crate::transfer::plan::TransferTable) -> String {
     match &table.schema {
         Some(schema) if !schema.is_empty() => format!("{schema}.{}", table.name),
         _ => table.name.clone(),
@@ -66,6 +74,186 @@ fn transfer_error(table: &str, error: impl std::fmt::Display) -> sqlly_core::Dis
     )
     .with_arg("table_name", table)
     .with_arg("detail", error.to_string())
+}
+
+/// The TRUNCATE for a MySQL table whose DELETE could reach further than the
+/// table.
+async fn choose_emptying(
+    sink: &mut dyn TransferSink,
+    plan: &TransferPlan,
+    table: &TransferTable,
+) -> Result<Option<String>, sqlly_core::DisplayMessage> {
+    let label = table_label(table);
+    let schema = target_schema(plan, table);
+    let name = apply_casing(&table.name, plan.casing);
+    let way = emptying(sink, schema.as_deref(), &name).await;
+    match way.map_err(|error| transfer_error(&label, error))? {
+        Emptying::Delete => Ok(None),
+        Emptying::Truncate => Ok(Some(format!(
+            "TRUNCATE TABLE {}",
+            qualified_target(plan, table)
+        ))),
+        Emptying::Changes(child) => Err(sqlly_core::DisplayMessage::new(
+            "services.transfer.errors.delete_changes_child",
+            format!(
+                "{label}: emptying the target table would also delete or change rows in {child}, because a foreign key there follows it. Nothing was changed. Use the upsert mode, or change the foreign key first."
+            ),
+        )
+        .with_arg("table_name", label)
+        .with_arg("child_table", child)),
+    }
+}
+
+/// A moment has to be written in UTC, and a plain time in the zone of the
+/// session. One session can't do both for `TIMESTAMP` columns.
+async fn refuse_mixed_timestamps(
+    sink: &mut dyn TransferSink,
+    plan: &TransferPlan,
+    table: &TransferTable,
+) -> Result<(), sqlly_core::DisplayMessage> {
+    let times = Times::new(plan, table);
+    if !times.stored_as_utc() || times.local().next().is_none() {
+        return Ok(());
+    }
+    let label = table_label(table);
+    let literal = |text: &str| plan.target.string_literal(text);
+    let schema = target_schema(plan, table).map_or("DATABASE()".into(), |name| literal(&name));
+    let name = literal(&apply_casing(&table.name, plan.casing));
+    let sql = format!(
+        "SELECT COLUMN_NAME FROM information_schema.COLUMNS \
+         WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = {name} AND DATA_TYPE = 'timestamp'"
+    );
+    let rows = sink.query(&sql).await;
+    let rows = rows.map_err(|error| transfer_error(&label, error))?;
+    let zoned = |name: &String| {
+        rows.iter().any(|row| match row.first() {
+            Some(CellValue::String(found)) => found.eq_ignore_ascii_case(name),
+            _ => false,
+        })
+    };
+    let columns = insert_target(plan, table).columns;
+    let mut local = times.local().filter_map(|at| columns.get(at));
+    let Some(column) = local.find(|name| zoned(name)) else {
+        return Ok(());
+    };
+    Err(sqlly_core::DisplayMessage::new(
+        "services.transfer.errors.mixed_timestamps",
+        format!(
+            "{label}, column {column}: the target column is a TIMESTAMP, and the source column has no time zone. Next to a column with a time zone, its times would be shifted. Nothing was changed. Make the target column a DATETIME, or transfer into a new table."
+        ),
+    )
+    .with_arg("table_name", label)
+    .with_arg("column_name", column.clone()))
+}
+
+fn insert_error(table: &str, error: InsertError) -> sqlly_core::DisplayMessage {
+    match error {
+        InsertError::WouldChange {
+            column,
+            value,
+            data_type,
+        } => sqlly_core::DisplayMessage::new(
+            "services.transfer.errors.value_would_change",
+            format!(
+                "{table}, column {column}: {value} cannot be stored as {data_type} without changing it"
+            ),
+        )
+        .with_arg("table_name", table)
+        .with_arg("column_name", column)
+        .with_arg("value", value)
+        .with_arg("data_type", data_type),
+        InsertError::Column { column, error } => sqlly_core::DisplayMessage::new(
+            "services.transfer.errors.column_failed",
+            format!("{table}, column {column}: {error}"),
+        )
+        .with_arg("table_name", table)
+        .with_arg("column_name", column)
+        .with_arg("detail", error.to_string()),
+        InsertError::Failed(error) => transfer_error(table, error),
+    }
+}
+
+const UTC_SESSION: &str =
+    "SET @sqlly_time_zone = @@SESSION.time_zone, SESSION time_zone = '+00:00'";
+const OWN_SESSION_ZONE: &str = "SET SESSION time_zone = @sqlly_time_zone";
+
+/// Rows on their way into one table.
+struct Batch<'a> {
+    plan: &'a TransferPlan,
+    table: &'a TransferTable,
+    label: &'a str,
+    target: &'a InsertTarget,
+    times: &'a Times,
+}
+
+impl Batch<'_> {
+    async fn insert(
+        &self,
+        sink: &mut dyn TransferSink,
+        rows: &[Vec<CellValue>],
+        warnings: &mut Vec<sqlly_core::DisplayMessage>,
+        non_finite_warned: &mut bool,
+    ) -> Result<(), sqlly_core::DisplayMessage> {
+        let mut params = Vec::with_capacity(rows.len() * self.table.columns.len());
+        let mut rounded = std::collections::BTreeSet::new();
+        for row in rows {
+            for (at, value) in row.iter().enumerate() {
+                let column = || self.table.columns.get(at);
+                // SQL Server gives the rows of a statement one type, and a
+                // whole number would make that `bigint` for all of them.
+                if let CellValue::I64(number) = value
+                    && self.plan.target.connection_kind() == ConnectionKind::Tds
+                    && self.times.is_decimal(at)
+                {
+                    params.push(SqlParam::String(number.to_string()));
+                    continue;
+                }
+                match self.times.convert(at, value) {
+                    Ok(None) => params.push(cell_to_param(value, warnings, non_finite_warned)),
+                    Ok(Some((text, was_rounded))) => {
+                        if was_rounded {
+                            rounded.extend(self.target.columns.get(at).cloned());
+                        }
+                        params.push(SqlParam::String(text));
+                    }
+                    Err(Unreadable) => {
+                        let error = InsertError::WouldChange {
+                            column: self.target.columns.get(at).cloned().unwrap_or_default(),
+                            value: match value {
+                                CellValue::String(text) => text.clone(),
+                                _ => String::new(),
+                            },
+                            data_type: column()
+                                .map(|c| column_type(self.plan, c).target_ddl)
+                                .unwrap_or_default(),
+                        };
+                        return Err(insert_error(self.label, error));
+                    }
+                }
+            }
+        }
+        let sql = insert_sql(self.plan, self.table, rows.len());
+        let done = sink.insert(&sql, &params, self.target).await;
+        rounded.extend(
+            done.map_err(|error| insert_error(self.label, error))?
+                .rounded,
+        );
+        for column in rounded {
+            let table = self.label;
+            let warning = sqlly_core::DisplayMessage::new(
+                "services.transfer.warnings.time_rounded",
+                format!(
+                    "{table}.{column}: times were rounded to microseconds, the finest the target stores"
+                ),
+            )
+            .with_arg("table_name", table)
+            .with_arg("column_name", column);
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn cell_to_param(
@@ -101,7 +289,54 @@ pub async fn run_transfer(
     outcome.warnings.extend(order_warnings);
     let total = tables.len();
 
+    // Everything that can be refused is, before the first table is written.
+    let mysql = plan.target.connection_kind() == ConnectionKind::MySqlWire;
+    let checked = async {
+        let in_step = refuse_own_source(source, source_profile, sink, plan).await?;
+        let mut truncates = HashMap::new();
+        if mysql && plan.mode != TransferMode::CreateTable {
+            for table in &tables {
+                refuse_mixed_timestamps(sink, plan, table).await?;
+            }
+        }
+        if mysql && plan.mode == TransferMode::TruncateThenInsert {
+            for (index, table) in tables.iter().enumerate() {
+                if let Some(found) = choose_emptying(sink, plan, table).await? {
+                    // On a replica the source would lose its rows at once.
+                    if in_step.contains(table) {
+                        return Err(maybe_same_table(table));
+                    }
+                    truncates.insert(index, found);
+                }
+            }
+        }
+        Ok(truncates)
+    };
+    let mut truncates = match checked.await {
+        Ok(found) => found,
+        Err(reason) => {
+            outcome.error = Some(reason);
+            let _ = progress
+                .send(TransferProgress::Finished(outcome.clone()))
+                .await;
+            return outcome;
+        }
+    };
+    for index in 0..total {
+        let Some(table) = tables.get(index).filter(|_| truncates.contains_key(&index)) else {
+            continue;
+        };
+        let label = table_label(table);
+        let warning = truncate_not_undone(&label);
+        outcome.warnings.push(warning.clone());
+        let _ = progress.send(TransferProgress::Warning(warning)).await;
+    }
+
     for (index, table) in tables.into_iter().enumerate() {
+        if cancel.is_requested() {
+            outcome.cancelled = true;
+            break;
+        }
         let label = table_label(table);
         let _ = progress
             .send(TransferProgress::TableStarted {
@@ -111,7 +346,7 @@ pub async fn run_transfer(
             })
             .await;
 
-        let stmts = match statements_for(plan, table) {
+        let mut stmts = match statements_for(plan, table) {
             Ok(stmts) => stmts,
             Err(message) => {
                 outcome.warnings.push(message.clone());
@@ -120,6 +355,26 @@ pub async fn run_transfer(
             }
         };
         outcome.warnings.extend(stmts.warnings.clone());
+        // CREATE and TRUNCATE end the transaction there.
+        let truncate = truncates.remove(&index);
+        let ends_transaction =
+            truncate.is_some() || (mysql && plan.mode == TransferMode::CreateTable);
+        if mysql && plan.mode == TransferMode::TruncateThenInsert {
+            if let Some(truncate) = truncate {
+                stmts.pre = vec![truncate];
+            }
+            // The server only looks for foreign keys while this is on, and
+            // startup SQL may have turned it off.
+            stmts.pre.splice(
+                0..0,
+                [
+                    "SET @sqlly_foreign_keys = @@SESSION.foreign_key_checks".into(),
+                    "SET SESSION foreign_key_checks = 1".into(),
+                ],
+            );
+            let restore = "SET SESSION foreign_key_checks = @sqlly_foreign_keys";
+            stmts.pre.push(restore.into());
+        }
 
         if let Err(err) = sink.begin().await {
             outcome.error = Some(transfer_error(&label, err));
@@ -129,6 +384,12 @@ pub async fn run_transfer(
             return outcome;
         }
 
+        // The last moment before the old rows go.
+        if cancel.is_requested() {
+            let _ = sink.rollback().await;
+            outcome.cancelled = true;
+            break;
+        }
         for sql in &stmts.pre {
             if let Err(err) = sink.execute(sql, &[]).await {
                 let _ = sink.rollback().await;
@@ -140,7 +401,40 @@ pub async fn run_transfer(
             }
         }
 
+        // The rows still have to arrive together or not at all.
+        if ends_transaction && let Err(err) = sink.begin().await {
+            outcome.error = Some(transfer_error(&label, err));
+            let _ = progress
+                .send(TransferProgress::Finished(outcome.clone()))
+                .await;
+            return outcome;
+        }
+
+        let times = Times::new(plan, table);
+        if times.stored_as_utc() {
+            let warning = sqlly_core::DisplayMessage::new(
+                "services.transfer.warnings.stored_as_utc",
+                format!("{label}: times with a time zone are stored in UTC, because the target keeps no time zone"),
+            )
+            .with_arg("table_name", &label);
+            outcome.warnings.push(warning.clone());
+            let _ = progress.send(TransferProgress::Warning(warning)).await;
+        }
+        // An existing TIMESTAMP column reads times in the zone of the session.
+        let utc_session = mysql && times.stored_as_utc();
+        if utc_session && let Err(err) = sink.execute(UTC_SESSION, &[]).await {
+            let _ = sink.rollback().await;
+            outcome.error = Some(transfer_error(&label, err));
+            let _ = progress
+                .send(TransferProgress::Finished(outcome.clone()))
+                .await;
+            return outcome;
+        }
+        if utc_session {
+            stmts.post.push(OWN_SESSION_ZONE.into());
+        }
         let select = select_sql(plan, table);
+        let target = insert_target(plan, table);
         // Full values: the target must receive every value whole, never the
         // 8 KiB preview a grid paints.
         let handle = match source
@@ -190,17 +484,19 @@ pub async fn run_transfer(
                             return outcome;
                         }
                         let chunk: Vec<_> = buffer.drain(..batch_size).collect();
-                        let sql = insert_sql(plan, table, chunk.len());
-                        let params: Vec<SqlParam> = chunk
-                            .iter()
-                            .flatten()
-                            .map(|v| {
-                                cell_to_param(v, &mut outcome.warnings, &mut non_finite_warned)
-                            })
-                            .collect();
-                        if let Err(err) = sink.execute(&sql, &params).await {
+                        let batch = Batch {
+                            plan,
+                            table,
+                            label: &label,
+                            target: &target,
+                            times: &times,
+                        };
+                        let written = batch
+                            .insert(sink, &chunk, &mut outcome.warnings, &mut non_finite_warned)
+                            .await;
+                        if let Err(err) = written {
                             let _ = sink.rollback().await;
-                            outcome.error = Some(transfer_error(&label, err));
+                            outcome.error = Some(err);
                             let _ = progress
                                 .send(TransferProgress::Finished(outcome.clone()))
                                 .await;
@@ -251,15 +547,19 @@ pub async fn run_transfer(
                     .await;
                 return outcome;
             }
-            let sql = insert_sql(plan, table, buffer.len());
-            let params: Vec<SqlParam> = buffer
-                .iter()
-                .flatten()
-                .map(|v| cell_to_param(v, &mut outcome.warnings, &mut non_finite_warned))
-                .collect();
-            if let Err(err) = sink.execute(&sql, &params).await {
+            let batch = Batch {
+                plan,
+                table,
+                label: &label,
+                target: &target,
+                times: &times,
+            };
+            let written = batch
+                .insert(sink, &buffer, &mut outcome.warnings, &mut non_finite_warned)
+                .await;
+            if let Err(err) = written {
                 let _ = sink.rollback().await;
-                outcome.error = Some(transfer_error(&label, err));
+                outcome.error = Some(err);
                 let _ = progress
                     .send(TransferProgress::Finished(outcome.clone()))
                     .await;
@@ -286,7 +586,17 @@ pub async fn run_transfer(
         }
 
         if let Err(err) = sink.commit().await {
-            outcome.error = Some(transfer_error(&label, err));
+            // The connection may have gone after the server had saved them.
+            outcome.error = Some(
+                sqlly_core::DisplayMessage::new(
+                    "services.transfer.errors.commit_unknown",
+                    format!(
+                        "{label}: the rows may have been saved or not, because saving them ended with an error. Look at the target table before you run the transfer again. {err}"
+                    ),
+                )
+                .with_arg("table_name", label)
+                .with_arg("detail", err.to_string()),
+            );
             let _ = progress
                 .send(TransferProgress::Finished(outcome.clone()))
                 .await;

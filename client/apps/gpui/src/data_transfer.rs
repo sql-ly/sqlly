@@ -22,7 +22,8 @@ use sqlly_lang::sqlmodel::{ConnectionKind, DatabaseType};
 use sqlly_services::metadata::{BulkColumnRow, ForeignKeyRow};
 use sqlly_services::{
     NameCasing, TransferCancel, TransferMode, TransferOutcome, TransferPlan, TransferProgress,
-    TransferTable, metadata::PrimaryKeyRow, ordered_tables, statements_for,
+    TransferTable, chosen_parents, metadata::PrimaryKeyRow, ordered_tables, route_label,
+    schema_is_database, statements_for,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -42,7 +43,7 @@ const MAX_TRANSFER_PROFILES: usize = 200;
 struct TableEntry {
     schema: Option<String>,
     name: String,
-    key: String,
+    key: TableKey,
 }
 
 impl TableEntry {
@@ -54,12 +55,12 @@ impl TableEntry {
     }
 }
 
-fn table_key(schema: Option<&str>, name: &str) -> String {
-    format!(
-        "{}|{}",
-        schema.unwrap_or("").to_ascii_lowercase(),
-        name.to_ascii_lowercase()
-    )
+/// Schema and name exactly as the server lists them: `Orders` and `orders`
+/// can be two tables.
+type TableKey = (String, String);
+
+fn table_key(schema: Option<&str>, name: &str) -> TableKey {
+    (schema.unwrap_or("").to_string(), name.to_string())
 }
 
 fn profile_label(profile: &ConnectionProfile) -> String {
@@ -143,22 +144,6 @@ fn casing_from_row(row: Option<usize>) -> NameCasing {
         .unwrap_or(NameCasing::AsIs)
 }
 
-fn fk_parent_key(row: &ForeignKeyRow) -> String {
-    format!(
-        "{}.{}",
-        row.to_schema.to_ascii_lowercase(),
-        row.to_table.to_ascii_lowercase()
-    )
-}
-
-fn fk_child_key(row: &ForeignKeyRow) -> String {
-    format!(
-        "{}.{}",
-        row.from_schema.to_ascii_lowercase(),
-        row.from_table.to_ascii_lowercase()
-    )
-}
-
 /// Returns an error line when source and target routes describe the same table
 /// set (same profile, database, and schema).
 pub fn same_source_and_target_error(
@@ -185,7 +170,7 @@ pub fn same_source_and_target_error(
 }
 
 /// Build a transfer plan from source metadata and the checked table keys
-/// (`schema|name`, lower-cased segments).
+/// (schema and name, exactly).
 #[allow(clippy::too_many_arguments)]
 pub fn plan_from_selection(
     source: DatabaseType,
@@ -193,44 +178,24 @@ pub fn plan_from_selection(
     target_schema: Option<String>,
     mode: TransferMode,
     casing: NameCasing,
-    selected_keys: &BTreeSet<String>,
+    selected_keys: &BTreeSet<TableKey>,
     columns: &[BulkColumnRow],
     primary_keys: &[PrimaryKeyRow],
     foreign_keys: &[ForeignKeyRow],
 ) -> TransferPlan {
+    let chosen: Vec<(&str, &str)> = selected_keys
+        .iter()
+        .map(|(schema, name)| (schema.as_str(), name.as_str()))
+        .collect();
     let mut tables = Vec::new();
-    for key in selected_keys {
-        let (schema_part, name_part) = key.split_once('|').unwrap_or(("", key.as_str()));
-        let object_schema = schema_part;
-        let column_match = columns.iter().find(|row| {
-            row.object.eq_ignore_ascii_case(name_part)
-                && row.schema.eq_ignore_ascii_case(object_schema)
-        });
-        let schema = column_match.map(|row| row.schema.clone()).or_else(|| {
-            if schema_part.is_empty() {
-                None
-            } else {
-                Some(schema_part.to_string())
-            }
-        });
-        let name = column_match
-            .map(|row| row.object.clone())
-            .unwrap_or_else(|| name_part.to_string());
-        let schema_for_match = schema.as_deref().unwrap_or("");
+    for &(schema, name) in &chosen {
         let mut table_columns: Vec<_> = columns
             .iter()
-            .filter(|row| {
-                row.object.eq_ignore_ascii_case(&name)
-                    && row.schema.eq_ignore_ascii_case(schema_for_match)
-            })
+            .filter(|row| row.schema == schema && row.object == name)
             .map(|row| {
                 let pk_ordinal = primary_keys
                     .iter()
-                    .find(|pk| {
-                        pk.table.eq_ignore_ascii_case(&name)
-                            && pk.schema.eq_ignore_ascii_case(schema_for_match)
-                            && pk.column.eq_ignore_ascii_case(&row.column)
-                    })
+                    .find(|pk| pk.schema == schema && pk.table == name && pk.column == row.column)
                     .map(|pk| pk.key_ordinal);
                 sqlly_services::TransferColumn {
                     name: row.column.clone(),
@@ -248,35 +213,11 @@ pub fn plan_from_selection(
                 .then_with(|| a.name.cmp(&b.name))
         });
 
-        let child_key = format!(
-            "{}.{}",
-            schema_for_match.to_ascii_lowercase(),
-            name.to_ascii_lowercase()
-        );
-        let depends_on: Vec<String> = foreign_keys
-            .iter()
-            .filter(|row| fk_child_key(row) == child_key)
-            .map(fk_parent_key)
-            .filter(|parent| {
-                selected_keys.iter().any(|sel| {
-                    let (schema_part, name_part) =
-                        sel.split_once('|').unwrap_or(("", sel.as_str()));
-                    format!(
-                        "{}.{}",
-                        schema_part.to_ascii_lowercase(),
-                        name_part.to_ascii_lowercase()
-                    ) == *parent
-                })
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-
         tables.push(TransferTable {
-            schema,
-            name,
+            schema: (!schema.is_empty()).then(|| schema.to_string()),
+            name: name.to_string(),
             columns: table_columns,
-            depends_on,
+            depends_on: chosen_parents((schema, name), &chosen, foreign_keys),
         });
     }
 
@@ -288,6 +229,50 @@ pub fn plan_from_selection(
         casing,
         tables,
     }
+}
+
+/// What the fields of the dialog say. The plan on screen and the run are both
+/// made from this, so they cannot differ.
+#[derive(Clone)]
+struct Chosen {
+    schema: Option<String>,
+    mode: TransferMode,
+    casing: NameCasing,
+    tables: BTreeSet<TableKey>,
+}
+
+impl Chosen {
+    fn plan(
+        &self,
+        source: DatabaseType,
+        target: DatabaseType,
+        columns: &[BulkColumnRow],
+        primary_keys: &[PrimaryKeyRow],
+        foreign_keys: &[ForeignKeyRow],
+    ) -> TransferPlan {
+        plan_from_selection(
+            source,
+            target,
+            self.schema.clone(),
+            self.mode,
+            self.casing,
+            &self.tables,
+            columns,
+            primary_keys,
+            foreign_keys,
+        )
+    }
+}
+
+/// How many tables the plan summary lists one by one.
+const MOST_ROUTES: usize = 20;
+
+/// One line per table, `source → target`, as the statements name them.
+fn route_lines(plan: &TransferPlan, target_db: &str) -> Vec<String> {
+    let tables = plan.tables.iter();
+    tables
+        .map(|table| route_label(plan, table, target_db))
+        .collect()
 }
 
 pub fn collect_plan_warnings(plan: &TransferPlan) -> Vec<String> {
@@ -307,16 +292,32 @@ pub fn collect_plan_warnings(plan: &TransferPlan) -> Vec<String> {
     warnings
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn summary_text(
     selected_count: usize,
     target_profile: &str,
     target_db: &str,
     target_schema: &str,
     mode: TransferMode,
+    routes: &[String],
     warnings: &[String],
     gate_error: Option<&str>,
 ) -> String {
-    let mut lines = vec![
+    let count = selected_count.to_string();
+    let target = if target_schema.is_empty() {
+        crate::localization::format(
+            if selected_count == 1 {
+                "results.data_transfer.plan_target_database_one"
+            } else {
+                "results.data_transfer.plan_target_database"
+            },
+            &[
+                ("table_count", count.as_str()),
+                ("profile_name", target_profile),
+                ("database_name", target_db),
+            ],
+        )
+    } else {
         crate::localization::format(
             if selected_count == 1 {
                 "results.data_transfer.plan_target_summary_one"
@@ -324,18 +325,25 @@ pub fn summary_text(
                 "results.data_transfer.plan_target_summary"
             },
             &[
-                ("table_count", selected_count.to_string().as_str()),
+                ("table_count", count.as_str()),
                 ("profile_name", target_profile),
                 ("database_name", target_db),
                 ("schema_name", target_schema),
             ],
-        ),
+        )
+    };
+    let mut lines = vec![
+        target,
         crate::localization::format(
             "results.data_transfer.plan_mode",
             &[("mode", &localized_mode_label(mode))],
         ),
         crate::localization::text("results.data_transfer.plan_row_estimate_unknown"),
     ];
+    lines.extend(routes.iter().take(MOST_ROUTES).cloned());
+    if routes.len() > MOST_ROUTES {
+        lines.push("…".into());
+    }
     for warning in warnings {
         lines.push(warning.clone());
     }
@@ -345,7 +353,11 @@ pub fn summary_text(
     lines.join("\n")
 }
 
-fn format_outcome_summary(plan: &TransferPlan, outcome: &TransferOutcome) -> String {
+fn format_outcome_summary(
+    plan: &TransferPlan,
+    target_db: &str,
+    outcome: &TransferOutcome,
+) -> String {
     let mut lines = vec![
         crate::localization::format(
             "results.data_transfer.outcome_mode",
@@ -365,6 +377,12 @@ fn format_outcome_summary(plan: &TransferPlan, outcome: &TransferOutcome) -> Str
             "results.data_transfer.outcome_tables_heading",
         ));
         for (table, rows) in &outcome.tables {
+            let mut routes = route_lines(plan, target_db).into_iter();
+            let route = routes.find(|route| {
+                let mut ends = route.split(" → ");
+                ends.next().is_some_and(|source| source == table)
+            });
+            let table = route.as_ref().unwrap_or(table);
             lines.push(crate::localization::format(
                 "results.data_transfer.outcome_table_rows",
                 &[("table_name", table), ("row_count", &rows.to_string())],
@@ -402,12 +420,15 @@ fn target_route_error(profile: &ConnectionProfile) -> Option<String> {
 }
 
 fn mutations_allowed(safety: &SafetyFeatures) -> bool {
-    !safety.only_allow_select
+    !safety.selects_only()
 }
 
 fn target_writes_error(profile: &ConnectionProfile) -> Option<String> {
     let store = ConnectionStore::global();
     let safety = SafetyFeatures::effective_for_profile(profile, store);
+    if safety.require_approved_changes && !safety.only_allow_select {
+        return Some(crate::mutation_review::approved_changes_refusal());
+    }
     if !mutations_allowed(&safety) {
         return Some(crate::localization::format(
             "results.data_transfer.writes_disabled_safety",
@@ -445,13 +466,20 @@ pub struct DataTransferPane {
     target_database_select: Entity<SelectState<Vec<String>>>,
     target_schema_input: Entity<InputState>,
     target_schema: String,
+    /// The schema SQLly put into the field.
+    filled_schema: String,
     mode_select: Entity<SelectState<Vec<String>>>,
     casing_select: Entity<SelectState<Vec<String>>>,
     mode: TransferMode,
     casing: NameCasing,
+    /// Plan and target database of the run in progress.
+    started: Option<(TransferPlan, String)>,
     tables: Vec<TableEntry>,
+    /// Of the tables in the list, so that the plan names what a type changes.
+    columns: Vec<BulkColumnRow>,
+    primary_keys: Vec<PrimaryKeyRow>,
     tables_loading: bool,
-    selected: HashSet<String>,
+    selected: HashSet<TableKey>,
     running: bool,
     progress_table: Option<String>,
     progress_rows: u64,
@@ -461,6 +489,7 @@ pub struct DataTransferPane {
     task_progress: Option<crate::background_tasks::TaskProgress>,
     last_task_rows: u64,
     plan_warnings: Vec<String>,
+    plan_routes: Vec<String>,
     error: Option<String>,
     last_summary: Option<String>,
     selects_dirty: bool,
@@ -520,7 +549,8 @@ impl DataTransferPane {
             .iter()
             .find(|profile| Some(profile.id) != source_profile.as_ref().map(|source| source.id))
             .cloned()
-            .or_else(|| source_profile.clone());
+            .or_else(|| source_profile.clone())
+            .map(|profile| ConnectionStore::global().with_its_tunnel(profile));
 
         let (preselect_db, preselect_schema, preselect_table) =
             preselect.unwrap_or((None, None, String::new()));
@@ -567,6 +597,12 @@ impl DataTransferPane {
         };
         let target_schema = preselect_schema
             .filter(|schema| !schema.is_empty())
+            // There it is the name of the source's database.
+            .filter(|_| {
+                let sides = [&source_profile, &target_profile];
+                let mut engines = sides.into_iter().flatten();
+                !engines.any(|profile| schema_is_database(profile.database_type))
+            })
             .unwrap_or_else(|| default_schema.clone());
         let target_schema_input = cx.new(|cx| {
             let mut state = InputState::new(window, cx);
@@ -580,6 +616,7 @@ impl DataTransferPane {
                 window,
                 |this: &mut Self, _, event: &SelectEvent<Vec<String>>, _window, cx| {
                     let SelectEvent::Confirm(value) = event;
+                    let before = this.source_profile.as_ref().map(|profile| profile.id);
                     this.source_profile = value
                         .as_ref()
                         .and_then(|label| {
@@ -588,6 +625,12 @@ impl DataTransferPane {
                                 .find(|profile| profile_label(profile) == label.as_str())
                         })
                         .cloned();
+                    // Another connection has other databases.
+                    if before != this.source_profile.as_ref().map(|profile| profile.id) {
+                        this.source_db = None;
+                        this.source_databases.clear();
+                        this.selects_dirty = true;
+                    }
                     this.invalidate_tables();
                     this.load_databases(TransferSide::Source, cx);
                     this.refresh_plan_preview(cx);
@@ -599,6 +642,7 @@ impl DataTransferPane {
                 window,
                 |this: &mut Self, _, event: &SelectEvent<Vec<String>>, _window, cx| {
                     let SelectEvent::Confirm(value) = event;
+                    let before = this.target_profile.as_ref().map(|profile| profile.id);
                     this.target_profile = value
                         .as_ref()
                         .and_then(|label| {
@@ -606,13 +650,12 @@ impl DataTransferPane {
                                 .iter()
                                 .find(|profile| profile_label(profile) == label.as_str())
                         })
-                        .cloned();
-                    if let Some(profile) = &this.target_profile {
-                        let schema = default_target_schema(profile.database_type);
-                        this.target_schema = schema.to_string();
-                        this.target_schema_input.update(cx, |state, cx| {
-                            state.set_value(schema, _window, cx);
-                        });
+                        // As it is saved now, not as when the pane opened.
+                        .map(|p| ConnectionStore::global().picked(p));
+                    if before != this.target_profile.as_ref().map(|profile| profile.id) {
+                        this.target_db = None;
+                        this.target_databases.clear();
+                        this.fill_schema();
                     }
                     this.load_databases(TransferSide::Target, cx);
                     this.refresh_plan_preview(cx);
@@ -637,6 +680,7 @@ impl DataTransferPane {
                 |this: &mut Self, _, event: &SelectEvent<Vec<String>>, _window, cx| {
                     let SelectEvent::Confirm(value) = event;
                     this.target_db = value.as_ref().map(|value| value.to_string());
+                    this.follow_target_database();
                     this.refresh_plan_preview(cx);
                     cx.notify();
                 },
@@ -660,6 +704,7 @@ impl DataTransferPane {
                     this.mode = if value.is_some() {
                         mode_from_row(select.read(cx).selected_index(cx).map(|ix| ix.row))
                     } else {
+                        this.selects_dirty = true;
                         TransferMode::CreateTable
                     };
                     this.refresh_plan_preview(cx);
@@ -674,6 +719,7 @@ impl DataTransferPane {
                     this.casing = if value.is_some() {
                         casing_from_row(select.read(cx).selected_index(cx).map(|ix| ix.row))
                     } else {
+                        this.selects_dirty = true;
                         NameCasing::AsIs
                     };
                     this.refresh_plan_preview(cx);
@@ -689,7 +735,8 @@ impl DataTransferPane {
             target_profile,
             source_profile_select,
             target_profile_select,
-            source_databases: Vec::new(),
+            // The field shows it while the list loads.
+            source_databases: preselect_db.iter().cloned().collect(),
             target_databases: Vec::new(),
             source_databases_loading: false,
             target_databases_loading: false,
@@ -698,12 +745,16 @@ impl DataTransferPane {
             source_database_select,
             target_database_select,
             target_schema_input,
+            filled_schema: target_schema.clone(),
             target_schema,
             mode_select,
             casing_select,
             mode: TransferMode::CreateTable,
             casing: NameCasing::AsIs,
+            started: None,
             tables: Vec::new(),
+            columns: Vec::new(),
+            primary_keys: Vec::new(),
             tables_loading: false,
             selected: HashSet::new(),
             running: false,
@@ -715,6 +766,7 @@ impl DataTransferPane {
             task_progress: None,
             last_task_rows: 0,
             plan_warnings: Vec::new(),
+            plan_routes: Vec::new(),
             error: None,
             last_summary: None,
             selects_dirty: true,
@@ -744,7 +796,70 @@ impl DataTransferPane {
     fn invalidate_tables(&mut self) {
         self.tables_generation += 1;
         self.tables.clear();
+        self.columns.clear();
+        self.primary_keys.clear();
         self.tables_loading = false;
+    }
+
+    /// Whether the target's schemas are its databases.
+    fn schema_is_target_database(&self) -> bool {
+        let target = self.target_profile.as_ref();
+        target.is_some_and(|target| schema_is_database(target.database_type))
+    }
+
+    /// Suggest a schema for the target, unless the field holds something the
+    /// person typed.
+    fn fill_schema(&mut self) {
+        self.selects_dirty = true;
+        if self.target_schema != self.filled_schema {
+            return;
+        }
+        let database = self.schema_is_target_database();
+        self.filled_schema = match &self.target_profile {
+            Some(_) if database => self.target_db.clone().unwrap_or_default(),
+            Some(target) => default_target_schema(target.database_type).to_string(),
+            None => String::new(),
+        };
+        self.target_schema = self.filled_schema.clone();
+    }
+
+    fn follow_target_database(&mut self) {
+        if self.schema_is_target_database() {
+            self.fill_schema();
+        }
+    }
+
+    fn chosen(&self) -> Chosen {
+        Chosen {
+            // An empty field means the target database too, and naming it holds
+            // when startup SQL changes to another one.
+            schema: match self.target_schema.trim() {
+                "" if self.schema_is_target_database() => self.target_db.clone(),
+                "" => None,
+                schema => Some(schema.to_string()),
+            },
+            mode: self.mode,
+            casing: self.casing,
+            tables: self.selected.iter().cloned().collect(),
+        }
+    }
+
+    /// The plan as the dialog shows it, with columns once they are loaded.
+    fn chosen_plan(&self) -> TransferPlan {
+        let engine = |profile: &Option<ConnectionProfile>| {
+            let profile = profile.as_ref();
+            profile.map_or(DatabaseType::SqlServer, |profile| profile.database_type)
+        };
+        let (source, target) = (engine(&self.source_profile), engine(&self.target_profile));
+        self.chosen()
+            .plan(source, target, &self.columns, &self.primary_keys, &[])
+    }
+
+    /// Every chosen table is in the list on screen. It may still be loading
+    /// for another database, or have failed to load.
+    fn chosen_tables_are_listed(&self) -> bool {
+        let mut chosen = self.selected.iter();
+        !self.tables_loading && chosen.all(|key| self.tables.iter().any(|table| table.key == *key))
     }
 
     fn selected_table_pairs(&self) -> Vec<(Option<String>, String)> {
@@ -759,6 +874,18 @@ impl DataTransferPane {
             .collect()
     }
 
+    /// Database and schema the statements write to. An engine whose schemas
+    /// are databases has only the database, which a typed schema overrides.
+    fn target_place<'a>(&'a self, target_db: &'a str) -> (&'a str, &'a str) {
+        let schema = self.target_schema.trim();
+        let target = self.target_profile.as_ref();
+        match target.is_some_and(|target| schema_is_database(target.database_type)) {
+            true if schema.is_empty() => (target_db, ""),
+            true => (schema, ""),
+            false => (target_db, schema),
+        }
+    }
+
     fn gate_error(&self) -> Option<String> {
         let (Some(source_profile), Some(target_profile), Some(source_db), Some(target_db)) = (
             self.source_profile.as_ref(),
@@ -768,18 +895,31 @@ impl DataTransferPane {
         ) else {
             return None;
         };
-        if let Some(error) = target_route_error(target_profile) {
+        // The connection may have been protected or deleted since the pane
+        // opened.
+        let Some(target_profile) = ConnectionStore::global().current(target_profile) else {
+            return Some(crate::localization::text(
+                "results.data_transfer.target_gone",
+            ));
+        };
+        if let Some(error) = target_route_error(&target_profile) {
             return Some(error);
         }
-        if let Some(error) = target_writes_error(target_profile) {
+        if let Some(error) = target_writes_error(&target_profile) {
             return Some(error);
         }
+        let (target_db, schema) = self.target_place(target_db);
+        // There the source's schema is its database too.
+        let schema = match schema_is_database(target_profile.database_type) {
+            true => target_db,
+            false => schema,
+        };
         same_source_and_target_error(
             source_profile.id.0,
             target_profile.id.0,
             source_db,
             target_db,
-            &self.target_schema,
+            schema,
             &self.selected_table_pairs(),
         )
     }
@@ -787,26 +927,28 @@ impl DataTransferPane {
     fn refresh_plan_preview(&mut self, cx: &mut gpui::Context<Self>) {
         let _ = cx;
         self.plan_warnings.clear();
+        self.plan_routes.clear();
         if self.selected.is_empty() {
             return;
         }
-        let (Some(source_profile), Some(target_profile)) =
-            (self.source_profile.clone(), self.target_profile.clone())
-        else {
+        if self.source_profile.is_none() || self.target_profile.is_none() {
             return;
-        };
-        let plan = plan_from_selection(
-            source_profile.database_type,
-            target_profile.database_type,
-            Some(self.target_schema.clone()).filter(|schema| !schema.trim().is_empty()),
-            self.mode,
-            self.casing,
-            &self.selected.iter().cloned().collect(),
-            &[],
-            &[],
-            &[],
-        );
+        }
+        let plan = self.chosen_plan();
+        self.plan_routes = route_lines(&plan, self.target_db.as_deref().unwrap_or_default());
         self.plan_warnings = collect_plan_warnings(&plan);
+        let typed = self.target_schema.trim();
+        if let Some(target_db) = self.target_db.as_deref()
+            && self.schema_is_target_database()
+            && !typed.is_empty()
+            && typed != target_db
+        {
+            let note = crate::localization::format(
+                "results.data_transfer.schema_is_another_database",
+                &[("schema_name", typed), ("database_name", target_db)],
+            );
+            self.plan_warnings.insert(0, note);
+        }
     }
 
     fn load_databases(&mut self, side: TransferSide, cx: &mut gpui::Context<Self>) {
@@ -901,12 +1043,18 @@ impl DataTransferPane {
                     .filter(|database| values.contains(database))
                     .or_else(|| values.first().cloned());
             }
+            // The field shows what is used, also when the list leaves it out.
+            if let Some(held) = selected.as_ref().filter(|held| !values.contains(held)) {
+                values.push(held.clone());
+            }
             self.error = None;
         }
         self.selects_dirty = true;
-        if matches!(side, TransferSide::Source) {
-            self.load_tables(cx);
+        match side {
+            TransferSide::Source => self.load_tables(cx),
+            TransferSide::Target => self.follow_target_database(),
         }
+        self.refresh_plan_preview(cx);
         cx.notify();
     }
 
@@ -983,6 +1131,7 @@ impl DataTransferPane {
                 self.selected
                     .retain(|key| self.tables.iter().any(|t| t.key == *key));
                 self.error = None;
+                self.load_columns(cx);
             }
             Err(message) => {
                 self.error = Some(message);
@@ -993,9 +1142,52 @@ impl DataTransferPane {
         cx.notify();
     }
 
-    fn toggle_table(&mut self, key: &str, checked: bool, cx: &mut gpui::Context<Self>) {
+    /// For the plan only: a run reads the columns itself and reports what goes
+    /// wrong there.
+    fn load_columns(&mut self, cx: &mut gpui::Context<Self>) {
+        self.columns.clear();
+        self.primary_keys.clear();
+        let (Some(mut profile), Some(database)) =
+            (self.source_profile.clone(), self.source_db.clone())
+        else {
+            return;
+        };
+        profile.database = Some(database.clone());
+        let generation = self.tables_generation;
+        let services = self.router.services_for(&profile);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        cx.background_spawn(async move {
+            let load = async move {
+                let metadata = &services.metadata;
+                let columns = metadata.list_full_columns(&profile, &database).await;
+                let keys = metadata.list_primary_keys(&profile, &database).await;
+                if let (Ok(columns), Ok(keys)) = (columns, keys) {
+                    let _ = tx.send((columns, keys)).await;
+                }
+            };
+            crate::tokio_handle().spawn(load).await.ok();
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let Some((columns, primary_keys)) = rx.recv().await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if this.tables_generation == generation {
+                    this.columns = columns;
+                    this.primary_keys = primary_keys;
+                    this.refresh_plan_preview(cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn toggle_table(&mut self, key: &TableKey, checked: bool, cx: &mut gpui::Context<Self>) {
         if checked {
-            self.selected.insert(key.to_string());
+            self.selected.insert(key.clone());
         } else {
             self.selected.remove(key);
         }
@@ -1006,6 +1198,7 @@ impl DataTransferPane {
     fn run_enabled(&self) -> bool {
         !self.running
             && !self.selected.is_empty()
+            && self.chosen_tables_are_listed()
             && self.source_profile.is_some()
             && self.target_profile.is_some()
             && self.source_db.is_some()
@@ -1033,7 +1226,11 @@ impl DataTransferPane {
             let Some(mut source_profile) = self.source_profile.clone() else {
                 return;
             };
-            let Some(mut target_profile) = self.target_profile.clone() else {
+            let Some(mut target_profile) = self
+                .target_profile
+                .as_ref()
+                .and_then(|held| ConnectionStore::global().current(held))
+            else {
                 return;
             };
             let Some(source_db) = self.source_db.clone() else {
@@ -1045,10 +1242,8 @@ impl DataTransferPane {
             source_profile.database = Some(source_db.clone());
             target_profile.database = Some(target_db.clone());
 
-            let selected_keys: BTreeSet<String> = self.selected.iter().cloned().collect();
-            let mode = self.mode;
-            let casing = self.casing;
-            let target_schema = Some(self.target_schema.clone()).filter(|s| !s.trim().is_empty());
+            let chosen = self.chosen();
+            self.started = Some((self.chosen_plan(), target_db.clone()));
             let source_services = self.router.services_for(&source_profile);
             let cancel = TransferCancel::default();
             self.cancel = cancel.clone();
@@ -1070,7 +1265,7 @@ impl DataTransferPane {
                             let outcome = async {
                                 let columns = source_services
                                     .metadata
-                                    .list_all_columns(&source_profile, &source_db)
+                                    .list_full_columns(&source_profile, &source_db)
                                     .await
                                     .map_err(|e| e.to_string())?;
                                 let primary_keys = source_services
@@ -1083,13 +1278,9 @@ impl DataTransferPane {
                                     .list_foreign_keys(&source_profile, &source_db)
                                     .await
                                     .map_err(|e| e.to_string())?;
-                                Ok(plan_from_selection(
+                                Ok(chosen.plan(
                                     source_profile.database_type,
                                     target_profile.database_type,
-                                    target_schema,
-                                    mode,
-                                    casing,
-                                    &selected_keys,
                                     &columns,
                                     &primary_keys,
                                     &foreign_keys,
@@ -1185,7 +1376,11 @@ impl DataTransferPane {
         }
     }
 
-    fn apply_progress(&mut self, event: TransferProgress, cx: &mut gpui::Context<Self>) {
+    pub(crate) fn apply_progress(&mut self, event: TransferProgress, cx: &mut gpui::Context<Self>) {
+        let stopped = |task: &crate::background_tasks::TaskProgress| task.is_cancelled();
+        if self.task_progress.as_ref().is_some_and(stopped) {
+            self.cancel.request();
+        }
         match event {
             TransferProgress::TableStarted {
                 table,
@@ -1203,9 +1398,6 @@ impl DataTransferPane {
                     let delta = copied.saturating_sub(self.last_task_rows);
                     if delta > 0 {
                         task_progress.add_rows(delta);
-                    }
-                    if task_progress.is_cancelled() {
-                        self.cancel.request();
                     }
                 }
                 self.last_task_rows = copied;
@@ -1233,24 +1425,12 @@ impl DataTransferPane {
                 } else {
                     crate::localization::text("results.data_transfer.finished_status")
                 };
-                let plan = plan_from_selection(
-                    self.source_profile
-                        .as_ref()
-                        .map(|profile| profile.database_type)
-                        .unwrap_or(DatabaseType::SqlServer),
-                    self.target_profile
-                        .as_ref()
-                        .map(|profile| profile.database_type)
-                        .unwrap_or(DatabaseType::SqlServer),
-                    Some(self.target_schema.clone()).filter(|s| !s.trim().is_empty()),
-                    self.mode,
-                    self.casing,
-                    &self.selected.iter().cloned().collect(),
-                    &[],
-                    &[],
-                    &[],
-                );
-                self.last_summary = Some(format_outcome_summary(&plan, &outcome));
+                // As it was started: the fields can be changed during a run.
+                let (plan, target_db) = self.started.take().unwrap_or_else(|| {
+                    let target_db = self.target_db.clone().unwrap_or_default();
+                    (self.chosen_plan(), target_db)
+                });
+                self.last_summary = Some(format_outcome_summary(&plan, &target_db, &outcome));
                 cx.emit(ToolDialogEvent::TransferFinished {
                     cancelled: outcome.cancelled,
                     failed: outcome.error.is_some(),
@@ -1381,24 +1561,36 @@ impl Render for DataTransferPane {
                 state.set_items(self.target_databases.clone(), window, cx);
                 state.set_selected_index(target_database_index, window, cx);
             });
+            let mode = MODE_CHOICES.iter().position(|mode| *mode == self.mode);
+            let casing = CASING_CHOICES
+                .iter()
+                .position(|casing| *casing == self.casing);
+            if self.target_schema_input.read(cx).value() != self.target_schema.as_str() {
+                self.target_schema_input.update(cx, |state, cx| {
+                    state.set_value(&self.target_schema, window, cx);
+                });
+            }
             self.mode_select.update(cx, |state, cx| {
-                state.set_selected_index(Some(gpui_component::IndexPath::new(0)), window, cx);
+                state.set_selected_index(mode.map(gpui_component::IndexPath::new), window, cx);
             });
             self.casing_select.update(cx, |state, cx| {
-                state.set_selected_index(Some(gpui_component::IndexPath::new(0)), window, cx);
+                state.set_selected_index(casing.map(gpui_component::IndexPath::new), window, cx);
             });
         }
 
         let gate_error = self.gate_error();
+        let (target_db, target_schema) =
+            self.target_place(self.target_db.as_deref().unwrap_or("database"));
         let summary = summary_text(
             self.selected.len(),
             self.target_profile
                 .as_ref()
                 .map(|profile| profile.name.as_str())
                 .unwrap_or("target"),
-            self.target_db.as_deref().unwrap_or("database"),
-            self.target_schema.trim(),
+            target_db,
+            target_schema,
             self.mode,
+            &self.plan_routes,
             &self.plan_warnings,
             gate_error.as_deref(),
         );
@@ -1439,7 +1631,7 @@ impl Render for DataTransferPane {
                         .items_center()
                         .gap(px(s(6.0)))
                         .child(
-                            Checkbox::new(format!("dt-{key}"))
+                            Checkbox::new(format!("dt-{}|{}", key.0, key.1))
                                 .checked(checked)
                                 .label(label)
                                 .on_click(move |checked: &bool, _window, app| {
@@ -1596,9 +1788,13 @@ impl Render for DataTransferPane {
                         crate::localization::text("results.data_transfer.run_button")
                     })
                     .disabled(!running && !run_enabled)
-                    .on_click(cx.listener(|this, _, _window, cx| {
+                    .on_click(cx.listener(|this, click: &gpui::ClickEvent, _window, cx| {
                         if this.running {
-                            this.stop(cx);
+                            // The button has just turned from Run into Stop
+                            // under a double click.
+                            if click.click_count() < 2 {
+                                this.stop(cx);
+                            }
                         } else {
                             this.run_transfer(cx);
                         }
@@ -1642,6 +1838,390 @@ mod tests {
             assert_eq!(casing_from_row(Some(row)), *casing);
         }
         assert_eq!(casing_from_row(None), NameCasing::AsIs);
+    }
+
+    /// A saved tunnel is edited under its name, so a target chosen before that
+    /// is compared by the hops.
+    #[gpui::test]
+    fn a_picked_target_whose_tunnel_was_edited_has_to_be_picked_again(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use sqlly_core::{ProxyHop, ProxyKind, TransportChain};
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let store = ConnectionStore::global();
+        let mut tunnel = sqlly_core::TunnelProfile {
+            id: uuid::Uuid::new_v4(),
+            name: "bastion".into(),
+            chain: TransportChain {
+                proxy: Some(ProxyHop {
+                    kind: ProxyKind::Socks5,
+                    host: "127.0.0.1".into(),
+                    port: 1,
+                    username: None,
+                    password: None,
+                }),
+                ..Default::default()
+            },
+        };
+        store.upsert_tunnel_profile(tunnel.clone());
+        let context = crate::tool_dialog::unreachable_tool_context(DatabaseType::SqlServer);
+        let mut saved = context.profile.clone();
+        saved.id = sqlly_core::ConnectionId::new();
+        saved.tunnel_profile = Some(tunnel.id);
+        store.add(saved.clone());
+        let router = ServiceRouter::new(context.services.clone());
+        let (view, cx) = cx
+            .add_window_view(|window, cx| DataTransferPane::new(context, router, None, window, cx));
+        view.update(cx, |pane, _| pane.profiles.push(saved.clone()));
+        // What choosing it in the list sends; the refusal after it.
+        let pick = |cx: &mut gpui::VisualTestContext| {
+            let label = profile_label(&saved);
+            let list = view.read_with(cx, |pane, _| pane.target_profile_select.clone());
+            list.update(cx, |_, cx| cx.emit(SelectEvent::Confirm(Some(label))));
+            view.update(cx, |pane, _| {
+                pane.source_db = Some("shop".into());
+                pane.target_db = Some("shop_dev".into());
+                pane.gate_error()
+            })
+        };
+        assert_eq!(pick(cx), None);
+        tunnel.chain.proxy.as_mut().unwrap().host = "localhost".into();
+        store.upsert_tunnel_profile(tunnel.clone());
+        let gone = crate::localization::text("results.data_transfer.target_gone");
+        let refused = view.read_with(cx, |pane, _| pane.gate_error());
+        assert_eq!(refused, Some(gone));
+        assert_eq!(pick(cx), None);
+        store.remove(saved.id.0);
+        store.remove_tunnel_profile(tunnel.id);
+    }
+
+    /// Protecting a connection counts for a pane that is open already.
+    #[gpui::test]
+    fn an_open_transfer_follows_the_settings_of_its_target(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let store = ConnectionStore::global();
+        let mut saved =
+            crate::tool_dialog::unreachable_tool_context(DatabaseType::SqlServer).profile;
+        saved.id = sqlly_core::ConnectionId::new();
+        store.add(saved.clone());
+        let id = saved.id.0;
+        let context = crate::tool_dialog::unreachable_tool_context(DatabaseType::SqlServer);
+        let router = ServiceRouter::new(context.services.clone());
+        let (view, cx) = cx
+            .add_window_view(|window, cx| DataTransferPane::new(context, router, None, window, cx));
+        view.update(cx, |pane, _| {
+            pane.target_profile = Some(saved.clone());
+            pane.source_db = Some("shop".into());
+            pane.target_db = Some("shop_dev".into());
+        });
+        let refused =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |pane, _| pane.gate_error());
+        assert_eq!(refused(cx), None);
+        for set in [
+            (|p| p.require_approved_changes = true) as fn(&mut ConnectionProfile),
+            |p| p.block_all_but_select = true,
+            |p| p.production_override = Some(true),
+        ] {
+            let mut now = saved.clone();
+            set(&mut now);
+            store.update(id, now);
+            assert!(refused(cx).is_some());
+        }
+        let mut moved = saved.clone();
+        moved.server = "elsewhere".into();
+        store.update(id, moved);
+        let gone = crate::localization::text("results.data_transfer.target_gone");
+        assert_eq!(refused(cx), Some(gone));
+        store.update(id, saved.clone());
+        assert_eq!(refused(cx), None);
+        store.remove(id);
+        assert!(refused(cx).is_some());
+    }
+
+    /// After any change, the fields, the plan on screen and the plan that is
+    /// run say the same.
+    #[gpui::test]
+    fn fields_plan_and_run_agree_after_every_change(cx: &mut gpui::TestAppContext) {
+        // The servers don't exist: their refusals arrive from a Tokio thread.
+        cx.dispatcher.allow_parking();
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let store = ConnectionStore::global();
+        let mut saved = Vec::new();
+        for (name, engine) in [
+            ("one", DatabaseType::MySql),
+            ("two", DatabaseType::SqlServer),
+            ("three", DatabaseType::MySql),
+        ] {
+            let mut profile = crate::tool_dialog::unreachable_tool_context(engine).profile;
+            profile.id = sqlly_core::ConnectionId::new();
+            profile.name = name.into();
+            profile.database = None;
+            store.add(profile.clone());
+            saved.push(profile);
+        }
+        let mut context = crate::tool_dialog::unreachable_tool_context(DatabaseType::MySql);
+        context.profile = saved[0].clone();
+        let router = ServiceRouter::new(context.services.clone());
+        let table = (Some("shop".into()), Some("shop".into()), "orders".into());
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            DataTransferPane::new(context, router, Some(table), window, cx)
+        });
+        type View = gpui::Entity<DataTransferPane>;
+        fn confirm(select: &Entity<SelectState<Vec<String>>>, value: &str, cx: &mut gpui::App) {
+            select.update(cx, |_, cx| {
+                cx.emit(SelectEvent::Confirm(Some(value.to_string())));
+            });
+        }
+        fn databases(view: &View, side: TransferSide, names: &[&str], cx: &mut gpui::App) {
+            view.update(cx, |pane, cx| {
+                // Drops the answer of the server that does not exist.
+                let generation = match side {
+                    TransferSide::Source => &mut pane.source_database_generation,
+                    TransferSide::Target => &mut pane.target_database_generation,
+                };
+                *generation += 1;
+                let generation = *generation;
+                let names = names.iter().map(|name| name.to_string()).collect();
+                pane.apply_databases(side, generation, names, None, cx);
+            });
+        }
+        fn tables(view: &View, names: &[(&str, &str)], cx: &mut gpui::App) {
+            view.update(cx, |pane, cx| {
+                pane.tables_generation += 1;
+                let entry = |(schema, name): &(&str, &str)| TableEntry {
+                    schema: Some(schema.to_string()),
+                    name: name.to_string(),
+                    key: table_key(Some(schema), name),
+                };
+                let listed = names.iter().map(entry).collect();
+                pane.apply_tables(pane.tables_generation, Ok(listed), cx);
+            });
+        }
+        // What the fields show has to be what the run would take.
+        let agree = |step: &str, cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            view.read_with(cx, |pane, cx| {
+                let row = |select: &Entity<SelectState<Vec<String>>>| {
+                    select.read(cx).selected_index(cx).map(|index| index.row)
+                };
+                let plan = pane.chosen_plan();
+                assert_eq!(
+                    MODE_CHOICES[row(&pane.mode_select).unwrap()],
+                    plan.mode,
+                    "{step}"
+                );
+                let casing = CASING_CHOICES[row(&pane.casing_select).unwrap()];
+                assert_eq!(casing, plan.casing, "{step}");
+                for (select, profile) in [
+                    (&pane.source_profile_select, &pane.source_profile),
+                    (&pane.target_profile_select, &pane.target_profile),
+                ] {
+                    let shown = row(select).map(|row| pane.profiles[row].id);
+                    assert_eq!(shown, profile.as_ref().map(|p| p.id), "{step}");
+                }
+                for (select, listed, held) in [
+                    (
+                        &pane.source_database_select,
+                        &pane.source_databases,
+                        &pane.source_db,
+                    ),
+                    (
+                        &pane.target_database_select,
+                        &pane.target_databases,
+                        &pane.target_db,
+                    ),
+                ] {
+                    let shown = row(select).and_then(|row| listed.get(row));
+                    assert_eq!(shown, held.as_ref(), "{step}");
+                }
+                let typed = pane.target_schema_input.read(cx).value().to_string();
+                assert_eq!(
+                    typed,
+                    plan.target_schema.clone().unwrap_or_default(),
+                    "{step}"
+                );
+                let target_db = pane.target_db.clone().unwrap_or_default();
+                assert_eq!(pane.plan_routes, route_lines(&plan, &target_db), "{step}");
+                if pane.run_enabled() {
+                    let listed = |table: &TransferTable| {
+                        let key = table_key(table.schema.as_deref(), &table.name);
+                        pane.tables.iter().any(|entry| entry.key == key)
+                    };
+                    assert!(
+                        plan.tables.iter().all(listed),
+                        "{step}: a table nobody sees"
+                    );
+                }
+            });
+        };
+        let label = |at: usize| profile_label(&saved[at]);
+        let runs = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |p, _| p.run_enabled());
+
+        // "Transfer Data To…" does not put the source's database into the schema.
+        // Which target is suggested depends on the connections of other tests.
+        view.read_with(cx, |pane, _| {
+            let suggested = pane.target_profile.as_ref();
+            let own = suggested.map_or("", |p| default_target_schema(p.database_type));
+            assert_eq!(pane.target_schema, own);
+        });
+        let pick = |field: fn(&DataTransferPane) -> &Entity<SelectState<Vec<String>>>,
+                    value: &str,
+                    cx: &mut gpui::VisualTestContext| {
+            let select = view.read_with(cx, |pane, _| field(pane).clone());
+            cx.update(|_, cx| confirm(&select, value, cx));
+        };
+        // Picks a row the way a click does: the field moves, then tells.
+        let choose = |field: fn(&DataTransferPane) -> &Entity<SelectState<Vec<String>>>,
+                      row: usize,
+                      cx: &mut gpui::VisualTestContext| {
+            let select = view.read_with(cx, |pane, _| field(pane).clone());
+            cx.update(|window, cx| {
+                select.update(cx, |state, cx| {
+                    let row = gpui_component::IndexPath::new(row);
+                    state.set_selected_index(Some(row), window, cx);
+                });
+                confirm(&select, "picked", cx);
+            });
+        };
+        agree("opened", cx);
+        pick(|p| &p.target_profile_select, &label(2), cx);
+        agree("target connection", cx);
+        cx.update(|_, cx| databases(&view, TransferSide::Source, &["shop", "other"], cx));
+        cx.update(|_, cx| databases(&view, TransferSide::Target, &["copy", "spare"], cx));
+        let listed = [
+            ("shop", "orders"),
+            ("shop", "lines"),
+            ("shop", "Customers"),
+            ("shop", "Orders"),
+        ];
+        cx.update(|_, cx| tables(&view, &listed, cx));
+        agree("lists loaded", cx);
+        assert!(runs(cx));
+        view.read_with(cx, |pane, _| {
+            assert_eq!(pane.plan_routes, ["shop.orders → copy.orders"]);
+            assert_eq!(pane.target_schema, "copy");
+        });
+
+        let truncate = MODE_CHOICES
+            .iter()
+            .position(|m| *m == TransferMode::TruncateThenInsert);
+        choose(|p| &p.mode_select, truncate.unwrap(), cx);
+        agree("mode", cx);
+        choose(|p| &p.casing_select, 2, cx);
+        agree("casing", cx);
+        pick(|p| &p.target_database_select, "spare", cx);
+        view.update(cx, |pane, cx| {
+            pane.selects_dirty = true;
+            cx.notify();
+        });
+        agree("target database", cx);
+        view.read_with(cx, |pane, _| assert_eq!(pane.target_schema, "spare"));
+        view.update_in(cx, |pane, window, cx| {
+            pane.target_schema_input.update(cx, |state, cx| {
+                state.set_value("typed", window, cx);
+            });
+            pane.target_schema = "typed".into();
+            pane.refresh_plan_preview(cx);
+        });
+        agree("schema", cx);
+        view.read_with(cx, |pane, _| {
+            let first = pane.plan_warnings.first().unwrap();
+            assert!(
+                first.contains("typed") && first.contains("spare"),
+                "{first}"
+            );
+        });
+        // What was typed stays; what SQLly filled in follows.
+        pick(|p| &p.target_database_select, "copy", cx);
+        view.update(cx, |pane, cx| {
+            pane.selects_dirty = true;
+            cx.notify();
+        });
+        agree("target database after typing", cx);
+        view.update(cx, |pane, cx| {
+            assert_eq!(pane.target_schema, "typed");
+            pane.target_schema = pane.filled_schema.clone();
+            pane.follow_target_database();
+            assert_eq!(pane.target_schema, "copy");
+            pane.refresh_plan_preview(cx);
+        });
+        agree("schema taken back", cx);
+        view.update(cx, |pane, cx| {
+            pane.toggle_table(&table_key(Some("shop"), "lines"), true, cx)
+        });
+        agree("tables", cx);
+        // Names keep their capitals, and two that differ only there stay two.
+        // (The target's are in capitals because of the casing chosen above.)
+        view.update(cx, |pane, cx| {
+            pane.toggle_table(&table_key(Some("shop"), "lines"), false, cx);
+            pane.toggle_table(&table_key(Some("shop"), "Customers"), true, cx);
+            assert_eq!(
+                pane.plan_routes,
+                [
+                    "shop.Customers → copy.CUSTOMERS",
+                    "shop.orders → copy.ORDERS"
+                ]
+            );
+            pane.toggle_table(&table_key(Some("shop"), "Orders"), true, cx);
+            assert_eq!(pane.chosen_plan().tables.len(), 3);
+            pane.toggle_table(&table_key(Some("shop"), "orders"), false, cx);
+            let plan = pane.chosen_plan();
+            let names: Vec<_> = plan.tables.iter().map(|table| &table.name).collect();
+            assert_eq!(names, ["Customers", "Orders"]);
+            pane.toggle_table(&table_key(Some("shop"), "orders"), true, cx);
+        });
+        agree("names with capitals", cx);
+
+        // The database of the old connection does not stay behind.
+        pick(|p| &p.target_profile_select, &label(1), cx);
+        agree("another target connection", cx);
+        assert!(!runs(cx));
+        view.read_with(cx, |pane, _| {
+            assert_eq!(
+                (pane.target_db.as_deref(), pane.target_schema.as_str()),
+                (None, "dbo")
+            );
+            assert_eq!(pane.mode, TransferMode::TruncateThenInsert);
+        });
+        cx.update(|_, cx| databases(&view, TransferSide::Target, &["sales"], cx));
+        agree("its databases", cx);
+        assert!(runs(cx));
+
+        // Tables chosen from the old list are not run unseen.
+        pick(|p| &p.source_database_select, "other", cx);
+        view.update(cx, |pane, cx| {
+            pane.selects_dirty = true;
+            cx.notify();
+        });
+        agree("another source database", cx);
+        assert!(!runs(cx));
+        cx.update(|_, cx| tables(&view, &[("other", "orders")], cx));
+        agree("its tables", cx);
+        assert!(!runs(cx), "nothing is chosen any more");
+        view.update(cx, |pane, cx| {
+            pane.toggle_table(&table_key(Some("other"), "orders"), true, cx);
+        });
+        assert!(runs(cx));
+        pick(|p| &p.source_profile_select, &label(2), cx);
+        agree("another source connection", cx);
+        assert!(!runs(cx));
+        for profile in saved {
+            store.remove(profile.id.0);
+        }
     }
 
     #[test]
@@ -1738,7 +2318,7 @@ mod tests {
             .iter()
             .find(|table| table.name == "Orders")
             .expect("orders table");
-        assert_eq!(orders.depends_on, vec!["dbo.customers".to_string()]);
+        assert_eq!(orders.depends_on, vec!["dbo.Customers".to_string()]);
 
         let child_only = BTreeSet::from([table_key(Some("dbo"), "Orders")]);
         let plan_child_only = plan_from_selection(
@@ -1768,6 +2348,7 @@ mod tests {
             "app",
             "public",
             TransferMode::TruncateThenInsert,
+            &["dbo.t → public.t".into()],
             &["dbo.t.amount: money → numeric (Widened)".into()],
             None,
         );
@@ -1775,5 +2356,43 @@ mod tests {
         assert!(text.contains("Mode: Truncate then insert"));
         assert!(text.contains("Row estimate: unknown"));
         assert!(text.contains("money → numeric"));
+        assert!(text.contains("dbo.t → public.t"));
+        let mode = TransferMode::Append;
+        let text = summary_text(1, "Test MySQL", "shop_copy", "", mode, &[], &[], None);
+        assert!(
+            text.contains("1 table → Test MySQL / shop_copy\n"),
+            "{text}"
+        );
+    }
+
+    /// Empty, the schema is the chosen database, not the one of the source.
+    #[test]
+    fn a_mysql_route_names_the_chosen_database() {
+        let table = TransferTable {
+            schema: Some("shop".into()),
+            name: "orders".into(),
+            columns: Vec::new(),
+            depends_on: Vec::new(),
+        };
+        let mut plan = TransferPlan {
+            source: DatabaseType::MySql,
+            target: DatabaseType::MySql,
+            target_schema: None,
+            mode: TransferMode::TruncateThenInsert,
+            casing: NameCasing::AsIs,
+            tables: vec![table],
+        };
+        assert_eq!(route_lines(&plan, "copy"), ["shop.orders → copy.orders"]);
+        let outcome = TransferOutcome {
+            tables: vec![("shop.orders".into(), 3)],
+            ..Default::default()
+        };
+        let summary = format_outcome_summary(&plan, "copy", &outcome);
+        assert!(summary.contains("shop.orders → copy.orders"), "{summary}");
+        plan.target_schema = Some("typed".into());
+        assert_eq!(route_lines(&plan, "copy"), ["shop.orders → typed.orders"]);
+        plan.target = DatabaseType::Postgres;
+        plan.target_schema = None;
+        assert_eq!(route_lines(&plan, "copy"), ["shop.orders → shop.orders"]);
     }
 }

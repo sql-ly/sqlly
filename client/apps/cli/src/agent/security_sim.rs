@@ -146,7 +146,7 @@ async fn load_snapshot(source: &SnapshotSourceArgs) -> Result<SecuritySnapshot, 
     if let Some(conn_name) = &source.connection {
         let store = load_store(&store_path())?;
         let mut profile = resolve_connection(&store, conn_name)?;
-        profile = apply_database_override(profile, source.database.clone());
+        profile = apply_database_override(profile, source.database.clone())?;
         let services = sqlly_services::Services::new();
         let adapter = adapter_for(profile.database_type);
         let scope = DiscoveryScope::for_profile(&profile);

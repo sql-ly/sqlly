@@ -33,6 +33,33 @@ use sqlly_core::{ConnectionKind, DatabaseType};
 /// the client-side screen or from the database, so hosts can recognise one.
 pub const READ_ONLY_REFUSAL_PREFIX: &str = "blocked: AI queries run read-only";
 
+/// How a refusal reads when the connection takes data changes only through an
+/// approved change request (`ConnectionProfile::require_approved_changes`).
+pub const APPROVED_CHANGES_REFUSAL: &str =
+    "this connection only accepts data changes through an approved change request";
+
+/// Whether the approved-changes rule, rather than a plain SELECT-only lock, is
+/// what a refusal on `profile` should name.
+fn refused_for_approval(profile: &sqlly_core::ConnectionProfile) -> bool {
+    profile.require_approved_changes && !profile.block_all_but_select
+}
+
+/// The opening words of a refusal on a connection that only reads:
+/// `select_only` for the SELECT-only lock, the way through for a connection
+/// that needs approved requests, else the AI read-only prefix.
+pub(super) fn reads_only_prefix(
+    profile: &sqlly_core::ConnectionProfile,
+    select_only: &'static str,
+) -> &'static str {
+    if refused_for_approval(profile) {
+        APPROVED_CHANGES_REFUSAL
+    } else if profile.enforce_read_only && !profile.block_all_but_select {
+        READ_ONLY_REFUSAL_PREFIX
+    } else {
+        select_only
+    }
+}
+
 /// A statement the read-only screen refuses before it reaches the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadOnlyViolation {
@@ -78,8 +105,12 @@ impl ReadOnlyViolation {
 
     /// English compatibility fallback; localized callers use [`Self::display_message`].
     pub fn message(&self) -> String {
+        self.message_after(READ_ONLY_REFUSAL_PREFIX)
+    }
+
+    pub(super) fn message_after(&self, prefix: &str) -> String {
         format!(
-            "{READ_ONLY_REFUSAL_PREFIX}; {} is not allowed because {}",
+            "{prefix}; {} is not allowed because {}",
             self.name, self.reason
         )
     }

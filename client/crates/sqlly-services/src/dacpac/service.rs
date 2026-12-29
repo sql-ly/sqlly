@@ -44,6 +44,14 @@ pub struct DatabaseRef<'a> {
     pub database: &'a str,
 }
 
+/// Refuses a deployment to a connection that needs approved change requests.
+fn ensure_direct_writes(profile: &ConnectionProfile) -> Result<(), DacpacError> {
+    match crate::approved_changes::direct_write_refusal(profile) {
+        Some(message) => Err(DacpacError::new(DacpacErrorKind::Permission, message)),
+        None => Ok(()),
+    }
+}
+
 /// What a package is compared with.
 pub enum ComparisonTarget<'a> {
     Database(DatabaseRef<'a>),
@@ -282,6 +290,7 @@ impl DacpacService {
         cancel: &CancelFlag,
         progress: &mut (dyn FnMut(DacpacProgress) + Send),
     ) -> Result<BacpacImportResult, DacpacError> {
+        ensure_direct_writes(target.profile)?;
         validate_database_name(target.database)?;
         let mut request = Request::new(Operation::ImportBacpac);
         request.package = Some(existing_package(package)?);
@@ -369,6 +378,7 @@ impl DacpacService {
         cancel: &CancelFlag,
         progress: &mut (dyn FnMut(DacpacProgress) + Send),
     ) -> Result<PublishResult, DacpacError> {
+        ensure_direct_writes(publish.target.profile)?;
         if publish.mode == TargetMode::UpdateExisting {
             let Some(plan) = publish.reviewed else {
                 return Err(refuse(DacpacErrorKind::PlanChanged));

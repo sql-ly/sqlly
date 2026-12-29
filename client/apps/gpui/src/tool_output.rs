@@ -38,6 +38,11 @@ pub struct ToolOutputView {
 impl EventEmitter<ToolOutputEvent> for ToolOutputView {}
 
 impl ToolOutputView {
+    #[cfg(test)]
+    pub(crate) fn body(&self) -> &str {
+        &self.body
+    }
+
     /// Create a new tool output modal.
     ///
     /// - `title`: the dialog title (e.g. "Template Explorer").

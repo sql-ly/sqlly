@@ -85,6 +85,9 @@ pub fn policy_flags(profile: &ConnectionProfile) -> std::collections::BTreeSet<S
     if profile.block_all_but_select {
         flags.insert("block_all_but_select".to_string());
     }
+    if profile.require_approved_changes {
+        flags.insert("require_approved_changes".to_string());
+    }
     if profile.masking != Default::default() {
         let masking = serde_json::to_string(&profile.masking).unwrap_or_default();
         flags.insert(format!(

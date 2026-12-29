@@ -352,12 +352,11 @@ pub fn apply_bigquery_policy(profile: &ConnectionProfile, sql: &str) -> StudioRe
     let Some(found) = first_non_read(sql) else {
         return Ok(());
     };
-    if profile.block_all_but_select || profile.enforce_read_only {
-        let prefix = if profile.enforce_read_only && !profile.block_all_but_select {
-            super::read_only::READ_ONLY_REFUSAL_PREFIX
-        } else {
-            "connection policy allows SELECT statements only"
-        };
+    if profile.selects_only() || profile.enforce_read_only {
+        let prefix = super::read_only::reads_only_prefix(
+            profile,
+            "connection policy allows SELECT statements only",
+        );
         return Err(StudioError::PermissionDenied(format!(
             "{prefix}; {}",
             describe(sql, &found)

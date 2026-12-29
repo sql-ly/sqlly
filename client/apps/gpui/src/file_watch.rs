@@ -292,18 +292,36 @@ mod tests {
         );
     }
 
+    /// Whether the hub reports `path`. macOS delivers file events seconds late
+    /// while many files change, as they do when the whole suite runs.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn reported(hub: &mut FileWatchHub, path: &Path) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let drained = hub.drain();
+            if drained.iter().any(|p| p.file_name() == path.file_name()) {
+                return true;
+            }
+            if std::time::Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn hub_reports_external_write() {
         use std::io::Write;
         use std::thread;
-        use std::time::Duration;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("watched.sql");
         std::fs::write(&path, b"select 1\n").unwrap();
         let mut hub = FileWatchHub::new().expect("watcher");
         hub.sync([path.clone()]);
         thread::sleep(Duration::from_millis(700));
+        // Making the file is an event as well.
+        hub.drain();
         {
             let mut f = std::fs::OpenOptions::new()
                 .write(true)
@@ -313,33 +331,22 @@ mod tests {
             f.write_all(b"select 2\n").unwrap();
             f.sync_all().unwrap();
         }
-        thread::sleep(Duration::from_millis(700));
-        let drained = hub.drain();
-        assert!(
-            drained
-                .iter()
-                .any(|p| p == &path || p.ends_with("watched.sql")),
-            "drain={drained:?} path={path:?}"
-        );
+        assert!(reported(&mut hub, &path), "{path:?}");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn hub_reports_delete() {
         use std::thread;
-        use std::time::Duration;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gone.sql");
         std::fs::write(&path, b"select 1\n").unwrap();
         let mut hub = FileWatchHub::new().expect("watcher");
         hub.sync([path.clone()]);
         thread::sleep(Duration::from_millis(700));
+        // Making the file is an event as well.
+        hub.drain();
         std::fs::remove_file(&path).unwrap();
-        thread::sleep(Duration::from_millis(700));
-        let drained = hub.drain();
-        assert!(
-            drained.iter().any(|p| p.file_name() == path.file_name()),
-            "drain={drained:?} path={path:?}"
-        );
+        assert!(reported(&mut hub, &path), "{path:?}");
     }
 }

@@ -172,7 +172,10 @@ impl LanceAccessChip {
         if let Some(version) = version {
             return Self::Historical(version);
         }
-        if profile.block_all_but_select || profile.enforce_read_only {
+        if profile.selects_only()
+            || profile.enforce_read_only
+            || crate::mutation_review::requires_approved_changes(profile)
+        {
             Self::ReadOnly
         } else {
             Self::WritesEnabled

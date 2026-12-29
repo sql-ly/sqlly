@@ -19,6 +19,36 @@ pub struct StoreFile {
     pub tunnel_profiles: Vec<sqlly_core::TunnelProfile>,
 }
 
+impl StoreFile {
+    /// Carry "require an approved request" from each client, project and
+    /// environment onto the loaded copies of its connections, so every
+    /// command refuses writes there. The file is only ever read.
+    fn inherit_approved_changes(&mut self) {
+        let on = |safety: &serde_json::Value| {
+            safety
+                .get("require_approved_changes")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false)
+        };
+        let named = |rows: &[GroupRow], name: Option<&str>| {
+            name.map(str::trim)
+                .filter(|name| !name.is_empty())
+                .is_some_and(|name| {
+                    rows.iter()
+                        .any(|row| row.name.eq_ignore_ascii_case(name) && on(&row.safety))
+                })
+        };
+        for profile in &mut self.profiles {
+            profile.require_approved_changes |= named(&self.clients, profile.client.as_deref())
+                || named(&self.projects, profile.project.as_deref())
+                || profile
+                    .environment
+                    .find_entity(&self.environments, |row| &row.name)
+                    .is_some_and(|row| on(&row.safety));
+        }
+    }
+}
+
 /// A client or project, which hands its safety settings to its connections.
 #[derive(Debug, Deserialize)]
 pub struct GroupRow {
@@ -35,6 +65,21 @@ pub struct EnvironmentRow {
     pub name: String,
     #[serde(default)]
     pub safety: serde_json::Value,
+}
+
+/// Refuse a command that writes without an approved change request to a
+/// connection that needs one.
+pub fn ensure_direct_writes(profile: &ConnectionProfile) -> Result<(), CliError> {
+    if profile.require_approved_changes {
+        return Err(CliError::policy(
+            format!(
+                "refused: {}",
+                sqlly_intel::query::safety::APPROVED_CHANGES_REFUSAL
+            ),
+            Some("prepare the change as a request with `sqlly-cli change`".into()),
+        ));
+    }
+    Ok(())
 }
 
 pub fn store_path() -> PathBuf {
@@ -76,6 +121,7 @@ pub fn load_store(path: &Path) -> Result<StoreFile, CliError> {
             store.profiles.push(profile);
         }
     }
+    store.inherit_approved_changes();
     Ok(store)
 }
 
@@ -220,9 +266,19 @@ pub fn inherited_safety(store: &StoreFile, profile: &ConnectionProfile) -> (bool
 /// Whether everything on a connection is rolled back, by its own setting or
 /// by its client's, project's or environment's.
 pub fn inherited_rollback(store: &StoreFile, profile: &ConnectionProfile) -> bool {
+    profile.auto_wrap_rollback || inherits(store, profile, "use_outer_transaction_rollback_scope")
+}
+
+/// Whether the connection or a group it belongs to takes data changes only
+/// through an approved change request.
+pub fn inherited_approved_changes(store: &StoreFile, profile: &ConnectionProfile) -> bool {
+    profile.require_approved_changes || inherits(store, profile, "require_approved_changes")
+}
+
+fn inherits(store: &StoreFile, profile: &ConnectionProfile, rule: &str) -> bool {
     let flag = |safety: &serde_json::Value| {
         safety
-            .get("use_outer_transaction_rollback_scope")
+            .get(rule)
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false)
     };
@@ -231,8 +287,7 @@ pub fn inherited_rollback(store: &StoreFile, profile: &ConnectionProfile) -> boo
         rows.iter()
             .any(|row| !name.is_empty() && row.name.eq_ignore_ascii_case(name) && flag(&row.safety))
     };
-    profile.auto_wrap_rollback
-        || group(&store.clients, &profile.client)
+    group(&store.clients, &profile.client)
         || group(&store.projects, &profile.project)
         || profile
             .environment
@@ -256,11 +311,13 @@ pub fn summary(profile: &ConnectionProfile) -> serde_json::Value {
 pub fn apply_database_override(
     mut profile: ConnectionProfile,
     database: Option<String>,
-) -> ConnectionProfile {
-    if let Some(db) = database {
-        profile.database = Some(db);
+) -> Result<ConnectionProfile, CliError> {
+    if let Some(database) = database.filter(|name| !name.trim().is_empty()) {
+        let database = sqlly_services::mcp::agent_database::chosen(&profile, &database)
+            .map_err(|why| CliError::policy(why, None))?;
+        profile.database = Some(database);
     }
-    profile
+    Ok(profile)
 }
 
 pub fn effective_database(profile: &ConnectionProfile) -> Result<String, CliError> {
@@ -393,6 +450,44 @@ mod tests {
             "dev"
         );
         assert_eq!(resolve_connection(&store, "dev").unwrap().id.0, id);
+    }
+
+    #[test]
+    fn groups_pass_the_approved_request_rule_to_their_connections() {
+        let on = |name: &str| EnvironmentRow {
+            id: uuid::Uuid::new_v4(),
+            name: name.into(),
+            safety: serde_json::json!({ "require_approved_changes": true }),
+        };
+        let group = |name: &str| GroupRow {
+            name: name.into(),
+            safety: on(name).safety,
+        };
+        let mut in_client = sample_profile("client", ConnectionEnvironment::Dev);
+        in_client.client = Some("ACME".into());
+        let mut in_project = sample_profile("project", ConnectionEnvironment::Dev);
+        in_project.project = Some("Billing".into());
+        let mut store = StoreFile {
+            version: 1,
+            profiles: vec![
+                in_client,
+                in_project,
+                sample_profile("staging", ConnectionEnvironment::Staging),
+                sample_profile("free", ConnectionEnvironment::Dev),
+            ],
+            environments: vec![on("Staging")],
+            clients: vec![group("Acme")],
+            projects: vec![group("Billing")],
+            tunnel_profiles: Vec::new(),
+        };
+        store.inherit_approved_changes();
+        let flags: Vec<bool> = store
+            .profiles
+            .iter()
+            .map(|p| p.require_approved_changes)
+            .collect();
+        assert_eq!(flags, [true, true, true, false]);
+        assert!(store.profiles.iter().all(|p| !p.block_all_but_select));
     }
 
     #[test]

@@ -78,6 +78,9 @@ pub(crate) use azure::split_discovered_server;
 pub(crate) mod browser_proxy;
 mod commands;
 mod connection;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../data_change/host.rs"]
+mod data_change;
 pub(crate) mod diagram_host;
 mod execute;
 mod explain;
@@ -341,6 +344,7 @@ actions!(
         SchemaHistory,
         SaveSchemaSnapshot,
         DataCompare,
+        DataChange,
         DataTransfer,
         MaskedCopyTool,
         MigrationCheck,
@@ -2901,6 +2905,8 @@ impl AppView {
         #[cfg(not(target_arch = "wasm32"))]
         g!(DataTransfer, handle_data_transfer);
         #[cfg(not(target_arch = "wasm32"))]
+        g!(DataChange, handle_data_change);
+        #[cfg(not(target_arch = "wasm32"))]
         g!(MaskedCopyTool, handle_masked_copy);
         #[cfg(not(target_arch = "wasm32"))]
         g!(MigrationCheck, handle_migration_check);
@@ -3220,6 +3226,13 @@ impl AppView {
                 self.pending.run_statement_offset = Some(offset);
                 self.execute_query(tab_idx, cx);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::editor::SqlEditorEvent::ChangeDataSafely { sql } => {
+                self.overlays.pending_data_change = Some(sql.clone());
+                cx.notify();
+            }
+            #[cfg(target_arch = "wasm32")]
+            crate::editor::SqlEditorEvent::ChangeDataSafely { .. } => {}
             crate::editor::SqlEditorEvent::Change => {
                 // `SqlEditor` already notified itself for the edit. Only
                 // invalidate `AppView` when shell chrome actually changed
@@ -5911,6 +5924,14 @@ impl AppView {
             now,
         );
         let safety = crate::mutation_review::SafetyFeatures::effective_for_profile(&profile, store);
+        if safety.require_approved_changes {
+            self.set_status(
+                StatusLevel::Error,
+                crate::mutation_review::approved_changes_refusal(),
+            );
+            cx.notify();
+            return;
+        }
         let production = safety.production_guard();
         if production.forces_select_only(self.production_unlock.as_ref(), now) {
             self.set_status(
@@ -6184,14 +6205,23 @@ impl AppView {
         #[cfg(target_arch = "wasm32")]
         let dumps = 0;
         #[cfg(not(target_arch = "wasm32"))]
-        let transfers = usize::from(
+        let transfers = {
+            // Counted for the whole app: a restart ends them in every window.
+            let here = usize::from(
+                self.overlays
+                    .masked_copy_pane
+                    .as_ref()
+                    .is_some_and(|pane| pane.read(cx).is_running()),
+            ) + usize::from(
+                self.overlays
+                    .data_change_window
+                    .as_ref()
+                    .is_some_and(|view| view.read(cx).is_running()),
+            );
+            here.max(crate::quit_question::running(cx))
+        } + usize::from(
             self.overlays
                 .data_transfer_pane
-                .as_ref()
-                .is_some_and(|pane| pane.read(cx).is_running()),
-        ) + usize::from(
-            self.overlays
-                .masked_copy_pane
                 .as_ref()
                 .is_some_and(|pane| pane.read(cx).is_running()),
         ) + usize::from(
@@ -8255,8 +8285,12 @@ impl AppView {
         status_state = status_state.with_transaction(transaction_chip);
         let read_only_unlock =
             status_profile.and_then(|p| self.read_only_unlocks.get(&p.id.0.to_string()));
-        let read_only_chip =
-            crate::status_bar::resolve_read_only_chip(status_profile, read_only_unlock, now);
+        let read_only_chip = crate::status_bar::resolve_read_only_chip(
+            status_profile,
+            ConnectionStore::global(),
+            read_only_unlock,
+            now,
+        );
         status_state = status_state.with_read_only(read_only_chip);
         status_state = status_state.with_redis_commands(
             status_profile
@@ -9277,6 +9311,13 @@ impl Render for AppView {
             self.open_data_transfer_for(preselect, window, cx);
         }
         #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(sql) = self.overlays.pending_data_change.take() {
+                self.open_data_change(Some(sql), window, cx);
+            }
+            self.sync_data_change_policy(cx);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(schema) = self.overlays.pending_import_from_clipboard.take() {
             self.open_import_from_clipboard(schema, window, cx);
         }
@@ -9476,6 +9517,8 @@ impl Render for AppView {
         let data_compare_pane = self.overlays.data_compare_pane.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let data_transfer_pane = self.overlays.data_transfer_pane.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let data_change_window = self.overlays.data_change_window.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let masked_copy_pane = self.overlays.masked_copy_pane.clone();
         #[cfg(not(target_arch = "wasm32"))]
@@ -10327,6 +10370,7 @@ impl Render for AppView {
         #[cfg(not(target_arch = "wasm32"))]
         {
             stack = stack.on_action(cx.listener(Self::handle_data_transfer));
+            stack = stack.on_action(cx.listener(Self::handle_data_change));
             stack = stack.on_action(cx.listener(Self::handle_masked_copy));
             stack = stack.on_action(cx.listener(Self::handle_migration_check));
             stack = stack.on_action(cx.listener(Self::handle_dacpac));
@@ -10503,6 +10547,10 @@ impl Render for AppView {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(dtp) = data_transfer_pane {
             stack = stack.child(dtp);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(window) = data_change_window {
+            stack = stack.child(window);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(pane) = masked_copy_pane {

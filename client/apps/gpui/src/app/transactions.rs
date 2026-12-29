@@ -62,7 +62,12 @@ impl AppView {
             .forces_select_only(self.production_unlock.as_ref(), now);
         let forced_wrap = safety.use_outer_transaction_rollback_scope;
         let via_relay = matches!(profile.route, ConnectionRoute::ViaRelay { .. });
-        manual_mode_decision(cap, effective_select_only, forced_wrap, via_relay)
+        let decision = manual_mode_decision(cap, effective_select_only, forced_wrap, via_relay);
+        // No unlock lifts this one, so it is checked apart from SELECT-only.
+        if decision.is_available() && safety.require_approved_changes {
+            return crate::capabilities::Capability::Unavailable("shell.approved_changes.refusal");
+        }
+        decision
     }
 
     pub(super) fn toggle_transaction_mode(&mut self, tab_idx: usize, cx: &mut Context<Self>) {
@@ -214,6 +219,14 @@ impl AppView {
             if let Some(profile) = self.active_profile.as_ref() {
                 let safety =
                     crate::mutation_review::SafetyFeatures::effective_for_profile(profile, store);
+                if safety.require_approved_changes {
+                    self.set_status(
+                        StatusLevel::Error,
+                        crate::mutation_review::approved_changes_refusal(),
+                    );
+                    cx.notify();
+                    return;
+                }
                 if safety
                     .production_guard()
                     .forces_select_only(self.production_unlock.as_ref(), now)
@@ -574,6 +587,14 @@ impl AppView {
             cx.notify();
             return;
         };
+        if crate::mutation_review::requires_approved_changes(profile) {
+            self.set_status(
+                StatusLevel::Info,
+                crate::mutation_review::approved_changes_refusal(),
+            );
+            cx.notify();
+            return;
+        }
         if !profile.block_all_but_select {
             self.set_status(
                 StatusLevel::Info,

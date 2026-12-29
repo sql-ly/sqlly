@@ -1,13 +1,53 @@
 //! Native driver sink for parameterized transfer writes.
 
 use async_trait::async_trait;
-use sqlly_core::{ConnectionProfile, DatabaseType, SqlParam, StudioError, StudioResult};
+use sqlly_core::{CellValue, ConnectionProfile, DatabaseType, SqlParam, StudioError, StudioResult};
+
+pub use super::plan::InsertTarget;
+
+#[derive(Debug, Default)]
+pub struct Inserted {
+    /// Columns whose times were rounded to microseconds.
+    pub rounded: Vec<String>,
+}
+
+/// Why a batch was not inserted.
+#[derive(Debug)]
+pub enum InsertError {
+    /// The column would hold something else than the source.
+    WouldChange {
+        column: String,
+        value: String,
+        data_type: String,
+    },
+    /// The server refused the value of this column.
+    Column {
+        column: String,
+        error: StudioError,
+    },
+    Failed(StudioError),
+}
 
 /// Parameterized write surface for data transfer. Plans 154 and 159 reuse this trait.
 #[async_trait]
 pub trait TransferSink: Send {
     fn database_type(&self) -> DatabaseType;
     async fn execute(&mut self, sql: &str, params: &[SqlParam]) -> StudioResult<u64>;
+    /// Insert rows. An engine that has to know the target's column types looks
+    /// them up here.
+    async fn insert(
+        &mut self,
+        sql: &str,
+        params: &[SqlParam],
+        _target: &InsertTarget,
+    ) -> Result<Inserted, InsertError> {
+        self.execute(sql, params)
+            .await
+            .map_err(InsertError::Failed)?;
+        Ok(Inserted::default())
+    }
+    /// Read rows in the target session.
+    async fn query(&mut self, sql: &str) -> StudioResult<Vec<Vec<CellValue>>>;
     async fn begin(&mut self) -> StudioResult<()>;
     async fn commit(&mut self) -> StudioResult<()>;
     async fn rollback(&mut self) -> StudioResult<()>;
@@ -94,6 +134,7 @@ impl LibSqlSink {
 }
 
 pub async fn open_sink(profile: &ConnectionProfile) -> StudioResult<NativeSink> {
+    crate::approved_changes::ensure_direct_writes(profile)?;
     use sqlly_core::ConnectionKind;
     let db = profile.database_type;
     match profile.database_type.connection_kind() {
@@ -137,6 +178,40 @@ pub async fn open_sink(profile: &ConnectionProfile) -> StudioResult<NativeSink> 
     }
 }
 
+async fn insert_into_postgres(
+    client: &sqlly_engines::pg::PgClient,
+    sql: &str,
+    params: &[SqlParam],
+    target: &InsertTarget,
+) -> Result<Inserted, InsertError> {
+    use sqlly_engines::pg::insert;
+    let name = |column: usize| target.columns.get(column).cloned().unwrap_or_default();
+    let columns = insert::insert_columns(client, &target.select)
+        .await
+        .map_err(InsertError::Failed)?;
+    match insert::insert_rows_on_client(client, sql, params, &columns).await {
+        Ok(done) => Ok(Inserted {
+            rounded: done.rounded.into_iter().map(name).collect(),
+        }),
+        Err(insert::InsertError::WouldChange {
+            column,
+            value,
+            data_type,
+        }) => Err(InsertError::WouldChange {
+            column: name(column),
+            value,
+            data_type,
+        }),
+        Err(insert::InsertError::Refused { column, error }) => Err(match column {
+            Some(column) => InsertError::Column {
+                column: name(column),
+                error,
+            },
+            None => InsertError::Failed(error),
+        }),
+    }
+}
+
 #[async_trait]
 impl TransferSink for NativeSink {
     fn database_type(&self) -> DatabaseType {
@@ -150,6 +225,21 @@ impl TransferSink for NativeSink {
             | NativeSink::ClickHouse(_, db)
             | NativeSink::Oracle(_, db) => *db,
         }
+    }
+
+    async fn insert(
+        &mut self,
+        sql: &str,
+        params: &[SqlParam],
+        target: &InsertTarget,
+    ) -> Result<Inserted, InsertError> {
+        let NativeSink::Pg(client, _) = self else {
+            self.execute(sql, params)
+                .await
+                .map_err(InsertError::Failed)?;
+            return Ok(Inserted::default());
+        };
+        insert_into_postgres(client, sql, params, target).await
     }
 
     async fn execute(&mut self, sql: &str, params: &[SqlParam]) -> StudioResult<u64> {
@@ -192,6 +282,40 @@ impl TransferSink for NativeSink {
                 sqlly_engines::oracle::execute_params_on_client(client, sql, &params).await
             }
         }
+    }
+
+    async fn query(&mut self, sql: &str) -> StudioResult<Vec<Vec<CellValue>>> {
+        let sets = match self {
+            NativeSink::Tds(client, _) => {
+                sqlly_engines::tds::query_rows_on_client(client, sql, &[]).await?
+            }
+            NativeSink::Pg(client, _) => {
+                sqlly_engines::pg::query_rows_on_client(client, sql, &[]).await?
+            }
+            NativeSink::MySql(client, _) => {
+                sqlly_engines::mysql::query_rows_on_client(client, sql, &[]).await?
+            }
+            NativeSink::Sqlite(client, _) => {
+                sqlly_engines::sqlite::query_rows_on_client(client, sql, &[]).await?
+            }
+            NativeSink::LibSql(sink, _) => {
+                vec![sqlly_engines::libsql::query_rows_on_client(&sink.client, sql).await?]
+            }
+            NativeSink::DuckDb(client, _) => {
+                sqlly_engines::duckdb::query_rows_on_client(client, sql, &[]).await?
+            }
+            NativeSink::ClickHouse(client, _) => {
+                vec![sqlly_engines::clickhouse::query_rows_on_client(client, sql).await?]
+            }
+            NativeSink::Oracle(client, _) => {
+                sqlly_engines::oracle::query_rows_on_client(client, sql, &[]).await?
+            }
+        };
+        Ok(sets
+            .into_iter()
+            .next()
+            .map(|set| set.rows)
+            .unwrap_or_default())
     }
 
     async fn begin(&mut self) -> StudioResult<()> {
@@ -285,7 +409,7 @@ mod tests {
         NameCasing, TransferColumn, TransferMode, TransferPlan, TransferTable,
     };
     use crate::transfer::run::{TransferCancel, run_transfer};
-    use sqlly_core::{CellValue, ConnectionProfile, SecretProvider, SecretRef};
+    use sqlly_core::{SecretProvider, SecretRef};
 
     fn file_profile(db: DatabaseType, path: &std::path::Path) -> ConnectionProfile {
         let mut profile = ConnectionProfile::sql_login(
@@ -576,6 +700,9 @@ pub struct RecordingSink {
     pub statements: Vec<(String, usize)>,
     pub tx_events: Vec<&'static str>,
     pub fail_on_statement: Option<usize>,
+    pub fail_on_commit: bool,
+    /// Answers to queries that contain the text; no rows for any other.
+    pub answers: Vec<(&'static str, Vec<Vec<CellValue>>)>,
 }
 
 #[async_trait]
@@ -593,6 +720,11 @@ impl TransferSink for RecordingSink {
         Ok(params.len() as u64)
     }
 
+    async fn query(&mut self, sql: &str) -> StudioResult<Vec<Vec<CellValue>>> {
+        let answer = self.answers.iter().find(|(text, _)| sql.contains(text));
+        Ok(answer.map(|(_, rows)| rows.clone()).unwrap_or_default())
+    }
+
     async fn begin(&mut self) -> StudioResult<()> {
         self.tx_events.push("begin");
         Ok(())
@@ -600,7 +732,10 @@ impl TransferSink for RecordingSink {
 
     async fn commit(&mut self) -> StudioResult<()> {
         self.tx_events.push("commit");
-        Ok(())
+        match self.fail_on_commit {
+            true => Err(StudioError::QueryExecution("connection lost".into())),
+            false => Ok(()),
+        }
     }
 
     async fn rollback(&mut self) -> StudioResult<()> {

@@ -1444,6 +1444,7 @@ pub fn safety_preview(
     sql: &str,
     environment: &str,
     block_all_but_select: bool,
+    require_approved_changes: bool,
     auto_wrap_rollback: bool,
 ) -> Result<String> {
     use sqlly_core::{ConnectionEnvironment, SecretProvider, SecretRef};
@@ -1461,6 +1462,7 @@ pub fn safety_preview(
     );
     profile.environment = env;
     profile.block_all_but_select = block_all_but_select;
+    profile.require_approved_changes = require_approved_changes;
     profile.auto_wrap_rollback = auto_wrap_rollback;
 
     let effective = sqlly_intel::query::safety::preview_effective_sql(&profile, sql);
@@ -1471,6 +1473,7 @@ pub fn safety_preview(
     Ok(serde_json::json!({
         "environment": environment.trim().to_uppercase(),
         "block_all_but_select": block_all_but_select,
+        "require_approved_changes": require_approved_changes,
         "auto_wrap_rollback": auto_wrap_rollback,
         "allowed": effective.allowed,
         "reason": effective.reason,
@@ -2364,21 +2367,21 @@ mod tests {
     #[test]
     fn safety_preview_blocks_non_select_and_previews_rollback() {
         // Production + block-all-but-SELECT: a mutation is blocked with a span.
-        let blocked = safety_preview("UPDATE t SET x=1", "PRODUCTION", true, false).unwrap();
+        let blocked = safety_preview("UPDATE t SET x=1", "PRODUCTION", true, false, false).unwrap();
         assert!(blocked.contains("\"allowed\":false"));
         assert!(blocked.contains("\"select_only\":false"));
         assert!(blocked.contains("\"blocked_span\":{"));
         assert!(blocked.contains("UPDATE"));
 
         // Staging + auto-wrap rollback: a SELECT is allowed and wrapped.
-        let wrapped = safety_preview("SELECT 1", "STAGING", false, true).unwrap();
+        let wrapped = safety_preview("SELECT 1", "STAGING", false, false, true).unwrap();
         assert!(wrapped.contains("\"allowed\":true"));
         assert!(wrapped.contains("\"wrapped_in_rollback\":true"));
         assert!(wrapped.contains("BEGIN TRANSACTION"));
         assert!(wrapped.contains("ROLLBACK TRANSACTION"));
 
         // Unknown environment is a clean error, not a panic.
-        assert!(safety_preview("SELECT 1", "BOGUS", false, false).is_err());
+        assert!(safety_preview("SELECT 1", "BOGUS", false, false, false).is_err());
     }
 
     #[test]

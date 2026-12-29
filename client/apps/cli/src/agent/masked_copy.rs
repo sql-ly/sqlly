@@ -13,8 +13,8 @@ use sqlly_services::masked_copy::{
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agent::connections::{
-    apply_database_override, inherited_rollback, inherited_safety, load_store, resolve_connection,
-    store_path,
+    apply_database_override, inherited_approved_changes, inherited_rollback, inherited_safety,
+    load_store, resolve_connection, store_path,
 };
 use crate::agent::{CliError, ExitCode, print_json};
 
@@ -277,11 +277,17 @@ async fn act(action: &MaskedCopyAction) -> Result<Report, CliError> {
                     let target = apply_database_override(
                         resolve_connection(&store, name)?,
                         target_database.clone(),
-                    );
+                    )?;
                     let (production, select_only) = inherited_safety(&store, &target);
                     if production {
                         return Err(CliError::policy(
                             "masked copies are never written to a production connection",
+                            None,
+                        ));
+                    }
+                    if inherited_approved_changes(&store, &target) {
+                        return Err(CliError::policy(
+                            "the target connection only takes changes through an approved request",
                             None,
                         ));
                     }
@@ -341,7 +347,7 @@ async fn act(action: &MaskedCopyAction) -> Result<Report, CliError> {
 fn profile(source: &Source) -> Result<ConnectionProfile, CliError> {
     let store = load_store(&store_path())?;
     let profile = resolve_connection(&store, &source.connection)?;
-    Ok(apply_database_override(profile, source.database.clone()))
+    apply_database_override(profile, source.database.clone())
 }
 
 fn key(secret: &Secret) -> Result<MaskKey, CliError> {

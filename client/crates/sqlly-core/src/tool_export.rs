@@ -658,7 +658,7 @@ fn dbeaver(profiles: &[&ExportedProfile]) -> String {
         entry.insert("driver".into(), json!(driver));
         entry.insert("name".into(), json!(p.name));
         entry.insert("save-password".into(), json!(false));
-        if p.block_all_but_select {
+        if p.block_all_but_select || p.require_approved_changes {
             entry.insert("read-only".into(), json!(true));
         }
         if let Some(name) = folder(p) {
@@ -705,7 +705,7 @@ fn jetbrains(profiles: &[&ExportedProfile]) -> String {
         let group = folder(p)
             .map(|g| format!(" group=\"{}\"", xml_escape(g)))
             .unwrap_or_default();
-        let read_only = if p.block_all_but_select {
+        let read_only = if p.block_all_but_select || p.require_approved_changes {
             " read-only=\"true\""
         } else {
             ""
@@ -825,7 +825,7 @@ fn dbgate(profiles: &[&ExportedProfile]) -> String {
         if let Some(user) = user_name(p) {
             line("USER", user);
         }
-        if p.block_all_but_select {
+        if p.block_all_but_select || p.require_approved_changes {
             line("READONLY", "1");
         }
         if matches!(p.authentication, ExportedAuthentication::Integrated) {

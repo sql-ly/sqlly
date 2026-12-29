@@ -148,6 +148,9 @@ pub fn authorize(
     if !policy.allows_connection(request.connection) {
         return Err("refused: this connection is not open to MCP in Settings ▸ AI ▸ MCP".into());
     }
+    if !request.database.trim().is_empty() {
+        super::agent_database::chosen(profile, &request.database)?;
+    }
     let rules = store.effective_rules(profile);
     if rules.production && !production_open(policy, request.connection) {
         return Err("refused: this connection is marked Production".into());
@@ -164,7 +167,9 @@ pub async fn serve(
     mut profile: ConnectionProfile,
     request: &ReadRequest,
 ) -> ReadAnswer {
-    profile.database = Some(request.database.clone());
+    if !request.database.trim().is_empty() {
+        profile.database = Some(super::agent_database::chosen(&profile, &request.database)?);
+    }
     profile.block_all_but_select = true;
     profile.enforce_read_only = true;
     sqlly_intel::query::safety::check_connection_policy_for(&profile, &request.sql)
@@ -425,6 +430,16 @@ mod tests {
         let mut allowed = McpPolicy::default();
         allowed.production_full_access.insert(production.id.0);
         assert!(authorize(&store(production), &allowed, &read).is_ok());
+
+        let mut file = profile.clone();
+        file.database_type = sqlly_core::DatabaseType::Sqlite;
+        file.database = Some("/data/shop.db".into());
+        let mut other = request(&file, "SELECT 1");
+        for (database, allowed) in [("/data/shop.db", true), ("/data/other.db", false)] {
+            other.database = database.into();
+            let said = authorize(&store(file.clone()), &policy, &other);
+            assert_eq!(said.is_ok(), allowed, "{database}");
+        }
 
         let mut locked = McpPolicy::default();
         locked

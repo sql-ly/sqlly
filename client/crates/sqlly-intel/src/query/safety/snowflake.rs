@@ -381,16 +381,15 @@ pub fn apply_snowflake_policy(profile: &ConnectionProfile, sql: &str) -> StudioR
     if sql.trim().is_empty() {
         return Err(StudioError::InvalidInput("Empty query".to_string()));
     }
-    let reads_only = profile.block_all_but_select || profile.enforce_read_only;
+    let reads_only = profile.selects_only() || profile.enforce_read_only;
     if !reads_only && !profile.auto_wrap_rollback {
         return Ok(());
     }
     let prefix = if reads_only {
-        if profile.enforce_read_only && !profile.block_all_but_select {
-            super::read_only::READ_ONLY_REFUSAL_PREFIX
-        } else {
-            "connection policy allows read-only statements only"
-        }
+        super::read_only::reads_only_prefix(
+            profile,
+            "connection policy allows read-only statements only",
+        )
     } else {
         "connection policy wraps execution in a rolled-back transaction, which Snowflake's SQL \
          API cannot keep open, so the change could not be undone. Disable the rollback wrap for \

@@ -244,7 +244,7 @@ fn snowflake_dry_run_sql(sql: &str) -> Result<String, CliError> {
 async fn run_dry_run(args: QueryArgs) -> Result<(String, Value), CliError> {
     let store = load_store(&store_path())?;
     let mut profile = resolve_connection(&store, &args.connection)?;
-    profile = apply_database_override(profile, args.database.clone());
+    profile = apply_database_override(profile, args.database.clone())?;
     apply_max_bytes_billed(&mut profile, args.max_bytes_billed)?;
     let sql = read_sql(&args)?;
 
@@ -361,7 +361,7 @@ async fn run_inner(
 ) -> Result<(String, Value, bool, Option<WarehouseStats>), CliError> {
     let store = load_store(&store_path())?;
     let mut profile = resolve_connection(&store, &args.connection)?;
-    profile = apply_database_override(profile, args.database.clone());
+    profile = apply_database_override(profile, args.database.clone())?;
     apply_max_bytes_billed(&mut profile, args.max_bytes_billed)?;
     let sql = read_sql(&args)?;
 
@@ -428,7 +428,7 @@ fn streams_rows(format: OutputFormat, json: bool) -> bool {
 async fn run_streaming(args: QueryArgs) -> Result<(), CliError> {
     let store = load_store(&store_path())?;
     let mut profile = resolve_connection(&store, &args.connection)?;
-    profile = apply_database_override(profile, args.database.clone());
+    profile = apply_database_override(profile, args.database.clone())?;
     apply_max_bytes_billed(&mut profile, args.max_bytes_billed)?;
     let sql = read_sql(&args)?;
     apply_policy_gate(&store, &mut profile, &sql, args.allow_writes)?;
@@ -565,6 +565,9 @@ pub fn apply_policy_gate(
 ) -> Result<(), CliError> {
     // Judged as the connection's engine reads the SQL.
     let class = classify_select_only_for(profile.database_type, sql);
+    if !class.select_only {
+        super::connections::ensure_direct_writes(profile)?;
+    }
     if !allow_writes && !class.select_only {
         let reason = class
             .reason
@@ -880,6 +883,25 @@ mod tests {
         let mut profile = dev_profile();
         let err = apply_policy_gate(&store, &mut profile, "delete from t", false).unwrap_err();
         assert_eq!(err.exit, ExitCode::PolicyRefused);
+    }
+
+    #[test]
+    fn allow_writes_does_not_lift_the_approved_request_rule() {
+        let mut profile = dev_profile();
+        profile.require_approved_changes = true;
+        let store = store_with(profile.clone());
+        for allow_writes in [false, true] {
+            let err =
+                apply_policy_gate(&store, &mut profile, "delete from t", allow_writes).unwrap_err();
+            assert_eq!(err.exit, ExitCode::PolicyRefused);
+            assert!(
+                err.body.message.contains("approved change request"),
+                "{}",
+                err.body.message
+            );
+        }
+        apply_policy_gate(&store, &mut profile, "select 1", true).expect("reads still run");
+        assert!(profile.require_approved_changes);
     }
 
     #[test]

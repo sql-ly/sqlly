@@ -17,6 +17,7 @@ mod trace_scope_tests;
 pub(crate) mod trace_tests;
 pub use plan::{plan_names_masked_column, plan_without_values};
 pub use sqlly_core::{MaskRule, MaskingOverrides, RuleScope};
+pub(crate) use trace::is_followed_function;
 pub use trace::{
     Reads, Traced, columns_for_ai, columns_for_ai_by_name, columns_for_ai_from, settings_columns,
     table_column_is_masked, what_it_reads,
@@ -492,35 +493,174 @@ pub fn mask_error_values_from(
     if !rules.enabled || !may_read_masked {
         return message.to_string();
     }
-    static QUOTED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        // Quoted text (an apostrophe inside a word opens nothing, and a cut
-        // message may lack the closing quote), `(col)=(value)`, `value is
-        // (…)`, `row contains (…)` and `value: …`.
+    redact_values(&sql.to_lowercase(), message)
+}
+
+/// Replaces what `message` quotes unless `known` says it. A stored value may
+/// hold quotes and parentheses itself, so where it ends is only believed when
+/// nothing after it could still belong to it; otherwise the rest goes too.
+fn redact_values(known: &str, message: &str) -> String {
+    if let Some(names) = names_of_a_mysql_error(message) {
+        return names;
+    }
+    use std::sync::LazyLock;
+    // An apostrophe inside a word opens nothing.
+    static OPENS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)(?:^|\W)(?P<quote>['"])|(?P<tick>`)|(?:=\s*|\bvalues? is |\bcontains )(?P<paren>\()|\bvalues?:\s*(?P<bare>[^\s'"`(])"#,
+        )
+        .expect("a valid pattern")
+    });
+    // What is quoted after these words is a name when it looks like one. Only
+    // phrases of messages that say a name there: `relation "…" does not exist`,
+    // for one, can be about any text that a query looks up.
+    static NAMED: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(concat!(
-            r#"(?is)(?:^|\W)'((?:[^']|''|'\w)*)(?:'|$)"#,
-            r#"|(?:^|\W)"((?:[^"]|""|"\w)*)(?:"|$)"#,
-            r#"|`([^`]*)(?:`|$)"#,
-            r#"|(?:=\s*|\bvalues? is |\bcontains )\(([^\n]*?)\)(?:[\s.,;]|$)"#,
-            r#"|\bvalues?:\s*([^\s'"`(][^\n]*)"#,
+            r#"(?i)(?:['"`] for key|\bconstraint|\btrigger|\bunique index"#,
+            r#"|\b(?:(?:key|row) in|on the) object"#,
+            r#"|(?:\b(?:for|in|into)|,) column|(?:\b(?:for|from|in|on)|,) table"#,
+            r#"|\b(?:for|of) relation|(?:\b(?:for|in)|,) database|, schema)\s+$"#,
         ))
         .expect("a valid pattern")
     });
-    let known = sql.to_lowercase();
+    static VALUE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:\bentry|\bvalues?:?|\bstring|\btype [\w ]+:|\benum [\w.]+:)\s*$")
+            .expect("a valid pattern")
+    });
+    // What the databases say after a quoted value, to the end.
+    static AFTER_QUOTE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r#"(?i)^(?: for key ['"][^'"\s]*['"]"#,
+            r#"| for column [^\s]+(?: at row \d+)?"#,
+            r#"| for function [\w.]+"#,
+            r#"| to data type \w+(?: ?\([\d, ]*\))?"#,
+            r#"| to (?:a |an )?\w+)?[\s.;,:)]*(?:The statement has been terminated\.\s*)?$"#,
+        ))
+        .expect("a valid pattern")
+    });
+    static AFTER_PAREN: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r#"(?i)^(?: already exists| is duplicated"#,
+            r#"| is (?:not present in|still referenced from) table "[^"\s]*")?"#,
+            r#"[\s.;,]*(?:The statement has been terminated\.\s*)?$"#,
+        ))
+        .expect("a valid pattern")
+    });
     let mut out = String::with_capacity(message.len());
-    let mut last = 0;
-    for found in QUOTED.captures_iter(message) {
-        let Some(value) = found.iter().skip(1).flatten().next() else {
-            continue;
+    let mut kept = 0;
+    let mut at = 0;
+    while let Some(open) = OPENS.captures_at(message, at) {
+        // The value as it starts, and where it ends if that is certain.
+        let (start, end) = if let Some(bare) = open.name("bare") {
+            (bare.start(), None)
+        } else if let Some(paren) = open.name("paren") {
+            let start = paren.end();
+            let close = message[start..]
+                .rmatch_indices(')')
+                .map(|(i, _)| start + i)
+                .find(|i| AFTER_PAREN.is_match(&message[i + 1..]));
+            (start, close)
+        } else {
+            let mark = open
+                .name("quote")
+                .or(open.name("tick"))
+                .expect("one of them");
+            let (start, quote) = (mark.end(), mark.as_str());
+            let before = &message[..mark.start()];
+            let first = first_close(message, start, quote);
+            let rest = |i: usize| &message[i + quote.len()..];
+            let is_value = VALUE.is_match(before);
+            if let Some(first) = first.filter(|_| !is_value) {
+                let text = &message[start..first];
+                let is_name = NAMED.is_match(before)
+                    && text
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || "_.$-".contains(c));
+                if text.is_empty() || is_name || contains_term(known, &text.to_lowercase()) {
+                    at = first + quote.len();
+                    continue;
+                }
+            }
+            let end = match first {
+                Some(first) if !rest(first).contains(quote) => Some(first),
+                _ => {
+                    let ends = |says_more: bool| {
+                        message[start..]
+                            .rmatch_indices(quote)
+                            .map(|(i, _)| start + i)
+                            .filter(|i| AFTER_QUOTE.is_match(rest(*i)))
+                            .find(|i| !says_more || rest(*i).contains(char::is_alphabetic))
+                    };
+                    // `'…' for key 'name'` ends in a quote that is not the value's.
+                    ends(true).or_else(|| ends(false))
+                }
+            };
+            (start, end)
         };
-        if value.is_empty() || contains_term(&known, &value.as_str().to_lowercase()) {
+        let value = &message[start..end.unwrap_or(message.len())];
+        let said = value.trim_end_matches(|c: char| c.is_whitespace() || c == '.');
+        if end.is_some() && (value.is_empty() || contains_term(known, &said.to_lowercase())) {
+            at = end.map_or(message.len(), |end| end + 1);
             continue;
         }
-        out.push_str(&message[last..value.start()]);
+        out.push_str(&message[kept..start]);
         out.push_str(MASKED);
-        last = value.end();
+        kept = end.unwrap_or(message.len());
+        at = end.map_or(message.len(), |end| end + 1);
+        if at >= message.len() {
+            break;
+        }
     }
-    out.push_str(&message[last..]);
+    out.push_str(&message[kept..]);
     out
+}
+
+/// The two messages of MySQL and MariaDB that quote names and no stored value,
+/// without the user and host. Only when nothing else is in the message: a
+/// trigger of the user's own may say anything, under its own number.
+fn names_of_a_mysql_error(message: &str) -> Option<String> {
+    static FOREIGN_KEY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"^[\w :]*`?ERROR 14(?:51|52) \(23000\): ",
+            r"Cannot (?:add or update a child|delete or update a parent) row: ",
+            r"a foreign key constraint fails \(`[^`]+`(?:\.`[^`]+`)?, CONSTRAINT `[^`]+` ",
+            r"FOREIGN KEY \((?:`[^`]+`(?:, )?)+\) REFERENCES `[^`]+`(?:\.`[^`]+`)? ",
+            r"\((?:`[^`]+`(?:, )?)+\)",
+            r"(?: ON (?:DELETE|UPDATE) (?:CASCADE|RESTRICT|NO ACTION|SET NULL|SET DEFAULT))*",
+            r"\)[`'.\s]*$",
+        ))
+        .expect("a valid pattern")
+    });
+    static DENIED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"^([\w :]*`?ERROR 114[23] \(42000\): [A-Z]+(?: [A-Z]+)?(?:, ?[A-Z]+)* ",
+            r"command denied to user )'[^']*'@'[^']*'",
+            r"( for (?:column '[^']+' in )?table (?:'[^']+'|`[^`]+`(?:\.`[^`]+`)?)[`'.\s]*)$",
+        ))
+        .expect("a valid pattern")
+    });
+    if FOREIGN_KEY.is_match(message) {
+        return Some(message.to_string());
+    }
+    let denied = DENIED.captures(message)?;
+    Some(format!("{}'{MASKED}'{}", &denied[1], &denied[2]))
+}
+
+/// The first `quote` from `start` that is neither doubled nor followed by a
+/// letter, as the one in `O'Brien`.
+fn first_close(message: &str, start: usize, quote: &str) -> Option<usize> {
+    let mut at = start;
+    while let Some(found) = message[at..].find(quote).map(|i| at + i) {
+        let after = &message[found + quote.len()..];
+        if after.starts_with(quote) && quote != "`" {
+            at = found + 2 * quote.len();
+        } else if after.starts_with(|c: char| c.is_alphanumeric() || c == '_') && quote != "`" {
+            at = found + quote.len();
+        } else {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// `text` without the `values`, wherever it says one as a term of its own.
@@ -1187,6 +1327,60 @@ mod tests {
             assert!(!out.contains("ann@"), "{out}");
             assert!(out.contains(MASKED), "{out}");
         }
+        // Values that hold what usually ends one.
+        for message in [
+            "The duplicate key value is ((555) 123-4567, 078-05-1120).",
+            "Violation of UNIQUE KEY constraint 'UQ_users'. The duplicate key value is (a) b, 078-05-1120).\nThe statement has been terminated.",
+            "Duplicate entry 'O' 078-05-1120' for key 'users.name'",
+            "Duplicate entry 'Oslo' 078-05-1120' for key 'users.name'",
+            "Duplicate entry 'a' b' 078-05-1120' for key 'users.name'",
+            "Incorrect integer value: 'x' 078-05-1120' for column 'n' at row 1",
+            "Failing row contains (1, a) b,\n078-05-1120, null).",
+            "Key (email)=(a) b\n078-05-1120) already exists.",
+            "Bad value: x\n078-05-1120",
+            "invalid input syntax for type integer: \"a\" 078-05-1120\"",
+        ] {
+            let out = clean(message);
+            assert!(!out.contains("1120"), "{out}");
+            assert!(out.contains(MASKED), "{out}");
+        }
+        for (message, kept) in [
+            (
+                "Duplicate entry 'ann@x.org' for key 'users.name'",
+                "for key 'users.name'",
+            ),
+            ("Key (email)=(ann@x.org) already exists.", "already exists"),
+            ("violates unique constraint \"users_uq\"", "users_uq"),
+        ] {
+            assert!(
+                clean(message).ends_with(kept) || clean(message).contains(kept),
+                "{message}"
+            );
+        }
+        for message in [
+            "Query execution error: Server error: `ERROR 1452 (23000): Cannot add or update a child row: a foreign key constraint fails (`shop`.`orders`, CONSTRAINT `fk_customer` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE CASCADE)`",
+            "ERROR 1451 (23000): Cannot delete or update a parent row: a foreign key constraint fails (`shop`.`orders`, CONSTRAINT `fk_customer` FOREIGN KEY (`a`, `b`) REFERENCES `customers` (`a`, `b`))",
+        ] {
+            assert_eq!(clean(message), message);
+        }
+        for table in ["'orders'", "`shop`.`orders`", "'orders'`"] {
+            let message = format!(
+                "Server error: `ERROR 1142 (42000): UPDATE command denied to user 'bob'@'10.0.0.5' for table {table}"
+            );
+            let out = clean(&message);
+            assert!(out.ends_with(&format!("for table {table}")), "{out}");
+            assert!(!out.contains("bob") && !out.contains("10.0.0.5"), "{out}");
+        }
+        // The same words from a trigger, or with a value beside them.
+        for message in [
+            "ERROR 1644 (45000): Cannot add or update a child row: a foreign key constraint fails (`ann@x.org`, CONSTRAINT `c` FOREIGN KEY (`a`) REFERENCES `b` (`c`))",
+            "ERROR 1644 (45000): UPDATE command denied to user 'bob'@'h' for table 'ann@x.org'",
+            "ERROR 1452 (23000): Duplicate entry 'ann@x.org' for key 'a'. Cannot add or update a child row: a foreign key constraint fails (`s`.`o`, CONSTRAINT `c` FOREIGN KEY (`a`) REFERENCES `b` (`c`))",
+            "ERROR 1142 (42000): UPDATE command denied to user 'bob'@'h' for table 'orders' because of 'ann@x.org'",
+        ] {
+            let out = clean(message);
+            assert!(!out.contains("ann@"), "{out}");
+        }
         for message in [
             "Invalid object name 'users'.",
             "near 'Oslo'",
@@ -1200,6 +1394,53 @@ mod tests {
             mask_error_values(&rules, &overrides, harmless, message),
             message
         );
+    }
+
+    #[test]
+    fn only_names_stay_in_the_errors_that_quote_them() {
+        let rules = MaskingRules::default();
+        let overrides = MaskingOverrides {
+            include: vec![col("email")],
+            exclude: vec![],
+        };
+        let sql = "SELECT f(email) FROM users";
+        let clean = |message: &str| mask_error_values(&rules, &overrides, sql, message);
+        // Values that look like a name.
+        for message in [
+            "Duplicate field key '4711'",
+            "Duplicate field key 'AB-4711'",
+            "[MAP_KEY_DOES_NOT_EXIST] Key '4711' does not exist.",
+            "expected JSON array\nHINT: See the value of key \"4711\".",
+            "relation \"x4711\" does not exist",
+            "function \"x4711\" does not exist",
+            "schema \"x4711\" does not exist",
+            "database \"x4711\" does not exist",
+            "column \"x4711\" of relation \"users\" does not exist",
+            "The column 'x4711' was specified multiple times for 'p'.",
+            "Could not find stored procedure 'x4711'.",
+            "Invalid index '4711'",
+            "Unknown object '4711'",
+            "Unknown table 'x4711'",
+        ] {
+            let out = clean(message);
+            assert!(!out.contains("4711"), "{out}");
+            assert!(out.contains(MASKED), "{out}");
+        }
+        for message in [
+            "Violation of UNIQUE KEY constraint 'UQ_a'. Cannot insert duplicate key in object 'dbo.people'.",
+            "Cannot insert duplicate key row in object 'dbo.people' with unique index 'IX_a'.",
+            "Cannot insert the value NULL into column 'name', table 'shop.dbo.people'; column does not allow nulls.",
+            "The SELECT permission was denied on the object 'people', database 'shop', schema 'dbo'.",
+            "The transaction log for database 'shop' is full due to 'users'.",
+            "null value in column \"name\" of relation \"people\" violates not-null constraint",
+            "new row for relation \"people\" violates check constraint \"people_ck\"",
+            "update or delete on table \"people\" violates foreign key constraint \"fk_a\" on table \"orders\"",
+            "Data too long for column 'name' at row 1",
+        ] {
+            assert_eq!(clean(message), message);
+        }
+        let message = "Duplicate entry '4711' for key 'people.name'";
+        assert_eq!(clean(message), message.replace("4711", MASKED));
     }
 
     #[test]

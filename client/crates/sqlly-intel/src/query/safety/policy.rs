@@ -16,25 +16,27 @@ use sqlly_core::{ConnectionKind, ConnectionProfile, DatabaseType, StudioError, S
 use sqlly_lang::seclex::{self, LexTarget, View};
 
 /// The database-enforced read-only layer for a profile that carries
-/// `enforce_read_only`: screens out statements whose side effect the engine's
+/// `enforce_read_only`, or takes changes only through an approved request
+/// ([`ConnectionProfile::enforces_read_only`]): screens out statements whose side effect the engine's
 /// read-only mode would not stop, then wraps the batch in that mode. Runs
 /// after the SELECT-only gate and replaces the plain rollback wrap (nesting
 /// the two would only add a second, redundant transaction). A lone `USE` is
 /// left raw so the context switch takes effect for the session.
 fn apply_read_only_enforcement(profile: &ConnectionProfile, sql: &str) -> StudioResult<String> {
     let db = profile.database_type;
+    let prefix =
+        super::read_only::reads_only_prefix(profile, super::read_only::READ_ONLY_REFUSAL_PREFIX);
     if let Some(violation) = read_only_violation(db, sql) {
-        return Err(StudioError::PermissionDenied(violation.message()));
+        return Err(StudioError::PermissionDenied(
+            violation.message_after(prefix),
+        ));
     }
     let dest = Destination::Engine(db);
     if is_pure_use_batch(sql, dest) {
         return Ok(sql.to_string());
     }
     if let Some(reason) = wrap_hazard(db, sql, "read-only transaction") {
-        return Err(StudioError::PermissionDenied(format!(
-            "{READ_ONLY_PREFIX}; {reason}",
-            READ_ONLY_PREFIX = super::read_only::READ_ONLY_REFUSAL_PREFIX
-        )));
+        return Err(StudioError::PermissionDenied(format!("{prefix}; {reason}")));
     }
     Ok(read_only_wrap_for(db, sql))
 }
@@ -126,9 +128,12 @@ pub fn preview_effective_sql(profile: &ConnectionProfile, sql: &str) -> Effectiv
         };
     }
     let is_tds = profile.database_type.connection_kind() == ConnectionKind::Tds;
-    if profile.block_all_but_select {
+    if profile.selects_only() {
         let classification = classify(sql, Destination::Engine(profile.database_type), 0);
         if !classification.select_only {
+            if !profile.block_all_but_select {
+                return refused(select_only_refusal(profile, classification.reason));
+            }
             return EffectiveSql {
                 reason: classification.reason,
                 ..refused(String::new())
@@ -306,21 +311,23 @@ pub fn apply_connection_policy_for(profile: &ConnectionProfile, sql: &str) -> St
 
     let db = profile.database_type;
     let dest = Destination::Engine(db);
-    if profile.block_all_but_select {
-        select_only_gate(sql, dest)?;
+    if profile.selects_only() {
+        select_only_gate(profile, sql, dest)?;
         // The gate reads statement verbs; a Redshift query can also act
         // through a function it calls.
         if db.connection_kind() == ConnectionKind::RedshiftWire
             && let Some(violation) = super::redshift::first_side_effect(sql)
         {
             return Err(StudioError::PermissionDenied(format!(
-                "connection policy allows SELECT statements only: {} is not allowed because {}",
-                violation.name, violation.reason
+                "{}: {} is not allowed because {}",
+                super::read_only::reads_only_prefix(profile, SELECT_ONLY_REFUSAL),
+                violation.name,
+                violation.reason
             )));
         }
     }
 
-    if profile.enforce_read_only {
+    if profile.enforces_read_only() {
         return apply_read_only_enforcement(profile, sql);
     }
 
@@ -348,17 +355,25 @@ pub fn apply_connection_policy_for(profile: &ConnectionProfile, sql: &str) -> St
     }
 }
 
-fn select_only_gate(sql: &str, dest: Destination) -> StudioResult<()> {
+const SELECT_ONLY_REFUSAL: &str = "connection policy allows SELECT statements only";
+
+fn select_only_gate(profile: &ConnectionProfile, sql: &str, dest: Destination) -> StudioResult<()> {
     let classification = classify(sql, dest, 0);
     if classification.select_only {
         return Ok(());
     }
-    Err(StudioError::PermissionDenied(format!(
-        "connection policy allows SELECT statements only: {}",
-        classification
-            .reason
-            .unwrap_or_else(|| "query is not SELECT-only".to_string())
+    Err(StudioError::PermissionDenied(select_only_refusal(
+        profile,
+        classification.reason,
     )))
+}
+
+fn select_only_refusal(profile: &ConnectionProfile, reason: Option<String>) -> String {
+    format!(
+        "{}: {}",
+        super::read_only::reads_only_prefix(profile, SELECT_ONLY_REFUSAL),
+        reason.unwrap_or_else(|| "query is not SELECT-only".to_string())
+    )
 }
 
 /// Why wrapping `sql` in a transaction that is rolled back (or read-only)
@@ -533,8 +548,8 @@ pub fn apply_connection_policy(profile: &ConnectionProfile, sql: &str) -> Studio
         DatabaseType::SqlServer
     };
     let dest = Destination::Engine(db);
-    if profile.block_all_but_select {
-        select_only_gate(sql, dest)?;
+    if profile.selects_only() {
+        select_only_gate(profile, sql, dest)?;
     }
 
     // A routine definition (CREATE/ALTER PROCEDURE, FUNCTION, TRIGGER, VIEW, …)
@@ -557,7 +572,7 @@ pub fn apply_connection_policy(profile: &ConnectionProfile, sql: &str) -> Studio
         return Ok(sql.to_string());
     }
 
-    if profile.enforce_read_only {
+    if profile.enforces_read_only() {
         let mut tds = profile.clone();
         tds.database_type = db;
         return apply_read_only_enforcement(&tds, sql);

@@ -6174,6 +6174,41 @@ fn frame_hidden_while_selection_exists(cx: &mut gpui::TestAppContext) {
     });
 }
 
+/// A change must not lose its WHERE because a large script is still being
+/// scanned in the background.
+#[gpui::test]
+fn a_data_change_from_a_large_script_is_the_whole_statement(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    let filler = "SELECT 1;\n".repeat(LARGE_STATEMENT_SCAN_BYTES / 10 + 1);
+    let columns: Vec<String> = (0..3000).map(|n| format!("c{n} = 0")).collect();
+    let update = format!("UPDATE t SET\n{}\nWHERE id = 1;", columns.join(",\n"));
+    let script = format!("{filler}{update}\n{filler}");
+    let at_update = filler.len() + 3;
+    let at_where = filler.len() + update.len() - 5;
+    view.update(cx, |editor, cx| {
+        editor.set_database_type(sqlly_lang::sqlmodel::DatabaseType::MySql, cx);
+        for cursor in [at_update, at_where] {
+            editor.set_text(script.clone(), cx);
+            editor.cursor = cursor;
+            editor.selection_anchor = None;
+            // The scan has not finished, and the text near the caret is only
+            // a part of the statement.
+            let (start, end) = editor.statement_span_at_cursor().unwrap();
+            let near = editor.content[start..end].trim().to_string();
+            assert_ne!(near, update, "the case under test");
+            assert!(!near.starts_with("UPDATE") || !near.contains("WHERE"));
+
+            let sql = editor.change_request_sql().unwrap();
+            assert_eq!(sql.trim(), update, "caret at {cursor}");
+        }
+        // A selection is taken as it is.
+        editor.set_text(script.clone(), cx);
+        editor.selection_anchor = Some(0);
+        editor.cursor = 9;
+        assert_eq!(editor.change_request_sql().as_deref(), Some("SELECT 1;"));
+    });
+}
+
 #[gpui::test]
 fn result_source_clears_on_edit(cx: &mut gpui::TestAppContext) {
     let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
@@ -7943,6 +7978,7 @@ fn context_menu_carries_the_standard_editing_commands(cx: &mut gpui::TestAppCont
         for expected in [
             "Go to Definition",
             "Run Statement",
+            "Change Data Safely…",
             "Cut Line",
             "Copy Line",
             "Paste",
@@ -7972,7 +8008,7 @@ fn context_menu_carries_the_standard_editing_commands(cx: &mut gpui::TestAppCont
         // menu can show the shortcut; Run Statement and the Program Code
         // languages have none.
         for (label, _, has_action) in &items {
-            let expect = *label != "Run Statement"
+            let expect = !matches!(*label, "Run Statement" | "Change Data Safely…")
                 && !sqlly_intel::query::program_code::CodeLanguage::ALL
                     .iter()
                     .any(|language| language.label() == *label);

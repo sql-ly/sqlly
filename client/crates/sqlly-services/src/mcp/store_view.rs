@@ -10,6 +10,8 @@ pub struct SafetyView {
     #[serde(default)]
     pub only_allow_select: bool,
     #[serde(default)]
+    pub require_approved_changes: bool,
+    #[serde(default)]
     pub is_production: bool,
     #[serde(default)]
     pub use_outer_transaction_rollback_scope: bool,
@@ -30,11 +32,21 @@ pub struct SafetyView {
 pub struct EffectiveRules {
     pub production: bool,
     pub select_only: bool,
+    /// Data changes only through an approved change request, which an agent
+    /// cannot make: neither break-glass nor full access lifts it.
+    pub approved_changes_only: bool,
     pub rollback_wrap: bool,
     pub confirm_changes: bool,
     pub ai_review: bool,
     pub touch_id_to_connect: bool,
     pub touch_id_for_changes: bool,
+}
+
+impl EffectiveRules {
+    /// Whether statements that change data are refused, whatever the reason.
+    pub fn reads_only(&self) -> bool {
+        self.select_only || self.approved_changes_only
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -124,6 +136,7 @@ impl StoreView {
         let mut rules = EffectiveRules {
             production: profile.environment == ConnectionEnvironment::Production,
             select_only: profile.block_all_but_select,
+            approved_changes_only: profile.require_approved_changes,
             rollback_wrap: profile.auto_wrap_rollback,
             confirm_changes: profile.confirm_data_changes,
             ..Default::default()
@@ -137,6 +150,7 @@ impl StoreView {
             let safety = &group.safety;
             rules.production |= safety.is_production;
             rules.select_only |= safety.only_allow_select;
+            rules.approved_changes_only |= safety.require_approved_changes;
             rules.rollback_wrap |= safety.use_outer_transaction_rollback_scope;
             rules.confirm_changes |= safety.use_confirmation_dialog;
             rules.ai_review |= safety.require_ai_review_for_data_changes;
@@ -155,7 +169,22 @@ impl StoreView {
     }
 
     pub fn forces_select_only(&self, profile: &ConnectionProfile) -> bool {
-        self.effective_rules(profile).select_only
+        self.effective_rules(profile).reads_only()
+    }
+
+    /// Why an agent may not change data on `profile` because of the
+    /// connection's own rules, if it may not.
+    pub fn write_refusal(&self, profile: &ConnectionProfile) -> Option<&'static str> {
+        let rules = self.effective_rules(profile);
+        if rules.select_only {
+            Some("refused: this connection is configured as SELECT-only in SQLLY")
+        } else if rules.approved_changes_only {
+            Some(
+                "refused: this connection only accepts data changes through an approved change request in SQLLY",
+            )
+        } else {
+            None
+        }
     }
 
     /// Copy the named tunnel a profile points at onto the profile, as the app
@@ -414,6 +443,23 @@ mod tests {
             assert!(rules.select_only && rules.touch_id_to_connect, "{group}");
             assert!(!rules.production, "{group}");
         }
+    }
+
+    #[test]
+    fn the_approved_request_rule_keeps_agents_to_reads() {
+        for group in ["client", "project"] {
+            let store = grouped_store(group, "{\"require_approved_changes\":true}");
+            let profile = &store.profiles[1];
+            let rules = store.effective_rules(profile);
+            assert!(rules.approved_changes_only && !rules.select_only, "{group}");
+            assert!(store.forces_select_only(profile), "{group}");
+            let refusal = store.write_refusal(profile).expect("writes refused");
+            assert!(refusal.contains("approved change request"), "{refusal}");
+        }
+        let mut store = StoreView::parse(FIXTURE).unwrap();
+        assert!(store.write_refusal(&store.profiles[1]).is_none());
+        store.profiles[1].require_approved_changes = true;
+        assert!(store.forces_select_only(&store.profiles[1]));
     }
 
     #[test]

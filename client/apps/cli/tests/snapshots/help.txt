@@ -12,6 +12,7 @@ Commands:
   schema           Inspect schema objects on a saved connection
   context          Export LLM-ready schema context from the cached catalog
   connections      List saved connections from the app store
+  change           Preview, approve, run and undo a change to production data
   databases        List the databases on a saved connection
   dacpac           Inspect, extract, compare, script and publish SQL Server DACPAC files; manage publish profiles
   bacpac           Export a SQL Server database with its rows to a BACPAC, or create a database from one

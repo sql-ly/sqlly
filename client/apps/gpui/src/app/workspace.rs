@@ -462,6 +462,7 @@ impl AppView {
         }
         cx.set_global(SavesOnQuit);
         cx.on_app_quit(|cx| {
+            sqlly_services::masked_copy::delete_unfinished_scripts();
             if Self::saves_before_closing(cx)
                 && let Some(front) =
                     Self::active_app_window(cx).and_then(|window| Self::hosted_by(window, cx))
@@ -484,7 +485,7 @@ impl AppView {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn hosted_by(
+    pub(super) fn hosted_by(
         window: gpui::WindowHandle<gpui_component::Root>,
         cx: &gpui::App,
     ) -> Option<gpui::Entity<Self>> {

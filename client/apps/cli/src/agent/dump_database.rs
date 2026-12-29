@@ -214,7 +214,7 @@ async fn run_inner(args: DumpArgs) -> Result<DumpReport, CliError> {
     refuse_native_only_conflicts(&args)?;
     let store = load_store(&store_path())?;
     let mut profile = resolve_connection(&store, &args.connection)?;
-    profile = apply_database_override(profile, Some(args.database.clone()));
+    profile = apply_database_override(profile, Some(args.database.clone()))?;
     let database = effective_database(&profile)?;
 
     if is_production(&store, &profile) {

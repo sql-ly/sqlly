@@ -288,14 +288,13 @@ pub fn apply_kusto_policy(profile: &ConnectionProfile, text: &str) -> StudioResu
     if text.trim().is_empty() {
         return Err(StudioError::InvalidInput("Empty query".to_string()));
     }
-    if (profile.block_all_but_select || profile.enforce_read_only)
+    if (profile.selects_only() || profile.enforce_read_only)
         && let Some(found) = first_non_read(text)
     {
-        let prefix = if profile.enforce_read_only && !profile.block_all_but_select {
-            super::read_only::READ_ONLY_REFUSAL_PREFIX.to_string()
-        } else {
-            "connection policy allows read-only commands only".to_string()
-        };
+        let prefix = super::read_only::reads_only_prefix(
+            profile,
+            "connection policy allows read-only commands only",
+        );
         return Err(StudioError::PermissionDenied(format!(
             "{prefix}; line {}: {} {}",
             found.line,

@@ -351,7 +351,7 @@ pub async fn execute_on_client(
         .store(false, std::sync::atomic::Ordering::Relaxed);
     let mut conn = client.conn.lock().await;
     let outcome = run_batch(&mut conn, client, profile, sql, may_use, events, rows_tx).await;
-    if outcome.is_err() && (profile.auto_wrap_rollback || profile.enforce_read_only) {
+    if outcome.is_err() && (profile.auto_wrap_rollback || profile.enforces_read_only()) {
         // A statement error stops a multi-statement batch before the wrap's
         // closing ROLLBACK, leaving its transaction open on this pooled
         // connection — where a later implicit commit (DDL, START

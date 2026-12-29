@@ -241,7 +241,8 @@ pub struct WritePermission {
 impl WritePermission {
     pub fn from_profile(profile: &ConnectionProfile, historical_checkout: Option<u64>) -> Self {
         Self {
-            profile_write_opt_in: !profile.block_all_but_select,
+            profile_write_opt_in: !profile.selects_only()
+                && !crate::mutation_review::requires_approved_changes(profile),
             runtime_read_only: profile.enforce_read_only,
             historical_checkout,
         }

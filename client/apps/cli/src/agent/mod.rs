@@ -4,6 +4,7 @@
 //! as a binary channel, so nothing in this module may be reached from it).
 
 pub mod ads_migration;
+pub mod change;
 pub mod connections;
 pub mod context;
 pub mod dacpac;
@@ -256,7 +257,7 @@ pub(crate) fn print_json<T: Serialize>(value: &T) {
 /// Dispatch agent-facing commands. Returns `None` for legacy harness commands.
 pub async fn dispatch_agent(cli: &crate::Cli) -> Option<ExitCode> {
     use crate::Commands::{
-        Bacpac, Connections, Context, Dacpac, Databases, Doctor, DumpDatabase, MaskedCopy,
+        Bacpac, Change, Connections, Context, Dacpac, Databases, Doctor, DumpDatabase, MaskedCopy,
         MigrateAds, MigrationCheck, Notebook, PlsqlDebug, Profiler, Query, RestoreFile, RunFile,
         Schema, SecuritySim, Transfer,
     };
@@ -268,6 +269,7 @@ pub async fn dispatch_agent(cli: &crate::Cli) -> Option<ExitCode> {
         Profiler { action } => profiler::dispatch(action, cli.json).await,
         SecuritySim { action } => security_sim::dispatch(action, cli.json).await,
         Doctor => doctor::run(cli.json).await,
+        Change { action } => Box::pin(change::dispatch(action, cli.json)).await,
         PlsqlDebug(args) => plsql_debug::run(args.as_ref().clone(), cli.json).await,
         Databases { action } => dacpac::dispatch_databases(action, cli.json).await,
         Dacpac { action } => dacpac::dispatch_dacpac(action, cli.json).await,
@@ -361,31 +363,7 @@ pub async fn dispatch_agent(cli: &crate::Cli) -> Option<ExitCode> {
             )
             .await
         }
-        Transfer {
-            connection,
-            database,
-            target_profile,
-            target_database,
-            target_schema,
-            mode,
-            casing,
-            table,
-        } => {
-            transfer::run(
-                transfer::TransferArgs {
-                    connection: connection.clone(),
-                    database: database.clone(),
-                    target_profile: target_profile.clone(),
-                    target_database: target_database.clone(),
-                    target_schema: target_schema.clone(),
-                    mode: mode.clone(),
-                    casing: casing.clone(),
-                    tables: table.clone(),
-                },
-                cli.json,
-            )
-            .await
-        }
+        Transfer(args) => transfer::run((**args).clone(), cli.json).await,
         DumpDatabase {
             connection,
             database,

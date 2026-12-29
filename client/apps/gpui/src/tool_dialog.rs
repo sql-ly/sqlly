@@ -47,7 +47,10 @@ pub struct ToolDialogContext {
 
 impl ToolDialogContext {
     pub fn new(profile: ConnectionProfile, services: Services) -> Self {
-        Self { profile, services }
+        Self {
+            profile: crate::mutation_review::with_approved_changes_policy(profile),
+            services,
+        }
     }
 }
 
@@ -248,6 +251,17 @@ fn saved_formats() -> crate::preferences::ResultFormattingPreferences {
         .unwrap_or_default();
     #[cfg(not(test))]
     crate::preferences::ResultFormattingPreferences::load()
+}
+
+/// The columns with a Mask among the formats chosen in Settings, without the
+/// table some of them name.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn mask_formats() -> Vec<String> {
+    let formats = saved_formats().column_overrides.into_iter();
+    formats
+        .filter(|(_, format)| format.kind == crate::preferences::ResultKind::Mask)
+        .map(|(name, _)| sqlly_services::masking::bare_column_name(&name).to_string())
+        .collect()
 }
 
 /// Whether a Mask is among the formats chosen in Settings.
@@ -691,10 +705,12 @@ async fn collect_on_background(
     }
 }
 
-/// Run an arbitrary `sqlly-services` future off the UI thread (native:
-/// `tokio_handle().block_on` on a gpui background thread so TestScheduler local
-/// wakes stay on gpui threads; wasm: reactor-free shim) and deliver its result
-/// to the entity on the foreground thread.
+/// Run an arbitrary `sqlly-services` future off the UI thread and deliver its
+/// result to the entity on the foreground thread. Native work gets a tokio
+/// blocking thread: opening an SSH tunnel overflowed the small stack of gpui's
+/// background threads, which ends the app (see [`crate::run_on_tokio`]). Tests
+/// block a gpui thread instead, so TestScheduler local wakes stay on gpui
+/// threads. The browser uses the reactor-free shim.
 pub fn run_async_service<V, T, Fut>(
     cx: &mut Context<V>,
     fut: Fut,
@@ -704,8 +720,14 @@ pub fn run_async_service<V, T, Fut>(
     T: Send + 'static,
     Fut: std::future::Future<Output = T> + Send + 'static,
 {
+    #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+    let fut = crate::run_on_tokio(fut);
     let task = cx.background_spawn(async move {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+        {
+            Some(fut.await)
+        }
+        #[cfg(all(not(target_arch = "wasm32"), test))]
         {
             Some(crate::tokio_handle().block_on(fut))
         }

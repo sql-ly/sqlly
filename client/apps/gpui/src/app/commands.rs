@@ -148,7 +148,7 @@ impl AppView {
     /// capability governs it, so the in-window menu bar and the command
     /// palette share one capability matrix (`capabilities::command_capability`)
     /// instead of maintaining parallel lists that can drift.
-    pub(super) fn engine_gated_action_commands() -> [(&'static str, &'static str); 27] {
+    pub(super) fn engine_gated_action_commands() -> [(&'static str, &'static str); 28] {
         use gpui::Action;
         [
             (DiskUsageTool::name_for_type(), "tools.diskUsage"),
@@ -182,6 +182,7 @@ impl AppView {
             ),
             (DataCompare::name_for_type(), "tools.dataCompare"),
             (DataTransfer::name_for_type(), "tools.dataTransfer"),
+            (DataChange::name_for_type(), "tools.dataChange"),
             (MaskedCopyTool::name_for_type(), "tools.maskedCopy"),
             (MigrationCheck::name_for_type(), "tools.migrationCheck"),
             (QueryStore::name_for_type(), "tools.queryStore"),
@@ -1066,6 +1067,8 @@ impl AppView {
             }
             "tools.dataCompare" => self.handle_data_compare(&DataCompare, window, cx),
             #[cfg(not(target_arch = "wasm32"))]
+            "tools.dataChange" => self.handle_data_change(&DataChange, window, cx),
+            #[cfg(not(target_arch = "wasm32"))]
             "tools.dataTransfer" => self.handle_data_transfer(&DataTransfer, window, cx),
             #[cfg(not(target_arch = "wasm32"))]
             "tools.maskedCopy" => self.handle_masked_copy(&MaskedCopyTool, window, cx),
@@ -1570,6 +1573,7 @@ impl AppView {
         "tools.schemaHistory",
         "tools.saveSchemaSnapshot",
         "tools.dataCompare",
+        "tools.dataChange",
         "tools.dataTransfer",
         "tools.migrationCheck",
         "tools.queryStore",
@@ -1743,24 +1747,67 @@ impl AppView {
         self.handle_run_all_notebook_cells_inner(cx);
     }
 
+    /// For a Quit that no workbench window took: has one ask, if something is
+    /// running that quitting would cut off.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn asks_before_quitting(cx: &mut gpui::App) -> bool {
+        if crate::quit_question::questions(cx).is_empty() {
+            return false;
+        }
+        // The window in front is being updated while its action runs, so it can
+        // only be found afterwards.
+        cx.defer(|cx| {
+            let front = Self::active_app_window(cx)
+                .and_then(|window| Some((window, Self::hosted_by(window, cx)?)));
+            let asked = front.is_some_and(|(window, view)| {
+                // Not through the typed handle: that would hold the window's
+                // root, which the dialog needs.
+                gpui::AnyWindowHandle::from(window)
+                    .update(cx, |_, window, cx| {
+                        window.activate_window();
+                        view.update(cx, |this, cx| this.handle_quit(&Quit, window, cx));
+                    })
+                    .is_ok()
+            });
+            if !asked {
+                cx.quit();
+            }
+        });
+        true
+    }
+
     pub(super) fn handle_quit(
         &mut self,
         _action: &Quit,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut running = crate::quit_question::questions(cx);
         if self.ai_panel.read(cx).is_run_in_flight() {
+            running.push(crate::quit_question::Question::AiAnswer);
+        }
+        // One question, however much is running and however often Quit comes.
+        if let Some(&first) = running.first() {
+            if let Some(asked) = crate::quit_question::already_asked(cx) {
+                if asked == window.window_handle() {
+                    window.activate_window();
+                } else {
+                    let _ = asked.update(cx, |_, window, _| window.activate_window());
+                }
+                return;
+            }
+            let open = crate::quit_question::asking(window.window_handle(), cx);
             let app_view = cx.weak_entity();
             window.open_alert_dialog(cx, move |dialog, _window, _cx| {
+                let _open = &open;
                 let app_view = app_view.clone();
+                let told: Vec<String> = running.iter().map(|work| work.description()).collect();
                 dialog
-                    .title(crate::localization::text("shell.commands.ai_quit_title"))
-                    .description(crate::localization::text(
-                        "shell.commands.ai_quit_description",
-                    ))
+                    .title(first.title())
+                    .description(told.join("\n\n"))
                     .confirm()
-                    .ok_text(crate::localization::text("shell.commands.ai_quit_confirm"))
-                    .cancel_text(crate::localization::text("shell.commands.ai_quit_cancel"))
+                    .ok_text(first.quit())
+                    .cancel_text(first.wait())
                     .on_ok(move |_ev, window, cx| {
                         let _ = app_view.update(cx, |this, cx| {
                             this.save_in_the_browser_before_quit(cx);
@@ -3233,6 +3280,9 @@ mod menu_gating_tests {
             "tools.reportServers",
             // Local translation; never connects or runs anything.
             "tools.sqlToKql",
+            // Has its own connection picker, and refuses unsupported engines with
+            // the reason; history, people and approvals need no connection.
+            "tools.dataChange",
         ];
         // Admin tools with no gpui action and no menu item — there is
         // nothing in-window to gray. They are still capability-gated: the

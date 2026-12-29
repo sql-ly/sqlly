@@ -412,7 +412,7 @@ fn policed(profile: &ConnectionProfile, sql: &str) -> StudioResult<String> {
 }
 
 fn is_read_only(profile: &ConnectionProfile) -> bool {
-    profile.enforce_read_only || profile.block_all_but_select
+    profile.enforce_read_only || profile.selects_only()
 }
 
 /// Jobs run and are billed in the billing project only. It is never guessed

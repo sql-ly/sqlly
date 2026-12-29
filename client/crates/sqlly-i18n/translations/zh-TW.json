@@ -11814,6 +11814,10 @@
           "value": "遮罩複本…",
           "location": "Command Palette → Tools commands: opens Masked Copy"
         },
+        "data_change": {
+          "value": "資料變更…",
+          "location": "Command Palette → Tools commands: command title that opens the Data Change window for previewed and approved UPDATE and DELETE statements."
+        },
         "query_profiler": {
           "location": "Command Palette → Tools commands: command title that opens the SQL Server Query Profiler.",
           "value": "查詢分析工具…"
@@ -12997,6 +13001,10 @@
         "value": "封鎖 SELECT 以外的所有操作",
         "location": "New/Edit Connection dialog → Connection options: checkbox label among the safety checkboxes; when ticked, only SELECT (read) statements are allowed to run on this connection. Forced on for Production environments."
       },
+      "approved_changes_label": {
+        "value": "資料變更需要已核准的申請",
+        "location": "New/Edit Connection dialog → Connection options: checkbox label under “Block all but SELECT”; when ticked, direct data changes are refused on this connection and only an approved change request can change data."
+      },
       "browse_private_key_button": {
         "value": "瀏覽…",
         "location": "New/Edit Connection dialog → Tunnel / Proxy → SSH tunnel: button beside the Private key file field (key-file authentication) that opens a file picker to choose the SSH private key."
@@ -13568,6 +13576,10 @@
       "summary_select_only": {
         "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: the guardrail that blocks everything but SELECT is on.",
         "value": "僅 SELECT"
+      },
+      "summary_approved_changes": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: data changes need an approved change request.",
+        "value": "僅限已核准的變更"
       },
       "summary_rollback": {
         "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: the guardrail that wraps execution in a transaction and rolls it back is on.",
@@ -14857,9 +14869,17 @@
         "value": "執行會變更資料的語句前，必須先經過 AI 產生的審查。",
         "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: grey explanation under the “Require AI review for data changes” checkbox; data-changing statements must get an AI-written review before they run."
       },
+      "safety_approved_changes_description": {
+        "value": "拒絕直接變更資料。此處只有已核准的變更申請才能變更資料。",
+        "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: grey explanation under the “Require an approved request for data changes” checkbox."
+      },
       "safety_ai_review_label": {
         "value": "資料變更需先經 AI 審查",
         "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: checkbox label (also a row label in Connection Management’s entity editor) that requires an AI review before INSERT, UPDATE, DELETE and similar statements run."
+      },
+      "safety_approved_changes_label": {
+        "value": "資料變更需要已核准的申請",
+        "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: checkbox label (also a row label in Connection Management’s entity editor) that refuses direct data changes on every connection of this client, project or environment."
       },
       "safety_confirmation_description": {
         "value": "執行會變更資料的語句前，先要求確認。",
@@ -16023,9 +16043,17 @@
         "value": "僅限 SELECT",
         "location": "Connections & Settings dialog → Connections pane → Connection list: small badge on a saved connection row that has “Block all but SELECT” turned on, meaning only read queries are allowed; keep SELECT as the SQL keyword."
       },
+      "approved_changes_badge": {
+        "value": "僅限已核准的變更",
+        "location": "Connections & Settings dialog → Connections pane → Connection list: small badge on a saved connection row that has “Require an approved request for data changes” turned on."
+      },
       "select_only_label": {
         "value": "封鎖 SELECT 以外的所有操作",
         "location": "Connections & Settings dialog → Connections pane → Connection form → Safety group: checkbox label; when on, the connection refuses any statement other than SELECT. Keep SELECT as the SQL keyword."
+      },
+      "approved_changes_label": {
+        "value": "資料變更需要已核准的申請",
+        "location": "Connections & Settings dialog → Connections pane → Connection form → Safety group: checkbox label under “Block all but SELECT”; when on, direct data changes are refused and only an approved change request can change data."
       },
       "select_project_to_remove": {
         "value": "選擇要移除的專案。",
@@ -18000,6 +18028,10 @@
       "strip_code": {
         "value": "從程式碼擷取 SQL",
         "location": "Query editor → right-click menu → Program Code submenu, and Settings → Keybindings: replaces a selected string literal from program code with the SQL inside it."
+      },
+      "change_data_safely": {
+        "value": "安全地變更資料…",
+        "location": "Editor → Right-click menu (standard commands): command: open the Data Change window with the selected UPDATE or DELETE, or the one under the caret, to preview it before anything changes."
       }
     },
     "date_helper": {
@@ -33876,6 +33908,10 @@
       "report_servers": {
         "value": "報表伺服器",
         "location": "Menu bar → Tools menu: item opening the Report Servers tab for SQL Server Reporting Services and Power BI Report Server."
+      },
+      "data_change": {
+        "value": "資料變更…",
+        "location": "Application menu bar → Tools menu: menu item that opens the Data Change window, where one UPDATE or DELETE is previewed, approved, run and undone."
       }
     },
     "view": {
@@ -37179,6 +37215,10 @@
         "value": "資料傳輸需要與目標建立直接連線",
         "location": "Tools → Data Transfer dialog → Plan summary box: red blocking error (Run transfer disabled) when the chosen target connection is routed through a relay instead of connecting directly."
       },
+      "target_gone": {
+        "location": "Data Transfer → error below the form: shown when the chosen target connection was deleted, or leads to another server, while the window was open.",
+        "value": "目標連線已刪除，或現在指向另一台伺服器。請重新選擇目標。"
+      },
       "empty_table_instructions": {
         "value": "選擇來源資料庫以列出資料表。",
         "location": "Tools → Data Transfer dialog → Table list: dimmed hint shown in the empty table checklist before a source database is chosen, telling the user to pick one so its tables appear."
@@ -37254,6 +37294,18 @@
       "plan_row_estimate_unknown": {
         "value": "預估列數：未知",
         "location": "Tools → Data Transfer dialog → Plan summary box: line of the planned-transfer preview saying the number of rows to copy is not known in advance."
+      },
+      "plan_target_database": {
+        "location": "Tools → Data Transfer dialog → Plan summary box: first line for a target without schemas, several tables.",
+        "value": "{table_count} 張資料表 → {profile_name} / {database_name}"
+      },
+      "schema_is_another_database": {
+        "location": "Data Transfer → Plan summary box: note shown when the schema field names another database than the chosen target on MySQL, MariaDB or ClickHouse.",
+        "value": "「目標結構描述」指向資料庫 {schema_name}，而不是目標資料庫 {database_name}。資料列會寫入 {schema_name}。"
+      },
+      "plan_target_database_one": {
+        "location": "Tools → Data Transfer dialog → Plan summary box: first line for a target without schemas, one table.",
+        "value": "{table_count} 張資料表 → {profile_name} / {database_name}"
       },
       "plan_target_summary": {
         "value": "{table_count} 張資料表 → {profile_name} / {database_name}.{schema_name}",
@@ -44313,6 +44365,10 @@
         "value": "伺服器功能不支援：{detail}",
         "location": "Engine-aware actions → Capability error: wrapper shown when the connected server cannot perform the requested operation."
       },
+      "approved_changes_only": {
+        "value": "此連線僅接受透過已核准的變更申請進行的資料變更",
+        "location": "Bulk writes outside the query editor (data transfer, restore from file, DACPAC publish, BACPAC import) → error detail, shown after a “Permission denied:” prefix, when the target connection only accepts data changes through an approved change request."
+      },
       "connection": {
         "value": "連線錯誤：{detail}",
         "location": "Connection operations → Error presentation: wrapper shown when a server connection fails; preserve the raw diagnostic detail."
@@ -44702,6 +44758,10 @@
       "wallet_folder_invalid": {
         "value": "錢包資料夾「{folder}」含有 Oracle 不接受的字元。",
         "location": "Oracle Connection → Wallet: error when the wallet folder path has a quote or control character that a connect descriptor cannot carry."
+      },
+      "service_name_invalid": {
+        "value": "\"{database}\" 不是有效的 Oracle 服務名稱或 SID。只能使用字母、數字和 _ $ # . - ，或者在伺服器中輸入完整的連線字串。",
+        "location": "Connection editor → Oracle → Test connection and Connect: error that the service name or SID has a character that Oracle reads as part of the address; {database} is what was entered."
       }
     },
     "pg": {
@@ -56155,12 +56215,20 @@
         "select_only": {
           "value": "此連線僅允許 SELECT 陳述式",
           "location": "Row Editor → Connection Policy: reason shown when the SELECT-only connection policy prevents row editing."
+        },
+        "approved_changes": {
+          "value": "此連線僅接受透過已核准的變更申請進行的資料變更",
+          "location": "Row Editor → Connection Policy: reason shown when row editing is unavailable because the connection only accepts data changes through an approved change request."
         }
       },
       "errors": {
         "select_only_blocked": {
           "value": "權限不足：此連線僅允許 SELECT 陳述式",
           "location": "Results grid → Row editing → Save or delete row: error when the connection's SELECT-only policy refuses a row insert, update, or delete."
+        },
+        "approved_changes_blocked": {
+          "value": "權限不足：此連線僅接受透過已核准的變更申請進行的資料變更",
+          "location": "Results grid → Row editing → Save or delete row: error when a row insert, update or delete is refused because the connection only accepts data changes through an approved change request."
         },
         "auto_rollback_blocked": {
           "value": "權限不足：此連線會自動復原資料變更；列編輯將無法保存",
@@ -57328,6 +57396,38 @@
           "value": "{table_name}：ClickHouse 沒有 upsert（資料列會直接附加；重複的資料列不會合併）— 請改用附加，或先截斷再插入",
           "location": "Data Transfer → ClickHouse Upsert: capability guidance shown when upsert is requested for ClickHouse."
         },
+        "same_table": {
+          "location": "Data Transfer → Safety Error: the transfer was refused because a table would be written into itself; {table_name} is the source table.",
+          "value": "{table_name} 同時是來源和目標。未做任何變更。請選擇其他目標資料庫或結構描述。"
+        },
+        "same_target": {
+          "location": "Data Transfer → Safety Error: refused because two chosen source tables have the same target table.",
+          "value": "{first_table} 和 {second_table} 會寫入同一張目標資料表，後者會取代前者。未做任何變更。請分別傳輸到不同的結構描述。"
+        },
+        "commit_unknown": {
+          "location": "Data Transfer → Table Error: shown when the final save of a table failed, so its result is not known; keep {detail} last.",
+          "value": "{table_name}：儲存以錯誤結束，因此資料列可能已儲存，也可能沒有。再次傳輸之前，請先查看目標資料表。{detail}"
+        },
+        "maybe_same_table": {
+          "location": "Data Transfer → Safety Error: emptying was refused because both servers may hold the same table; {table_name} is the source table.",
+          "value": "SQLly 無法判斷目標中的 {table_name} 是否與來源是同一張資料表，清空它可能會刪除來源的資料列。未做任何變更。請先確認目標既不是來源，也不是與來源保持同步的副本，再自行清空目標資料表，然後使用附加模式。"
+        },
+        "delete_changes_child": {
+          "location": "Data Transfer → Safety Error: emptying a MySQL table was refused because of a cascading foreign key; {child_table} is the other table.",
+          "value": "{table_name}：清空目標資料表也會刪除或變更 {child_table} 中的資料列，因為那裡的外部索引鍵會隨之連動。未做任何變更。請使用更新插入模式，或先變更外部索引鍵。"
+        },
+        "mixed_timestamps": {
+          "location": "Data Transfer → MySQL Check: refusal before the first write; TIMESTAMP and DATETIME are MySQL types and stay as they are.",
+          "value": "{table_name}，資料行 {column_name}：目標資料行是 TIMESTAMP，而來源資料行沒有時區。與含時區的資料行一起傳輸時，其時間會偏移。未做任何變更。請將目標資料行改為 DATETIME，或傳輸到新資料表。"
+        },
+        "value_would_change": {
+          "location": "Data Transfer → Value Error: a value would not stay the same in the target column; {data_type} is the type of the target column.",
+          "value": "{table_name}，資料行 {column_name}：{value} 無法在不改變值的情況下儲存為 {data_type}"
+        },
+        "column_failed": {
+          "location": "Data Transfer → Value Error: the server refused a value; {detail} is the server's own message, kept as it is.",
+          "value": "{table_name}，資料行 {column_name}：{detail}"
+        },
         "unsupported_upsert": {
           "location": "Data Transfer → Upsert: capability guidance shown when upsert is requested for a database engine that does not support it.",
           "value": "{table_name}：此資料庫引擎不支援 upsert — 請改用附加，或先截斷再插入"
@@ -57342,6 +57442,10 @@
         }
       },
       "mapping": {
+        "default_scale": {
+          "location": "Data Transfer → Type Mapping Warnings: the source column has no precision, so the target type is a guess; more decimal places than it has are rounded.",
+          "value": "{table_name}.{column_name}: {source_type} → {target_type} (精確度不明，超出的小數位數會四捨五入)"
+        },
         "encoded": {
           "value": "{table_name}.{column_name}：{source_type} → {target_type}（編碼為 {storage}）",
           "location": "Data Transfer → Type Mapping Warnings: notice showing the storage encoding selected for a column."
@@ -57367,6 +57471,22 @@
         "identity_not_recreated": {
           "value": "identity/自動編號不會在目標端重建",
           "location": "Data Transfer → Create Table Warnings: notice shown when identity or auto-increment behavior is omitted."
+        },
+        "mysql_delete": {
+          "location": "Data Transfer → Plan summary box: note for MySQL and MariaDB targets in the truncate mode, shown before the start. Keep SQL words.",
+          "value": "舊資料列會與複製在同一個交易中刪除，失敗時會復原。AUTO_INCREMENT 會繼續計數。如果資料表有刪除觸發程序、有參照自身且沒有 CASCADE 的外部索引鍵、引擎不支援交易，或您的登入可能看不到所有外部索引鍵，SQLly 會使用無法復原的 TRUNCATE。"
+        },
+        "truncate_not_undone": {
+          "location": "Data Transfer → Truncate Warnings: notice for one MySQL table, shown before it is emptied and in the summary. Keep TRUNCATE.",
+          "value": "{table_name}：已用 TRUNCATE 清空。如果傳輸失敗，目標中的舊資料列不會復原。"
+        },
+        "time_rounded": {
+          "location": "Data Transfer → Value Conversion Warnings: notice shown when a source time has more decimal places than the target keeps.",
+          "value": "{table_name}.{column_name}：時間已四捨五入到微秒，這是目標能儲存的最高精確度"
+        },
+        "stored_as_utc": {
+          "location": "Data Transfer → Value Conversion Warnings: the target has no type with a time zone, so moments are stored in UTC.",
+          "value": "{table_name}：帶時區的時間以 UTC 儲存，因為目標不保存時區"
         },
         "non_finite_null": {
           "value": "非有限浮點數值已以 NULL 傳送",
@@ -59820,6 +59940,10 @@
           "value": "{profile_name} 標記為生產環境。遮罩複本不會寫入帶有此標記的連線。",
           "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (production target)."
         },
+        "approved_target": {
+          "value": "{profile_name} 只接受透過已核准的申請進行的變更，因此不能作為目標。",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (approved target)."
+        },
         "read_only_target": {
           "value": "{profile_name} 只允許讀取，因此不能作為目標。",
           "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (read only target)."
@@ -60239,6 +60363,366 @@
         "display_mask": {
           "value": "此欄位在結果方格中已遮罩。",
           "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (display mask)."
+        }
+      }
+    },
+    "data_change": {
+      "errors": {
+        "already_run": {
+          "value": "此申請已執行過。若要再次變更資料，請建立新申請",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request was run before."
+        },
+        "already_undone": {
+          "value": "該變更已復原",
+          "location": "Data Change window and sqlly-cli change commands → error message: the run was undone before."
+        },
+        "ambiguous": {
+          "value": "此陳述式的一部分在不同的伺服器設定下含義不同（通常是值中的反斜線或雙引號）。請換一種寫法",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL can be read in two ways, depending on the server's settings."
+        },
+        "assignment": {
+          "value": "請將 {column} 的新值寫成 資料行 = 值 的形式",
+          "location": "Data Change window and sqlly-cli change commands → error message: a part of the SET list is not “column = value”; {column} is a column name."
+        },
+        "busy": {
+          "value": "此電腦上正在執行另一個變更。請等待其完成",
+          "location": "Data Change window and sqlly-cli change commands → error message: a second change was started while one is running."
+        },
+        "cancelled": {
+          "value": "已在提交任何內容之前停止",
+          "location": "Data Change window and sqlly-cli change commands → error message: the person cancelled the preview or the run in time."
+        },
+        "clock": {
+          "value": "此申請的日期在此電腦上不合理。請檢查時鐘，然後重新建立",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request's creation or expiry date cannot be right."
+        },
+        "column_twice": {
+          "value": "資料行 {column} 被設定了兩次",
+          "location": "Data Change window and sqlly-cli change commands → error message: a column appears twice in the SET list; {column} is its name."
+        },
+        "column_type": {
+          "value": "SQLLY 無法安全地變更 {column}：它由資料庫產生，或者其類型無法被 SQLLY 精確記錄",
+          "location": "Data Change window and sqlly-cli change commands → error message: a column cannot be changed through a request; {column} is its name."
+        },
+        "database": {
+          "value": "資料庫回報了錯誤：{detail}",
+          "location": "Data Change window and sqlly-cli change commands → error message: an error the database returned; {detail} is its own message."
+        },
+        "drifted": {
+          "value": "資料在審查之後已發生變更，因此核准不再相符。請重新預覽",
+          "location": "Data Change window and sqlly-cli change commands → error message: the rows no longer hold the values that were reviewed."
+        },
+        "engine_unsupported": {
+          "value": "變更申請在 {engine_name} 上無法使用：SQLLY 無法保證在那裡回復不相符的變更",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection's database engine is not supported; {engine_name} is the product name."
+        },
+        "expired": {
+          "value": "此申請已過期。請重新預覽變更並建立新申請",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request's expiry date has passed."
+        },
+        "hidden_characters": {
+          "value": "陳述式中包含會改變螢幕顯示效果的隱形字元。請將其刪除",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL contains characters that cannot be seen."
+        },
+        "history_damaged": {
+          "value": "變更歷程記錄在第 {line} 行遭編輯或損毀：{path}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the history file was tampered with or is broken; {line} is a line number, {path} the file."
+        },
+        "instead_trigger": {
+          "value": "觸發程序 {name} 會用自己的操作取代此陳述式，因此 SQLLY 無法判斷會變更什麼",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table has an INSTEAD OF trigger; {name} is the trigger's name."
+        },
+        "key_changed": {
+          "value": "{column} 是主索引鍵的一部分。變更申請不能變更它，否則將無法再追蹤這些資料列",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement sets a primary key column; {column} is its name."
+        },
+        "key_not_unique": {
+          "value": "兩個相符的資料列具有相同的索引鍵，因此 SQLLY 無法區分它們",
+          "location": "Data Change window and sqlly-cli change commands → error message: two matching rows share a key."
+        },
+        "key_type": {
+          "value": "SQLLY 無法精確讀取索引鍵資料行 {column}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the key column's type is not supported; {column} is its name."
+        },
+        "keyring": {
+          "value": "SQLLY 的變更申請功能需要使用此電腦的認證存放區：{detail}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the system credential store failed; {detail} is its own message."
+        },
+        "left_to_right": {
+          "value": "{column} 使用了 {used_column}，而同一陳述式會先變更後者。MySQL 會在此處使用新值。請將 {column} 移到 SET 清單中更前面的位置，或拆分此變更",
+          "location": "Data Change window and sqlly-cli change commands → error message: MySQL would use a value the same UPDATE has just changed; {column} is set from {used_column}."
+        },
+        "no_column": {
+          "value": "{table} 沒有資料行 {column}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement sets a column that does not exist; {table} and {column} are names."
+        },
+        "no_count": {
+          "value": "資料庫未傳回相符的資料列數",
+          "location": "Data Change window and sqlly-cli change commands → error message: the row count came back empty."
+        },
+        "no_images": {
+          "value": "此次執行之前的值不在此電腦上，或已無法讀取",
+          "location": "Data Change window and sqlly-cli change commands → error message: the values needed for undo or for checking an outcome are missing."
+        },
+        "no_key": {
+          "value": "{table} 沒有主索引鍵，因此 SQLLY 無法區分其中的資料列，也無法還原它們",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table has no primary key; {table} is its name."
+        },
+        "no_name": {
+          "value": "請先輸入您的姓名，以便其他人看到是誰申請、誰核准",
+          "location": "Data Change window and sqlly-cli change commands → error message: a request or decision was signed before a name was entered."
+        },
+        "no_reason": {
+          "value": "請說明為什麼需要此變更",
+          "location": "Data Change window and sqlly-cli change commands → error message: a request was created without a reason."
+        },
+        "no_rows": {
+          "value": "沒有相符的資料列，因此沒有可申請的內容",
+          "location": "Data Change window and sqlly-cli change commands → error message: a request was created although nothing matches the WHERE clause."
+        },
+        "no_run": {
+          "value": "歷程記錄中沒有此次執行",
+          "location": "Data Change window and sqlly-cli change commands → error message: the run to look up does not exist."
+        },
+        "no_table": {
+          "value": "此資料庫中沒有資料表 {table}，或者目前的登入無權檢視它",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table was not found; {table} is the name as written."
+        },
+        "no_where": {
+          "value": "此陳述式沒有 WHERE 子句，因此會變更所有資料列。變更申請必須包含 WHERE 子句",
+          "location": "Data Change window and sqlly-cli change commands → error message: the UPDATE or DELETE has no WHERE clause."
+        },
+        "not_a_request": {
+          "value": "這不是 SQLLY 可以讀取的變更申請：{detail}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the chosen file is not a request file; {detail} says what is wrong."
+        },
+        "not_approved": {
+          "value": "此變更需要先由另一個人核准",
+          "location": "Data Change window and sqlly-cli change commands → error message: nobody has approved the request yet."
+        },
+        "not_transactional": {
+          "value": "{table} 不是 SQLLY 可以鎖定和回復的一般資料表（可能是檢視、帶重寫規則的資料表，或使用不支援交易的儲存引擎）",
+          "location": "Data Change window and sqlly-cli change commands → error message: the object is a view or a table without transactions; {table} is its name."
+        },
+        "other_database": {
+          "value": "請將資料表寫成 結構描述.資料表 的形式。變更申請僅限於連線自身的資料庫",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement names a table in another database."
+        },
+        "other_images": {
+          "value": "這些記錄的值屬於另一次執行",
+          "location": "Data Change window and sqlly-cli change commands → error message: an undo file was given that does not fit the run."
+        },
+        "other_target": {
+          "value": "此申請是為 {target} 建立的，而不是為此連線",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request belongs to another server or database; {target} names it."
+        },
+        "outcome_open": {
+          "value": "此申請先前的一次執行未得到資料庫的明確回應。請先在歷程記錄中檢查其結果",
+          "location": "Data Change window and sqlly-cli change commands → error message: an earlier run of the same request has an unknown result."
+        },
+        "own_request": {
+          "value": "此申請由您撰寫，因此必須由其他人核准",
+          "location": "Data Change window and sqlly-cli change commands → error message: the author tried to approve their own request."
+        },
+        "person_key": {
+          "value": "這不是 SQLLY 簽署金鑰。請讓您的同事從「資料變更 > 人員」中複製",
+          "location": "Data Change window and sqlly-cli change commands → error message: the text entered as a colleague's key is not a key. “Data Change > People” is where it is found."
+        },
+        "person_known": {
+          "value": "該金鑰已在清單中，名稱為 {name}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the key to add is already trusted; {name} is the name it has in the list."
+        },
+        "person_name": {
+          "value": "請輸入該人員的姓名",
+          "location": "Data Change window and sqlly-cli change commands → error message: a colleague was added without a name."
+        },
+        "read_only": {
+          "value": "此連線目前為唯讀。核准不會解除此限制：請先解除寫入鎖定，或變更連線的安全設定",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection refuses writes: SELECT-only, or production not unlocked."
+        },
+        "rejected": {
+          "value": "{name} 拒絕了此申請",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request was turned down; {name} is the person."
+        },
+        "relayed": {
+          "value": "變更申請需要直接連線；此連線透過轉送",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection goes through a SQLLY relay."
+        },
+        "rollback_wrap": {
+          "value": "此連線會回復每次變更，因此已核准的變更不會保留",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection's settings undo every change after it ran."
+        },
+        "row_count": {
+          "value": "陳述式變更了 {changed} 個資料列，但核准的是 {expected} 個",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement hit another number of rows, so nothing was kept; {changed} and {expected} are numbers."
+        },
+        "rows_now": {
+          "value": "現在有 {found} 個資料列相符，但核准的是 {expected} 個",
+          "location": "Data Change window and sqlly-cli change commands → error message: another number of rows matches than at the review; {found} and {expected} are numbers."
+        },
+        "rows_unexpected": {
+          "value": "陳述式執行後，各資料列未處於審查過的狀態",
+          "location": "Data Change window and sqlly-cli change commands → error message: the rows read back before the commit were not as reviewed, so nothing was kept."
+        },
+        "shape_changed": {
+          "value": "資料表的資料行、觸發程序或外部索引鍵與預覽時不同：它們已變更，或此登入看到的內容不同。請重新預覽",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table definition is not the one that was previewed."
+        },
+        "statement_part": {
+          "value": "變更申請不能包含 {part}：SQLLY 無法準確顯示它會變更哪些資料列",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL uses something a request does not allow; {part} is an SQL word such as LIMIT or a function name."
+        },
+        "statement_shape": {
+          "value": "變更申請是針對一個資料表的一個 UPDATE 或 DELETE 陳述式，並帶有 WHERE 子句",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL is not a single UPDATE or DELETE."
+        },
+        "statement_too_long": {
+          "value": "陳述式過長，無法用於變更申請（最多 256 KB）",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL is larger than a request may be."
+        },
+        "storage": {
+          "value": "SQLLY 無法讀取或寫入其變更記錄：{detail}",
+          "location": "Data Change window and sqlly-cli change commands → error message: a file of the history, the people list or a request could not be read or written; {detail} is the system's message."
+        },
+        "stored_differently": {
+          "value": "資料庫在 {column} 中儲存的內容與審查過的值不同，例如由於觸發程序或類型轉換",
+          "location": "Data Change window and sqlly-cli change commands → error message: a stored value is not the reviewed one, so nothing was kept; {column} is a column name."
+        },
+        "tampered": {
+          "value": "此申請在簽署後被變更，因此其簽章不再相符。無法核准或執行",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request file was edited by hand after it was signed."
+        },
+        "too_many_rows": {
+          "value": "有 {row_count} 個資料列相符。一個變更申請最多包含 {limit} 個；請將其拆分為較小的申請",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement matches more rows than allowed; {row_count} and {limit} are numbers."
+        },
+        "too_much_data": {
+          "value": "相符的資料列超過 64 MB，資料過多，無法記錄以供復原。請將變更拆分為較小的部分",
+          "location": "Data Change window and sqlly-cli change commands → error message: the matching rows are too large to store for undo."
+        },
+        "undo_conflict": {
+          "value": "未復原任何內容：以下資料列在執行後發生了變更：{rows}",
+          "location": "Data Change window and sqlly-cli change commands → error message: rows were changed again after the run, so undo was refused; {rows} lists their keys."
+        },
+        "undo_conflict_masked": {
+          "value": "未復原任何內容：部分資料列在執行後發生了變更。它們的索引鍵已遮罩，因此這裡列出它們在此變更的資料列中的位置（從 1 開始計算）：{rows}",
+          "location": "Data Change window and sqlly-cli change commands → error message: rows were changed again after the run and their key is masked; {rows} lists their positions, such as 2, 5."
+        },
+        "undo_file_exists": {
+          "value": "復原檔案已存在。請選擇新名稱，以免遺失先前的檔案",
+          "location": "Data Change window and sqlly-cli change commands → error message: the file chosen for the recorded values is already there."
+        },
+        "undo_insert": {
+          "value": "無法透過復原再次刪除已還原的資料列。請改為撰寫新的 DELETE 申請",
+          "location": "Data Change window and sqlly-cli change commands → error message: an undo of an undone DELETE was requested."
+        },
+        "undo_shape": {
+          "value": "自執行以來，資料表的資料行或索引鍵已發生變更，因此記錄的值不再適用",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table definition no longer fits the recorded values."
+        },
+        "unknown_approver": {
+          "value": "它由 {name} 核准，但其金鑰不在您信任的人員清單中。請與其核對金鑰指紋，然後新增",
+          "location": "Data Change window and sqlly-cli change commands → error message: the approver's key is not trusted here; {name} is the name they claim."
+        },
+        "unknown_author": {
+          "value": "作者的金鑰（{name}）不在您信任的人員清單中，因此 SQLLY 無法判斷作者和核准人是否為兩個人",
+          "location": "Data Change window and sqlly-cli change commands → error message: the author's key is not trusted here; {name} is the name they claim."
+        },
+        "version": {
+          "value": "此申請由其他版本的 SQLLY 建立。請更新雙方的 SQLLY，然後重新建立",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request file has another format version."
+        },
+        "was_rolled_back": {
+          "value": "各資料列仍為原來的值，因此變更未保留",
+          "location": "Data Change window and sqlly-cli change commands → error message: the outcome check found that the run was not kept."
+        },
+        "key_checks_off": {
+          "value": "SQLLY 無法為此連線開啟外部索引鍵檢查。沒有這些檢查，變更可能會在其他資料表中留下沒有參考目標的資料列",
+          "location": "Tools menu → Data Change window: refusal when a MySQL connection does not keep foreign key checks switched on."
+        },
+        "other_warnings": {
+          "value": "資料列與審查時一致，但警告不同。此登入或連線看到的內容或行為可能不同，或者觸發程序或關聯的資料表已變更。請重新預覽此變更",
+          "location": "Data Change window and sqlly-cli change commands → error message: the reviewed rows are the same, but the list of warnings differs from the approved one."
+        },
+        "outcome_contradicted": {
+          "value": "資料庫的回應與資料列的內容無法確定此申請先前的一次執行是如何結束的。如果「檢查結果」也無法確定，請自行查看這些資料列並建立新申請，因為此申請無法再次執行",
+          "location": "Data Change window and sqlly-cli change commands → error message: a request cannot run again because an earlier run ended with contradictory answers."
+        },
+        "masked_by_server": {
+          "value": "資料庫對此登入隱藏了 {columns} 的真實值，因此 SQLLY 既無法顯示也無法還原它們。請使用可以檢視這些值的登入",
+          "location": "Tools menu → Data Change window: refusal when SQL Server masks or encrypts columns for this login; {columns} lists them."
+        },
+        "masked_undo": {
+          "value": "此連線上已遮罩：{columns}。指令碼會顯示記錄的值。復原可在不顯示這些值的情況下將其還原。如果因為執行後有資料列變更而遭拒，請在結果的資料行選單中為這些資料行選擇「在此連線上一律不遮罩」，或在設定中關閉遮罩，然後重新取得指令碼",
+          "location": "Data Change window → History tab → Copy Undo Script, and sqlly-cli change undo --script: refusal because the script would show masked values; {columns} lists the masked columns."
+        },
+        "connections_damaged": {
+          "value": "無法讀取 {file} 中儲存的連線，因此 SQLLY 不知道其中哪些欄位已遮罩：{detail}。請修復該檔案或從備份還原，然後重新啟動 SQLLY",
+          "location": "Data Change window and sqlly-cli change commands → error message: the file with the saved connections is damaged; {file} is its path, {detail} the system's message."
+        },
+        "run_masks_unknown": {
+          "value": "此次執行的連線已不再儲存，且執行記錄中沒有已遮罩的欄位，因此 SQLLY 不知道要隱藏哪些值。請重新新增該連線及其遮罩設定，然後取得指令碼。復原仍然可用",
+          "location": "Data Change window → History tab → Copy Undo Script, and sqlly-cli change undo --script: refusal for a run whose connection was deleted and whose record does not name its masked columns."
+        },
+        "masking_rules_damaged": {
+          "value": "無法讀取 {file} 中的遮罩規則，因此 SQLLY 不知道要隱藏哪些值：{detail}。請從備份還原該檔案，或將其刪除以重新使用內建規則",
+          "location": "Data Change window and sqlly-cli change commands → error message: the file with the masking rules is damaged or cannot be opened; {file} is its path, {detail} the system's message."
+        },
+        "masks_changed": {
+          "value": "建立此預覽後被遮罩的欄位：{columns}。請重新預覽變更，以便省略這些值",
+          "location": "Data Change window → Save Request or Run → error message: a masking rule or connection mask was added after the preview; {columns} lists the columns it hides now."
+        },
+        "masked_undo_off": {
+          "value": "可能包含已遮罩值的複本：{columns}。指令碼會顯示記錄的值。復原可在不顯示這些值的情況下將其還原。如果因為執行後有資料列變更而遭拒，請在設定中關閉遮罩，取得指令碼，然後重新開啟遮罩",
+          "location": "Data Change window → History tab → Copy Undo Script, and sqlly-cli change undo --script: refusal because a changed column may hold a copy of a masked value and no exception would help; {columns} lists the changed columns."
+        },
+        "masked_undo_file": {
+          "value": "此連線上已遮罩：{columns}。復原檔案會以純文字儲存記錄的值。請在具有認證存放區的電腦上執行（值會加密保存），或為這些資料行選擇「在此連線上一律不遮罩」",
+          "location": "Terminal → sqlly-cli change run → --undo-file error message: refusal because the readable undo file would hold masked values; {columns} lists the masked columns."
+        },
+        "row_function": {
+          "value": "SQLLY 無法判斷此處的 {name} 是資料行還是對函式 {name}() 的呼叫。如果它是子查詢的資料行，請在子查詢中重新命名該資料行。如果要使用函式，請寫成 {name}(…)",
+          "location": "Data Change window → Preview and sqlly-cli change commands → error message: PostgreSQL could read p.name as a column or as a function called with the row p; {name} is that name from the SQL."
+        },
+        "masked_undo_file_off": {
+          "value": "可能包含已遮罩值的複本：{columns}。復原檔案會以純文字儲存記錄的值。請在具有認證存放區的電腦上執行（值會加密保存），或在這次執行期間於設定中關閉遮罩",
+          "location": "Terminal → sqlly-cli change run → --undo-file error message: refusal because a changed column may hold a copy of a masked value and no exception would help; {columns} lists the changed columns."
+        },
+        "transaction": {
+          "value": "資料庫未依 SQLLY 的要求執行交易，因此無法保證回復",
+          "location": "Tools menu → Data Change window: refusal when the server opened or closed transactions differently than asked."
+        },
+        "trigger_unreadable": {
+          "value": "SQLLY 無權讀取觸發程序 {name}，因此無法確認回復是否有效。請使用對該資料表具有 VIEW DEFINITION 權限的登入",
+          "location": "Tools menu → Data Change window: refusal when SQL Server hides a trigger's text from this login; {name} is the trigger's name."
+        },
+        "encoding": {
+          "value": "此資料庫以 {encoding} 儲存文字。SQLLY 無法保證能將其原樣還原",
+          "location": "Data Change window and sqlly-cli change commands → error message: the database keeps text in an encoding SQLLY cannot restore byte for byte; {encoding} is its name, such as SQL_ASCII."
+        },
+        "identity_one_sided": {
+          "value": "伺服器只在預覽時或只在現在表明了身分，而不是兩次都表明，因此 SQLLY 無法判斷是否為同一台伺服器。請使用具有相同權限的登入，或重新預覽",
+          "location": "Data Change window and sqlly-cli change commands → error message: the server gave an identity either when the change was previewed or now, but not both times."
+        },
+        "inherited": {
+          "value": "其他資料表繼承自 {table}，它們的資料列也會被變更。請指定實際存放這些資料列的資料表",
+          "location": "Data Change window and sqlly-cli change commands → error message: PostgreSQL table inheritance; {table} is the parent table."
+        },
+        "every_column": {
+          "value": "此登入無法讀取 {table} 的所有欄位，因此 SQLLY 無法完整還原已刪除的資料列。請使用可以讀取所有欄位的登入",
+          "location": "Data Change window and sqlly-cli change commands → error message: a DELETE is refused because the database login may not read every column; {table} is a table name."
+        },
+        "key_lookup": {
+          "value": "SQLLY 無法透過主鍵再次找到相符資料列中的 {row_count} 列，因此無法檢查結果或復原",
+          "location": "Data Change window and sqlly-cli change commands → error message: matching rows were not found again when looked up by primary key; {row_count} is how many."
+        },
+        "text_not_exact": {
+          "value": "{column} 中的文字在讀取後寫回會改變，因此 SQLLY 無法將其原樣還原",
+          "location": "Data Change window and sqlly-cli change commands → error message: a text value would change if it were read and written back; {column} is a column name."
+        },
+        "tunnel_missing": {
+          "value": "此連線使用已儲存的通道，但該通道在此處無法使用，SQLLY 可能會連線到其他伺服器",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection names a saved tunnel that this computer or the command line cannot use."
         }
       }
     },
@@ -67532,6 +68016,12 @@
         "location": "Query tab → AI summary strip: small button at the end of the summary band that regenerates the short and long AI summaries of the current query text."
       }
     },
+    "approved_changes": {
+      "refusal": {
+        "value": "此連線僅接受透過已核准的變更申請進行的資料變更。",
+        "location": "Workbench → Status bar and tool dialogs → Refused write: reason shown when a write is refused on a connection that needs approved change requests (also the transaction mode tooltip, Maintenance and Object Editor, Redis key dialogs, Data Transfer, DACPAC, Restore from File and Lance tables)."
+      }
+    },
     "azure": {
       "arc_probing": {
         "location": "Status bar → Azure discovery → Link & Connect on an Arc instance: shown while SQLly checks which of an Azure Arc SQL Server's host names or IP addresses answers from this network before connecting; {name} is MACHINE or MACHINE\\INSTANCE.",
@@ -67870,6 +68360,34 @@
       "ai_catalog_unavailable": {
         "value": "AI 目錄維護",
         "location": "Workbench → Status bar: message shown in the browser preview when the Build AI Cache and Embeddings or Clear AI Catalog Data command is run; names the feature that the browser build does not support."
+      },
+      "change_quit_title": {
+        "location": "Quit confirmation dialog → data change in progress: dialog title shown when the user quits SQLLY while a change or its undo is still running.",
+        "value": "資料變更仍在執行"
+      },
+      "copy_quit_title": {
+        "location": "Quit confirmation dialog → masked copy in progress: dialog title shown when the user quits SQLLY while a masked copy is still running.",
+        "value": "遮罩副本仍在執行"
+      },
+      "copy_quit_description": {
+        "location": "Quit confirmation dialog → masked copy in progress: body text shown when the user quits SQLLY while a masked copy into a database is still running.",
+        "value": "如果現在結束，遮罩副本將不完整。它的資料列可能會復原，它建立的資料表可能會留在目標中。重新開始之前，請先檢查目標。"
+      },
+      "script_quit_description": {
+        "location": "Quit confirmation dialog → masked copy in progress: body text shown when the user quits SQLLY while a masked copy that writes a script file is still running.",
+        "value": "如果現在結束，遮罩副本會停止，不會寫入指令碼檔案，您需要重新開始。"
+      },
+      "change_quit_description": {
+        "location": "Quit confirmation dialog → data change in progress: body text shown when the user quits SQLLY while a change or its undo is still running.",
+        "value": "如果現在結束，變更可能會復原。之後，可在資料變更視窗的「歷程記錄」索引標籤中用「檢查結果」查看發生了什麼。如果那裡沒有列出該變更，表示 SQLLY 尚未認可它。"
+      },
+      "change_quit_confirm": {
+        "location": "Quit confirmation dialog → data change in progress: button that quits at once shown when the user quits SQLLY while a change or its undo is still running.",
+        "value": "仍要結束"
+      },
+      "change_quit_cancel": {
+        "location": "Quit confirmation dialog → data change in progress: button that closes the dialog and lets the change finish shown when the user quits SQLLY while a change or its undo is still running.",
+        "value": "等待"
       },
       "ai_quit_cancel": {
         "value": "等待",
@@ -72000,6 +72518,10 @@
       "locked": {
         "value": "唯讀",
         "location": "Workbench → status bar → read-only connection chip while writes are locked: connection mode label."
+      },
+      "approved_changes": {
+        "value": "僅限已核准的變更",
+        "location": "Workbench → Status bar → Read-only connection chip: label shown instead of “Read-only” when the connection, or its client, project or environment, only accepts data changes through an approved change request."
       },
       "unlocked": {
         "value": "唯讀已解鎖 {remaining}",
@@ -107203,6 +107725,14 @@
         "value": "請選擇目標資料庫。",
         "location": "Tools → Masked Copy → Copy step: reason the button is off while no target database is chosen."
       },
+      "source_gone": {
+        "value": "來源連線已刪除，或現在指向另一台伺服器。請重新選擇來源。",
+        "location": "Tools → Masked Copy → Copy step: reason the button is off when the source connection was deleted or leads to another server since it was chosen."
+      },
+      "target_gone": {
+        "value": "目標連線已刪除，或現在指向另一台伺服器。請重新選擇目標。",
+        "location": "Tools → Masked Copy → Copy step: reason the button is off when the target connection was deleted or leads to another server since it was chosen."
+      },
       "not_anonymous": {
         "value": "遮罩後的資料是假名化的，並非匿名。有時仍可從剩餘資訊中認出個人。",
         "location": "Tools → Masked Copy → Copy step: last line for \"not anonymous\"."
@@ -107318,6 +107848,702 @@
       "finished_check": {
         "value": "已複製 {row_count} 列，有需要檢查的事項",
         "location": "Tools → Masked Copy → Result: status and heading when no original was found but something needs a look"
+      }
+    }
+  },
+  "data_change": {
+    "window": {
+      "title": {
+        "value": "資料變更",
+        "location": "Tools menu → Data Change window: text in the title bar."
+      },
+      "change_tab": {
+        "value": "變更",
+        "location": "Data Change window → first tab: write, preview, request and run a change."
+      },
+      "history_tab": {
+        "value": "歷程記錄",
+        "location": "Data Change window → second tab: list of the changes run on this computer."
+      },
+      "people_tab": {
+        "value": "人員",
+        "location": "Data Change window → third tab: your signing key and the colleagues whose approval you trust."
+      },
+      "open_request": {
+        "value": "開啟申請…",
+        "location": "Data Change window → footer button: choose a change request file, usually from a colleague, to review or run."
+      },
+      "still_running": {
+        "value": "變更仍在執行。請等待結果，或取消它。",
+        "location": "Data Change window → message bar: the window was asked to close, or to take another statement, while a change is running."
+      }
+    },
+    "connection": {
+      "label": {
+        "value": "連線",
+        "location": "Data Change window → connection list: accessible name for screen readers."
+      },
+      "placeholder": {
+        "value": "選擇連線",
+        "location": "Data Change window → connection list: text shown while no connection is chosen."
+      },
+      "production": {
+        "value": "生產環境連線。此處的變更會影響真實資料。",
+        "location": "Tools menu → Data Change window: red banner under the connection when it is a production connection."
+      }
+    },
+    "busy": {
+      "connecting": {
+        "value": "正在連線…",
+        "location": "Data Change window → progress line: checking the connection's settings and signing in, before the work starts."
+      },
+      "previewing": {
+        "value": "正在讀取將要變更的資料列…",
+        "location": "Data Change window → progress line: reading the rows a statement would change."
+      },
+      "running": {
+        "value": "正在執行變更…",
+        "location": "Data Change window → progress line: the approved change is running in the database."
+      },
+      "stopping": {
+        "value": "正在停止。等待資料庫回應…",
+        "location": "Data Change window → progress line after Cancel was pressed during a run: waiting for the database to say how it ended."
+      },
+      "checking": {
+        "value": "正在檢查該次執行的結果…",
+        "location": "Data Change window → progress line: looking in the database whether an earlier run was kept."
+      },
+      "cancel": {
+        "value": "取消",
+        "location": "Data Change window → button beside the progress line: stop the preview or the run."
+      }
+    },
+    "change": {
+      "statement_label": {
+        "value": "陳述式",
+        "location": "Data Change window → Change tab: label of the SQL editor."
+      },
+      "statement_placeholder": {
+        "value": "UPDATE customers SET city = 'Lyon' WHERE id = 42",
+        "location": "Data Change window → Change tab → SQL editor: example shown while it is empty. Keep the SQL as it is."
+      },
+      "statement_rules": {
+        "value": "對一個有主索引鍵的資料表執行一個帶 WHERE 子句的 UPDATE 或 DELETE。預覽不會變更任何內容。",
+        "location": "Data Change window → Change tab: grey text under the SQL editor. UPDATE, DELETE and WHERE are SQL words."
+      },
+      "preview": {
+        "value": "預覽",
+        "location": "Data Change window → footer button: read the rows the statement would change, without changing them."
+      },
+      "save_request": {
+        "value": "儲存申請…",
+        "location": "Data Change window → footer button: sign the previewed change and save it as a file for a colleague."
+      },
+      "run_now": {
+        "value": "執行",
+        "location": "Data Change window → footer button: run the previewed change without a second person."
+      },
+      "run_needs_approval": {
+        "value": "儲存申請，並請另一個人核准。",
+        "location": "Data Change window → footer, beside the disabled Run button of a preview: why it cannot run yet."
+      },
+      "reason_label": {
+        "value": "原因",
+        "location": "Data Change window → Change tab: label of the required text field for why the change is needed."
+      },
+      "reason_placeholder": {
+        "value": "為什麼需要此變更？",
+        "location": "Data Change window → Change tab → Reason field: hint shown while it is empty."
+      },
+      "reason_needed": {
+        "value": "請輸入原因，才能儲存或執行此變更。",
+        "location": "Data Change window → Change tab: grey text shown while the Reason field is empty and the change can be neither saved nor run."
+      },
+      "ticket_label": {
+        "value": "工單（選填）",
+        "location": "Data Change window → Change tab: label of the optional field for an issue-tracker number."
+      },
+      "ticket_placeholder": {
+        "value": "例如 OPS-1234",
+        "location": "Data Change window → Change tab → Ticket field: hint shown while it is empty, an example issue number."
+      },
+      "second_person": {
+        "value": "需要另一個人核准",
+        "location": "Data Change window → Change tab: checkbox label; when ticked, a colleague must approve the change before it can run."
+      },
+      "second_person_forced": {
+        "value": "此連線的設定要求每次資料變更都有已核准的申請。",
+        "location": "Data Change window → Change tab: grey text under the ticked, disabled “Needs a second person” checkbox."
+      },
+      "undo_title": {
+        "value": "復原對 {table} 的變更",
+        "location": "Data Change window → Change tab: heading of an undo that was just prepared from the history; {table} is the table's name."
+      },
+      "undo_detail": {
+        "value": "這會還原執行前記錄的值。它是一個新的申請，需要單獨核准和執行。",
+        "location": "Data Change window → Change tab: grey text under the heading of a prepared undo."
+      },
+      "discard_undo": {
+        "value": "捨棄復原",
+        "location": "Data Change window → Change tab: button that drops the prepared undo and returns to the SQL editor."
+      }
+    },
+    "rows": {
+      "update": {
+        "value": "更新的資料列數：{count}",
+        "location": "Tools menu → Data Change window: row count of an UPDATE; {count} is a number."
+      },
+      "delete": {
+        "value": "刪除的資料列數：{count}",
+        "location": "Tools menu → Data Change window: row count of a DELETE; {count} is a number."
+      },
+      "insert": {
+        "value": "還原的資料列數：{count}",
+        "location": "Tools menu → Data Change window: row count of an undo that puts deleted rows back; {count} is a number."
+      },
+      "all_columns": {
+        "value": "顯示所有資料行",
+        "location": "Data Change window → checkbox above the grid: show unchanged columns as well."
+      },
+      "partial": {
+        "value": "顯示前 {shown} 列，共 {total} 列。計數和檢查涵蓋所有資料列。",
+        "location": "Tools menu → Data Change window: grey text above the grid when it leaves rows out; {shown} and {total} are numbers."
+      }
+    },
+    "grid": {
+      "key": {
+        "value": "{column}（索引鍵）",
+        "location": "Tools menu → Data Change window: grid heading of a primary key column; {column} is its name."
+      },
+      "before": {
+        "value": "{column}（變更前）",
+        "location": "Tools menu → Data Change window: grid heading of a changed column's current value; {column} is its name."
+      },
+      "after": {
+        "value": "{column}（變更後）",
+        "location": "Tools menu → Data Change window: grid heading of a changed column's new value; {column} is its name."
+      },
+      "decided_at_run": {
+        "value": "執行時決定",
+        "location": "Tools menu → Data Change window: grid cell of a new value the database works out only when the change runs, such as the current time."
+      }
+    },
+    "warning": {
+      "trigger": {
+        "value": "觸發程序 {name} 也會執行。復原不會還原它所做的操作。",
+        "location": "Tools menu → Data Change window: warning about a table trigger; {name} is the trigger's name."
+      },
+      "cascade": {
+        "value": "{action} 也會影響 {table}（資料列數：{count}）。復原不會還原它們。相依於這些資料列的其他資料列也可能變更。",
+        "location": "Tools menu → Data Change window: warning about a foreign key; {action} is SQL such as ON DELETE CASCADE, {count} a number, {table} the other table."
+      },
+      "cascade_uncounted": {
+        "value": "{action} 也會影響 {table}，SQLLY 無法計算資料列數。復原不會還原它們。相依於這些資料列的其他資料列也可能變更。",
+        "location": "Tools menu → Data Change window: warning about a foreign key whose rows could not be counted; {action} is SQL such as ON DELETE CASCADE, {table} the other table."
+      },
+      "decided_at_run": {
+        "value": "{column} 的值在執行變更時才決定，因此預覽無法顯示。",
+        "location": "Tools menu → Data Change window: warning about a new value that is not known yet, such as the current time; {column} is a column name."
+      },
+      "filter_decided_at_run": {
+        "value": "WHERE 子句每次讀取時都可能符合其他資料列。如果執行時發生這種情況，則不會變更任何內容。",
+        "location": "Tools menu → Data Change window: warning about a WHERE clause that uses the current time or user, or takes only some rows (LIMIT, TOP)."
+      },
+      "not_recorded": {
+        "value": "SQLLY 無法記錄 {column}，因此復原不會還原它。",
+        "location": "Tools menu → Data Change window: warning about a column whose type cannot be stored exactly; {column} is a column name."
+      },
+      "undo_limits": {
+        "value": "復原只能還原此變更的一部分。",
+        "location": "Tools menu → Data Change window: last warning when triggers, cascades or unrecorded columns are involved."
+      },
+      "hidden": {
+        "value": "已遮罩，且不寫入申請檔案：{columns}。陳述式本身會依原樣儲存，包括其中的值。",
+        "location": "Tools menu → Data Change window: warning about masked columns; {columns} is a list of column names."
+      },
+      "automatic": {
+        "value": "資料庫也會自動更新 {column}。復原不會還原它。",
+        "location": "Tools menu → Data Change window: warning about a column MySQL updates by itself; {column} is a column name."
+      },
+      "hidden_triggers": {
+        "value": "此登入可能看不到該資料表的所有觸發程序。其他觸發程序也可能執行。",
+        "location": "Tools menu → Data Change window: warning when this login has no right to see all triggers of the table."
+      },
+      "server_changed": {
+        "value": "目前回應此位址的伺服器與執行變更時不同，例如在容錯移轉之後。SQLLY 已將每個記錄的值與該處的資料列進行比較。",
+        "location": "Tools menu → Data Change window: warning on an undo when a different server answers at the same address, for example after a failover."
+      },
+      "row_policy": {
+        "value": "資料列原則可能會對此登入隱藏該資料表中的某些資料列。隱藏的資料列既不計數也不變更。",
+        "location": "Tools menu → Data Change window: warning when row-level security is active on the table for this login."
+      },
+      "key_checks_were_off": {
+        "value": "此連線已關閉外部索引鍵檢查。SQLLY 會為此次變更將其開啟。",
+        "location": "Tools menu → Data Change window: warning when the startup SQL or the MySQL server had switched off foreign key checks."
+      },
+      "replica_role": {
+        "value": "此工作階段的角色為 replica，因此外部索引鍵和一般觸發程序不起作用。其他資料表中可能留下沒有參考目標的資料列。",
+        "location": "Tools menu → Data Change window: warning when a PostgreSQL session runs with session_replication_role set to replica."
+      },
+      "unrecognized": {
+        "value": "較新版本的 SQLLY 記錄了此版本無法辨識的警告。",
+        "location": "Tools menu → Data Change window → History: stands for a warning kind that a newer version of the app wrote to the history file."
+      },
+      "cascade_triggers": {
+        "value": "{warning}那裡的觸發程序也可能執行。",
+        "location": "Tools menu → Data Change window: {warning} is the whole warning about a foreign key; this adds a sentence about triggers on the other table."
+      },
+      "hidden_row_policies": {
+        "value": "SQLLY 無法判斷是否有資料列原則隱藏了該資料表中的資料列。隱藏的資料列既不計數也不變更。",
+        "location": "Tools menu → Data Change window: warning when SQLLY has no way to find out whether a row-level security policy applies to the table."
+      },
+      "hidden_foreign_keys": {
+        "value": "SQLLY 無法判斷是否還有其他外部索引鍵參考該資料表。其他資料表中的資料列也可能被刪除或變更。",
+        "location": "Tools menu → Data Change window: warning when SQLLY has no way to find out whether other tables have foreign keys that refer to this one."
+      },
+      "already_set": {
+        "value": "已經是新值的資料列：{count}。它們計入總數，但不會改變。",
+        "location": "Tools menu → Data Change window: warning about matching rows whose values the change would not alter; {count} is a number."
+      }
+    },
+    "who": {
+      "you": {
+        "value": "您",
+        "location": "Tools menu → Data Change window: stands for the person using this computer wherever an author, approver or runner is named."
+      },
+      "unknown_key": {
+        "value": "未知金鑰 {fingerprint}",
+        "location": "Tools menu → Data Change window: stands for a person whose signing key is not in the trusted list; {fingerprint} is a short code."
+      }
+    },
+    "errors": {
+      "connection_gone": {
+        "value": "此連線已不在儲存的連線中。請選擇其他連線。",
+        "location": "Data Change window → error: the chosen connection was deleted from the saved connections, or none is chosen."
+      },
+      "sign_in": {
+        "value": "SQLLY 無法登入此連線。原因請見狀態列。",
+        "location": "Data Change window → error: loading the password or signing in failed; the reason is in the main window's status bar."
+      },
+      "file_changed": {
+        "value": "檔案中的申請已與目前顯示的不同。請重新開啟。",
+        "location": "Data Change window → error: the request file on disk now holds a different change than the one on screen."
+      },
+      "blocked": {
+        "value": "此變更目前無法執行。",
+        "location": "Data Change window → error: a general refusal of the run by the workbench, without a more exact reason."
+      },
+      "tenant_check": {
+        "value": "此處要求依租用戶限定範圍，但無法檢查該陳述式：{error}",
+        "location": "Data Change window → error: the required check for a tenant filter could not be made, so the change does not run; {error} is the reason."
+      }
+    },
+    "request": {
+      "change_title": {
+        "value": "變更 {table} 的申請",
+        "location": "Tools menu → Data Change window: heading of an opened request for an UPDATE or DELETE; {table} is the table's name."
+      },
+      "undo_title": {
+        "value": "復原對 {table} 變更的申請",
+        "location": "Tools menu → Data Change window: heading of an opened request that undoes an earlier run; {table} is the table's name."
+      },
+      "back": {
+        "value": "返回陳述式",
+        "location": "Data Change window → button beside an opened request's heading: close the request and return to the SQL editor."
+      },
+      "target": {
+        "value": "目標",
+        "location": "Data Change window → opened request: label before the server and database it was made for."
+      },
+      "reason": {
+        "value": "原因",
+        "location": "Data Change window → opened request: label before the reason its author gave."
+      },
+      "ticket": {
+        "value": "工單",
+        "location": "Data Change window → opened request: label before the issue-tracker number its author gave."
+      },
+      "author": {
+        "value": "作者",
+        "location": "Data Change window → opened request: label before the person who signed the request."
+      },
+      "created": {
+        "value": "建立時間",
+        "location": "Data Change window → opened request: label before the date it was made."
+      },
+      "expires": {
+        "value": "到期時間",
+        "location": "Data Change window → opened request: label before the date after which it can no longer run."
+      },
+      "file": {
+        "value": "檔案",
+        "location": "Data Change window → opened request: label before the path of its file."
+      },
+      "saved": {
+        "value": "申請已儲存。請將檔案傳送給負責核准的人。",
+        "location": "Tools menu → Data Change window: message bar after a request was saved."
+      },
+      "approval_title": {
+        "value": "核准",
+        "location": "Data Change window → opened request: heading above its approval state and decisions."
+      },
+      "checking": {
+        "value": "正在檢查申請…",
+        "location": "Tools menu → Data Change window: footer, beside the disabled Run button, while an opened request's signatures are verified."
+      },
+      "checking_signatures": {
+        "value": "正在檢查簽章…",
+        "location": "Data Change window → opened request → Approval: shown while its signatures are verified."
+      },
+      "state_not_required": {
+        "value": "此申請無需另一個人核准即可執行。",
+        "location": "Data Change window → opened request → Approval: no second person is needed."
+      },
+      "state_approved": {
+        "value": "已由您信任的人核准。",
+        "location": "Data Change window → opened request → Approval: a trusted person approved it."
+      },
+      "state_waiting": {
+        "value": "正在等待另一個人核准。",
+        "location": "Data Change window → opened request → Approval: nobody has approved it yet."
+      },
+      "state_rejected": {
+        "value": "已拒絕。",
+        "location": "Data Change window → opened request → Approval: somebody turned it down."
+      },
+      "approved_line": {
+        "value": "已核准：{who}，{time}",
+        "location": "Data Change window → opened request: one approval; {who} is a trusted name, “You” or an unknown key, {time} a date and time."
+      },
+      "rejected_line": {
+        "value": "已拒絕：{who}，{time}",
+        "location": "Data Change window → opened request: one rejection; {who} is a trusted name, “You” or an unknown key, {time} a date and time."
+      },
+      "ran_line": {
+        "value": "已執行並提交：{who}，{time}，資料列數：{count}",
+        "location": "Data Change window → opened request: note that it was run and kept; {who} is a trusted name, “You” or an unknown key, {time} a date and time, {count} a number of rows."
+      },
+      "ran_unknown_line": {
+        "value": "已執行，結果未知：{who}，{time}",
+        "location": "Data Change window → opened request: note that it was run but the database never confirmed the result; {who} is a trusted name, “You” or an unknown key, {time} a date and time."
+      },
+      "comment_label": {
+        "value": "備註",
+        "location": "Data Change window → opened request: label of the text field for a comment with an approval or rejection."
+      },
+      "comment_placeholder": {
+        "value": "隨決定附上的備註（選填）",
+        "location": "Data Change window → opened request → Comment field: hint shown while it is empty."
+      },
+      "approve": {
+        "value": "核准",
+        "location": "Data Change window → opened request: button that signs an approval into the file."
+      },
+      "reject": {
+        "value": "拒絕",
+        "location": "Data Change window → opened request: button that signs a rejection into the file."
+      },
+      "own_request": {
+        "value": "此申請由您撰寫，必須由其他人核准。您仍可以拒絕它。",
+        "location": "Data Change window → opened request: grey text beside the disabled Approve button of your own request."
+      },
+      "approval_saved": {
+        "value": "您的核准已儲存到檔案中。請將其傳回給將要執行的人。",
+        "location": "Tools menu → Data Change window: message bar after approving a request."
+      },
+      "rejection_saved": {
+        "value": "您的拒絕已儲存到檔案中。",
+        "location": "Tools menu → Data Change window: message bar after rejecting a request."
+      },
+      "run": {
+        "value": "執行申請",
+        "location": "Data Change window → footer button of an opened request: run the change in the database."
+      },
+      "already_run": {
+        "value": "此申請已執行過。",
+        "location": "Data Change window → footer, beside the disabled Run button: the request on screen was just run, or its outcome is not known yet."
+      },
+      "choose_connection": {
+        "value": "請選擇要在哪個連線上執行。",
+        "location": "Data Change window → footer, beside the disabled Run button: no connection is chosen."
+      },
+      "was_rejected": {
+        "value": "此申請已被拒絕。",
+        "location": "Data Change window → why a request cannot run: it was turned down. The person is listed separately."
+      },
+      "unknown_author": {
+        "value": "作者的金鑰 {fingerprint} 不在您信任的人員清單中，因此 SQLLY 無法判斷作者和核准人是否為兩個人。請與作者核對指紋，然後在「人員」中新增該金鑰。",
+        "location": "Data Change window → why a request cannot run: its author's key is not in the trusted list; {fingerprint} is a short code. People is the tab's name."
+      },
+      "unknown_approver": {
+        "value": "它由金鑰 {fingerprint} 核准，而該金鑰不在您信任的人員清單中。請與核准人核對指紋，然後在「人員」中新增該金鑰。",
+        "location": "Data Change window → why a request cannot run: the key that approved it is not in the trusted list; {fingerprint} is a short code. People is the tab's name."
+      },
+      "unseen": {
+        "value": "此檔案省略了它要變更的部分資料列或值，因此您看到的並不完整。請在您自己的連線上預覽該陳述式以檢查其餘部分。",
+        "location": "Tools menu → Data Change window: warning above the Approve button when the file does not hold every row or value."
+      },
+      "unseen_masked": {
+        "value": "您的遮罩規則隱藏了此檔案變更的部分值，因此您看到的並不完整。若要查看，請為這些資料行選擇「在此連線上一律不遮罩」。如果有多個已儲存的連線使用此位址，請在每個連線上都進行選擇。",
+        "location": "Tools menu → Data Change window: warning above the Approve button when the reader's own masking rules hide values the file does hold."
+      },
+      "accept_unseen": {
+        "value": "在未看到此檔案全部內容的情況下核准",
+        "location": "Tools menu → Data Change window: checkbox that enables Approve when the file leaves rows or values out."
+      }
+    },
+    "review": {
+      "title": {
+        "value": "執行此變更？",
+        "location": "Tools menu → Data Change window: heading of the confirmation shown before a change runs."
+      },
+      "production_title": {
+        "value": "在生產環境中執行此變更？",
+        "location": "Tools menu → Data Change window: heading of the confirmation shown before a change runs on a production connection."
+      },
+      "unbounded": {
+        "value": "此陳述式可能會變更資料表中的所有資料列。",
+        "location": "Data Change window → confirmation: warning that the statement has no real filter."
+      },
+      "ai_reading": {
+        "value": "正在等待此連線要求的 AI 審查…",
+        "location": "Data Change window → confirmation: waiting for the AI review this connection requires."
+      },
+      "ai_answer": {
+        "value": "AI 審查",
+        "location": "Data Change window → confirmation: label above the AI's review of the statement."
+      },
+      "ai_failed": {
+        "value": "此連線要求 AI 審查，但審查失敗，因此未執行任何內容：{error}",
+        "location": "Data Change window → error: the AI review this connection requires could not be made, so the change does not run; {error} is the reason."
+      },
+      "cancel": {
+        "value": "不執行",
+        "location": "Data Change window → confirmation: button that does not run the change."
+      },
+      "run": {
+        "value": "執行變更",
+        "location": "Data Change window → confirmation: button that runs the change."
+      }
+    },
+    "outcome": {
+      "committed": {
+        "value": "已提交。此變更包含的資料列數：{count}",
+        "location": "Tools menu → Data Change window: result after a run that was kept; {count} is the number of rows the request covers, including rows that already held the new values."
+      },
+      "rolled_back": {
+        "value": "此變更已回復。",
+        "location": "Tools menu → Data Change window: result after a run that was not kept; the reason follows on the next line."
+      },
+      "unknown": {
+        "value": "結果未知",
+        "location": "Tools menu → Data Change window: result when the connection broke during the commit."
+      },
+      "unknown_detail": {
+        "value": "SQLLY 無法確定此變更是否已保留。請先檢查結果，再執行其他操作。",
+        "location": "Tools menu → Data Change window: text under “Outcome unknown” after a run."
+      },
+      "check_outcome": {
+        "value": "檢查結果",
+        "location": "Data Change window → button under “Outcome unknown” after a run: look in the database whether the change was kept."
+      },
+      "trigger_wrote": {
+        "value": "觸發程序可能自行寫入了內容。",
+        "location": "Tools menu → Data Change window: line under “This change was rolled back.” when the table has a trigger, which can write something that is not part of the change."
+      },
+      "also_changed": {
+        "value": "其他資料行也發生了變更，通常由觸發程序導致：{columns}。復原會保持它們不變。",
+        "location": "Data Change window → result after a run: columns the statement did not set but that changed, usually through a trigger; {columns} is a list of names."
+      },
+      "receipt_not_saved": {
+        "value": "執行已完成，但無法記錄到申請檔案中：{error}",
+        "location": "Data Change window → result after a run: the run is over, but the note saying so could not be written to the request file; {error} is the reason."
+      }
+    },
+    "settled": {
+      "committed": {
+        "value": "檢查完畢：變更已保留。",
+        "location": "Data Change window → message bar after Check Outcome: the change is in the database."
+      },
+      "rolled_back": {
+        "value": "檢查完畢：變更未保留。各資料列仍為原來的值。",
+        "location": "Data Change window → message bar after Check Outcome: the change is not in the database."
+      },
+      "unknown": {
+        "value": "已檢查，但結果仍未知：從各資料列看不出變更是否已保留。請自行查看。",
+        "location": "Data Change window → message bar after Check Outcome: the rows do not settle it."
+      }
+    },
+    "history": {
+      "loading": {
+        "value": "正在讀取歷程記錄…",
+        "location": "Data Change window → History tab: shown while the list is read."
+      },
+      "empty": {
+        "value": "此電腦上尚未執行過任何變更。執行記錄會顯示在此處，包括申請人、核准人以及復原方法。",
+        "location": "Data Change window → History tab: shown when no change was ever run on this computer."
+      },
+      "undo_note": {
+        "value": "「復原」和「檢查結果」使用上方選擇的連線。「復原」會準備一個新申請，其本身不會變更任何內容。",
+        "location": "Data Change window → History tab: grey text above the list."
+      },
+      "committed": {
+        "value": "已提交",
+        "location": "Data Change window → History tab: outcome of a run whose change was kept."
+      },
+      "rolled_back": {
+        "value": "已回復",
+        "location": "Data Change window → History tab: outcome of a run whose change was rolled back."
+      },
+      "unknown": {
+        "value": "結果未知",
+        "location": "Data Change window → History tab: outcome of a run the database never confirmed."
+      },
+      "undone": {
+        "value": "已復原",
+        "location": "Data Change window → History tab: outcome of a run that a later run has undone."
+      },
+      "people_approved": {
+        "value": "申請人：{author}。核准人：{approver}。",
+        "location": "Data Change window → History tab: who was involved in a run; {author} and {approver} are names, “You” or an unknown key."
+      },
+      "people_unapproved": {
+        "value": "申請人：{author}。無第二人核准。",
+        "location": "Data Change window → History tab: who asked for a run that needed no approval; {author} is a name, “You” or an unknown key."
+      },
+      "details": {
+        "value": "詳細資料",
+        "location": "Data Change window → History tab: button that shows a run's statement and other details."
+      },
+      "hide_details": {
+        "value": "隱藏詳細資料",
+        "location": "Data Change window → History tab: button that hides a run's details again."
+      },
+      "check_outcome": {
+        "value": "檢查結果",
+        "location": "Data Change window → History tab: button on a run with an unknown outcome: look in the database whether the change was kept."
+      },
+      "undo": {
+        "value": "復原…",
+        "location": "Data Change window → History tab: button that prepares a request to put a run's previous values back."
+      },
+      "copy_script": {
+        "value": "複製復原指令碼",
+        "location": "Data Change window → History tab: button that copies the SQL that would put a run's previous values back."
+      },
+      "script_copied": {
+        "value": "復原指令碼已複製。其中包含記錄的值。",
+        "location": "Tools menu → Data Change window: message bar after Copy Undo Script."
+      },
+      "show_more": {
+        "value": "顯示更早的執行（{count}）",
+        "location": "Data Change window → History tab: button under the list; {count} is how many older runs are not shown yet."
+      },
+      "was_undo": {
+        "value": "此次執行還原了先前某次執行記錄的值。",
+        "location": "Tools menu → Data Change window → History tab: details of a run that put back the values of an earlier run."
+      },
+      "ticket": {
+        "value": "工單：{ticket}",
+        "location": "Data Change window → History tab → details of a run: the issue-tracker number; {ticket} is what the author typed."
+      },
+      "ran_by": {
+        "value": "執行者：{name}",
+        "location": "Data Change window → History tab → details of a run: the person at this computer who ran it; {name} is their name."
+      },
+      "run_id": {
+        "value": "執行 ID：{id}",
+        "location": "Data Change window → History tab → details of a run: its identifier, used by the command-line tool; {id} is a UUID."
+      },
+      "warnings_then": {
+        "value": "執行前顯示的內容：",
+        "location": "Data Change window → History tab → details of a run: heading above the warnings that were shown before the run, such as a trigger that will also run."
+      }
+    },
+    "people": {
+      "me_title": {
+        "value": "您",
+        "location": "Data Change window → People tab: heading of the part about the person using this computer."
+      },
+      "my_name_label": {
+        "value": "您的姓名",
+        "location": "Data Change window → People tab: label of the field for your own name."
+      },
+      "my_name_placeholder": {
+        "value": "同事所知的您的姓名",
+        "location": "Data Change window → People tab → Your name field: hint shown while it is empty."
+      },
+      "save_name": {
+        "value": "儲存姓名",
+        "location": "Data Change window → People tab: button that saves your name and makes your signing key if there is none."
+      },
+      "name_saved": {
+        "value": "您的姓名已儲存。",
+        "location": "Tools menu → Data Change window: message bar after your name was saved."
+      },
+      "no_key": {
+        "value": "您還沒有簽署金鑰。儲存姓名時會在此電腦的認證存放區中建立一個。",
+        "location": "Data Change window → People tab: shown while this computer has no signing key."
+      },
+      "my_key": {
+        "value": "您的金鑰。請將其交給需要接受您的申請和核准的同事；它不是機密。",
+        "location": "Data Change window → People tab: grey text above your public signing key."
+      },
+      "copy_key": {
+        "value": "複製金鑰",
+        "location": "Data Change window → People tab: button that copies your public signing key."
+      },
+      "key_copied": {
+        "value": "金鑰已複製。",
+        "location": "Tools menu → Data Change window: message bar after Copy Key."
+      },
+      "fingerprint": {
+        "value": "指紋：{fingerprint}",
+        "location": "Data Change window → People tab: short form of a key that two people can compare by voice; {fingerprint} is a short code."
+      },
+      "trusted_title": {
+        "value": "您信任的人員",
+        "location": "Data Change window → People tab: heading of the list of colleagues whose signatures count here."
+      },
+      "compare": {
+        "value": "新增某人之前，請當面或透過電話與其核對指紋。只有金鑰在此清單中的核准才有效。",
+        "location": "Data Change window → People tab: advice above the list of trusted colleagues."
+      },
+      "nobody": {
+        "value": "尚無人員，因此任何核准在此電腦上都無效。",
+        "location": "Data Change window → People tab: shown while the list of trusted colleagues is empty."
+      },
+      "person_name_label": {
+        "value": "同事姓名",
+        "location": "Data Change window → People tab: label of the field for the name of a colleague to add."
+      },
+      "person_name_placeholder": {
+        "value": "為此金鑰顯示的姓名",
+        "location": "Data Change window → People tab → Colleague's name field: hint shown while it is empty."
+      },
+      "person_key_label": {
+        "value": "同事的金鑰",
+        "location": "Data Change window → People tab: label of the field for the key of a colleague to add."
+      },
+      "person_key_placeholder": {
+        "value": "貼上對方從此索引標籤複製的金鑰",
+        "location": "Data Change window → People tab → Colleague's key field: hint shown while it is empty."
+      },
+      "add": {
+        "value": "新增人員",
+        "location": "Data Change window → People tab: button that adds the colleague to the trusted list."
+      },
+      "remove": {
+        "value": "移除",
+        "location": "Data Change window → People tab: button on a trusted colleague that takes them off the list."
+      },
+      "person_added": {
+        "value": "已新增至您信任的人員。",
+        "location": "Tools menu → Data Change window: message bar after a colleague was added."
+      },
+      "person_removed": {
+        "value": "已移除。其核准在此電腦上不再有效。",
+        "location": "Tools menu → Data Change window: message bar after a colleague was taken off the list."
       }
     }
   }

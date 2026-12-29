@@ -1,6 +1,7 @@
 //! SSH tunnel: local listener forwarding to a remote host:port through SSH.
 
 use std::collections::{HashMap, HashSet};
+use std::pin::Pin;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ use sqlly_core::{DisplayMessage, StudioError, StudioResult};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Child;
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use crate::ssh::challenge::{self, AfterFirstMethod, ResponderAsker};
@@ -487,6 +488,24 @@ impl Drop for TunnelHandle {
     }
 }
 
+/// Runs `open` in a task of its own and waits for it. Whoever connects may
+/// poll from a small stack: gpui's background threads have 512 KiB, and an SSH
+/// sign-in below a deep caller overflowed that, which ends the app. Dropping
+/// the returned future aborts the opening.
+pub(crate) async fn in_own_task(
+    open: Pin<Box<dyn Future<Output = StudioResult<TunnelHandle>> + Send>>,
+) -> StudioResult<TunnelHandle> {
+    let mut task = JoinSet::new();
+    task.spawn(open);
+    match task.join_next().await {
+        Some(Ok(opened)) => opened,
+        // It panicked, or the runtime is shutting down.
+        _ => Err(StudioError::Connection(
+            "opening the tunnel stopped unexpectedly".to_string(),
+        )),
+    }
+}
+
 pub async fn open_tunnel(
     cfg: &SshTunnelConfig,
     target_host: &str,
@@ -536,7 +555,11 @@ pub async fn open_chain(
     }
 
     if let Some(ssh) = &chain.ssh {
-        return open_ssh_chain(chain.proxy.as_ref(), ssh, target_host, target_port, timeout).await;
+        let (proxy, ssh, host) = (chain.proxy.clone(), ssh.clone(), target_host.to_string());
+        return in_own_task(Box::pin(async move {
+            open_ssh_chain(proxy.as_ref(), &ssh, &host, target_port, timeout).await
+        }))
+        .await;
     }
 
     let proxy = chain
@@ -792,6 +815,23 @@ impl DialPoint {
     }
 }
 
+/// Stores a forward that was just opened and returns the port to use, and
+/// whether it is the new one's. Somebody else may have opened the same forward
+/// meanwhile and be using it: theirs stays, and `opened` is closed.
+fn keep<K: Eq + std::hash::Hash>(
+    forwards: &Mutex<HashMap<K, Arc<TunnelHandle>>>,
+    key: K,
+    opened: TunnelHandle,
+) -> (u16, bool) {
+    let mut forwards = forwards.lock();
+    if let Some(existing) = forwards.get(&key).filter(|handle| !handle.is_finished()) {
+        return (existing.local_port, false);
+    }
+    let port = opened.local_port;
+    forwards.insert(key, Arc::new(opened));
+    (port, true)
+}
+
 pub struct TunnelManager {
     tunnels: Mutex<HashMap<ForwardKey, Arc<TunnelHandle>>>,
     node_tunnels: Mutex<HashMap<NodeForwardKey, Arc<TunnelHandle>>>,
@@ -985,15 +1025,14 @@ impl TunnelManager {
         // Like the connection's own forward: a node tunnel whose session
         // ended (keepalives unanswered) is dialed again on next use, and
         // the engine is told once (see `take_reestablished`).
-        let handle = Arc::new(match chain.ssm.as_ref() {
+        let opened = match chain.ssm.as_ref() {
             Some(ssm) => open_ssm_forward(ssm, host, port, profile.timeout()).await?,
             None => open_chain(chain, host, port, profile.timeout())
                 .await
                 .map_err(|error| way.name_tunnel(error))?,
-        });
-        let local = handle.local_port;
-        self.node_tunnels.lock().insert(key, handle);
-        if ended {
+        };
+        let (local, kept) = keep(&self.node_tunnels, key, opened);
+        if ended && kept {
             tracing::info!(
                 port,
                 "cluster node tunnel re-established after its session ended"
@@ -1023,11 +1062,10 @@ impl TunnelManager {
         // A tunnel that ended is dialed again here, on the next request for
         // it: the connection that hit the dead tunnel has already failed,
         // and only connections opened from now on use the new one.
-        let handle = Arc::new(open.await.map_err(|error| way.name_tunnel(error))?);
-        let port = handle.local_port;
+        let opened = open.await.map_err(|error| way.name_tunnel(error))?;
         let (id, remote_port) = (key.0, key.1);
-        self.tunnels.lock().insert(key, handle);
-        if ended {
+        let (port, kept) = keep(&self.tunnels, key, opened);
+        if ended && kept {
             tracing::info!(
                 port = remote_port,
                 "tunnel re-established after its session ended"
@@ -1092,6 +1130,12 @@ YP/LEBFmB/F6PpPEOOYd1FBtgbSh/Q==\n\
         assert_eq!(key.algorithm(), russh::keys::Algorithm::Ed25519);
         assert!(load_secret_key(&path, None).is_err());
         assert!(load_secret_key(&path, Some("wrong")).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_panic_while_opening_is_an_error() {
+        let opened = in_own_task(Box::pin(async { panic!("boom") })).await;
+        assert!(matches!(opened, Err(StudioError::Connection(_))));
     }
 
     fn direct() -> Way {

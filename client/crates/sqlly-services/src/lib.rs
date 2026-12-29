@@ -34,11 +34,14 @@ pub mod admin_tools;
 pub mod agent_tools;
 pub mod alter;
 pub mod analytics;
+mod approved_changes;
 pub mod catalog;
 pub mod cloud_auth;
 pub mod connection;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dacpac;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod data_change;
 pub mod database_search;
 pub mod datacompare;
 pub mod datamodel_cache;
@@ -379,8 +382,9 @@ pub use tool_discovery::{
 };
 pub use transfer::plan::{
     BATCH_ROWS, NameCasing, TransferColumn, TransferMode, TransferPlan, TransferStatements,
-    TransferTable, apply_casing, create_table_sql, insert_sql, ordered_tables, placeholder,
-    qualified_target, rows_per_statement, select_sql, statements_for,
+    TransferTable, apply_casing, chosen_parents, create_table_sql, insert_sql, ordered_tables,
+    placeholder, qualified_target, route_label, rows_per_statement, schema_is_database, select_sql,
+    statements_for,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use transfer::run::{TransferCancel, TransferOutcome, TransferProgress, run_transfer};

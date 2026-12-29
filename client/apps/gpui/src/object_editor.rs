@@ -157,6 +157,7 @@ impl ObjectEditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let profile = crate::mutation_review::with_approved_changes_policy(profile);
         let pages = object_editor_model::pages_for(target.kind);
         let active = pages
             .first()
@@ -838,6 +839,9 @@ impl ObjectEditorView {
 
     /// Why server-setting edits are blocked on this connection, if they are.
     fn settings_profile_block(&self) -> Option<String> {
+        if self.profile.require_approved_changes {
+            return Some(crate::mutation_review::approved_changes_refusal());
+        }
         object_editor_model::server_settings_profile_block(
             self.profile.block_all_but_select,
             self.profile.auto_wrap_rollback,

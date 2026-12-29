@@ -918,6 +918,7 @@ impl SecurityDialog {
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
+        let profile = crate::mutation_review::with_approved_changes_policy(profile);
         let dialect = sqlly_services::tool_dialects::security_dialect(profile.database_type);
         let my_roles_supported = matches!(dialect, Some(SecurityDialect::MySql));
         let default_tab = tabs_for(dialect, my_roles_supported)

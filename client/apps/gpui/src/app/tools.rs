@@ -53,6 +53,11 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if self.overlays.tool_output_view.is_some() {
+            self.overlays.waiting_tool_outputs.push_back((
+                title.to_string(),
+                body,
+                can_open_as_query,
+            ));
             return;
         }
         let view = cx.new(|_cx| ToolOutputView::new(title.to_string(), body, can_open_as_query));
@@ -81,6 +86,11 @@ impl AppView {
                 self.overlays.tool_output_view = None;
                 cx.notify();
             }
+        }
+        if let Some((title, body, can_open_as_query)) =
+            self.overlays.waiting_tool_outputs.pop_front()
+        {
+            self.show_tool_output(&title, body, can_open_as_query, cx);
         }
     }
 
@@ -216,6 +226,9 @@ impl AppView {
                         return Some(crate::localization::text(
                             "explorer.dacpac.read_only_connection",
                         ));
+                    }
+                    if safety.require_approved_changes {
+                        return Some(crate::mutation_review::approved_changes_refusal());
                     }
                     locked.then(|| crate::localization::text("explorer.dacpac.production_locked"))
                 });
@@ -787,9 +800,10 @@ impl AppView {
         event: &crate::tool_dialog::ToolDialogEvent,
         cx: &mut Context<Self>,
     ) {
-        let summary = view.update(cx, |pane, _| pane.take_last_summary());
-        if let (crate::tool_dialog::ToolDialogEvent::Status { level, message }, Some(body)) =
-            (event, summary)
+        // Only the status event shows the summary; the transfer sends others
+        // before it.
+        if let crate::tool_dialog::ToolDialogEvent::Status { level, message } = event
+            && let Some(body) = view.update(cx, |pane, _| pane.take_last_summary())
         {
             let kind = match level {
                 StatusLevel::Error => crate::notification_center::NotificationKind::QueryFailed,
@@ -4772,5 +4786,98 @@ impl AppView {
             self.restore_editor_focus(cx);
             cx.notify();
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use sqlly_core::DatabaseType;
+    use sqlly_services::transfer::run::{TransferOutcome, TransferProgress};
+
+    use super::*;
+
+    /// What a finished transfer leaves on screen, once the output of another
+    /// tool is closed: its output, the notification and the status line.
+    fn after_transfer(
+        cx: &mut gpui::TestAppContext,
+        outcome: TransferOutcome,
+    ) -> (String, String, String) {
+        crate::ensure_test_tokio_runtime();
+        cx.dispatcher.allow_parking();
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let app = cx.new(|cx| AppView::new(sqlly_services::Services::new(), window, cx));
+            gpui_component::Root::new(app, window, cx)
+        });
+        let app = cx.update(|_, cx| {
+            let app = root.read(cx).view().clone();
+            app.downcast::<AppView>().expect("root hosts the AppView")
+        });
+        let pane = cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let context = crate::tool_dialog::unreachable_tool_context(DatabaseType::Postgres);
+                app.active_profile = Some(context.profile);
+                app.handle_data_transfer(&DataTransfer, window, cx);
+                app.show_tool_output("Script", "of another tool".into(), true, cx);
+                app.overlays.data_transfer_pane.clone().expect("the pane")
+            })
+        });
+        pane.update(cx, |pane, cx| {
+            pane.apply_progress(TransferProgress::Finished(outcome), cx)
+        });
+        cx.run_until_parked();
+        let other = app.read_with(cx, |app, _| app.overlays.tool_output_view.clone());
+        let other = other.expect("the other tool's output");
+        assert_eq!(
+            other.read_with(cx, |view, _| view.body().to_string()),
+            "of another tool"
+        );
+        let status = app.read_with(cx, |app, _| app.status_message.clone());
+        other.update(cx, |_, cx| cx.emit(ToolOutputEvent::Closed));
+        cx.run_until_parked();
+        app.read_with(cx, |app, cx| {
+            let output = app.overlays.tool_output_view.as_ref();
+            let notified = app.notifications.items().first();
+            (
+                output.map_or_else(String::new, |view| view.read(cx).body().to_string()),
+                notified.map_or_else(String::new, |item| item.message.clone()),
+                status,
+            )
+        })
+    }
+
+    #[gpui::test]
+    fn a_failed_transfer_says_why(cx: &mut gpui::TestAppContext) {
+        let (output, notified, status) = after_transfer(
+            cx,
+            TransferOutcome {
+                error: Some(sqlly_core::DisplayMessage::raw("disk is full")),
+                ..Default::default()
+            },
+        );
+        assert!(output.contains("disk is full"), "{output:?}");
+        let failed = crate::localization::text("results.data_transfer.failed_status");
+        assert_eq!((notified, status), (failed.clone(), failed));
+    }
+
+    #[gpui::test]
+    fn a_finished_transfer_lists_its_tables(cx: &mut gpui::TestAppContext) {
+        let (output, notified, status) = after_transfer(
+            cx,
+            TransferOutcome {
+                tables: vec![("public.plain".into(), 4711)],
+                ..Default::default()
+            },
+        );
+        assert!(
+            output.contains("public.plain") && output.contains("4711"),
+            "{output:?}"
+        );
+        let finished = crate::localization::text("results.data_transfer.finished_status");
+        assert_eq!((notified, status), (finished.clone(), finished));
     }
 }

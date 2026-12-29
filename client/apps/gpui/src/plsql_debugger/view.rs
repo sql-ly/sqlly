@@ -531,6 +531,7 @@ impl PlsqlDebuggerPanel {
         protected.enforce_read_only |= saved.enforce_read_only;
         protected.auto_wrap_rollback |=
             saved.auto_wrap_rollback || safety.use_outer_transaction_rollback_scope;
+        protected.require_approved_changes |= safety.require_approved_changes;
         if let Some(refusal) = debug_refusal(&protected, production, unlocked) {
             // Only the production lock can be lifted from here, so say how.
             return Err(if debug_refusal(&protected, false, false).is_none() {
@@ -2454,6 +2455,77 @@ mod tests {
             panel.levels_path = levels_path;
             panel
         })
+    }
+
+    /// An approved-requests rule reaches the panel from any group the
+    /// connection belongs to.
+    #[gpui::test]
+    fn an_inherited_approval_rule_stops_the_debugger(cx: &mut gpui::TestAppContext) {
+        use crate::connection::{
+            ClientEntity, ConnectionStore, EnvironmentEntity, ProjectEntity, SafetyFeatures,
+            TestStoreGuard,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let _store = TestStoreGuard::with(ConnectionStore::from_path(
+            dir.path().join("connections.json"),
+        ));
+        let store = ConnectionStore::global();
+        let (panel, cx) = open_panel(cx, dir.path().join("levels.json"));
+        let id = panel.read_with(cx, |panel, _| panel.profile.as_ref().unwrap().id);
+        let mut saved = store.get(id.0).unwrap();
+        saved.client = Some("Acme".into());
+        saved.project = Some("Shop".into());
+        saved.environment = sqlly_core::ConnectionEnvironment::Staging;
+        store.change_in_memory(id.0, Some(saved));
+        let refusal = |panel: &Entity<PlsqlDebuggerPanel>, cx: &mut gpui::VisualTestContext| {
+            panel.update(cx, |panel, cx| {
+                panel.writable(cx).err().and_then(|error| error.key())
+            })
+        };
+        let rule = |on| SafetyFeatures {
+            require_approved_changes: on,
+            ..Default::default()
+        };
+        let set = |group: usize, on: bool| {
+            let (id, color_hex, image_path) = (uuid::Uuid::from_u128(77), None, None);
+            let safety = rule(on);
+            match group {
+                0 => store.upsert_client(ClientEntity {
+                    id,
+                    name: "Acme".into(),
+                    color_hex,
+                    image_path,
+                    safety,
+                }),
+                1 => store.upsert_project(ProjectEntity {
+                    id,
+                    name: "Shop".into(),
+                    color_hex,
+                    image_path,
+                    safety,
+                }),
+                _ => {
+                    let mut staging: EnvironmentEntity = store
+                        .environments()
+                        .into_iter()
+                        .find(|e| e.name == "Staging")
+                        .expect("a built-in environment");
+                    staging.safety = safety;
+                    store.upsert_environment(staging);
+                }
+            }
+        };
+        assert_eq!(refusal(&panel, cx), None);
+        for group in 0..3 {
+            set(group, true);
+            assert_eq!(
+                refusal(&panel, cx),
+                Some("shell.approved_changes.refusal"),
+                "group {group}"
+            );
+            set(group, false);
+            assert_eq!(refusal(&panel, cx), None, "group {group}");
+        }
     }
 
     /// With an unreadable file, debug information can still go at a level the

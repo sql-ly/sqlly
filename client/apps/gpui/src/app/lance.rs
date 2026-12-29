@@ -603,39 +603,32 @@ impl AppView {
         );
         cx.notify();
 
-        let task = cx.background_spawn(async move {
-            crate::tokio_handle().block_on(crate::schema_tree::lance_load::create_lance_namespace(
-                &profile,
-                &namespace_path,
-            ))
+        let work = async move {
+            crate::schema_tree::lance_load::create_lance_namespace(&profile, &namespace_path).await
+        };
+        crate::tool_dialog::run_async_service(cx, work, move |app, result, cx| match result {
+            Ok(()) => {
+                app.set_status(
+                    StatusLevel::Success,
+                    crate::localization::format(
+                        "lance.explorer.namespace_created",
+                        &[("namespace_name", &display_name)],
+                    ),
+                );
+                app.refresh_schema_after_change(profile_id, cx);
+                cx.notify();
+            }
+            Err(error) => {
+                app.set_status(
+                    StatusLevel::Error,
+                    crate::localization::format(
+                        "lance.explorer.namespace_create_failed",
+                        &[("namespace_name", &display_name), ("error", &error)],
+                    ),
+                );
+                cx.notify();
+            }
         });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |app, cx| match result {
-                Ok(()) => {
-                    app.set_status(
-                        StatusLevel::Success,
-                        crate::localization::format(
-                            "lance.explorer.namespace_created",
-                            &[("namespace_name", &display_name)],
-                        ),
-                    );
-                    app.refresh_schema_after_change(profile_id, cx);
-                    cx.notify();
-                }
-                Err(error) => {
-                    app.set_status(
-                        StatusLevel::Error,
-                        crate::localization::format(
-                            "lance.explorer.namespace_create_failed",
-                            &[("namespace_name", &display_name), ("error", &error)],
-                        ),
-                    );
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 }
 

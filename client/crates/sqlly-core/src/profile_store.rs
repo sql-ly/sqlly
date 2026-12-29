@@ -155,6 +155,8 @@ pub struct ExportedSafetyFeatures {
     #[serde(default)]
     pub only_allow_select: bool,
     #[serde(default)]
+    pub require_approved_changes: bool,
+    #[serde(default)]
     pub use_confirmation_dialog: bool,
     #[serde(default)]
     pub require_ai_review_for_data_changes: bool,
@@ -249,6 +251,8 @@ pub struct ExportedProfile {
     pub application_name: String,
     pub auto_wrap_rollback: bool,
     pub block_all_but_select: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_approved_changes: bool,
     /// Added after the first export format shipped; defaults off when reading
     /// older bundles.
     #[serde(default)]
@@ -578,6 +582,7 @@ pub fn export_profile(profile: &ConnectionProfile) -> ExportedProfile {
         application_name: profile.application_name.clone(),
         auto_wrap_rollback: profile.auto_wrap_rollback,
         block_all_but_select: profile.block_all_but_select,
+        require_approved_changes: profile.require_approved_changes,
         confirm_data_changes: profile.confirm_data_changes,
         allow_unbounded_mutations: profile.allow_unbounded_mutations,
         production_override: profile.production_override,
@@ -697,6 +702,7 @@ impl ExportedProfile {
             application_name: self.application_name.clone(),
             auto_wrap_rollback: self.auto_wrap_rollback,
             block_all_but_select: self.block_all_but_select,
+            require_approved_changes: self.require_approved_changes,
             confirm_data_changes: self.confirm_data_changes,
             allow_unbounded_mutations: self.allow_unbounded_mutations,
             confirm_redis_flush_commands: true,
@@ -1331,6 +1337,31 @@ mod tests {
         assert!(saved.get("tls_direct").is_none());
         let old: crate::connection::ConnectionProfile = serde_json::from_value(saved).unwrap();
         assert!(!old.tls_direct);
+    }
+
+    #[test]
+    fn approved_changes_rule_round_trips_and_older_profiles_stay_off() {
+        let mut profile = sql_profile("pg", "pg.internal");
+        assert!(!profile.require_approved_changes && !profile.selects_only());
+        profile.require_approved_changes = true;
+        assert!(profile.selects_only() && !profile.block_all_but_select);
+        let restored = export_profile(&profile).into_profile();
+        assert!(restored.require_approved_changes && !restored.block_all_but_select);
+
+        let mut saved = serde_json::to_value(&profile).unwrap();
+        let loaded: crate::connection::ConnectionProfile =
+            serde_json::from_value(saved.clone()).unwrap();
+        assert!(loaded.require_approved_changes);
+        saved
+            .as_object_mut()
+            .unwrap()
+            .remove("require_approved_changes");
+        let old: crate::connection::ConnectionProfile = serde_json::from_value(saved).unwrap();
+        assert!(!old.require_approved_changes);
+
+        profile.require_approved_changes = false;
+        let json = serde_json::to_string(&export_profile(&profile)).unwrap();
+        assert!(!json.contains("require_approved_changes"), "{json}");
     }
 
     #[test]

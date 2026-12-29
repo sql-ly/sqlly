@@ -641,6 +641,7 @@ impl ConnectionManagement {
             tls_key_input,
             tls_mode_select,
             block_select: false,
+            approved_changes: false,
             rollback: false,
             editing_id: None,
             duplicate_of: None,

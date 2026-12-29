@@ -11814,6 +11814,10 @@
           "value": "Copia enmascarada…",
           "location": "Command Palette → Tools commands: opens Masked Copy"
         },
+        "data_change": {
+          "value": "Cambio de datos…",
+          "location": "Command Palette → Tools commands: command title that opens the Data Change window for previewed and approved UPDATE and DELETE statements."
+        },
         "query_profiler": {
           "location": "Command Palette → Tools commands: command title that opens the SQL Server Query Profiler.",
           "value": "Analizador de consultas…"
@@ -12997,6 +13001,10 @@
         "location": "New/Edit Connection dialog → Connection options: checkbox label among the safety checkboxes; when ticked, only SELECT (read) statements are allowed to run on this connection. Forced on for Production environments.",
         "value": "Bloquear todo excepto SELECT"
       },
+      "approved_changes_label": {
+        "location": "New/Edit Connection dialog → Connection options: checkbox label under “Block all but SELECT”; when ticked, direct data changes are refused on this connection and only an approved change request can change data.",
+        "value": "Exigir una solicitud aprobada para los cambios de datos"
+      },
       "browse_private_key_button": {
         "location": "New/Edit Connection dialog → Tunnel / Proxy → SSH tunnel: button beside the Private key file field (key-file authentication) that opens a file picker to choose the SSH private key.",
         "value": "Examinar…"
@@ -13568,6 +13576,10 @@
       "summary_select_only": {
         "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: the guardrail that blocks everything but SELECT is on.",
         "value": "Solo SELECT"
+      },
+      "summary_approved_changes": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: data changes need an approved change request.",
+        "value": "Solo cambios aprobados"
       },
       "summary_rollback": {
         "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: the guardrail that wraps execution in a transaction and rolls it back is on.",
@@ -14857,9 +14869,17 @@
         "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: grey explanation under the “Require AI review for data changes” checkbox; data-changing statements must get an AI-written review before they run.",
         "value": "Requerir una revisión generada por IA antes de ejecutar instrucciones que modifiquen datos."
       },
+      "safety_approved_changes_description": {
+        "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: grey explanation under the “Require an approved request for data changes” checkbox.",
+        "value": "Rechaza los cambios directos de datos. Aquí solo una solicitud de cambio aprobada puede modificar los datos."
+      },
       "safety_ai_review_label": {
         "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: checkbox label (also a row label in Connection Management’s entity editor) that requires an AI review before INSERT, UPDATE, DELETE and similar statements run.",
         "value": "Requerir revisión de IA para los cambios de datos"
+      },
+      "safety_approved_changes_label": {
+        "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: checkbox label (also a row label in Connection Management’s entity editor) that refuses direct data changes on every connection of this client, project or environment.",
+        "value": "Exigir una solicitud aprobada para los cambios de datos"
       },
       "safety_confirmation_description": {
         "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: grey explanation under the confirmation-dialog checkbox; the user is asked to confirm before any data-changing statement runs.",
@@ -16023,9 +16043,17 @@
         "location": "Connections & Settings dialog → Connections pane → Connection list: small badge on a saved connection row that has “Block all but SELECT” turned on, meaning only read queries are allowed; keep SELECT as the SQL keyword.",
         "value": "Solo SELECT"
       },
+      "approved_changes_badge": {
+        "location": "Connections & Settings dialog → Connections pane → Connection list: small badge on a saved connection row that has “Require an approved request for data changes” turned on.",
+        "value": "Solo cambios aprobados"
+      },
       "select_only_label": {
         "location": "Connections & Settings dialog → Connections pane → Connection form → Safety group: checkbox label; when on, the connection refuses any statement other than SELECT. Keep SELECT as the SQL keyword.",
         "value": "Bloquear todo menos SELECT"
+      },
+      "approved_changes_label": {
+        "location": "Connections & Settings dialog → Connections pane → Connection form → Safety group: checkbox label under “Block all but SELECT”; when on, direct data changes are refused and only an approved change request can change data.",
+        "value": "Exigir una solicitud aprobada para los cambios de datos"
       },
       "select_project_to_remove": {
         "location": "Connections & Settings dialog → Projects pane → Footer status line: message after clicking − below the project list when no project is selected.",
@@ -18000,6 +18028,10 @@
       "strip_code": {
         "location": "Query editor → right-click menu → Program Code submenu, and Settings → Keybindings: replaces a selected string literal from program code with the SQL inside it.",
         "value": "Extraer el SQL del código"
+      },
+      "change_data_safely": {
+        "value": "Cambiar datos de forma segura…",
+        "location": "Editor → Right-click menu (standard commands): command: open the Data Change window with the selected UPDATE or DELETE, or the one under the caret, to preview it before anything changes."
       }
     },
     "date_helper": {
@@ -33876,6 +33908,10 @@
       "report_servers": {
         "value": "Servidores de informes",
         "location": "Menu bar → Tools menu: item opening the Report Servers tab for SQL Server Reporting Services and Power BI Report Server."
+      },
+      "data_change": {
+        "value": "Cambio de datos…",
+        "location": "Application menu bar → Tools menu: menu item that opens the Data Change window, where one UPDATE or DELETE is previewed, approved, run and undone."
       }
     },
     "view": {
@@ -37179,6 +37215,10 @@
         "location": "Tools → Data Transfer dialog → Plan summary box: red blocking error (Run transfer disabled) when the chosen target connection is routed through a relay instead of connecting directly.",
         "value": "La transferencia de datos necesita una conexión directa con el destino"
       },
+      "target_gone": {
+        "location": "Data Transfer → error below the form: shown when the chosen target connection was deleted, or leads to another server, while the window was open.",
+        "value": "La conexión de destino se eliminó o ahora lleva a otro servidor. Elija de nuevo un destino."
+      },
       "empty_table_instructions": {
         "location": "Tools → Data Transfer dialog → Table list: dimmed hint shown in the empty table checklist before a source database is chosen, telling the user to pick one so its tables appear.",
         "value": "Elige una base de datos de origen para ver sus tablas."
@@ -37254,6 +37294,18 @@
       "plan_row_estimate_unknown": {
         "location": "Tools → Data Transfer dialog → Plan summary box: line of the planned-transfer preview saying the number of rows to copy is not known in advance.",
         "value": "Estimación de filas: desconocida"
+      },
+      "plan_target_database": {
+        "location": "Tools → Data Transfer dialog → Plan summary box: first line for a target without schemas, several tables.",
+        "value": "{table_count} tabla(s) → {profile_name} / {database_name}"
+      },
+      "schema_is_another_database": {
+        "location": "Data Transfer → Plan summary box: note shown when the schema field names another database than the chosen target on MySQL, MariaDB or ClickHouse.",
+        "value": "«Esquema de destino» indica la base de datos {schema_name}, no la base de datos de destino {database_name}. Las filas van a {schema_name}."
+      },
+      "plan_target_database_one": {
+        "location": "Tools → Data Transfer dialog → Plan summary box: first line for a target without schemas, one table.",
+        "value": "{table_count} tabla → {profile_name} / {database_name}"
       },
       "plan_target_summary": {
         "location": "Tools → Data Transfer dialog → Plan summary box: first preview line when several tables are checked; {table_count} tables copied to connection {profile_name}, database {database_name}, schema {schema_name}. Plural variant.",
@@ -44313,6 +44365,10 @@
         "location": "Engine-aware actions → Capability error: wrapper shown when the connected server cannot perform the requested operation.",
         "value": "Funcionalidad del servidor no compatible: {detail}"
       },
+      "approved_changes_only": {
+        "location": "Bulk writes outside the query editor (data transfer, restore from file, DACPAC publish, BACPAC import) → error detail, shown after a “Permission denied:” prefix, when the target connection only accepts data changes through an approved change request.",
+        "value": "esta conexión solo acepta cambios de datos mediante una solicitud de cambio aprobada"
+      },
       "connection": {
         "location": "Connection operations → Error presentation: wrapper shown when a server connection fails; preserve the raw diagnostic detail.",
         "value": "Error de conexión: {detail}"
@@ -44702,6 +44758,10 @@
       "wallet_folder_invalid": {
         "value": "La carpeta del wallet «{folder}» tiene un carácter que Oracle no acepta.",
         "location": "Oracle Connection → Wallet: error when the wallet folder path has a quote or control character that a connect descriptor cannot carry."
+      },
+      "service_name_invalid": {
+        "location": "Connection editor → Oracle → Test connection and Connect: error that the service name or SID has a character that Oracle reads as part of the address; {database} is what was entered.",
+        "value": "\"{database}\" no es un nombre de servicio ni un SID de Oracle válido. Usa solo letras, dígitos y _ $ # . - o introduce una cadena de conexión completa como servidor."
       }
     },
     "pg": {
@@ -56155,12 +56215,20 @@
         "select_only": {
           "location": "Row Editor → Connection Policy: reason shown when the SELECT-only connection policy prevents row editing.",
           "value": "esta conexión solo permite instrucciones SELECT"
+        },
+        "approved_changes": {
+          "location": "Row Editor → Connection Policy: reason shown when row editing is unavailable because the connection only accepts data changes through an approved change request.",
+          "value": "esta conexión solo acepta cambios de datos mediante una solicitud de cambio aprobada"
         }
       },
       "errors": {
         "select_only_blocked": {
           "value": "Permiso denegado: esta conexión solo permite instrucciones SELECT",
           "location": "Results grid → Row editing → Save or delete row: error when the connection's SELECT-only policy refuses a row insert, update, or delete."
+        },
+        "approved_changes_blocked": {
+          "value": "Permiso denegado: esta conexión solo acepta cambios de datos mediante una solicitud de cambio aprobada",
+          "location": "Results grid → Row editing → Save or delete row: error when a row insert, update or delete is refused because the connection only accepts data changes through an approved change request."
         },
         "auto_rollback_blocked": {
           "value": "Permiso denegado: esta conexión revierte automáticamente los cambios de datos; las ediciones de filas no se conservarían",
@@ -57328,6 +57396,38 @@
           "location": "Data Transfer → ClickHouse Upsert: capability guidance shown when upsert is requested for ClickHouse.",
           "value": "{table_name}: ClickHouse no tiene upsert (las filas se anexan y los duplicados no se combinan); usa Anexar o Truncar y luego insertar"
         },
+        "same_table": {
+          "location": "Data Transfer → Safety Error: the transfer was refused because a table would be written into itself; {table_name} is the source table.",
+          "value": "{table_name} es a la vez origen y destino. No se cambió nada. Elige otra base de datos o esquema de destino."
+        },
+        "same_target": {
+          "location": "Data Transfer → Safety Error: refused because two chosen source tables have the same target table.",
+          "value": "{first_table} y {second_table} irían a la misma tabla de destino, y la segunda reemplazaría a la primera. No se cambió nada. Transfiérelas de una en una, a esquemas distintos."
+        },
+        "commit_unknown": {
+          "location": "Data Transfer → Table Error: shown when the final save of a table failed, so its result is not known; keep {detail} last.",
+          "value": "{table_name}: puede que las filas se hayan guardado o no, porque el guardado terminó con un error. Mira la tabla de destino antes de repetir la transferencia. {detail}"
+        },
+        "maybe_same_table": {
+          "location": "Data Transfer → Safety Error: emptying was refused because both servers may hold the same table; {table_name} is the source table.",
+          "value": "SQLly no puede saber si {table_name} en el destino es la misma tabla que en el origen, y vaciarla podría borrar las filas del origen. No se cambió nada. Comprueba que el destino no sea el origen ni una copia que se mantiene sincronizada con él. Después vacía tú la tabla de destino y usa el modo de anexar."
+        },
+        "delete_changes_child": {
+          "location": "Data Transfer → Safety Error: emptying a MySQL table was refused because of a cascading foreign key; {child_table} is the other table.",
+          "value": "{table_name}: vaciar la tabla de destino también borraría o cambiaría filas de {child_table}, porque una clave externa de esa tabla la sigue. No se cambió nada. Usa el modo upsert o cambia antes la clave externa."
+        },
+        "mixed_timestamps": {
+          "location": "Data Transfer → MySQL Check: refusal before the first write; TIMESTAMP and DATETIME are MySQL types and stay as they are.",
+          "value": "{table_name}, columna {column_name}: la columna de destino es un TIMESTAMP y la de origen no tiene zona horaria. Junto a una columna con zona horaria, sus horas se desplazarían. No se ha cambiado nada. Convierta la columna de destino en DATETIME o transfiera a una tabla nueva."
+        },
+        "value_would_change": {
+          "location": "Data Transfer → Value Error: a value would not stay the same in the target column; {data_type} is the type of the target column.",
+          "value": "{table_name}, columna {column_name}: {value} no se puede guardar como {data_type} sin modificarlo"
+        },
+        "column_failed": {
+          "location": "Data Transfer → Value Error: the server refused a value; {detail} is the server's own message, kept as it is.",
+          "value": "{table_name}, columna {column_name}: {detail}"
+        },
         "unsupported_upsert": {
           "location": "Data Transfer → Upsert: capability guidance shown when upsert is requested for a database engine that does not support it.",
           "value": "{table_name}: Este motor de base de datos no admite upsert; usa Anexar o Truncar y luego insertar"
@@ -57342,6 +57442,10 @@
         }
       },
       "mapping": {
+        "default_scale": {
+          "location": "Data Transfer → Type Mapping Warnings: the source column has no precision, so the target type is a guess; more decimal places than it has are rounded.",
+          "value": "{table_name}.{column_name}: {source_type} → {target_type} (no se conoce la precisión; los decimales de más se redondean)"
+        },
         "encoded": {
           "location": "Data Transfer → Type Mapping Warnings: notice showing the storage encoding selected for a column.",
           "value": "{table_name}.{column_name}: {source_type} → {target_type} (codificado como {storage})"
@@ -57367,6 +57471,22 @@
         "identity_not_recreated": {
           "location": "Data Transfer → Create Table Warnings: notice shown when identity or auto-increment behavior is omitted.",
           "value": "la identidad o el autoincremento no se recrea en el destino"
+        },
+        "mysql_delete": {
+          "location": "Data Transfer → Plan summary box: note for MySQL and MariaDB targets in the truncate mode, shown before the start. Keep SQL words.",
+          "value": "Las filas antiguas se borran en la misma transacción que la copia, así que vuelven si falla. AUTO_INCREMENT sigue contando. SQLly usa TRUNCATE, que no se puede deshacer, si la tabla tiene triggers de borrado, una clave externa a sí misma sin CASCADE o un motor sin transacciones, o si tu usuario quizá no ve todas las claves externas."
+        },
+        "truncate_not_undone": {
+          "location": "Data Transfer → Truncate Warnings: notice for one MySQL table, shown before it is emptied and in the summary. Keep TRUNCATE.",
+          "value": "{table_name}: vaciada con TRUNCATE. Si la transferencia falla, las filas antiguas del destino no vuelven."
+        },
+        "time_rounded": {
+          "location": "Data Transfer → Value Conversion Warnings: notice shown when a source time has more decimal places than the target keeps.",
+          "value": "{table_name}.{column_name}: las horas se redondearon a microsegundos, la máxima precisión del destino"
+        },
+        "stored_as_utc": {
+          "location": "Data Transfer → Value Conversion Warnings: the target has no type with a time zone, so moments are stored in UTC.",
+          "value": "{table_name}: las horas con zona horaria se guardan en UTC, porque el destino no guarda la zona horaria"
         },
         "non_finite_null": {
           "location": "Data Transfer → Value Conversion Warnings: notice shown when non-finite floating-point values are written as NULL.",
@@ -59820,6 +59940,10 @@
           "value": "{profile_name} está marcada como producción. La copia enmascarada no escribe en conexiones con esa marca.",
           "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (production target)."
         },
+        "approved_target": {
+          "value": "{profile_name} solo admite cambios mediante una solicitud aprobada, así que no puede ser el destino.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (approved target)."
+        },
         "read_only_target": {
           "value": "{profile_name} solo permite leer, así que no puede ser el destino.",
           "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (read only target)."
@@ -60239,6 +60363,366 @@
         "display_mask": {
           "value": "Esta columna está enmascarada en la cuadrícula de resultados.",
           "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (display mask)."
+        }
+      }
+    },
+    "data_change": {
+      "errors": {
+        "already_run": {
+          "value": "Esta solicitud ya se ejecutó. Cree una nueva para volver a cambiar los datos",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request was run before."
+        },
+        "already_undone": {
+          "value": "Ese cambio ya se deshizo",
+          "location": "Data Change window and sqlly-cli change commands → error message: the run was undone before."
+        },
+        "ambiguous": {
+          "value": "Parte de esta instrucción significa cosas distintas según la configuración del servidor (normalmente una barra invertida o unas comillas dobles dentro de un valor). Escríbala de otra forma",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL can be read in two ways, depending on the server's settings."
+        },
+        "assignment": {
+          "value": "Escriba el nuevo valor de {column} como columna = valor",
+          "location": "Data Change window and sqlly-cli change commands → error message: a part of the SET list is not “column = value”; {column} is a column name."
+        },
+        "busy": {
+          "value": "Hay otro cambio en ejecución en este equipo. Espere a que termine",
+          "location": "Data Change window and sqlly-cli change commands → error message: a second change was started while one is running."
+        },
+        "cancelled": {
+          "value": "Detenido antes de confirmar nada",
+          "location": "Data Change window and sqlly-cli change commands → error message: the person cancelled the preview or the run in time."
+        },
+        "clock": {
+          "value": "Las fechas de esta solicitud no tienen sentido en este equipo. Compruebe el reloj y créela de nuevo",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request's creation or expiry date cannot be right."
+        },
+        "column_twice": {
+          "value": "La columna {column} se asigna dos veces",
+          "location": "Data Change window and sqlly-cli change commands → error message: a column appears twice in the SET list; {column} is its name."
+        },
+        "column_type": {
+          "value": "SQLLY no puede cambiar {column} de forma segura: la genera la base de datos o tiene un tipo que SQLLY no puede registrar con exactitud",
+          "location": "Data Change window and sqlly-cli change commands → error message: a column cannot be changed through a request; {column} is its name."
+        },
+        "database": {
+          "value": "La base de datos informó de un error: {detail}",
+          "location": "Data Change window and sqlly-cli change commands → error message: an error the database returned; {detail} is its own message."
+        },
+        "drifted": {
+          "value": "Los datos cambiaron desde la revisión, así que la aprobación ya no corresponde. Vuelva a obtener la vista previa",
+          "location": "Data Change window and sqlly-cli change commands → error message: the rows no longer hold the values that were reviewed."
+        },
+        "engine_unsupported": {
+          "value": "Las solicitudes de cambio no están disponibles en {engine_name}: SQLLY no puede garantizar que allí se revierta una discrepancia",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection's database engine is not supported; {engine_name} is the product name."
+        },
+        "expired": {
+          "value": "Esta solicitud ha vencido. Vuelva a obtener la vista previa del cambio y cree una nueva",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request's expiry date has passed."
+        },
+        "hidden_characters": {
+          "value": "La instrucción contiene caracteres invisibles que cambian su aspecto en pantalla. Quítelos",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL contains characters that cannot be seen."
+        },
+        "history_damaged": {
+          "value": "El historial de cambios se editó o se dañó en la línea {line}: {path}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the history file was tampered with or is broken; {line} is a line number, {path} the file."
+        },
+        "instead_trigger": {
+          "value": "El desencadenador {name} sustituye esta instrucción por su propio trabajo, así que SQLLY no puede saber qué cambiaría",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table has an INSTEAD OF trigger; {name} is the trigger's name."
+        },
+        "key_changed": {
+          "value": "{column} forma parte de la clave primaria. Una solicitud de cambio no puede modificarla, porque ya no se podrían seguir las filas",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement sets a primary key column; {column} is its name."
+        },
+        "key_not_unique": {
+          "value": "Dos filas coincidentes tienen la misma clave, así que SQLLY no podría distinguirlas",
+          "location": "Data Change window and sqlly-cli change commands → error message: two matching rows share a key."
+        },
+        "key_type": {
+          "value": "SQLLY no puede leer con exactitud la columna de clave {column}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the key column's type is not supported; {column} is its name."
+        },
+        "keyring": {
+          "value": "SQLLY necesita el almacén de credenciales de este equipo para las solicitudes de cambio: {detail}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the system credential store failed; {detail} is its own message."
+        },
+        "left_to_right": {
+          "value": "{column} usa {used_column}, que la misma instrucción cambia antes. MySQL usaría ahí el valor nuevo. Ponga {column} antes en la lista SET o divida el cambio",
+          "location": "Data Change window and sqlly-cli change commands → error message: MySQL would use a value the same UPDATE has just changed; {column} is set from {used_column}."
+        },
+        "no_column": {
+          "value": "{table} no tiene ninguna columna {column}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement sets a column that does not exist; {table} and {column} are names."
+        },
+        "no_count": {
+          "value": "La base de datos no indicó cuántas filas coinciden",
+          "location": "Data Change window and sqlly-cli change commands → error message: the row count came back empty."
+        },
+        "no_images": {
+          "value": "Los valores anteriores de esta ejecución no están en este equipo o ya no se pueden leer",
+          "location": "Data Change window and sqlly-cli change commands → error message: the values needed for undo or for checking an outcome are missing."
+        },
+        "no_key": {
+          "value": "{table} no tiene clave primaria, así que SQLLY no podría distinguir sus filas ni restaurarlas",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table has no primary key; {table} is its name."
+        },
+        "no_name": {
+          "value": "Escriba primero su nombre, para que los demás vean quién solicitó y quién aprobó",
+          "location": "Data Change window and sqlly-cli change commands → error message: a request or decision was signed before a name was entered."
+        },
+        "no_reason": {
+          "value": "Indique por qué es necesario este cambio",
+          "location": "Data Change window and sqlly-cli change commands → error message: a request was created without a reason."
+        },
+        "no_rows": {
+          "value": "No coincide ninguna fila, así que no hay nada que solicitar",
+          "location": "Data Change window and sqlly-cli change commands → error message: a request was created although nothing matches the WHERE clause."
+        },
+        "no_run": {
+          "value": "No existe esa ejecución en el historial",
+          "location": "Data Change window and sqlly-cli change commands → error message: the run to look up does not exist."
+        },
+        "no_table": {
+          "value": "No existe la tabla {table} en esta base de datos, o este usuario no puede verla",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table was not found; {table} is the name as written."
+        },
+        "no_where": {
+          "value": "Esta instrucción no tiene cláusula WHERE, así que cambiaría todas las filas. Una solicitud de cambio necesita una",
+          "location": "Data Change window and sqlly-cli change commands → error message: the UPDATE or DELETE has no WHERE clause."
+        },
+        "not_a_request": {
+          "value": "Esto no es una solicitud de cambio que SQLLY pueda leer: {detail}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the chosen file is not a request file; {detail} says what is wrong."
+        },
+        "not_approved": {
+          "value": "Este cambio necesita antes la aprobación de una segunda persona",
+          "location": "Data Change window and sqlly-cli change commands → error message: nobody has approved the request yet."
+        },
+        "not_transactional": {
+          "value": "{table} no es una tabla normal que SQLLY pueda bloquear y revertir (es una vista, una tabla con reglas de reescritura o usa un motor de almacenamiento sin transacciones)",
+          "location": "Data Change window and sqlly-cli change commands → error message: the object is a view or a table without transactions; {table} is its name."
+        },
+        "other_database": {
+          "value": "Escriba la tabla como esquema.tabla. Una solicitud de cambio solo abarca la base de datos de la conexión",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement names a table in another database."
+        },
+        "other_images": {
+          "value": "Estos valores registrados pertenecen a otra ejecución",
+          "location": "Data Change window and sqlly-cli change commands → error message: an undo file was given that does not fit the run."
+        },
+        "other_target": {
+          "value": "Esta solicitud se creó para {target}, no para esta conexión",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request belongs to another server or database; {target} names it."
+        },
+        "outcome_open": {
+          "value": "Una ejecución anterior de esta solicitud terminó sin una respuesta clara de la base de datos. Compruebe antes su resultado en el historial",
+          "location": "Data Change window and sqlly-cli change commands → error message: an earlier run of the same request has an unknown result."
+        },
+        "own_request": {
+          "value": "Usted escribió esta solicitud, así que otra persona debe aprobarla",
+          "location": "Data Change window and sqlly-cli change commands → error message: the author tried to approve their own request."
+        },
+        "person_key": {
+          "value": "Eso no es una clave de firma de SQLLY. Pida a su colega que la copie de Cambio de datos > Personas",
+          "location": "Data Change window and sqlly-cli change commands → error message: the text entered as a colleague's key is not a key. “Data Change > People” is where it is found."
+        },
+        "person_known": {
+          "value": "Esa clave ya está en la lista, como {name}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the key to add is already trusted; {name} is the name it has in the list."
+        },
+        "person_name": {
+          "value": "Escriba el nombre de la persona",
+          "location": "Data Change window and sqlly-cli change commands → error message: a colleague was added without a name."
+        },
+        "read_only": {
+          "value": "Esta conexión es de solo lectura en este momento. Una aprobación no cambia eso: desbloquee antes la escritura o cambie la configuración de seguridad de la conexión",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection refuses writes: SELECT-only, or production not unlocked."
+        },
+        "rejected": {
+          "value": "{name} rechazó esta solicitud",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request was turned down; {name} is the person."
+        },
+        "relayed": {
+          "value": "Las solicitudes de cambio necesitan una conexión directa; esta pasa por un relé",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection goes through a SQLLY relay."
+        },
+        "rollback_wrap": {
+          "value": "Esta conexión revierte todos los cambios, así que un cambio aprobado no se conservaría",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection's settings undo every change after it ran."
+        },
+        "row_count": {
+          "value": "La instrucción cambió {changed} filas, pero se aprobaron {expected}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement hit another number of rows, so nothing was kept; {changed} and {expected} are numbers."
+        },
+        "rows_now": {
+          "value": "Ahora coinciden {found} filas, pero se aprobaron {expected}",
+          "location": "Data Change window and sqlly-cli change commands → error message: another number of rows matches than at the review; {found} and {expected} are numbers."
+        },
+        "rows_unexpected": {
+          "value": "Tras ejecutar la instrucción, las filas no estaban en el estado revisado",
+          "location": "Data Change window and sqlly-cli change commands → error message: the rows read back before the commit were not as reviewed, so nothing was kept."
+        },
+        "shape_changed": {
+          "value": "Las columnas, los desencadenadores o las claves foráneas de la tabla no son los de la vista previa: cambiaron o este inicio de sesión ve otros. Vuelva a obtenerla",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table definition is not the one that was previewed."
+        },
+        "statement_part": {
+          "value": "Una solicitud de cambio no puede contener {part}: SQLLY no podría mostrar con exactitud qué filas cambia",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL uses something a request does not allow; {part} is an SQL word such as LIMIT or a function name."
+        },
+        "statement_shape": {
+          "value": "Una solicitud de cambio es un único UPDATE o DELETE sobre una tabla, con una cláusula WHERE",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL is not a single UPDATE or DELETE."
+        },
+        "statement_too_long": {
+          "value": "La instrucción es demasiado larga para una solicitud de cambio (el máximo es 256 KB)",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL is larger than a request may be."
+        },
+        "storage": {
+          "value": "SQLLY no pudo leer o escribir sus registros de cambios: {detail}",
+          "location": "Data Change window and sqlly-cli change commands → error message: a file of the history, the people list or a request could not be read or written; {detail} is the system's message."
+        },
+        "stored_differently": {
+          "value": "La base de datos guardó en {column} algo distinto del valor revisado, por ejemplo por un desencadenador o una conversión de tipo",
+          "location": "Data Change window and sqlly-cli change commands → error message: a stored value is not the reviewed one, so nothing was kept; {column} is a column name."
+        },
+        "tampered": {
+          "value": "Esta solicitud se modificó después de firmarse, así que sus firmas ya no coinciden. No se puede aprobar ni ejecutar",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request file was edited by hand after it was signed."
+        },
+        "too_many_rows": {
+          "value": "Coinciden {row_count} filas. Una solicitud de cambio abarca como máximo {limit}; divídala en otras más pequeñas",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement matches more rows than allowed; {row_count} and {limit} are numbers."
+        },
+        "too_much_data": {
+          "value": "Las filas coincidentes ocupan más de 64 MB, demasiado para registrarlas y poder deshacer. Divida el cambio en otros más pequeños",
+          "location": "Data Change window and sqlly-cli change commands → error message: the matching rows are too large to store for undo."
+        },
+        "undo_conflict": {
+          "value": "No se deshizo nada: estas filas cambiaron después de la ejecución: {rows}",
+          "location": "Data Change window and sqlly-cli change commands → error message: rows were changed again after the run, so undo was refused; {rows} lists their keys."
+        },
+        "undo_conflict_masked": {
+          "value": "No se deshizo nada: algunas filas cambiaron después de la ejecución. Su clave está enmascarada, así que esta es su posición entre las filas de este cambio, contando desde 1: {rows}",
+          "location": "Data Change window and sqlly-cli change commands → error message: rows were changed again after the run and their key is masked; {rows} lists their positions, such as 2, 5."
+        },
+        "undo_file_exists": {
+          "value": "El archivo para deshacer ya existe. Elija otro nombre para no perder uno anterior",
+          "location": "Data Change window and sqlly-cli change commands → error message: the file chosen for the recorded values is already there."
+        },
+        "undo_insert": {
+          "value": "Las filas restauradas no se pueden volver a eliminar deshaciendo. Escriba en su lugar una nueva solicitud DELETE",
+          "location": "Data Change window and sqlly-cli change commands → error message: an undo of an undone DELETE was requested."
+        },
+        "undo_shape": {
+          "value": "Las columnas o la clave de la tabla cambiaron desde la ejecución, así que los valores registrados ya no encajan",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table definition no longer fits the recorded values."
+        },
+        "unknown_approver": {
+          "value": "La aprobó {name}, cuya clave no está en su lista de personas de confianza. Compare con esa persona la huella de la clave y añádala",
+          "location": "Data Change window and sqlly-cli change commands → error message: the approver's key is not trusted here; {name} is the name they claim."
+        },
+        "unknown_author": {
+          "value": "La clave del autor ({name}) no está en su lista de personas de confianza, así que SQLLY no puede saber si el autor y quien aprueba son dos personas",
+          "location": "Data Change window and sqlly-cli change commands → error message: the author's key is not trusted here; {name} is the name they claim."
+        },
+        "version": {
+          "value": "Esta solicitud se creó con otra versión de SQLLY. Actualice ambos equipos y créela de nuevo",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request file has another format version."
+        },
+        "was_rolled_back": {
+          "value": "Las filas conservan sus valores anteriores, así que el cambio no se guardó",
+          "location": "Data Change window and sqlly-cli change commands → error message: the outcome check found that the run was not kept."
+        },
+        "key_checks_off": {
+          "value": "SQLLY no pudo activar las comprobaciones de claves externas en esta conexión. Sin ellas, un cambio podría dejar filas en otras tablas que no apuntan a nada",
+          "location": "Tools menu → Data Change window: refusal when a MySQL connection does not keep foreign key checks switched on."
+        },
+        "other_warnings": {
+          "value": "Las filas son las revisadas, pero las advertencias no. Este inicio de sesión o esta conexión puede ver o hacer otra cosa, o cambió un trigger o una tabla vinculada. Vuelva a obtener la vista previa",
+          "location": "Data Change window and sqlly-cli change commands → error message: the reviewed rows are the same, but the list of warnings differs from the approved one."
+        },
+        "outcome_contradicted": {
+          "value": "La respuesta de la base de datos y las filas no aclaran cómo terminó una ejecución anterior de esta solicitud. Si Comprobar resultado tampoco lo aclara, revise las filas y cree una solicitud nueva, porque esta no puede ejecutarse otra vez",
+          "location": "Data Change window and sqlly-cli change commands → error message: a request cannot run again because an earlier run ended with contradictory answers."
+        },
+        "masked_by_server": {
+          "value": "La base de datos oculta los valores reales de {columns} a este inicio de sesión, así que SQLLY no podría mostrarlos ni restaurarlos. Usa un inicio de sesión que pueda verlos",
+          "location": "Tools menu → Data Change window: refusal when SQL Server masks or encrypts columns for this login; {columns} lists them."
+        },
+        "masked_undo": {
+          "value": "Enmascaradas en esta conexión: {columns}. El script mostraría los valores registrados. Deshacer los restaura sin mostrarlos. Si se rechaza porque una fila cambió desde la ejecución, elige «No enmascarar nunca en esta conexión» para estas columnas en el menú de columna de un resultado, o desactiva el enmascaramiento en Configuración. Después, vuelve a obtener el script",
+          "location": "Data Change window → History tab → Copy Undo Script, and sqlly-cli change undo --script: refusal because the script would show masked values; {columns} lists the masked columns."
+        },
+        "connections_damaged": {
+          "value": "No se pueden leer las conexiones guardadas en {file}, así que SQLLY no sabe qué columnas están enmascaradas en ellas: {detail}. Repara el archivo o restáuralo desde una copia de seguridad y vuelve a iniciar SQLLY",
+          "location": "Data Change window and sqlly-cli change commands → error message: the file with the saved connections is damaged; {file} is its path, {detail} the system's message."
+        },
+        "run_masks_unknown": {
+          "value": "La conexión de esta ejecución ya no está guardada y la ejecución se registró sin sus columnas enmascaradas, así que SQLLY no sabe qué valores ocultar. Vuelve a añadir la conexión con sus máscaras y luego obtén el script. Deshacer sigue funcionando",
+          "location": "Data Change window → History tab → Copy Undo Script, and sqlly-cli change undo --script: refusal for a run whose connection was deleted and whose record does not name its masked columns."
+        },
+        "masking_rules_damaged": {
+          "value": "No se pueden leer las reglas de enmascaramiento de {file}, así que SQLLY no sabe qué valores ocultar: {detail}. Restaura el archivo desde una copia de seguridad o elimínalo para volver a empezar con las reglas integradas",
+          "location": "Data Change window and sqlly-cli change commands → error message: the file with the masking rules is damaged or cannot be opened; {file} is its path, {detail} the system's message."
+        },
+        "masks_changed": {
+          "value": "Enmascaradas desde que se creó esta vista previa: {columns}. Vuelve a crear la vista previa del cambio para que se omitan sus valores",
+          "location": "Data Change window → Save Request or Run → error message: a masking rule or connection mask was added after the preview; {columns} lists the columns it hides now."
+        },
+        "masked_undo_off": {
+          "value": "Pueden contener una copia de un valor enmascarado: {columns}. El script mostraría los valores registrados. Deshacer los restaura sin mostrarlos. Si se rechaza porque una fila cambió desde la ejecución, desactiva el enmascaramiento en Configuración, obtén el script y vuelve a activarlo",
+          "location": "Data Change window → History tab → Copy Undo Script, and sqlly-cli change undo --script: refusal because a changed column may hold a copy of a masked value and no exception would help; {columns} lists the changed columns."
+        },
+        "masked_undo_file": {
+          "value": "Enmascaradas en esta conexión: {columns}. Un archivo para deshacer contendría los valores registrados en texto sin cifrar. Ejecuta esto en un equipo con almacén de credenciales, que los guarda cifrados, o elige «No enmascarar nunca en esta conexión» para estas columnas",
+          "location": "Terminal → sqlly-cli change run → --undo-file error message: refusal because the readable undo file would hold masked values; {columns} lists the masked columns."
+        },
+        "row_function": {
+          "value": "SQLLY no puede saber si {name} es aquí una columna o una llamada a la función {name}(). Si es una columna de una subconsulta, cambia el nombre de la columna en la subconsulta. Si te refieres a la función, escribe {name}(…)",
+          "location": "Data Change window → Preview and sqlly-cli change commands → error message: PostgreSQL could read p.name as a column or as a function called with the row p; {name} is that name from the SQL."
+        },
+        "masked_undo_file_off": {
+          "value": "Pueden contener una copia de un valor enmascarado: {columns}. Un archivo para deshacer contendría los valores registrados en texto sin cifrar. Ejecuta esto en un equipo con almacén de credenciales, que los guarda cifrados, o desactiva el enmascaramiento en Configuración para esta ejecución",
+          "location": "Terminal → sqlly-cli change run → --undo-file error message: refusal because a changed column may hold a copy of a masked value and no exception would help; {columns} lists the changed columns."
+        },
+        "transaction": {
+          "value": "La base de datos no respetó la transacción que pidió SQLLY, así que no se podía garantizar una reversión",
+          "location": "Tools menu → Data Change window: refusal when the server opened or closed transactions differently than asked."
+        },
+        "trigger_unreadable": {
+          "value": "SQLLY no puede leer el desencadenador {name}, así que no puede comprobar que una reversión funcione. Usa un inicio de sesión con VIEW DEFINITION en la tabla",
+          "location": "Tools menu → Data Change window: refusal when SQL Server hides a trigger's text from this login; {name} is the trigger's name."
+        },
+        "encoding": {
+          "value": "Esta base de datos guarda el texto como {encoding}. SQLLY no podría garantizar que lo restaure con exactitud",
+          "location": "Data Change window and sqlly-cli change commands → error message: the database keeps text in an encoding SQLLY cannot restore byte for byte; {encoding} is its name, such as SQL_ASCII."
+        },
+        "identity_one_sided": {
+          "value": "El servidor se identificó solo en la vista previa o solo ahora, no las dos veces, así que SQLLY no puede saber si es el mismo servidor. Use un inicio de sesión con los mismos permisos o genere la vista previa de nuevo",
+          "location": "Data Change window and sqlly-cli change commands → error message: the server gave an identity either when the change was previewed or now, but not both times."
+        },
+        "inherited": {
+          "value": "Otras tablas heredan de {table} y sus filas también cambiarían. Indique la tabla que contiene las filas",
+          "location": "Data Change window and sqlly-cli change commands → error message: PostgreSQL table inheritance; {table} is the parent table."
+        },
+        "every_column": {
+          "value": "Este usuario no puede leer todas las columnas de {table}, así que SQLLY no podría restaurar por completo una fila eliminada. Usa un usuario que pueda leerlas todas",
+          "location": "Data Change window and sqlly-cli change commands → error message: a DELETE is refused because the database login may not read every column; {table} is a table name."
+        },
+        "key_lookup": {
+          "value": "SQLLY no pudo volver a encontrar {row_count} de las filas coincidentes por su clave, así que no podría comprobar el resultado ni deshacerlo",
+          "location": "Data Change window and sqlly-cli change commands → error message: matching rows were not found again when looked up by primary key; {row_count} is how many."
+        },
+        "text_not_exact": {
+          "value": "{column} contiene texto que no se conserva al leerlo y volver a escribirlo, así que SQLLY no podría restaurarlo con exactitud",
+          "location": "Data Change window and sqlly-cli change commands → error message: a text value would change if it were read and written back; {column} is a column name."
+        },
+        "tunnel_missing": {
+          "value": "Esta conexión usa un túnel guardado que no está disponible aquí, así que SQLLY podría acabar en otro servidor",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection names a saved tunnel that this computer or the command line cannot use."
         }
       }
     },
@@ -67532,6 +68016,12 @@
         "value": "Actualizar resumen"
       }
     },
+    "approved_changes": {
+      "refusal": {
+        "value": "Esta conexión solo acepta cambios de datos mediante una solicitud de cambio aprobada.",
+        "location": "Workbench → Status bar and tool dialogs → Refused write: reason shown when a write is refused on a connection that needs approved change requests (also the transaction mode tooltip, Maintenance and Object Editor, Redis key dialogs, Data Transfer, DACPAC, Restore from File and Lance tables)."
+      }
+    },
     "azure": {
       "arc_probing": {
         "location": "Status bar → Azure discovery → Link & Connect on an Arc instance: shown while SQLly checks which of an Azure Arc SQL Server's host names or IP addresses answers from this network before connecting; {name} is MACHINE or MACHINE\\INSTANCE.",
@@ -67870,6 +68360,34 @@
       "ai_catalog_unavailable": {
         "location": "Workbench → Status bar: message shown in the browser preview when the Build AI Cache and Embeddings or Clear AI Catalog Data command is run; names the feature that the browser build does not support.",
         "value": "El mantenimiento del catálogo de IA no está disponible"
+      },
+      "change_quit_title": {
+        "location": "Quit confirmation dialog → data change in progress: dialog title shown when the user quits SQLLY while a change or its undo is still running.",
+        "value": "Todavía se está ejecutando un cambio de datos"
+      },
+      "copy_quit_title": {
+        "location": "Quit confirmation dialog → masked copy in progress: dialog title shown when the user quits SQLLY while a masked copy is still running.",
+        "value": "Todavía se está ejecutando una copia enmascarada"
+      },
+      "copy_quit_description": {
+        "location": "Quit confirmation dialog → masked copy in progress: body text shown when the user quits SQLLY while a masked copy into a database is still running.",
+        "value": "Si sale ahora, la copia enmascarada queda sin terminar. Es posible que sus filas se deshagan y que las tablas que creó queden en el destino. Revise el destino antes de volver a iniciar la copia."
+      },
+      "script_quit_description": {
+        "location": "Quit confirmation dialog → masked copy in progress: body text shown when the user quits SQLLY while a masked copy that writes a script file is still running.",
+        "value": "Si sale ahora, la copia enmascarada se detiene sin escribir ningún archivo de script y tendrá que iniciarla de nuevo."
+      },
+      "change_quit_description": {
+        "location": "Quit confirmation dialog → data change in progress: body text shown when the user quits SQLLY while a change or its undo is still running.",
+        "value": "Si sale ahora, el cambio podría revertirse. Después, Comprobar resultado, en la pestaña Historial de la ventana de cambio de datos, muestra qué ocurrió. Si el cambio no aparece allí, SQLLY todavía no lo había confirmado."
+      },
+      "change_quit_confirm": {
+        "location": "Quit confirmation dialog → data change in progress: button that quits at once shown when the user quits SQLLY while a change or its undo is still running.",
+        "value": "Salir de todos modos"
+      },
+      "change_quit_cancel": {
+        "location": "Quit confirmation dialog → data change in progress: button that closes the dialog and lets the change finish shown when the user quits SQLLY while a change or its undo is still running.",
+        "value": "Esperar"
       },
       "ai_quit_cancel": {
         "location": "Quit confirmation dialog → AI run in progress: cancel button that closes the dialog and leaves SQLLY running so the AI Assistant can finish its answer.",
@@ -72000,6 +72518,10 @@
       "locked": {
         "location": "Workbench → status bar → read-only connection chip while writes are locked: connection mode label.",
         "value": "Solo lectura"
+      },
+      "approved_changes": {
+        "location": "Workbench → Status bar → Read-only connection chip: label shown instead of “Read-only” when the connection, or its client, project or environment, only accepts data changes through an approved change request.",
+        "value": "Solo cambios aprobados"
       },
       "unlocked": {
         "location": "Workbench → status bar → read-only connection chip while writes are temporarily unlocked: mode label followed by the unlock countdown in {remaining}.",
@@ -107203,6 +107725,14 @@
         "value": "Elija una base de datos de destino.",
         "location": "Tools → Masked Copy → Copy step: reason the button is off while no target database is chosen."
       },
+      "source_gone": {
+        "value": "La conexión de origen se eliminó o ahora lleva a otro servidor. Elija de nuevo un origen.",
+        "location": "Tools → Masked Copy → Copy step: reason the button is off when the source connection was deleted or leads to another server since it was chosen."
+      },
+      "target_gone": {
+        "value": "La conexión de destino se eliminó o ahora lleva a otro servidor. Elija de nuevo un destino.",
+        "location": "Tools → Masked Copy → Copy step: reason the button is off when the target connection was deleted or leads to another server since it was chosen."
+      },
       "not_anonymous": {
         "value": "Los datos enmascarados están seudonimizados, no son anónimos. A veces aún se puede reconocer a las personas por lo que queda.",
         "location": "Tools → Masked Copy → Copy step: last line for \"not anonymous\"."
@@ -107318,6 +107848,702 @@
       "finished_check": {
         "value": "Se copiaron {row_count} filas, con puntos por revisar",
         "location": "Tools → Masked Copy → Result: status and heading when no original was found but something needs a look"
+      }
+    }
+  },
+  "data_change": {
+    "window": {
+      "title": {
+        "value": "Cambio de datos",
+        "location": "Tools menu → Data Change window: text in the title bar."
+      },
+      "change_tab": {
+        "value": "Cambio",
+        "location": "Data Change window → first tab: write, preview, request and run a change."
+      },
+      "history_tab": {
+        "value": "Historial",
+        "location": "Data Change window → second tab: list of the changes run on this computer."
+      },
+      "people_tab": {
+        "value": "Personas",
+        "location": "Data Change window → third tab: your signing key and the colleagues whose approval you trust."
+      },
+      "open_request": {
+        "value": "Abrir solicitud…",
+        "location": "Data Change window → footer button: choose a change request file, usually from a colleague, to review or run."
+      },
+      "still_running": {
+        "value": "Todavía hay un cambio en ejecución. Espere el resultado o cancélelo.",
+        "location": "Data Change window → message bar: the window was asked to close, or to take another statement, while a change is running."
+      }
+    },
+    "connection": {
+      "label": {
+        "value": "Conexión",
+        "location": "Data Change window → connection list: accessible name for screen readers."
+      },
+      "placeholder": {
+        "value": "Elija una conexión",
+        "location": "Data Change window → connection list: text shown while no connection is chosen."
+      },
+      "production": {
+        "value": "Conexión de producción. Un cambio aquí afecta a datos reales.",
+        "location": "Tools menu → Data Change window: red banner under the connection when it is a production connection."
+      }
+    },
+    "busy": {
+      "connecting": {
+        "value": "Conectando…",
+        "location": "Data Change window → progress line: checking the connection's settings and signing in, before the work starts."
+      },
+      "previewing": {
+        "value": "Leyendo las filas que cambiarían…",
+        "location": "Data Change window → progress line: reading the rows a statement would change."
+      },
+      "running": {
+        "value": "Ejecutando el cambio…",
+        "location": "Data Change window → progress line: the approved change is running in the database."
+      },
+      "stopping": {
+        "value": "Deteniendo. Esperando la respuesta de la base de datos…",
+        "location": "Data Change window → progress line after Cancel was pressed during a run: waiting for the database to say how it ended."
+      },
+      "checking": {
+        "value": "Comprobando qué ocurrió con la ejecución…",
+        "location": "Data Change window → progress line: looking in the database whether an earlier run was kept."
+      },
+      "cancel": {
+        "value": "Cancelar",
+        "location": "Data Change window → button beside the progress line: stop the preview or the run."
+      }
+    },
+    "change": {
+      "statement_label": {
+        "value": "Instrucción",
+        "location": "Data Change window → Change tab: label of the SQL editor."
+      },
+      "statement_placeholder": {
+        "value": "UPDATE customers SET city = 'Lyon' WHERE id = 42",
+        "location": "Data Change window → Change tab → SQL editor: example shown while it is empty. Keep the SQL as it is."
+      },
+      "statement_rules": {
+        "value": "Un UPDATE o DELETE sobre una tabla con clave primaria, con una cláusula WHERE. La vista previa no cambia nada.",
+        "location": "Data Change window → Change tab: grey text under the SQL editor. UPDATE, DELETE and WHERE are SQL words."
+      },
+      "preview": {
+        "value": "Vista previa",
+        "location": "Data Change window → footer button: read the rows the statement would change, without changing them."
+      },
+      "save_request": {
+        "value": "Guardar solicitud…",
+        "location": "Data Change window → footer button: sign the previewed change and save it as a file for a colleague."
+      },
+      "run_now": {
+        "value": "Ejecutar",
+        "location": "Data Change window → footer button: run the previewed change without a second person."
+      },
+      "run_needs_approval": {
+        "value": "Guarde la solicitud y pida a otra persona que la apruebe.",
+        "location": "Data Change window → footer, beside the disabled Run button of a preview: why it cannot run yet."
+      },
+      "reason_label": {
+        "value": "Motivo",
+        "location": "Data Change window → Change tab: label of the required text field for why the change is needed."
+      },
+      "reason_placeholder": {
+        "value": "¿Por qué es necesario este cambio?",
+        "location": "Data Change window → Change tab → Reason field: hint shown while it is empty."
+      },
+      "reason_needed": {
+        "value": "Escriba un motivo para guardar o ejecutar este cambio.",
+        "location": "Data Change window → Change tab: grey text shown while the Reason field is empty and the change can be neither saved nor run."
+      },
+      "ticket_label": {
+        "value": "Tique (opcional)",
+        "location": "Data Change window → Change tab: label of the optional field for an issue-tracker number."
+      },
+      "ticket_placeholder": {
+        "value": "Por ejemplo, OPS-1234",
+        "location": "Data Change window → Change tab → Ticket field: hint shown while it is empty, an example issue number."
+      },
+      "second_person": {
+        "value": "Requiere una segunda persona",
+        "location": "Data Change window → Change tab: checkbox label; when ticked, a colleague must approve the change before it can run."
+      },
+      "second_person_forced": {
+        "value": "La configuración de esta conexión exige una solicitud aprobada para cada cambio de datos.",
+        "location": "Data Change window → Change tab: grey text under the ticked, disabled “Needs a second person” checkbox."
+      },
+      "undo_title": {
+        "value": "Deshacer un cambio en {table}",
+        "location": "Data Change window → Change tab: heading of an undo that was just prepared from the history; {table} is the table's name."
+      },
+      "undo_detail": {
+        "value": "Esto restaura los valores registrados antes de la ejecución. Es una solicitud nueva, con su propia aprobación y ejecución.",
+        "location": "Data Change window → Change tab: grey text under the heading of a prepared undo."
+      },
+      "discard_undo": {
+        "value": "Descartar deshacer",
+        "location": "Data Change window → Change tab: button that drops the prepared undo and returns to the SQL editor."
+      }
+    },
+    "rows": {
+      "update": {
+        "value": "Filas que se actualizan: {count}",
+        "location": "Tools menu → Data Change window: row count of an UPDATE; {count} is a number."
+      },
+      "delete": {
+        "value": "Filas que se eliminan: {count}",
+        "location": "Tools menu → Data Change window: row count of a DELETE; {count} is a number."
+      },
+      "insert": {
+        "value": "Filas que se restauran: {count}",
+        "location": "Tools menu → Data Change window: row count of an undo that puts deleted rows back; {count} is a number."
+      },
+      "all_columns": {
+        "value": "Mostrar todas las columnas",
+        "location": "Data Change window → checkbox above the grid: show unchanged columns as well."
+      },
+      "partial": {
+        "value": "Se muestran las primeras {shown} de {total} filas. El recuento y las comprobaciones abarcan todas.",
+        "location": "Tools menu → Data Change window: grey text above the grid when it leaves rows out; {shown} and {total} are numbers."
+      }
+    },
+    "grid": {
+      "key": {
+        "value": "{column} (clave)",
+        "location": "Tools menu → Data Change window: grid heading of a primary key column; {column} is its name."
+      },
+      "before": {
+        "value": "{column} antes",
+        "location": "Tools menu → Data Change window: grid heading of a changed column's current value; {column} is its name."
+      },
+      "after": {
+        "value": "{column} después",
+        "location": "Tools menu → Data Change window: grid heading of a changed column's new value; {column} is its name."
+      },
+      "decided_at_run": {
+        "value": "se decide al ejecutar",
+        "location": "Tools menu → Data Change window: grid cell of a new value the database works out only when the change runs, such as the current time."
+      }
+    },
+    "warning": {
+      "trigger": {
+        "value": "También se ejecutará el desencadenador {name}. Deshacer no revierte lo que haga.",
+        "location": "Tools menu → Data Change window: warning about a table trigger; {name} is the trigger's name."
+      },
+      "cascade": {
+        "value": "{action} también afecta a {table} (filas: {count}). Deshacer no las restaura. Las filas que dependen de ellas también pueden cambiar.",
+        "location": "Tools menu → Data Change window: warning about a foreign key; {action} is SQL such as ON DELETE CASCADE, {count} a number, {table} the other table."
+      },
+      "cascade_uncounted": {
+        "value": "{action} también afecta a {table} y SQLLY no pudo contar las filas. Deshacer no las restaura. Las filas que dependen de ellas también pueden cambiar.",
+        "location": "Tools menu → Data Change window: warning about a foreign key whose rows could not be counted; {action} is SQL such as ON DELETE CASCADE, {table} the other table."
+      },
+      "decided_at_run": {
+        "value": "{column} recibe su valor al ejecutar el cambio, así que la vista previa no puede mostrarlo.",
+        "location": "Tools menu → Data Change window: warning about a new value that is not known yet, such as the current time; {column} is a column name."
+      },
+      "filter_decided_at_run": {
+        "value": "La cláusula WHERE puede coincidir con otras filas cada vez que se lee. Si eso ocurre al ejecutarse, no se cambia nada.",
+        "location": "Tools menu → Data Change window: warning about a WHERE clause that uses the current time or user, or takes only some rows (LIMIT, TOP)."
+      },
+      "not_recorded": {
+        "value": "SQLLY no puede registrar {column}, así que deshacer no la restaurará.",
+        "location": "Tools menu → Data Change window: warning about a column whose type cannot be stored exactly; {column} is a column name."
+      },
+      "undo_limits": {
+        "value": "Deshacer solo puede revertir una parte de este cambio.",
+        "location": "Tools menu → Data Change window: last warning when triggers, cascades or unrecorded columns are involved."
+      },
+      "hidden": {
+        "value": "Enmascaradas y excluidas del archivo de la solicitud: {columns}. La instrucción se guarda tal como está escrita, con los valores que contenga.",
+        "location": "Tools menu → Data Change window: warning about masked columns; {columns} is a list of column names."
+      },
+      "automatic": {
+        "value": "La base de datos también actualiza {column} por su cuenta. Deshacer no lo restaura.",
+        "location": "Tools menu → Data Change window: warning about a column MySQL updates by itself; {column} is a column name."
+      },
+      "hidden_triggers": {
+        "value": "Es posible que este inicio de sesión no vea todos los desencadenadores de la tabla. Podrían ejecutarse otros.",
+        "location": "Tools menu → Data Change window: warning when this login has no right to see all triggers of the table."
+      },
+      "server_changed": {
+        "value": "En esta dirección responde un servidor distinto del que ejecutó el cambio, por ejemplo tras una conmutación por error. SQLLY comparó cada valor registrado con las filas de allí.",
+        "location": "Tools menu → Data Change window: warning on an undo when a different server answers at the same address, for example after a failover."
+      },
+      "row_policy": {
+        "value": "Una directiva de filas puede ocultar filas de esta tabla a este inicio de sesión. Las filas ocultas no se cuentan ni se modifican.",
+        "location": "Tools menu → Data Change window: warning when row-level security is active on the table for this login."
+      },
+      "key_checks_were_off": {
+        "value": "Las comprobaciones de claves externas están desactivadas en esta conexión. SQLLY las activa para este cambio.",
+        "location": "Tools menu → Data Change window: warning when the startup SQL or the MySQL server had switched off foreign key checks."
+      },
+      "replica_role": {
+        "value": "Esta sesión tiene el rol replica, así que las claves externas y los triggers normales no actúan. Podrían quedar filas en otras tablas que no apuntan a nada.",
+        "location": "Tools menu → Data Change window: warning when a PostgreSQL session runs with session_replication_role set to replica."
+      },
+      "unrecognized": {
+        "value": "Una versión más reciente de SQLLY registró una advertencia que esta versión no conoce.",
+        "location": "Tools menu → Data Change window → History: stands for a warning kind that a newer version of the app wrote to the history file."
+      },
+      "cascade_triggers": {
+        "value": "{warning} Los triggers de allí también pueden ejecutarse.",
+        "location": "Tools menu → Data Change window: {warning} is the whole warning about a foreign key; this adds a sentence about triggers on the other table."
+      },
+      "hidden_row_policies": {
+        "value": "SQLLY no puede saber si una directiva de filas oculta filas de esta tabla. Las filas ocultas no se cuentan ni se modifican.",
+        "location": "Tools menu → Data Change window: warning when SQLLY has no way to find out whether a row-level security policy applies to the table."
+      },
+      "hidden_foreign_keys": {
+        "value": "SQLLY no puede saber si hay más claves externas que apuntan a esta tabla. También podrían eliminarse o cambiarse filas de otras tablas.",
+        "location": "Tools menu → Data Change window: warning when SQLLY has no way to find out whether other tables have foreign keys that refer to this one."
+      },
+      "already_set": {
+        "value": "Filas que ya tienen los valores nuevos: {count}. Cuentan en el total, pero no cambiarán.",
+        "location": "Tools menu → Data Change window: warning about matching rows whose values the change would not alter; {count} is a number."
+      }
+    },
+    "who": {
+      "you": {
+        "value": "Usted",
+        "location": "Tools menu → Data Change window: stands for the person using this computer wherever an author, approver or runner is named."
+      },
+      "unknown_key": {
+        "value": "Clave desconocida {fingerprint}",
+        "location": "Tools menu → Data Change window: stands for a person whose signing key is not in the trusted list; {fingerprint} is a short code."
+      }
+    },
+    "errors": {
+      "connection_gone": {
+        "value": "Esta conexión ya no está guardada. Elija otra.",
+        "location": "Data Change window → error: the chosen connection was deleted from the saved connections, or none is chosen."
+      },
+      "sign_in": {
+        "value": "SQLLY no pudo iniciar sesión en esta conexión. La barra de estado indica el motivo.",
+        "location": "Data Change window → error: loading the password or signing in failed; the reason is in the main window's status bar."
+      },
+      "file_changed": {
+        "value": "El archivo contiene ahora una solicitud distinta de la mostrada. Ábralo de nuevo.",
+        "location": "Data Change window → error: the request file on disk now holds a different change than the one on screen."
+      },
+      "blocked": {
+        "value": "Este cambio no se puede ejecutar en este momento.",
+        "location": "Data Change window → error: a general refusal of the run by the workbench, without a more exact reason."
+      },
+      "tenant_check": {
+        "value": "Aquí es obligatorio limitar por inquilino y no se pudo comprobar la instrucción: {error}",
+        "location": "Data Change window → error: the required check for a tenant filter could not be made, so the change does not run; {error} is the reason."
+      }
+    },
+    "request": {
+      "change_title": {
+        "value": "Solicitud para cambiar {table}",
+        "location": "Tools menu → Data Change window: heading of an opened request for an UPDATE or DELETE; {table} is the table's name."
+      },
+      "undo_title": {
+        "value": "Solicitud para deshacer un cambio en {table}",
+        "location": "Tools menu → Data Change window: heading of an opened request that undoes an earlier run; {table} is the table's name."
+      },
+      "back": {
+        "value": "Volver a la instrucción",
+        "location": "Data Change window → button beside an opened request's heading: close the request and return to the SQL editor."
+      },
+      "target": {
+        "value": "Creada para",
+        "location": "Data Change window → opened request: label before the server and database it was made for."
+      },
+      "reason": {
+        "value": "Motivo",
+        "location": "Data Change window → opened request: label before the reason its author gave."
+      },
+      "ticket": {
+        "value": "Tique",
+        "location": "Data Change window → opened request: label before the issue-tracker number its author gave."
+      },
+      "author": {
+        "value": "Autor",
+        "location": "Data Change window → opened request: label before the person who signed the request."
+      },
+      "created": {
+        "value": "Creada",
+        "location": "Data Change window → opened request: label before the date it was made."
+      },
+      "expires": {
+        "value": "Vence",
+        "location": "Data Change window → opened request: label before the date after which it can no longer run."
+      },
+      "file": {
+        "value": "Archivo",
+        "location": "Data Change window → opened request: label before the path of its file."
+      },
+      "saved": {
+        "value": "Solicitud guardada. Envíe el archivo a la persona que debe aprobarla.",
+        "location": "Tools menu → Data Change window: message bar after a request was saved."
+      },
+      "approval_title": {
+        "value": "Aprobación",
+        "location": "Data Change window → opened request: heading above its approval state and decisions."
+      },
+      "checking": {
+        "value": "Comprobando la solicitud…",
+        "location": "Tools menu → Data Change window: footer, beside the disabled Run button, while an opened request's signatures are verified."
+      },
+      "checking_signatures": {
+        "value": "Comprobando las firmas…",
+        "location": "Data Change window → opened request → Approval: shown while its signatures are verified."
+      },
+      "state_not_required": {
+        "value": "Esta solicitud se puede ejecutar sin una segunda persona.",
+        "location": "Data Change window → opened request → Approval: no second person is needed."
+      },
+      "state_approved": {
+        "value": "Aprobada por una persona de confianza.",
+        "location": "Data Change window → opened request → Approval: a trusted person approved it."
+      },
+      "state_waiting": {
+        "value": "En espera de una segunda persona.",
+        "location": "Data Change window → opened request → Approval: nobody has approved it yet."
+      },
+      "state_rejected": {
+        "value": "Rechazada.",
+        "location": "Data Change window → opened request → Approval: somebody turned it down."
+      },
+      "approved_line": {
+        "value": "Aprobada: {who}, {time}",
+        "location": "Data Change window → opened request: one approval; {who} is a trusted name, “You” or an unknown key, {time} a date and time."
+      },
+      "rejected_line": {
+        "value": "Rechazada: {who}, {time}",
+        "location": "Data Change window → opened request: one rejection; {who} is a trusted name, “You” or an unknown key, {time} a date and time."
+      },
+      "ran_line": {
+        "value": "Ejecutada y confirmada: {who}, {time}, filas: {count}",
+        "location": "Data Change window → opened request: note that it was run and kept; {who} is a trusted name, “You” or an unknown key, {time} a date and time, {count} a number of rows."
+      },
+      "ran_unknown_line": {
+        "value": "Ejecutada, resultado desconocido: {who}, {time}",
+        "location": "Data Change window → opened request: note that it was run but the database never confirmed the result; {who} is a trusted name, “You” or an unknown key, {time} a date and time."
+      },
+      "comment_label": {
+        "value": "Comentario",
+        "location": "Data Change window → opened request: label of the text field for a comment with an approval or rejection."
+      },
+      "comment_placeholder": {
+        "value": "Nota opcional con su decisión",
+        "location": "Data Change window → opened request → Comment field: hint shown while it is empty."
+      },
+      "approve": {
+        "value": "Aprobar",
+        "location": "Data Change window → opened request: button that signs an approval into the file."
+      },
+      "reject": {
+        "value": "Rechazar",
+        "location": "Data Change window → opened request: button that signs a rejection into the file."
+      },
+      "own_request": {
+        "value": "Usted escribió esta solicitud, así que otra persona debe aprobarla. Aun así, puede rechazarla.",
+        "location": "Data Change window → opened request: grey text beside the disabled Approve button of your own request."
+      },
+      "approval_saved": {
+        "value": "Su aprobación se guardó en el archivo. Envíelo de vuelta a quien vaya a ejecutarla.",
+        "location": "Tools menu → Data Change window: message bar after approving a request."
+      },
+      "rejection_saved": {
+        "value": "Su rechazo se guardó en el archivo.",
+        "location": "Tools menu → Data Change window: message bar after rejecting a request."
+      },
+      "run": {
+        "value": "Ejecutar solicitud",
+        "location": "Data Change window → footer button of an opened request: run the change in the database."
+      },
+      "already_run": {
+        "value": "Esta solicitud ya se ejecutó.",
+        "location": "Data Change window → footer, beside the disabled Run button: the request on screen was just run, or its outcome is not known yet."
+      },
+      "choose_connection": {
+        "value": "Elija la conexión en la que se ejecutará.",
+        "location": "Data Change window → footer, beside the disabled Run button: no connection is chosen."
+      },
+      "was_rejected": {
+        "value": "Esta solicitud fue rechazada.",
+        "location": "Data Change window → why a request cannot run: it was turned down. The person is listed separately."
+      },
+      "unknown_author": {
+        "value": "La clave del autor {fingerprint} no está en su lista de personas de confianza, así que SQLLY no puede saber si el autor y quien aprueba son dos personas. Compare la huella con el autor y añada la clave en Personas.",
+        "location": "Data Change window → why a request cannot run: its author's key is not in the trusted list; {fingerprint} is a short code. People is the tab's name."
+      },
+      "unknown_approver": {
+        "value": "Se aprobó con la clave {fingerprint}, que no está en su lista de personas de confianza. Compare la huella con quien la aprobó y añada la clave en Personas.",
+        "location": "Data Change window → why a request cannot run: the key that approved it is not in the trusted list; {fingerprint} is a short code. People is the tab's name."
+      },
+      "unseen": {
+        "value": "Este archivo omite algunas de las filas o valores que cambia, así que no lo estás viendo todo. Previsualiza la sentencia en tu propia conexión para comprobar el resto.",
+        "location": "Tools menu → Data Change window: warning above the Approve button when the file does not hold every row or value."
+      },
+      "unseen_masked": {
+        "value": "Tus reglas de enmascaramiento ocultan algunos de los valores que cambia este archivo, así que no lo estás viendo todo. Para verlos, elige «No enmascarar nunca en esta conexión» para esas columnas. Si varias conexiones guardadas usan esta dirección, elígelo en cada una.",
+        "location": "Tools menu → Data Change window: warning above the Approve button when the reader's own masking rules hide values the file does hold."
+      },
+      "accept_unseen": {
+        "value": "Aprobar sin ver todo en este archivo",
+        "location": "Tools menu → Data Change window: checkbox that enables Approve when the file leaves rows or values out."
+      }
+    },
+    "review": {
+      "title": {
+        "value": "¿Ejecutar este cambio?",
+        "location": "Tools menu → Data Change window: heading of the confirmation shown before a change runs."
+      },
+      "production_title": {
+        "value": "¿Ejecutar este cambio en PRODUCCIÓN?",
+        "location": "Tools menu → Data Change window: heading of the confirmation shown before a change runs on a production connection."
+      },
+      "unbounded": {
+        "value": "Esta instrucción puede cambiar todas las filas de la tabla.",
+        "location": "Data Change window → confirmation: warning that the statement has no real filter."
+      },
+      "ai_reading": {
+        "value": "Esperando la revisión de IA que exige esta conexión…",
+        "location": "Data Change window → confirmation: waiting for the AI review this connection requires."
+      },
+      "ai_answer": {
+        "value": "Revisión de IA",
+        "location": "Data Change window → confirmation: label above the AI's review of the statement."
+      },
+      "ai_failed": {
+        "value": "Esta conexión exige una revisión de IA y falló, así que no se ejecutó nada: {error}",
+        "location": "Data Change window → error: the AI review this connection requires could not be made, so the change does not run; {error} is the reason."
+      },
+      "cancel": {
+        "value": "No ejecutar",
+        "location": "Data Change window → confirmation: button that does not run the change."
+      },
+      "run": {
+        "value": "Ejecutar cambio",
+        "location": "Data Change window → confirmation: button that runs the change."
+      }
+    },
+    "outcome": {
+      "committed": {
+        "value": "Confirmado. Filas en este cambio: {count}",
+        "location": "Tools menu → Data Change window: result after a run that was kept; {count} is the number of rows the request covers, including rows that already held the new values."
+      },
+      "rolled_back": {
+        "value": "Este cambio se revirtió.",
+        "location": "Tools menu → Data Change window: result after a run that was not kept; the reason follows on the next line."
+      },
+      "unknown": {
+        "value": "Resultado desconocido",
+        "location": "Tools menu → Data Change window: result when the connection broke during the commit."
+      },
+      "unknown_detail": {
+        "value": "SQLLY no puede saber si este cambio se guardó. Compruebe el resultado antes de hacer nada más.",
+        "location": "Tools menu → Data Change window: text under “Outcome unknown” after a run."
+      },
+      "check_outcome": {
+        "value": "Comprobar resultado",
+        "location": "Data Change window → button under “Outcome unknown” after a run: look in the database whether the change was kept."
+      },
+      "trigger_wrote": {
+        "value": "Es posible que un desencadenador haya escrito algo por su cuenta.",
+        "location": "Tools menu → Data Change window: line under “This change was rolled back.” when the table has a trigger, which can write something that is not part of the change."
+      },
+      "also_changed": {
+        "value": "También cambiaron otras columnas, normalmente por un desencadenador: {columns}. Deshacer las deja como están.",
+        "location": "Data Change window → result after a run: columns the statement did not set but that changed, usually through a trigger; {columns} is a list of names."
+      },
+      "receipt_not_saved": {
+        "value": "La ejecución terminó, pero no se pudo anotar en el archivo de la solicitud: {error}",
+        "location": "Data Change window → result after a run: the run is over, but the note saying so could not be written to the request file; {error} is the reason."
+      }
+    },
+    "settled": {
+      "committed": {
+        "value": "Comprobado: el cambio se guardó.",
+        "location": "Data Change window → message bar after Check Outcome: the change is in the database."
+      },
+      "rolled_back": {
+        "value": "Comprobado: el cambio no se guardó. Las filas conservan sus valores anteriores.",
+        "location": "Data Change window → message bar after Check Outcome: the change is not in the database."
+      },
+      "unknown": {
+        "value": "Comprobado, pero sigue sin saberse: las filas no muestran si el cambio se guardó. Revíselas usted mismo.",
+        "location": "Data Change window → message bar after Check Outcome: the rows do not settle it."
+      }
+    },
+    "history": {
+      "loading": {
+        "value": "Leyendo el historial…",
+        "location": "Data Change window → History tab: shown while the list is read."
+      },
+      "empty": {
+        "value": "Todavía no se ha ejecutado ningún cambio en este equipo. Aquí aparecerán las ejecuciones, con quién las pidió, quién las aprobó y una forma de deshacerlas.",
+        "location": "Data Change window → History tab: shown when no change was ever run on this computer."
+      },
+      "undo_note": {
+        "value": "Deshacer y Comprobar resultado usan la conexión elegida arriba. Deshacer prepara una solicitud nueva; por sí solo no cambia nada.",
+        "location": "Data Change window → History tab: grey text above the list."
+      },
+      "committed": {
+        "value": "Confirmado",
+        "location": "Data Change window → History tab: outcome of a run whose change was kept."
+      },
+      "rolled_back": {
+        "value": "Revertido",
+        "location": "Data Change window → History tab: outcome of a run whose change was rolled back."
+      },
+      "unknown": {
+        "value": "Resultado desconocido",
+        "location": "Data Change window → History tab: outcome of a run the database never confirmed."
+      },
+      "undone": {
+        "value": "Deshecho",
+        "location": "Data Change window → History tab: outcome of a run that a later run has undone."
+      },
+      "people_approved": {
+        "value": "Solicitado por: {author}. Aprobado por: {approver}.",
+        "location": "Data Change window → History tab: who was involved in a run; {author} and {approver} are names, “You” or an unknown key."
+      },
+      "people_unapproved": {
+        "value": "Solicitado por: {author}. Sin segunda persona.",
+        "location": "Data Change window → History tab: who asked for a run that needed no approval; {author} is a name, “You” or an unknown key."
+      },
+      "details": {
+        "value": "Detalles",
+        "location": "Data Change window → History tab: button that shows a run's statement and other details."
+      },
+      "hide_details": {
+        "value": "Ocultar detalles",
+        "location": "Data Change window → History tab: button that hides a run's details again."
+      },
+      "check_outcome": {
+        "value": "Comprobar resultado",
+        "location": "Data Change window → History tab: button on a run with an unknown outcome: look in the database whether the change was kept."
+      },
+      "undo": {
+        "value": "Deshacer…",
+        "location": "Data Change window → History tab: button that prepares a request to put a run's previous values back."
+      },
+      "copy_script": {
+        "value": "Copiar script para deshacer",
+        "location": "Data Change window → History tab: button that copies the SQL that would put a run's previous values back."
+      },
+      "script_copied": {
+        "value": "Script para deshacer copiado. Contiene los valores registrados.",
+        "location": "Tools menu → Data Change window: message bar after Copy Undo Script."
+      },
+      "show_more": {
+        "value": "Mostrar ejecuciones anteriores ({count})",
+        "location": "Data Change window → History tab: button under the list; {count} is how many older runs are not shown yet."
+      },
+      "was_undo": {
+        "value": "Esta ejecución restauró los valores registrados por una ejecución anterior.",
+        "location": "Tools menu → Data Change window → History tab: details of a run that put back the values of an earlier run."
+      },
+      "ticket": {
+        "value": "Tique: {ticket}",
+        "location": "Data Change window → History tab → details of a run: the issue-tracker number; {ticket} is what the author typed."
+      },
+      "ran_by": {
+        "value": "Ejecutado por: {name}",
+        "location": "Data Change window → History tab → details of a run: the person at this computer who ran it; {name} is their name."
+      },
+      "run_id": {
+        "value": "ID de ejecución: {id}",
+        "location": "Data Change window → History tab → details of a run: its identifier, used by the command-line tool; {id} is a UUID."
+      },
+      "warnings_then": {
+        "value": "Se mostró antes de la ejecución:",
+        "location": "Data Change window → History tab → details of a run: heading above the warnings that were shown before the run, such as a trigger that will also run."
+      }
+    },
+    "people": {
+      "me_title": {
+        "value": "Usted",
+        "location": "Data Change window → People tab: heading of the part about the person using this computer."
+      },
+      "my_name_label": {
+        "value": "Su nombre",
+        "location": "Data Change window → People tab: label of the field for your own name."
+      },
+      "my_name_placeholder": {
+        "value": "El nombre por el que le conocen sus colegas",
+        "location": "Data Change window → People tab → Your name field: hint shown while it is empty."
+      },
+      "save_name": {
+        "value": "Guardar nombre",
+        "location": "Data Change window → People tab: button that saves your name and makes your signing key if there is none."
+      },
+      "name_saved": {
+        "value": "Se guardó su nombre.",
+        "location": "Tools menu → Data Change window: message bar after your name was saved."
+      },
+      "no_key": {
+        "value": "Todavía no tiene una clave de firma. Al guardar su nombre se crea una en el almacén de credenciales de este equipo.",
+        "location": "Data Change window → People tab: shown while this computer has no signing key."
+      },
+      "my_key": {
+        "value": "Su clave. Désela a los colegas que deban aceptar sus solicitudes y aprobaciones; no es secreta.",
+        "location": "Data Change window → People tab: grey text above your public signing key."
+      },
+      "copy_key": {
+        "value": "Copiar clave",
+        "location": "Data Change window → People tab: button that copies your public signing key."
+      },
+      "key_copied": {
+        "value": "Clave copiada.",
+        "location": "Tools menu → Data Change window: message bar after Copy Key."
+      },
+      "fingerprint": {
+        "value": "Huella: {fingerprint}",
+        "location": "Data Change window → People tab: short form of a key that two people can compare by voice; {fingerprint} is a short code."
+      },
+      "trusted_title": {
+        "value": "Personas de confianza",
+        "location": "Data Change window → People tab: heading of the list of colleagues whose signatures count here."
+      },
+      "compare": {
+        "value": "Antes de añadir a alguien, compare la huella con esa persona en persona o por teléfono. Una aprobación solo cuenta aquí si su clave está en esta lista.",
+        "location": "Data Change window → People tab: advice above the list of trusted colleagues."
+      },
+      "nobody": {
+        "value": "Todavía no hay nadie, así que ninguna aprobación cuenta en este equipo.",
+        "location": "Data Change window → People tab: shown while the list of trusted colleagues is empty."
+      },
+      "person_name_label": {
+        "value": "Nombre del colega",
+        "location": "Data Change window → People tab: label of the field for the name of a colleague to add."
+      },
+      "person_name_placeholder": {
+        "value": "El nombre que se mostrará para esta clave",
+        "location": "Data Change window → People tab → Colleague's name field: hint shown while it is empty."
+      },
+      "person_key_label": {
+        "value": "Clave del colega",
+        "location": "Data Change window → People tab: label of the field for the key of a colleague to add."
+      },
+      "person_key_placeholder": {
+        "value": "Pegue la clave que copió de esta pestaña",
+        "location": "Data Change window → People tab → Colleague's key field: hint shown while it is empty."
+      },
+      "add": {
+        "value": "Añadir persona",
+        "location": "Data Change window → People tab: button that adds the colleague to the trusted list."
+      },
+      "remove": {
+        "value": "Quitar",
+        "location": "Data Change window → People tab: button on a trusted colleague that takes them off the list."
+      },
+      "person_added": {
+        "value": "Se añadió a las personas de confianza.",
+        "location": "Tools menu → Data Change window: message bar after a colleague was added."
+      },
+      "person_removed": {
+        "value": "Se quitó. Sus aprobaciones ya no cuentan en este equipo.",
+        "location": "Tools menu → Data Change window: message bar after a colleague was taken off the list."
       }
     }
   }

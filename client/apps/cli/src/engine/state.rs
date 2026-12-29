@@ -24,6 +24,11 @@ pub(crate) struct EngineConnection {
     /// overridden below in `into_profile`.
     #[serde(default)]
     pub(crate) block_all_but_select: bool,
+    /// Set when `block_all_but_select` is on only because the connection
+    /// needs approved change requests, so a refusal can say so. Old clients
+    /// never send it.
+    #[serde(default)]
+    pub(crate) require_approved_changes: bool,
     #[serde(default)]
     pub(crate) auto_wrap_rollback: bool,
     /// Opts `validate_sql` into unconstrained-mutation warnings (they are off
@@ -170,7 +175,8 @@ impl EngineConnection {
         // block_all_but_select=true) with the client-provided policy. This is
         // the fix for Entra/Azure connections being unable to run non-SELECT
         // statements even when the user disabled "SELECT only" in the editor.
-        profile.block_all_but_select = self.block_all_but_select;
+        profile.block_all_but_select = self.block_all_but_select && !self.require_approved_changes;
+        profile.require_approved_changes = self.require_approved_changes;
         profile.enforce_read_only = self.enforce_read_only;
         profile.auto_wrap_rollback = self.auto_wrap_rollback;
         profile.confirm_data_changes = self.confirm_data_changes;
@@ -403,6 +409,8 @@ impl EnginePools {
                             .filter(|database| !database.trim().is_empty());
                     }
                     profile.block_all_but_select |= labels_select_only(catalog, &profile);
+                    profile.require_approved_changes |=
+                        labels_require_approved_changes(catalog, &profile);
                     profile
                 })
                 .ok_or_else(|| {
@@ -440,13 +448,33 @@ pub(crate) fn labels_select_only(
     catalog: &sqlly_core::credential_proxy::ProxyCatalog,
     profile: &ConnectionProfile,
 ) -> bool {
+    any_label(catalog, profile, |safety| {
+        safety.only_allow_select == Some(true)
+    })
+}
+
+/// [`labels_select_only`] for `require_approved_changes`.
+pub(crate) fn labels_require_approved_changes(
+    catalog: &sqlly_core::credential_proxy::ProxyCatalog,
+    profile: &ConnectionProfile,
+) -> bool {
+    any_label(catalog, profile, |safety| {
+        safety.require_approved_changes == Some(true)
+    })
+}
+
+fn any_label(
+    catalog: &sqlly_core::credential_proxy::ProxyCatalog,
+    profile: &ConnectionProfile,
+    set: impl Fn(&sqlly_core::credential_import::CredentialSafety) -> bool,
+) -> bool {
     use sqlly_core::credential_proxy::ProxyLabel;
     let by_name = |labels: &[ProxyLabel], name: Option<&str>| -> bool {
         name.is_some_and(|name| {
             labels
                 .iter()
                 .filter(|label| label.name.eq_ignore_ascii_case(name))
-                .any(|label| label.safety.only_allow_select == Some(true))
+                .any(|label| set(&label.safety))
         })
     };
     by_name(&catalog.clients, profile.client.as_deref())
@@ -454,13 +482,19 @@ pub(crate) fn labels_select_only(
         || profile
             .environment
             .find_entity(&catalog.environments, |label| label.name.as_str())
-            .is_some_and(|label| label.safety.only_allow_select == Some(true))
+            .is_some_and(|label| set(&label.safety))
 }
 
 /// The `request_failed` a proxy-mode engine answers when a connection's
 /// SELECT-only policy refuses a request before anything runs.
-pub(crate) fn read_only_policy_error(reason: Option<&str>) -> EngineError {
+pub(crate) fn read_only_policy_error(
+    profile: &ConnectionProfile,
+    reason: Option<&str>,
+) -> EngineError {
     use sqlly_remote::READ_ONLY_POLICY;
+    if !profile.block_all_but_select && profile.require_approved_changes {
+        return EngineError::query(sqlly_intel::query::safety::APPROVED_CHANGES_REFUSAL);
+    }
     match reason {
         Some(reason) if !reason.trim().is_empty() => {
             EngineError::query(format!("{READ_ONLY_POLICY} ({reason})"))

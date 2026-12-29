@@ -614,7 +614,7 @@ async fn collect_clickhouse_capabilities(
             )),
         },
         Some(_) => {
-            if profile.block_all_but_select || profile.enforce_read_only {
+            if profile.selects_only() || profile.enforce_read_only {
                 CapabilityCheck {
                     capability: "lightweight_mutations".to_string(),
                     state: CapabilityCheckState::Denied,

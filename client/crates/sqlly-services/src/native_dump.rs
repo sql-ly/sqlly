@@ -796,6 +796,7 @@ pub async fn run_native_restore(
     cancel: Arc<AtomicBool>,
     progress: &mut dyn FnMut(DumpProgress),
 ) -> StudioResult<DumpReport> {
+    crate::approved_changes::ensure_direct_writes(profile)?;
     let ep = endpoint_for(profile).await?;
     let password = resolve_credential(profile)?;
     let (spec, mysql_file) = build_restore_spec(profile, tool, req, &ep, &password)?;

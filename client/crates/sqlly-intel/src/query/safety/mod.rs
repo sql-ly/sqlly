@@ -43,8 +43,8 @@ pub use policy::{
 };
 pub use production::{ProductionDecision, ProductionGuard, UnlockWindow, WriteUnlock};
 pub use read_only::{
-    READ_ONLY_REFUSAL_PREFIX, ReadOnlyViolation, explain_read_only_refusal, is_read_only_refusal,
-    read_only_violation, read_only_wrap_for,
+    APPROVED_CHANGES_REFUSAL, READ_ONLY_REFUSAL_PREFIX, ReadOnlyViolation,
+    explain_read_only_refusal, is_read_only_refusal, read_only_violation, read_only_wrap_for,
 };
 
 pub use statistics::should_skip_statistics_wrap;

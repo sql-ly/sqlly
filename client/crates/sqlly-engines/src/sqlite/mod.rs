@@ -225,7 +225,7 @@ async fn apply_startup_sql(client: &SqliteClient, profile: &ConnectionProfile) -
 /// shared driver contract (events on the bus, rows on the bounded channel).
 /// Applies the profile's safety policy with SQLite transaction syntax.
 ///
-/// A profile carrying `enforce_read_only` runs the batch with
+/// A profile that [enforces read-only](ConnectionProfile::enforces_read_only) runs the batch with
 /// `PRAGMA query_only = 1` switched on for this connection, so the engine
 /// itself refuses any write the SELECT-only parser gate could not see. The
 /// pragma is restored afterwards whether the batch succeeded or failed, so a
@@ -240,7 +240,7 @@ pub async fn execute_on_client(
     rows_tx: Option<&RowSender>,
 ) -> StudioResult<()> {
     let sql = sqlly_intel::query::safety::apply_connection_policy_for(profile, sql)?;
-    if !profile.enforce_read_only {
+    if !profile.enforces_read_only() {
         return stream_batch(client, sql, events, rows_tx).await;
     }
     execute_batch_on_client(client, "PRAGMA query_only = 1").await?;

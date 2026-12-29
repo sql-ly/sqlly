@@ -689,7 +689,7 @@ mod imp {
                 environment: format!("{:?}", profile.environment),
                 production: rules.production,
                 read_only: !policy.allows_writes_on(id)
-                    || rules.select_only
+                    || rules.reads_only()
                     || (rules.production && !policy.allows_full_production_access(id))
                     || self.workspace().config.read_only == Some(true),
                 client: group(&profile.client),
@@ -2897,11 +2897,9 @@ mod imp {
                     }
                     let store = self.store.load()?;
                     if let Ok(stored) = resolve_connection(&store, connection)
-                        && store.forces_select_only(stored)
+                        && let Some(reason) = store.write_refusal(stored)
                     {
-                        return Err(
-                            "refused: this connection is configured as SELECT-only in SQLLY".into(),
-                        );
+                        return Err(reason.into());
                     }
                     if profile.database_type.is_command_engine() {
                         if sqlly_intel::query::safety::redis::first_write_command(sql).is_none() {
@@ -3039,11 +3037,9 @@ mod imp {
                     }
                     let store = self.store.load()?;
                     if let Ok(stored) = resolve_connection(&store, connection)
-                        && store.forces_select_only(stored)
+                        && let Some(reason) = store.write_refusal(stored)
                     {
-                        return Err(
-                            "refused: this connection is configured as SELECT-only in SQLLY".into(),
-                        );
+                        return Err(reason.into());
                     }
                     let tp = self.effective_table_policy(&policy, profile.id.0);
                     if !profile.database_type.is_command_engine() {
@@ -3798,6 +3794,7 @@ mod imp {
             }
             let mut runtime = profile.clone();
             runtime.block_all_but_select = true;
+            runtime.require_approved_changes = rules.approved_changes_only;
             if connects {
                 store.resolve_tunnel(&mut runtime)?;
                 // Relay sessions and browser sign-ins live in the app, which
@@ -3819,8 +3816,10 @@ mod imp {
         ) -> Result<(ConnectionProfile, String, Option<BreakGlassGrant>), String> {
             let (mut runtime, bg) =
                 self.resolve_runtime_profile_without_database_ex(connection, purpose)?;
+            let database = database.filter(|db| !db.trim().is_empty());
             let database = database
-                .map(str::to_string)
+                .map(|db| crate::mcp::agent_database::chosen(&runtime, db))
+                .transpose()?
                 .or_else(|| runtime.database.clone())
                 .filter(|db| !db.is_empty());
             let database = match database {
@@ -4234,6 +4233,7 @@ mod imp {
             // SQL Server (SET SHOWPLAN_XML ON) and Oracle (EXPLAIN PLAN FOR)
             // cannot run inside a read-only rollback wrapper.
             explain_profile.block_all_but_select = false;
+            explain_profile.require_approved_changes = false;
             explain_profile.enforce_read_only = !matches!(
                 profile.database_type.connection_kind(),
                 sqlly_core::ConnectionKind::Tds | sqlly_core::ConnectionKind::OracleNet

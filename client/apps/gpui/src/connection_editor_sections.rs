@@ -47,6 +47,7 @@ impl EditorSection {
 pub(super) struct SectionSignals {
     pub environment: ConnectionEnvironment,
     pub block_select: bool,
+    pub approved_changes: bool,
     pub rollback: bool,
     pub confirm_changes: bool,
     pub allow_unbounded: bool,
@@ -146,6 +147,10 @@ pub(super) fn summary_parts(
             // read as wrong.
             for (on, key) in [
                 (s.block_select, "connections.editor.summary_select_only"),
+                (
+                    s.approved_changes,
+                    "connections.editor.summary_approved_changes",
+                ),
                 (s.rollback, "connections.editor.summary_rollback"),
                 (
                     s.confirm_changes,

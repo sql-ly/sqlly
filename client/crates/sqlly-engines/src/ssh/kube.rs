@@ -16,7 +16,7 @@ use tokio::process::Command;
 use tokio::sync::{oneshot, watch};
 use tracing::info;
 
-use crate::ssh::tunnel::TunnelHandle;
+use crate::ssh::tunnel::{TunnelHandle, in_own_task};
 
 static KUBECTL_OVERRIDE: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
 
@@ -118,6 +118,11 @@ pub async fn open_port_forward(
     cfg: &KubePortForward,
     timeout: Duration,
 ) -> StudioResult<TunnelHandle> {
+    let cfg = cfg.clone();
+    in_own_task(Box::pin(async move { start_kubectl(&cfg, timeout).await })).await
+}
+
+async fn start_kubectl(cfg: &KubePortForward, timeout: Duration) -> StudioResult<TunnelHandle> {
     let errors = cfg.validate();
     if !errors.is_empty() {
         return Err(StudioError::Connection(errors.join("; ")));

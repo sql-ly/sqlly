@@ -24,6 +24,8 @@ pub mod table_policy;
 pub mod windowing;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod agent_database;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod break_glass;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod broker;

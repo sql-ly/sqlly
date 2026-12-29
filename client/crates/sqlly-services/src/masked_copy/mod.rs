@@ -28,6 +28,7 @@ pub mod schema;
 pub mod select;
 pub mod session;
 pub mod suggest;
+mod unfinished;
 pub mod write;
 
 pub use engine::CopyEngine;
@@ -43,3 +44,4 @@ pub use run::{
 };
 pub use schema::{Column, DatabaseSchema, Relationship, Table, TableId, TypeClass};
 pub use suggest::Suggestion;
+pub use unfinished::delete_unfinished_scripts;

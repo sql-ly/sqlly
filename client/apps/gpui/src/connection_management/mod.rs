@@ -498,6 +498,7 @@ pub struct ConnectionManagement {
     tls_key_input: Entity<InputState>,
     tls_mode_select: Entity<SelectState<Vec<String>>>,
     block_select: bool,
+    approved_changes: bool,
     rollback: bool,
     editing_id: Option<Uuid>,
     /// Set while the form holds an unsaved copy of a saved connection (the

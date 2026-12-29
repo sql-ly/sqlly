@@ -703,6 +703,10 @@ pub enum SqlEditorEvent {
     RunStatementAt {
         offset: usize,
     },
+    /// Preview this UPDATE or DELETE in the Data Change window.
+    ChangeDataSafely {
+        sql: String,
+    },
     Validate,
     /// Request a distinct-values lookup for the column under the cursor. Carries
     /// the current word (best-effort column hint) and the full SQL text so the
@@ -5337,6 +5341,33 @@ impl SqlEditor {
         })
     }
 
+    /// Opens the Data Change window with [`Self::change_request_sql`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn change_data_safely(&mut self, cx: &mut Context<Self>) {
+        if let Some(sql) = self.change_request_sql() {
+            cx.emit(SqlEditorEvent::ChangeDataSafely { sql });
+        }
+    }
+
+    /// The selection, or the statement at the caret. In a large script whose
+    /// background scan is still running the whole text is scanned now, as Run
+    /// does: the part around the caret may end before the statement's WHERE.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn change_request_sql(&self) -> Option<String> {
+        self.selected_text().or_else(|| {
+            if self.statement_cache.borrow().0 != Some(self.content_revision) {
+                let spans = Self::compute_statement_spans(
+                    &self.content,
+                    self.is_markdown(),
+                    self.database_type,
+                );
+                *self.statement_cache.borrow_mut() = (Some(self.content_revision), spans);
+            }
+            let (start, end) = self.statement_span_at_cursor()?;
+            Some(self.content[start..end].to_string())
+        })
+    }
+
     /// Byte span of the statement under the caret. `None` while a selection
     /// exists (the frame is hidden) or when the caret is not inside a
     /// runnable statement.
@@ -8223,6 +8254,12 @@ impl SqlEditor {
             cmd("Run Statement", runnable, |e, _w, cx| {
                 cx.emit(SqlEditorEvent::RunStatementAt { offset: e.cursor });
             }),
+            #[cfg(not(target_arch = "wasm32"))]
+            cmd(
+                "Change Data Safely…",
+                sql_engine && has_text && self.notebook_refs.is_none(),
+                |e, _w, cx| e.change_data_safely(cx),
+            ),
             act(
                 "Change All Occurrences",
                 true,

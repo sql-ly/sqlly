@@ -509,6 +509,40 @@ async fn a_dropped_session_is_redialed_on_next_use_and_reported_once() {
     manager.close(&profile.id);
 }
 
+/// Two tools that connect at the same moment both open the tunnel. They end up
+/// on one forward, and neither loses its session.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // serialized on SERIAL; see its doc comment
+async fn opening_a_tunnel_twice_at_once_leaves_one_for_both() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    install_recording_decider();
+    let known_hosts = temp_known_hosts();
+    set_known_hosts_path_for_tests(known_hosts.path().to_path_buf());
+    let client_key = PrivateKey::random(&mut rng(), Algorithm::Ed25519).unwrap();
+    let key_file = write_client_key(&client_key);
+    let echo_port = start_echo_server().await;
+    let ssh_port = start_ssh_server(client_key.public_key(), None).await;
+    let profile = tunneled_profile(ssh_port, &key_file, echo_port, SshKeepalive::default());
+    let manager = TunnelManager::global();
+
+    let (one, two) = tokio::join!(
+        manager.endpoint_for(&profile),
+        manager.endpoint_for(&profile)
+    );
+    let (_, port) = one.unwrap();
+    assert_eq!(two.unwrap().1, port);
+    echo_on(port).await.unwrap();
+
+    let (one, two) = tokio::join!(
+        manager.endpoint_for_node(&profile, "localhost", echo_port),
+        manager.endpoint_for_node(&profile, "localhost", echo_port)
+    );
+    let (_, node) = one.unwrap();
+    assert_eq!(two.unwrap().1, node);
+    assert_ne!(node, port);
+    manager.close(&profile.id);
+}
+
 /// Live: a Redis connection through an SSH tunnel whose session the server
 /// drops when idle. The first run carries no note; after the drop the next
 /// connection dials a new tunnel and its run carries the "tunnel

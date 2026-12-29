@@ -29,6 +29,8 @@ use crate::tooltip::AppTooltip;
 pub enum RunBlock {
     /// The connection (or an entity it inherits from) allows SELECT only.
     SelectOnly,
+    /// The connection takes changes only through an approved change request.
+    NeedsApproval,
     /// The connection is a locked production connection.
     ProductionReadOnly,
 }
@@ -37,6 +39,7 @@ impl RunBlock {
     pub fn message(&self) -> String {
         crate::localization::text(match self {
             Self::SelectOnly => "explorer.maintenance_dialog.select_only_message",
+            Self::NeedsApproval => "shell.approved_changes.refusal",
             Self::ProductionReadOnly => "explorer.maintenance_dialog.production_read_only_message",
         })
     }

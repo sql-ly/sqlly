@@ -16,6 +16,12 @@ pub(crate) fn policy_blocked(profile: &ConnectionProfile) -> Option<StudioError>
             "Permission denied: this connection allows SELECT statements only",
         )));
     }
+    if profile.require_approved_changes {
+        return Some(StudioError::PermissionDeniedMessage(DisplayMessage::new(
+            "services.row_editing.errors.approved_changes_blocked",
+            "Permission denied: this connection only accepts data changes through an approved change request",
+        )));
+    }
     if profile.auto_wrap_rollback {
         return Some(StudioError::PermissionDeniedMessage(DisplayMessage::new(
             "services.row_editing.errors.auto_rollback_blocked",

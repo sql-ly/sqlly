@@ -111,6 +111,9 @@ pub(super) struct OverlayHost {
     pub(super) project_file_picker: Option<Entity<ProjectFilePicker>>,
     pub(super) workspace_dialog: Option<Entity<WorkspaceDialog>>,
     pub(super) tool_output_view: Option<Entity<ToolOutputView>>,
+    /// Outputs that arrived while another one was open: title, body, and
+    /// whether it can be opened as a query.
+    pub(super) waiting_tool_outputs: std::collections::VecDeque<(String, String, bool)>,
     /// Browser Help panels stay in the workbench: wasm has only one window.
     pub(super) information_panel: Option<(&'static str, gpui::AnyView)>,
     /// Tip of the Day (startup or Help ▸ Tip of the Day…), when open.
@@ -242,6 +245,11 @@ pub(super) struct OverlayHost {
     /// Opened on the next frame after an explorer retarget that needed async connect.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) pending_data_transfer_preselect: Option<(Option<String>, Option<String>, String)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) data_change_window: Option<Entity<crate::data_change::DataChangeView>>,
+    /// Statement an editor asked to change safely; opened on the next render, where there is a window.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) pending_data_change: Option<String>,
     /// Database name and optional schema scope for a deferred export dialog
     /// open after async connect.
     #[cfg(not(target_arch = "wasm32"))]

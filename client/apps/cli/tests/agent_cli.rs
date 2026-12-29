@@ -342,6 +342,36 @@ fn dacpac_publish_and_bacpac_import_are_refused_on_production() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A connection to a file reads that file only, whatever `--database` says.
+#[test]
+fn a_command_does_not_open_another_file() {
+    let (dir, store) = sqlite_store("other-file", ConnectionEnvironment::Dev);
+    let env = [("SQLLY_CONNECTIONS_FILE", store.as_str())];
+    let other = dir.join("other.sqlite");
+    seed_sqlite_db(&other);
+    let ask = |database: &str| {
+        let sql = "SELECT a FROM t";
+        let args = [
+            "--json",
+            "query",
+            "dev",
+            "--database",
+            database,
+            "--sql",
+            sql,
+        ];
+        run(&args, &env)
+    };
+    let (status, stdout, _) = ask(other.to_str().unwrap());
+    assert_eq!(status, 3, "{stdout}");
+    assert!(stdout.contains("cannot name another"), "{stdout}");
+    for name in ["main", "  "] {
+        let (status, stdout, stderr) = ask(name);
+        assert_eq!(status, 0, "{name:?}: {stdout} {stderr}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn dacpac_bad_parameters_are_usage_errors() {
     let (dir, store) = sqlite_store("dacpac-usage", ConnectionEnvironment::Dev);

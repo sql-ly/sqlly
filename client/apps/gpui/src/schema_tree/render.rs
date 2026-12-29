@@ -2226,7 +2226,7 @@ impl Render for SchemaTree {
 
 /// A local Lance profile that opted in to writes (cloud profiles never do).
 fn lance_writes_enabled(profile: &sqlly_core::ConnectionProfile) -> bool {
-    profile.database_type.is_lance() && !profile.block_all_but_select && !profile.enforce_read_only
+    profile.database_type.is_lance() && super::lance_menu::profile_writable(profile)
 }
 
 #[cfg(test)]

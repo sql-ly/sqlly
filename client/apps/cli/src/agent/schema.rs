@@ -38,7 +38,7 @@ pub async fn list(args: ListArgs, json: bool) -> ExitCode {
     let result = async {
         let store = load_store(&store_path())?;
         let mut profile = resolve_connection(&store, &args.connection)?;
-        profile = apply_database_override(profile, args.database);
+        profile = apply_database_override(profile, args.database)?;
         let database = effective_database(&profile)?;
         let services = sqlly_services::Services::new();
         let schema = args.schema.as_deref();
@@ -105,7 +105,7 @@ pub async fn describe(args: DescribeArgs, json: bool) -> ExitCode {
     let result = async {
         let store = load_store(&store_path())?;
         let mut profile = resolve_connection(&store, &args.connection)?;
-        profile = apply_database_override(profile, args.database);
+        profile = apply_database_override(profile, args.database)?;
         let database = effective_database(&profile)?;
         let (schema, object) = split_object(&args.object)?;
         let services = sqlly_services::Services::new();

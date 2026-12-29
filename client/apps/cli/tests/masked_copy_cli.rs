@@ -37,6 +37,9 @@ impl Fixture {
             ("look-only", ConnectionEnvironment::Dev),
             ("undone", ConnectionEnvironment::Dev),
             ("undone-by-project", ConnectionEnvironment::Dev),
+            ("approved", ConnectionEnvironment::Dev),
+            ("approved-by-project", ConnectionEnvironment::Dev),
+            ("approved-by-environment", ConnectionEnvironment::Staging),
         ]
         .into_iter()
         .map(|(name, environment)| {
@@ -52,8 +55,12 @@ impl Fixture {
             profile.name = name.to_string();
             profile.database_type = DatabaseType::Sqlite;
             profile.environment = environment;
-            profile.project = matches!(name, "handed-down" | "look-only" | "undone-by-project")
-                .then(|| name.into());
+            profile.project = matches!(
+                name,
+                "handed-down" | "look-only" | "undone-by-project" | "approved-by-project"
+            )
+            .then(|| name.into());
+            profile.require_approved_changes = name == "approved";
             profile.auto_wrap_rollback = name == "undone";
             profile
         })
@@ -70,7 +77,16 @@ impl Fixture {
                         "name": "undone-by-project",
                         "safety": { "use_outer_transaction_rollback_scope": true },
                     },
+                    {
+                        "name": "approved-by-project",
+                        "safety": { "require_approved_changes": true },
+                    },
                 ],
+                "environments": [{
+                    "id": "3f0c6c1e-2f55-4a37-9d3f-6a1f0a5f7c11",
+                    "name": "Staging",
+                    "safety": { "require_approved_changes": true },
+                }],
             })
             .to_string(),
         )
@@ -396,6 +412,22 @@ fn kept_text_passes_only_after_somebody_reviewed_it() {
         let unreviewed = data["unreviewed_columns"].as_array().map(Vec::len);
         assert_eq!(unreviewed, Some(usize::from(!reviewed)), "{text}");
         std::fs::remove_file(fixture.path("dev.db")).expect("remove");
+    }
+}
+
+#[test]
+fn targets_that_only_take_approved_changes_are_refused() {
+    let fixture = Fixture::new();
+    fixture.run("init", &["--start", "customers"]);
+    std::fs::remove_file(fixture.path("source.db")).expect("source");
+    for name in ["approved", "approved-by-project", "approved-by-environment"] {
+        for write in ["--create-structure", "--replace-rows"] {
+            let args = ["--secret-env", SECRET.0, "--target-profile", name, write];
+            let (status, _, text) = fixture.run("run", &args);
+            assert_eq!(status, 3, "{name}: {text}");
+            assert!(text.contains("through an approved request"), "{text}");
+            assert!(!fixture.path(&format!("{name}.db")).exists());
+        }
     }
 }
 

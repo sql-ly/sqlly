@@ -372,6 +372,19 @@ pub fn write_block_reason(
     None
 }
 
+/// [`write_block_reason`] for a connection, naming the approved-request rule
+/// (its own or inherited) when that is what refuses.
+pub fn profile_write_block(
+    profile: &sqlly_core::ConnectionProfile,
+    production: ProductionDecision,
+) -> Option<String> {
+    let read_only = profile.enforce_read_only || profile.block_all_but_select;
+    if !read_only && crate::mutation_review::requires_approved_changes(profile) {
+        return Some(crate::mutation_review::approved_changes_refusal());
+    }
+    write_block_reason(read_only, production)
+}
+
 /// Server-administration command families: never plain data changes,
 /// flagged for review whatever their allowlist access is.
 const ADMIN_COMMANDS: &[&str] = &[
@@ -1010,6 +1023,22 @@ mod tests {
         );
         assert!(write_block_reason(false, ProductionDecision::WritesUnlocked).is_none());
         assert!(write_block_reason(false, ProductionDecision::NotProduction).is_none());
+    }
+
+    #[test]
+    fn key_writes_name_the_approved_request_rule() {
+        let mut profile = sqlly_core::ConnectionProfile::sql_login(
+            "cache",
+            "localhost",
+            "default",
+            sqlly_core::SecretRef {
+                provider: sqlly_core::SecretProvider::InMemory,
+                key: "pw".into(),
+            },
+        );
+        profile.require_approved_changes = true;
+        let reason = profile_write_block(&profile, ProductionDecision::WritesUnlocked).unwrap();
+        assert!(reason.contains("approved change request"), "{reason}");
     }
 
     #[test]

@@ -290,29 +290,13 @@ pub(super) fn count_label(kind: &str, count: usize) -> String {
     localization::format(key, &[("count", count.to_string())])
 }
 
-/// Run a backend future off the UI thread and hand its value back to the
-/// view (same execution shape as `tool_dialog::run_query`).
+/// Run a backend future off the UI thread and hand its value back to the view.
 fn spawn_backend<T: Send + 'static>(
     cx: &mut Context<StudioView>,
     fut: impl std::future::Future<Output = T> + Send + 'static,
     done: impl FnOnce(&mut StudioView, T, &mut Context<StudioView>) + 'static,
 ) {
-    let task = cx.background_spawn(async move {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            Some(crate::tokio_handle().block_on(fut))
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            crate::tokio_handle().spawn(fut).await.ok()
-        }
-    });
-    cx.spawn(async move |this, cx| {
-        if let Some(value) = task.await {
-            this.update(cx, |this, cx| done(this, value, cx)).ok();
-        }
-    })
-    .detach();
+    crate::tool_dialog::run_async_service(cx, fut, done);
 }
 
 pub(super) fn mode_label(mode: StudioMode) -> String {

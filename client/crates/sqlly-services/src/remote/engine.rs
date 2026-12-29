@@ -594,6 +594,12 @@ pub(crate) fn transport_message(raw: &str) -> String {
 // Request body encoders (must mirror engine.rs decoders)
 // ---------------------------------------------------------------------------
 
+/// Whether writes are refused only because the connection needs approved
+/// change requests, not because it is SELECT-only as well.
+fn approval_is_the_reason(profile: &ConnectionProfile) -> bool {
+    profile.require_approved_changes && !profile.block_all_but_select
+}
+
 /// The connection layer of a binary request body: a length-prefixed JSON
 /// `EngineConnection`. Secrets resolve through the shared
 /// [`sqlly_core::secret_resolver::resolve_secret`] boundary so the payload the
@@ -626,8 +632,9 @@ pub(crate) fn engine_connection_json(profile: &ConnectionProfile) -> StudioResul
             "encrypt": profile.encrypt,
             "trust_certificate": profile.trust_server_certificate,
             "timeout_seconds": profile.timeout_seconds,
-            "block_all_but_select": profile.block_all_but_select,
-            "enforce_read_only": profile.enforce_read_only,
+            "block_all_but_select": profile.selects_only(),
+            "require_approved_changes": approval_is_the_reason(profile),
+            "enforce_read_only": profile.enforces_read_only(),
             "auto_wrap_rollback": profile.auto_wrap_rollback,
             "confirm_data_changes": profile.confirm_data_changes,
         });
@@ -719,10 +726,13 @@ pub(crate) fn engine_connection_json(profile: &ConnectionProfile) -> StudioResul
         "encrypt": profile.encrypt,
         "trust_certificate": profile.trust_server_certificate,
         "timeout_seconds": profile.timeout_seconds,
-        "block_all_but_select": profile.block_all_but_select,
+        // An engine that predates approved change requests must refuse too,
+        // so it is told SELECT-only; the second flag names the real reason.
+        "block_all_but_select": profile.selects_only(),
+        "require_approved_changes": approval_is_the_reason(profile),
         // Database-enforced read-only mode for AI/agent/MCP-composed SQL.
         // Old engines ignore the extra field and apply the parser gate only.
-        "enforce_read_only": profile.enforce_read_only,
+        "enforce_read_only": profile.enforces_read_only(),
         "auto_wrap_rollback": profile.auto_wrap_rollback,
         // Opts the engine's validate_sql into unconstrained-mutation warnings
         // (off by default). Old engines ignore the extra field.
@@ -909,6 +919,25 @@ mod tests {
         profile.enforce_read_only = true;
         let json = engine_connection_json(&profile).unwrap();
         assert!(json.contains("\"enforce_read_only\":true"), "{json}");
+    }
+
+    #[test]
+    fn engine_connection_json_locks_a_connection_that_needs_approved_requests() {
+        let mut profile = ConnectionProfile::sql_login(
+            "test",
+            "localhost",
+            "sa",
+            SecretRef {
+                provider: SecretProvider::InMemory,
+                key: "pw".into(),
+            },
+        );
+        profile.require_approved_changes = true;
+        let json: serde_json::Value =
+            serde_json::from_str(&engine_connection_json(&profile).unwrap()).unwrap();
+        // An engine that knows only the older flag still refuses writes.
+        assert_eq!(json["block_all_but_select"], true);
+        assert_eq!(json["require_approved_changes"], true);
     }
 
     #[test]

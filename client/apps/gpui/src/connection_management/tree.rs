@@ -205,6 +205,9 @@ impl ConnectionManagement {
                         "SELECT only" => {
                             crate::localization::text("connections.management.select_only_badge")
                         }
+                        "Approved changes only" => crate::localization::text(
+                            "connections.management.approved_changes_badge",
+                        ),
                         "Rollback wrap" => {
                             crate::localization::text("connections.management.rollback_badge")
                         }
@@ -284,6 +287,7 @@ impl ConnectionManagement {
         let encrypt = self.encrypt || tls_required;
         let trust = self.trust;
         let block_select = self.block_select;
+        let approved_changes = self.approved_changes;
         let rollback = self.rollback;
         let editing_id = self.editing_id;
         let test_result = self.test_result.clone();
@@ -723,6 +727,17 @@ impl ConnectionManagement {
                 ),
             ),
             Self::card_row(
+                &crate::localization::text("connections.management.approved_changes_label"),
+                Self::render_checkbox(
+                    "cb-approved-changes",
+                    "",
+                    approved_changes,
+                    false,
+                    cx,
+                    Self::toggle_approved_changes,
+                ),
+            ),
+            Self::card_row(
                 &crate::localization::text("connections.management.rollback_label"),
                 Self::render_checkbox(
                     "cb-rollback",
@@ -901,6 +916,17 @@ impl ConnectionManagement {
                 } else {
                     crate::engine_form::lance_write_enabled_note()
                 }));
+                server_rows.push(Self::card_row(
+                    &crate::localization::text("connections.management.approved_changes_label"),
+                    Self::render_checkbox(
+                        "cb-lance-approved-changes",
+                        "",
+                        self.approved_changes,
+                        false,
+                        cx,
+                        Self::toggle_approved_changes,
+                    ),
+                ));
             }
         }
         if let Some(msg) = host_error {

@@ -7,8 +7,8 @@ use rusqlite::Connection;
 use sqlly_core::{ConnectionProfile, DatabaseType, SecretProvider, SecretRef, StudioResult};
 use sqlly_services::Services;
 use sqlly_services::masked_copy::{
-    ColumnRule, CopyCancel, CopyOutcome, CopyPlan, CopyRequest, CopyTarget, MaskKey, MaskKind,
-    RowMode, Severity, count_rows, inspect, preview, run_copy,
+    ColumnRule, CopyCancel, CopyEvent, CopyOutcome, CopyPlan, CopyRequest, CopyTarget, MaskKey,
+    MaskKind, RowMode, Severity, count_rows, inspect, preview, run_copy,
 };
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -605,6 +605,64 @@ async fn with_nothing_masked_the_leak_check_has_compared_nothing() {
     let outcome = run(&fixture.request(plan, "target.db")).await.expect("run");
     assert_eq!(outcome.leaks.originals, 0);
     assert!(keys(&outcome).contains(&"looks_personal"), "{outcome:?}");
+}
+
+/// An unfinished script can hold rows the leak check has not looked at.
+#[tokio::test]
+async fn a_script_that_is_not_finished_leaves_nothing_behind() {
+    let fixture = Fixture::new();
+    fixture
+        .open("source.db")
+        .execute(
+            "UPDATE events SET detail = 'mail from person40@realcompany.test'",
+            [],
+        )
+        .expect("update");
+    let scripts = fixture.path("scripts");
+    std::fs::create_dir(&scripts).expect("folder");
+    let files = || {
+        std::fs::read_dir(&scripts)
+            .expect("list")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into())
+            .collect::<Vec<String>>()
+    };
+    let mut request = fixture.request(plan(&fixture).await, "unused.db");
+    request.undo_on_leak = true;
+    request.target = CopyTarget::Script {
+        path: scripts.join("copy.sql"),
+        overwrite: true,
+    };
+
+    let outcome = run(&request).await.expect("leak");
+    assert!(!outcome.kept && outcome.script.is_none(), "{outcome:?}");
+    assert_eq!(files(), [""; 0], "after a leak");
+
+    let (events, mut seen) = unbounded_channel();
+    let cancel = CopyCancel::default();
+    let services = Services::new();
+    let copy = run_copy(&services, &request, &cancel, &events);
+    let stop = async {
+        while let Some(event) = seen.recv().await {
+            if matches!(event, CopyEvent::Writing { .. }) {
+                break;
+            }
+        }
+        cancel.cancel();
+        files()
+    };
+    let (stopped, during) = tokio::join!(copy, stop);
+    assert!(stopped.is_err());
+    assert!(
+        matches!(during.as_slice(), [name] if name.starts_with(".sqlly-masked-copy-")),
+        "{during:?}"
+    );
+    assert_eq!(files(), [""; 0], "after Stop");
+
+    // A folder in the way: the error comes when the file is complete.
+    request.undo_on_leak = false;
+    std::fs::create_dir(scripts.join("copy.sql")).expect("in the way");
+    run(&request).await.expect_err("in the way");
+    assert_eq!(files(), ["copy.sql"], "after an error");
 }
 
 #[tokio::test]

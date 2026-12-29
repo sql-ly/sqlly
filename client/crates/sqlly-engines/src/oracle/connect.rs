@@ -143,11 +143,29 @@ pub fn connect_string_at(
         return host_descriptor(opts, (server, port), database, wallet, tns_admin.as_deref());
     }
     if let Some(sid) = strip_sid_prefix(database) {
+        check_service(sid, "")?;
         return Ok(format!(
             "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST={server})(PORT={port}))(CONNECT_DATA=(SID={sid})))"
         ));
     }
+    // Easy Connect takes a server mode and an instance behind the service.
+    check_service(database, ":/")?;
     Ok(format!("//{server}:{port}/{database}"))
+}
+
+/// Oracle reads brackets, `?` and the like in a connect string as parts of
+/// the address, so a service name or SID may not have them. The name can come
+/// from outside the connection, such as a notebook or an agent.
+fn check_service(name: &str, also: &str) -> StudioResult<()> {
+    let fine = |c: char| c.is_alphanumeric() || "_$#.-".contains(c) || also.contains(c);
+    if name.chars().all(fine) {
+        return Ok(());
+    }
+    Err(StudioError::InvalidProfileMessage(DisplayMessage::new(
+        "services.oracle.service_name_invalid",
+        format!(
+            "\"{name}\" is not a valid Oracle service name or SID. Use only letters, digits and _ $ # . - or enter a full connect string as the server."
+        )).with_arg("database", name)))
 }
 
 /// A descriptor for a host and port with the TLS and wallet options applied.
@@ -159,7 +177,9 @@ fn host_descriptor(
     tns_admin: Option<&Path>,
 ) -> StudioResult<String> {
     let protocol = if opts.use_tcps { "TCPS" } else { "TCP" };
-    let connect_data = match strip_sid_prefix(database) {
+    let sid = strip_sid_prefix(database);
+    check_service(sid.unwrap_or(database), "")?;
+    let connect_data = match sid {
         Some(sid) => format!("(SID={sid})"),
         None => format!("(SERVICE_NAME={database})"),
     };
@@ -519,6 +539,54 @@ mod tests {
             connect_string(&p).unwrap(),
             "//db.example.com:1521/FREEPDB1"
         );
+    }
+
+    /// A database name never changes where the login goes: brackets, `?` and
+    /// the like are refused in each form of the connect string.
+    #[test]
+    fn a_database_name_cannot_change_the_address() {
+        let tls = OracleConnectionOptions {
+            use_tcps: true,
+            ..OracleConnectionOptions::default()
+        };
+        for name in [
+            "s)", "(s", "s=t", "s?a=b", "s,t", "s;t", "s t", "s\nt", "s\"t", "s't", "s\\t", "s@t",
+            "s&t", "s%28", "s[t]",
+        ] {
+            for database in [name.to_string(), format!("SID:{name}")] {
+                let plain = profile("db", 1521, Some(&database), "app");
+                let secure = with_options("db", Some(&database), tls.clone());
+                for own in [&plain, &secure] {
+                    for endpoint in [None, Some(("127.0.0.1", 9))] {
+                        let error = connect_string_at(own, endpoint).unwrap_err();
+                        let key = message_key(error);
+                        let key = key.as_deref();
+                        assert_eq!(
+                            key,
+                            Some("services.oracle.service_name_invalid"),
+                            "{database}"
+                        );
+                    }
+                }
+            }
+        }
+        let secure = with_options("//db/s=t", None, tls);
+        assert!(connect_string(&secure).is_err());
+        for database in [
+            "ORCL",
+            "my-app_1.example.com",
+            "pdb1.sub0123.vcn.oraclevcn.com",
+            "abc_db_high.adb.oraclecloud.com",
+            "SYS$USERS",
+            "C##X",
+            "svc:dedicated/inst1",
+        ] {
+            let own = profile("db", 1521, Some(database), "app");
+            assert_eq!(
+                connect_string(&own).unwrap(),
+                format!("//db:1521/{database}")
+            );
+        }
     }
 
     #[test]

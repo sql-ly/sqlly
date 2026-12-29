@@ -32,6 +32,7 @@
 
 pub mod catalog;
 pub mod graph;
+pub mod insert;
 pub mod oauth;
 
 use std::collections::VecDeque;

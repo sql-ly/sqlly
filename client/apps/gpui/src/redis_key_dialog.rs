@@ -199,11 +199,7 @@ fn write_block_for(
     if matches!(mode, RedisKeyDialogMode::Filter { .. }) {
         return None;
     }
-    let profile = &context.profile;
-    redis_bulk::write_block_reason(
-        profile.enforce_read_only || profile.block_all_but_select,
-        production,
-    )
+    redis_bulk::profile_write_block(&context.profile, production)
 }
 
 /// A bulk delete runs only once the user has typed back the number of keys

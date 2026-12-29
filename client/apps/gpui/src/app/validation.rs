@@ -1,6 +1,6 @@
 use super::*;
 
-fn map_validation_result(
+pub(super) fn map_validation_result(
     result: &sqlly_ai::catalog::SqlValidationResult,
     sql: &str,
 ) -> Vec<crate::editor::ValidationDiagnostic> {

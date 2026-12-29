@@ -504,6 +504,8 @@ impl McpHost {
                 "Changing data: refused on production without full access.".into()
             } else if rules.select_only {
                 "Changing data: refused; this connection or one of its groups only allows SELECT.".into()
+            } else if rules.approved_changes_only {
+                "Changing data: refused; this connection or one of its groups only accepts data changes through an approved change request, which the user makes in SQLLY.".into()
             } else if self.workspace().config.read_only == Some(true) {
                 "Changing data: refused; this workspace's .sqlly-mcp.json is read-only.".into()
             } else if !policy.allows_writes() || !policy.allows_writes_on(id) {
@@ -1046,10 +1048,10 @@ impl McpHost {
         let mut profile = session.profile.clone();
         // SHOWPLAN and EXPLAIN PLAN compile without running and cannot sit
         // inside a read-only wrap. Everywhere else the explain is read-only.
-        profile.enforce_read_only = !matches!(
+        profile.set_read_only_mode(!matches!(
             engine.connection_kind(),
             ConnectionKind::Tds | ConnectionKind::OracleNet
-        );
+        ));
         let explain = sqlly_intel::plans::estimated_capture_sql(dialect, sql);
         let work = async {
             let handle = self

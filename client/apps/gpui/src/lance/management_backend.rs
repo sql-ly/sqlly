@@ -288,9 +288,14 @@ pub(crate) async fn open_writable_adapter(
         return Err(ManagementError::Cancelled);
     }
     let kind = connection_kind(profile)?;
+    if !profile.block_all_but_select && crate::mutation_review::requires_approved_changes(profile) {
+        return Err(ManagementError::PermissionDenied(
+            crate::mutation_review::approved_changes_refusal(),
+        ));
+    }
     let validation = profile.validate_lance_local_writable();
     if !validation.is_empty() {
-        if profile.block_all_but_select || profile.enforce_read_only {
+        if profile.selects_only() || profile.enforce_read_only {
             return Err(ManagementError::PermissionDenied(validation.join("; ")));
         }
         return Err(ManagementError::InvalidInput(validation.join("; ")));
@@ -298,7 +303,7 @@ pub(crate) async fn open_writable_adapter(
     let opened = LanceAdapter::open_writable_with_kind(
         &profile.server,
         kind,
-        !profile.block_all_but_select,
+        !profile.selects_only(),
         cancellation,
     )
     .await

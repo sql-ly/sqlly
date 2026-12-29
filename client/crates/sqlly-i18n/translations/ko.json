@@ -11814,6 +11814,10 @@
           "value": "마스킹 복사…",
           "location": "Command Palette → Tools commands: opens Masked Copy"
         },
+        "data_change": {
+          "value": "데이터 변경…",
+          "location": "Command Palette → Tools commands: command title that opens the Data Change window for previewed and approved UPDATE and DELETE statements."
+        },
         "query_profiler": {
           "location": "Command Palette → Tools commands: command title that opens the SQL Server Query Profiler.",
           "value": "쿼리 프로파일러…"
@@ -12997,6 +13001,10 @@
         "value": "SELECT 외에는 모두 차단",
         "location": "New/Edit Connection dialog → Connection options: checkbox label among the safety checkboxes; when ticked, only SELECT (read) statements are allowed to run on this connection. Forced on for Production environments."
       },
+      "approved_changes_label": {
+        "value": "데이터 변경 시 승인된 요청 필요",
+        "location": "New/Edit Connection dialog → Connection options: checkbox label under “Block all but SELECT”; when ticked, direct data changes are refused on this connection and only an approved change request can change data."
+      },
       "browse_private_key_button": {
         "value": "찾아보기…",
         "location": "New/Edit Connection dialog → Tunnel / Proxy → SSH tunnel: button beside the Private key file field (key-file authentication) that opens a file picker to choose the SSH private key."
@@ -13568,6 +13576,10 @@
       "summary_select_only": {
         "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: the guardrail that blocks everything but SELECT is on.",
         "value": "SELECT만"
+      },
+      "summary_approved_changes": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: data changes need an approved change request.",
+        "value": "승인된 변경만"
       },
       "summary_rollback": {
         "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: the guardrail that wraps execution in a transaction and rolls it back is on.",
@@ -14857,9 +14869,17 @@
         "value": "데이터를 변경하는 명령문을 실행하기 전에 AI 생성 검토를 요구합니다.",
         "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: grey explanation under the “Require AI review for data changes” checkbox; data-changing statements must get an AI-written review before they run."
       },
+      "safety_approved_changes_description": {
+        "value": "데이터를 직접 변경하는 작업을 거부합니다. 여기서는 승인된 변경 요청으로만 데이터를 변경할 수 있습니다.",
+        "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: grey explanation under the “Require an approved request for data changes” checkbox."
+      },
       "safety_ai_review_label": {
         "value": "데이터 변경 전 AI 검토 요구",
         "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: checkbox label (also a row label in Connection Management’s entity editor) that requires an AI review before INSERT, UPDATE, DELETE and similar statements run."
+      },
+      "safety_approved_changes_label": {
+        "value": "데이터 변경 시 승인된 요청 필요",
+        "location": "Manage Clients, Projects & Environments dialog → Detail form → Query Protections: checkbox label (also a row label in Connection Management’s entity editor) that refuses direct data changes on every connection of this client, project or environment."
       },
       "safety_confirmation_description": {
         "value": "데이터를 변경하는 명령문을 실행하기 전에 확인을 요청합니다.",
@@ -16023,9 +16043,17 @@
         "value": "SELECT 전용",
         "location": "Connections & Settings dialog → Connections pane → Connection list: small badge on a saved connection row that has “Block all but SELECT” turned on, meaning only read queries are allowed; keep SELECT as the SQL keyword."
       },
+      "approved_changes_badge": {
+        "value": "승인된 변경만",
+        "location": "Connections & Settings dialog → Connections pane → Connection list: small badge on a saved connection row that has “Require an approved request for data changes” turned on."
+      },
       "select_only_label": {
         "value": "SELECT 외의 모든 실행 차단",
         "location": "Connections & Settings dialog → Connections pane → Connection form → Safety group: checkbox label; when on, the connection refuses any statement other than SELECT. Keep SELECT as the SQL keyword."
+      },
+      "approved_changes_label": {
+        "value": "데이터 변경 시 승인된 요청 필요",
+        "location": "Connections & Settings dialog → Connections pane → Connection form → Safety group: checkbox label under “Block all but SELECT”; when on, direct data changes are refused and only an approved change request can change data."
       },
       "select_project_to_remove": {
         "value": "제거할 프로젝트를 선택하세요.",
@@ -18000,6 +18028,10 @@
       "strip_code": {
         "value": "코드에서 SQL 추출",
         "location": "Query editor → right-click menu → Program Code submenu, and Settings → Keybindings: replaces a selected string literal from program code with the SQL inside it."
+      },
+      "change_data_safely": {
+        "value": "안전하게 데이터 변경…",
+        "location": "Editor → Right-click menu (standard commands): command: open the Data Change window with the selected UPDATE or DELETE, or the one under the caret, to preview it before anything changes."
       }
     },
     "date_helper": {
@@ -33876,6 +33908,10 @@
       "report_servers": {
         "value": "보고서 서버",
         "location": "Menu bar → Tools menu: item opening the Report Servers tab for SQL Server Reporting Services and Power BI Report Server."
+      },
+      "data_change": {
+        "value": "데이터 변경…",
+        "location": "Application menu bar → Tools menu: menu item that opens the Data Change window, where one UPDATE or DELETE is previewed, approved, run and undone."
       }
     },
     "view": {
@@ -37179,6 +37215,10 @@
         "value": "데이터 전송에는 대상에 대한 직접 연결이 필요합니다",
         "location": "Tools → Data Transfer dialog → Plan summary box: red blocking error (Run transfer disabled) when the chosen target connection is routed through a relay instead of connecting directly."
       },
+      "target_gone": {
+        "location": "Data Transfer → error below the form: shown when the chosen target connection was deleted, or leads to another server, while the window was open.",
+        "value": "대상 연결이 삭제되었거나 이제 다른 서버로 연결됩니다. 대상을 다시 선택하세요."
+      },
       "empty_table_instructions": {
         "value": "테이블을 나열하려면 소스 데이터베이스를 선택하세요.",
         "location": "Tools → Data Transfer dialog → Table list: dimmed hint shown in the empty table checklist before a source database is chosen, telling the user to pick one so its tables appear."
@@ -37254,6 +37294,18 @@
       "plan_row_estimate_unknown": {
         "value": "예상 행 수: 알 수 없음",
         "location": "Tools → Data Transfer dialog → Plan summary box: line of the planned-transfer preview saying the number of rows to copy is not known in advance."
+      },
+      "plan_target_database": {
+        "location": "Tools → Data Transfer dialog → Plan summary box: first line for a target without schemas, several tables.",
+        "value": "{table_count}개 테이블 → {profile_name} / {database_name}"
+      },
+      "schema_is_another_database": {
+        "location": "Data Transfer → Plan summary box: note shown when the schema field names another database than the chosen target on MySQL, MariaDB or ClickHouse.",
+        "value": "\"대상 스키마\"가 대상 데이터베이스 {database_name}이(가) 아니라 데이터베이스 {schema_name}을(를) 가리킵니다. 행은 {schema_name}에 기록됩니다."
+      },
+      "plan_target_database_one": {
+        "location": "Tools → Data Transfer dialog → Plan summary box: first line for a target without schemas, one table.",
+        "value": "{table_count}개 테이블 → {profile_name} / {database_name}"
       },
       "plan_target_summary": {
         "value": "{table_count}개 테이블 → {profile_name} / {database_name}.{schema_name}",
@@ -44313,6 +44365,10 @@
         "value": "서버가 지원하지 않는 기능: {detail}",
         "location": "Engine-aware actions → Capability error: wrapper shown when the connected server cannot perform the requested operation."
       },
+      "approved_changes_only": {
+        "value": "이 연결은 승인된 변경 요청을 통한 데이터 변경만 허용합니다",
+        "location": "Bulk writes outside the query editor (data transfer, restore from file, DACPAC publish, BACPAC import) → error detail, shown after a “Permission denied:” prefix, when the target connection only accepts data changes through an approved change request."
+      },
       "connection": {
         "value": "연결 오류: {detail}",
         "location": "Connection operations → Error presentation: wrapper shown when a server connection fails; preserve the raw diagnostic detail."
@@ -44702,6 +44758,10 @@
       "wallet_folder_invalid": {
         "value": "월렛 폴더 \"{folder}\"에 Oracle에서 허용하지 않는 문자가 있습니다.",
         "location": "Oracle Connection → Wallet: error when the wallet folder path has a quote or control character that a connect descriptor cannot carry."
+      },
+      "service_name_invalid": {
+        "value": "\"{database}\"은(는) 올바른 Oracle 서비스 이름 또는 SID가 아닙니다. 문자, 숫자, _ $ # . - 만 사용하거나 서버에 전체 연결 문자열을 입력하세요.",
+        "location": "Connection editor → Oracle → Test connection and Connect: error that the service name or SID has a character that Oracle reads as part of the address; {database} is what was entered."
       }
     },
     "pg": {
@@ -56155,12 +56215,20 @@
         "select_only": {
           "value": "이 연결은 SELECT 문만 허용합니다",
           "location": "Row Editor → Connection Policy: reason shown when the SELECT-only connection policy prevents row editing."
+        },
+        "approved_changes": {
+          "value": "이 연결은 승인된 변경 요청을 통한 데이터 변경만 허용합니다",
+          "location": "Row Editor → Connection Policy: reason shown when row editing is unavailable because the connection only accepts data changes through an approved change request."
         }
       },
       "errors": {
         "select_only_blocked": {
           "value": "권한 거부: 이 연결은 SELECT 문만 허용합니다",
           "location": "Results grid → Row editing → Save or delete row: error when the connection's SELECT-only policy refuses a row insert, update, or delete."
+        },
+        "approved_changes_blocked": {
+          "value": "권한 거부: 이 연결은 승인된 변경 요청을 통한 데이터 변경만 허용합니다",
+          "location": "Results grid → Row editing → Save or delete row: error when a row insert, update or delete is refused because the connection only accepts data changes through an approved change request."
         },
         "auto_rollback_blocked": {
           "value": "권한 거부: 이 연결은 데이터 변경을 자동으로 롤백하므로 행 편집이 유지되지 않습니다",
@@ -57328,6 +57396,38 @@
           "value": "{table_name}: ClickHouse에는 upsert가 없습니다 (행이 추가되고 중복은 병합되지 않음) — 추가 또는 TRUNCATE 후 삽입을 사용하세요",
           "location": "Data Transfer → ClickHouse Upsert: capability guidance shown when upsert is requested for ClickHouse."
         },
+        "same_table": {
+          "location": "Data Transfer → Safety Error: the transfer was refused because a table would be written into itself; {table_name} is the source table.",
+          "value": "{table_name}이(가) 원본이자 대상입니다. 아무것도 변경하지 않았습니다. 다른 대상 데이터베이스나 스키마를 선택하세요."
+        },
+        "same_target": {
+          "location": "Data Transfer → Safety Error: refused because two chosen source tables have the same target table.",
+          "value": "{first_table}과(와) {second_table}이(가) 같은 대상 테이블로 들어가 두 번째가 첫 번째를 대체하게 됩니다. 아무것도 변경하지 않았습니다. 서로 다른 스키마로 하나씩 전송하세요."
+        },
+        "commit_unknown": {
+          "location": "Data Transfer → Table Error: shown when the final save of a table failed, so its result is not known; keep {detail} last.",
+          "value": "{table_name}: 저장이 오류로 끝나서 행이 저장되었는지 알 수 없습니다. 전송을 다시 실행하기 전에 대상 테이블을 확인하세요. {detail}"
+        },
+        "maybe_same_table": {
+          "location": "Data Transfer → Safety Error: emptying was refused because both servers may hold the same table; {table_name} is the source table.",
+          "value": "대상의 {table_name}이(가) 원본과 같은 테이블인지 알 수 없으며, 비우면 원본의 행이 삭제될 수 있습니다. 아무것도 변경하지 않았습니다. 대상이 원본이거나 원본과 동기화되는 복사본이 아닌지 먼저 확인하세요. 그런 다음 대상 테이블을 직접 비우고 추가 모드를 사용하세요."
+        },
+        "delete_changes_child": {
+          "location": "Data Transfer → Safety Error: emptying a MySQL table was refused because of a cascading foreign key; {child_table} is the other table.",
+          "value": "{table_name}: 대상 테이블을 비우면 외래 키로 연결된 {child_table}의 행도 삭제되거나 변경됩니다. 아무것도 변경하지 않았습니다. 업서트 모드를 사용하거나 먼저 외래 키를 변경하세요."
+        },
+        "mixed_timestamps": {
+          "location": "Data Transfer → MySQL Check: refusal before the first write; TIMESTAMP and DATETIME are MySQL types and stay as they are.",
+          "value": "{table_name}, 열 {column_name}: 대상 열은 TIMESTAMP이고 원본 열에는 시간대가 없습니다. 시간대가 있는 열과 함께 전송하면 시간이 어긋납니다. 변경된 내용은 없습니다. 대상 열을 DATETIME으로 바꾸거나 새 테이블로 전송하세요."
+        },
+        "value_would_change": {
+          "location": "Data Transfer → Value Error: a value would not stay the same in the target column; {data_type} is the type of the target column.",
+          "value": "{table_name}, 열 {column_name}: {value} 값을 바꾸지 않고는 {data_type}(으)로 저장할 수 없습니다"
+        },
+        "column_failed": {
+          "location": "Data Transfer → Value Error: the server refused a value; {detail} is the server's own message, kept as it is.",
+          "value": "{table_name}, 열 {column_name}: {detail}"
+        },
         "unsupported_upsert": {
           "location": "Data Transfer → Upsert: capability guidance shown when upsert is requested for a database engine that does not support it.",
           "value": "{table_name}: 이 데이터베이스 엔진은 upsert를 지원하지 않습니다 — 추가 또는 TRUNCATE 후 삽입을 사용하세요"
@@ -57342,6 +57442,10 @@
         }
       },
       "mapping": {
+        "default_scale": {
+          "location": "Data Transfer → Type Mapping Warnings: the source column has no precision, so the target type is a guess; more decimal places than it has are rounded.",
+          "value": "{table_name}.{column_name}: {source_type} → {target_type} (정밀도를 알 수 없어 초과 소수 자릿수는 반올림됩니다)"
+        },
         "encoded": {
           "value": "{table_name}.{column_name}: {source_type} → {target_type} ({storage}로 인코딩됨)",
           "location": "Data Transfer → Type Mapping Warnings: notice showing the storage encoding selected for a column."
@@ -57367,6 +57471,22 @@
         "identity_not_recreated": {
           "value": "대상에서는 identity/자동 증가가 다시 생성되지 않음",
           "location": "Data Transfer → Create Table Warnings: notice shown when identity or auto-increment behavior is omitted."
+        },
+        "mysql_delete": {
+          "location": "Data Transfer → Plan summary box: note for MySQL and MariaDB targets in the truncate mode, shown before the start. Keep SQL words.",
+          "value": "이전 행은 복사와 같은 트랜잭션에서 삭제되므로 실패하면 되돌아옵니다. AUTO_INCREMENT는 이어서 셉니다. 테이블에 삭제 트리거가 있거나 CASCADE 없이 자기 자신을 참조하는 외래 키가 있거나 엔진이 트랜잭션을 지원하지 않거나 로그인이 모든 외래 키를 볼 수 없을 때는 되돌릴 수 없는 TRUNCATE를 사용합니다."
+        },
+        "truncate_not_undone": {
+          "location": "Data Transfer → Truncate Warnings: notice for one MySQL table, shown before it is emptied and in the summary. Keep TRUNCATE.",
+          "value": "{table_name}: TRUNCATE로 비웠습니다. 전송이 실패해도 대상의 이전 행은 돌아오지 않습니다."
+        },
+        "time_rounded": {
+          "location": "Data Transfer → Value Conversion Warnings: notice shown when a source time has more decimal places than the target keeps.",
+          "value": "{table_name}.{column_name}: 시간을 대상이 저장하는 최소 단위인 마이크로초로 반올림했습니다"
+        },
+        "stored_as_utc": {
+          "location": "Data Transfer → Value Conversion Warnings: the target has no type with a time zone, so moments are stored in UTC.",
+          "value": "{table_name}: 대상은 시간대를 저장하지 않으므로 시간대가 있는 시간은 UTC로 저장됩니다"
         },
         "non_finite_null": {
           "value": "유한하지 않은 부동 소수점 값이 NULL로 전송됨",
@@ -59820,6 +59940,10 @@
           "value": "{profile_name}은(는) 프로덕션으로 태그되어 있습니다. 마스킹 복사는 이 태그가 있는 연결에 쓰지 않습니다.",
           "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (production target)."
         },
+        "approved_target": {
+          "value": "{profile_name}은(는) 승인된 요청을 통한 변경만 허용하므로 대상이 될 수 없습니다.",
+          "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (approved target)."
+        },
         "read_only_target": {
           "value": "{profile_name}은(는) 읽기만 허용하므로 대상이 될 수 없습니다.",
           "location": "Tools → Masked Copy → errors: error shown when a copy is refused or fails (read only target)."
@@ -60239,6 +60363,366 @@
         "display_mask": {
           "value": "이 열은 결과 그리드에서 마스킹됩니다.",
           "location": "Tools → Masked Copy → Masks step: why a mask was suggested for the column (display mask)."
+        }
+      }
+    },
+    "data_change": {
+      "errors": {
+        "already_run": {
+          "value": "이 요청은 이미 실행되었습니다. 데이터를 다시 변경하려면 새 요청을 만드세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request was run before."
+        },
+        "already_undone": {
+          "value": "해당 변경은 이미 실행 취소되었습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the run was undone before."
+        },
+        "ambiguous": {
+          "value": "이 문의 일부는 서버 설정에 따라 의미가 달라집니다(대개 값 안의 백슬래시나 큰따옴표 때문). 다른 방식으로 작성하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL can be read in two ways, depending on the server's settings."
+        },
+        "assignment": {
+          "value": "{column}의 새 값을 열 = 값 형식으로 작성하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: a part of the SET list is not “column = value”; {column} is a column name."
+        },
+        "busy": {
+          "value": "이 컴퓨터에서 다른 변경이 실행 중입니다. 끝날 때까지 기다리세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: a second change was started while one is running."
+        },
+        "cancelled": {
+          "value": "커밋되기 전에 중지했습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the person cancelled the preview or the run in time."
+        },
+        "clock": {
+          "value": "이 요청의 날짜가 이 컴퓨터의 시각과 맞지 않습니다. 시계를 확인한 다음 다시 만드세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request's creation or expiry date cannot be right."
+        },
+        "column_twice": {
+          "value": "{column} 열이 두 번 설정되었습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: a column appears twice in the SET list; {column} is its name."
+        },
+        "column_type": {
+          "value": "SQLLY가 {column}을(를) 안전하게 변경할 수 없습니다. 데이터베이스가 생성하는 열이거나 SQLLY가 정확히 기록할 수 없는 형식입니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: a column cannot be changed through a request; {column} is its name."
+        },
+        "database": {
+          "value": "데이터베이스에서 오류를 보고했습니다: {detail}",
+          "location": "Data Change window and sqlly-cli change commands → error message: an error the database returned; {detail} is its own message."
+        },
+        "drifted": {
+          "value": "검토 이후 데이터가 변경되어 승인과 더 이상 일치하지 않습니다. 다시 미리 보기 하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the rows no longer hold the values that were reviewed."
+        },
+        "engine_unsupported": {
+          "value": "{engine_name}에서는 변경 요청을 사용할 수 없습니다. 불일치가 있을 때 롤백되는 것을 SQLLY가 보장할 수 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection's database engine is not supported; {engine_name} is the product name."
+        },
+        "expired": {
+          "value": "이 요청은 만료되었습니다. 변경을 다시 미리 보고 새 요청을 만드세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request's expiry date has passed."
+        },
+        "hidden_characters": {
+          "value": "문에 화면 표시를 바꾸는 보이지 않는 문자가 있습니다. 제거하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL contains characters that cannot be seen."
+        },
+        "history_damaged": {
+          "value": "변경 기록의 {line}번째 줄이 편집되었거나 손상되었습니다: {path}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the history file was tampered with or is broken; {line} is a line number, {path} the file."
+        },
+        "instead_trigger": {
+          "value": "트리거 {name}이(가) 이 문을 자체 작업으로 대체하므로 무엇이 변경될지 SQLLY가 알 수 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table has an INSTEAD OF trigger; {name} is the trigger's name."
+        },
+        "key_changed": {
+          "value": "{column}은(는) 기본 키의 일부입니다. 변경하면 행을 더 이상 추적할 수 없으므로 변경 요청으로 바꿀 수 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement sets a primary key column; {column} is its name."
+        },
+        "key_not_unique": {
+          "value": "일치하는 두 행의 키가 같아 SQLLY가 구분할 수 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: two matching rows share a key."
+        },
+        "key_type": {
+          "value": "SQLLY가 키 열 {column}을(를) 정확히 읽을 수 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the key column's type is not supported; {column} is its name."
+        },
+        "keyring": {
+          "value": "변경 요청에는 이 컴퓨터의 자격 증명 저장소가 필요합니다: {detail}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the system credential store failed; {detail} is its own message."
+        },
+        "left_to_right": {
+          "value": "{column}이(가) 같은 문에서 먼저 변경되는 {used_column}을(를) 사용합니다. MySQL은 여기서 새 값을 사용합니다. SET 목록에서 {column}을(를) 앞으로 옮기거나 변경을 나누세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: MySQL would use a value the same UPDATE has just changed; {column} is set from {used_column}."
+        },
+        "no_column": {
+          "value": "{table}에 {column} 열이 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement sets a column that does not exist; {table} and {column} are names."
+        },
+        "no_count": {
+          "value": "데이터베이스가 일치하는 행 수를 알려 주지 않았습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the row count came back empty."
+        },
+        "no_images": {
+          "value": "이 실행의 이전 값이 이 컴퓨터에 없거나 더 이상 읽을 수 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the values needed for undo or for checking an outcome are missing."
+        },
+        "no_key": {
+          "value": "{table}에 기본 키가 없어 SQLLY가 행을 구분하거나 되돌릴 수 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table has no primary key; {table} is its name."
+        },
+        "no_name": {
+          "value": "다른 사람이 요청자와 승인자를 알 수 있도록 먼저 이름을 입력하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: a request or decision was signed before a name was entered."
+        },
+        "no_reason": {
+          "value": "이 변경이 필요한 이유를 입력하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: a request was created without a reason."
+        },
+        "no_rows": {
+          "value": "일치하는 행이 없어 요청할 내용이 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: a request was created although nothing matches the WHERE clause."
+        },
+        "no_run": {
+          "value": "기록에 해당 실행이 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the run to look up does not exist."
+        },
+        "no_table": {
+          "value": "이 데이터베이스에 {table} 테이블이 없거나 이 로그인으로는 볼 수 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table was not found; {table} is the name as written."
+        },
+        "no_where": {
+          "value": "이 문에는 WHERE 절이 없어 모든 행이 변경됩니다. 변경 요청에는 WHERE 절이 필요합니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the UPDATE or DELETE has no WHERE clause."
+        },
+        "not_a_request": {
+          "value": "SQLLY가 읽을 수 있는 변경 요청이 아닙니다: {detail}",
+          "location": "Data Change window and sqlly-cli change commands → error message: the chosen file is not a request file; {detail} says what is wrong."
+        },
+        "not_approved": {
+          "value": "이 변경은 먼저 다른 사람의 승인을 받아야 합니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: nobody has approved the request yet."
+        },
+        "not_transactional": {
+          "value": "{table}은(는) SQLLY가 잠그고 롤백할 수 있는 일반 테이블이 아닙니다(뷰, 재작성 규칙이 있는 테이블 또는 트랜잭션을 지원하지 않는 스토리지 엔진)",
+          "location": "Data Change window and sqlly-cli change commands → error message: the object is a view or a table without transactions; {table} is its name."
+        },
+        "other_database": {
+          "value": "테이블을 스키마.테이블 형식으로 지정하세요. 변경 요청은 연결의 데이터베이스만 대상으로 합니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement names a table in another database."
+        },
+        "other_images": {
+          "value": "기록된 이 값은 다른 실행의 것입니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: an undo file was given that does not fit the run."
+        },
+        "other_target": {
+          "value": "이 요청은 이 연결이 아니라 {target}에 대해 만들어졌습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request belongs to another server or database; {target} names it."
+        },
+        "outcome_open": {
+          "value": "이 요청의 이전 실행이 데이터베이스의 명확한 응답 없이 끝났습니다. 먼저 기록에서 그 결과를 확인하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: an earlier run of the same request has an unknown result."
+        },
+        "own_request": {
+          "value": "본인이 작성한 요청이므로 다른 사람이 승인해야 합니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the author tried to approve their own request."
+        },
+        "person_key": {
+          "value": "SQLLY 서명 키가 아닙니다. 동료에게 데이터 변경 > 사람에서 복사해 달라고 요청하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the text entered as a colleague's key is not a key. “Data Change > People” is where it is found."
+        },
+        "person_known": {
+          "value": "해당 키는 이미 {name}(으)로 목록에 있습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the key to add is already trusted; {name} is the name it has in the list."
+        },
+        "person_name": {
+          "value": "사람의 이름을 입력하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: a colleague was added without a name."
+        },
+        "read_only": {
+          "value": "이 연결은 지금 읽기 전용입니다. 승인으로는 해제되지 않으므로 먼저 쓰기 잠금을 해제하거나 연결의 안전 설정을 변경하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection refuses writes: SELECT-only, or production not unlocked."
+        },
+        "rejected": {
+          "value": "{name}님이 이 요청을 거부했습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request was turned down; {name} is the person."
+        },
+        "relayed": {
+          "value": "변경 요청에는 직접 연결이 필요합니다. 이 연결은 릴레이를 거칩니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection goes through a SQLLY relay."
+        },
+        "rollback_wrap": {
+          "value": "이 연결은 모든 변경을 롤백하므로 승인된 변경도 유지되지 않습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection's settings undo every change after it ran."
+        },
+        "row_count": {
+          "value": "문이 {changed}개 행을 변경했지만 승인된 것은 {expected}개입니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement hit another number of rows, so nothing was kept; {changed} and {expected} are numbers."
+        },
+        "rows_now": {
+          "value": "지금은 {found}개 행이 일치하지만 승인된 것은 {expected}개입니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: another number of rows matches than at the review; {found} and {expected} are numbers."
+        },
+        "rows_unexpected": {
+          "value": "문이 실행된 후 행이 검토된 상태가 아니었습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the rows read back before the commit were not as reviewed, so nothing was kept."
+        },
+        "shape_changed": {
+          "value": "테이블의 열, 트리거 또는 외래 키가 미리 보기 때와 다릅니다. 변경되었거나 이 로그인에 다르게 표시됩니다. 다시 미리 보기 하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table definition is not the one that was previewed."
+        },
+        "statement_part": {
+          "value": "변경 요청에는 {part}을(를) 포함할 수 없습니다. 어떤 행이 변경되는지 SQLLY가 정확히 보여 줄 수 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL uses something a request does not allow; {part} is an SQL word such as LIMIT or a function name."
+        },
+        "statement_shape": {
+          "value": "변경 요청은 테이블 하나에 대한 WHERE 절이 있는 UPDATE 또는 DELETE 하나입니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL is not a single UPDATE or DELETE."
+        },
+        "statement_too_long": {
+          "value": "문이 너무 길어 변경 요청에 사용할 수 없습니다(최대 256KB)",
+          "location": "Data Change window and sqlly-cli change commands → error message: the SQL is larger than a request may be."
+        },
+        "storage": {
+          "value": "SQLLY가 변경 기록을 읽거나 쓸 수 없습니다: {detail}",
+          "location": "Data Change window and sqlly-cli change commands → error message: a file of the history, the people list or a request could not be read or written; {detail} is the system's message."
+        },
+        "stored_differently": {
+          "value": "데이터베이스가 {column}에 검토된 값과 다른 값을 저장했습니다. 트리거나 형식 변환이 원인일 수 있습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: a stored value is not the reviewed one, so nothing was kept; {column} is a column name."
+        },
+        "tampered": {
+          "value": "이 요청은 서명된 후 변경되어 서명이 더 이상 일치하지 않습니다. 승인하거나 실행할 수 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request file was edited by hand after it was signed."
+        },
+        "too_many_rows": {
+          "value": "{row_count}개 행이 일치합니다. 변경 요청 하나는 최대 {limit}개까지 다룰 수 있으므로 더 작게 나누세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the statement matches more rows than allowed; {row_count} and {limit} are numbers."
+        },
+        "too_much_data": {
+          "value": "일치하는 행이 64MB를 넘어 실행 취소용으로 기록하기에 너무 큽니다. 변경을 더 작게 나누세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the matching rows are too large to store for undo."
+        },
+        "undo_conflict": {
+          "value": "아무것도 실행 취소하지 않았습니다. 다음 행이 실행 후 변경되었습니다: {rows}",
+          "location": "Data Change window and sqlly-cli change commands → error message: rows were changed again after the run, so undo was refused; {rows} lists their keys."
+        },
+        "undo_conflict_masked": {
+          "value": "아무것도 실행 취소하지 않았습니다. 실행 후 일부 행이 변경되었습니다. 키가 마스킹되어 있으므로 이 변경의 행 중 위치를 1부터 세어 표시합니다: {rows}",
+          "location": "Data Change window and sqlly-cli change commands → error message: rows were changed again after the run and their key is masked; {rows} lists their positions, such as 2, 5."
+        },
+        "undo_file_exists": {
+          "value": "실행 취소 파일이 이미 있습니다. 이전 파일을 잃지 않도록 새 이름을 선택하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the file chosen for the recorded values is already there."
+        },
+        "undo_insert": {
+          "value": "복원된 행은 실행 취소로 다시 제거할 수 없습니다. 대신 새 DELETE 요청을 작성하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: an undo of an undone DELETE was requested."
+        },
+        "undo_shape": {
+          "value": "실행 이후 테이블의 열이나 키가 변경되어 기록된 값이 더 이상 맞지 않습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the table definition no longer fits the recorded values."
+        },
+        "unknown_approver": {
+          "value": "{name}님이 승인했지만 그 키가 신뢰하는 사람 목록에 없습니다. 상대방과 키 지문을 비교한 다음 추가하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the approver's key is not trusted here; {name} is the name they claim."
+        },
+        "unknown_author": {
+          "value": "작성자의 키({name})가 신뢰하는 사람 목록에 없어 작성자와 승인자가 서로 다른 사람인지 SQLLY가 알 수 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the author's key is not trusted here; {name} is the name they claim."
+        },
+        "version": {
+          "value": "이 요청은 다른 버전의 SQLLY에서 만들어졌습니다. 양쪽을 모두 업데이트한 다음 다시 만드세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the request file has another format version."
+        },
+        "was_rolled_back": {
+          "value": "행이 이전 값을 그대로 가지고 있으므로 변경이 유지되지 않았습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the outcome check found that the run was not kept."
+        },
+        "key_checks_off": {
+          "value": "이 연결에서 외래 키 검사를 켤 수 없습니다. 검사 없이 변경하면 다른 테이블에 참조 대상이 없는 행이 남을 수 있습니다",
+          "location": "Tools menu → Data Change window: refusal when a MySQL connection does not keep foreign key checks switched on."
+        },
+        "other_warnings": {
+          "value": "행은 검토한 내용과 같지만 경고가 다릅니다. 이 로그인이나 연결에서 보이는 내용이나 동작이 다르거나, 트리거 또는 연결된 테이블이 변경되었을 수 있습니다. 변경을 다시 미리 보기 하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the reviewed rows are the same, but the list of warnings differs from the approved one."
+        },
+        "outcome_contradicted": {
+          "value": "데이터베이스의 응답과 행의 내용만으로는 이 요청의 이전 실행이 어떻게 끝났는지 알 수 없습니다. 결과 확인으로도 알 수 없으면 행을 직접 살펴보고 새 요청을 만드세요. 이 요청은 다시 실행할 수 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: a request cannot run again because an earlier run ended with contradictory answers."
+        },
+        "masked_by_server": {
+          "value": "데이터베이스가 이 로그인에 {columns}의 실제 값을 숨기므로 SQLLY가 표시하거나 복원할 수 없습니다. 값을 볼 수 있는 로그인을 사용하세요",
+          "location": "Tools menu → Data Change window: refusal when SQL Server masks or encrypts columns for this login; {columns} lists them."
+        },
+        "masked_undo": {
+          "value": "이 연결에서 마스킹됨: {columns}. 스크립트에는 기록된 값이 표시됩니다. 실행 취소는 값을 표시하지 않고 복원합니다. 실행 후 행이 변경되어 거부되면 결과의 열 메뉴에서 이 열에 대해 '이 연결에서 절대 마스킹하지 않음'을 선택하거나 설정에서 마스킹을 끈 다음 스크립트를 다시 가져오세요",
+          "location": "Data Change window → History tab → Copy Undo Script, and sqlly-cli change undo --script: refusal because the script would show masked values; {columns} lists the masked columns."
+        },
+        "connections_damaged": {
+          "value": "{file}에 저장된 연결을 읽을 수 없어 SQLLY가 어떤 열이 마스킹되었는지 알 수 없습니다: {detail}. 파일을 복구하거나 백업에서 복원한 다음 SQLLY를 다시 시작하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the file with the saved connections is damaged; {file} is its path, {detail} the system's message."
+        },
+        "run_masks_unknown": {
+          "value": "이 실행의 연결이 더 이상 저장되어 있지 않고 마스킹된 열도 기록되지 않아 SQLLY가 어떤 값을 숨겨야 하는지 알 수 없습니다. 마스킹을 설정한 연결을 다시 추가한 다음 스크립트를 가져오세요. 실행 취소는 계속 사용할 수 있습니다",
+          "location": "Data Change window → History tab → Copy Undo Script, and sqlly-cli change undo --script: refusal for a run whose connection was deleted and whose record does not name its masked columns."
+        },
+        "masking_rules_damaged": {
+          "value": "{file}의 마스킹 규칙을 읽을 수 없어 SQLLY가 어떤 값을 숨겨야 하는지 알 수 없습니다: {detail}. 백업에서 파일을 복원하거나 파일을 삭제하고 기본 제공 규칙으로 다시 시작하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the file with the masking rules is damaged or cannot be opened; {file} is its path, {detail} the system's message."
+        },
+        "masks_changed": {
+          "value": "이 미리 보기를 만든 후 마스킹된 열: {columns}. 값이 제외되도록 변경을 다시 미리 보기하세요",
+          "location": "Data Change window → Save Request or Run → error message: a masking rule or connection mask was added after the preview; {columns} lists the columns it hides now."
+        },
+        "masked_undo_off": {
+          "value": "마스킹된 값의 사본이 있을 수 있음: {columns}. 스크립트에는 기록된 값이 표시됩니다. 실행 취소는 값을 표시하지 않고 복원합니다. 실행 후 행이 변경되어 거부되면 설정에서 마스킹을 끄고 스크립트를 가져온 다음 마스킹을 다시 켜세요",
+          "location": "Data Change window → History tab → Copy Undo Script, and sqlly-cli change undo --script: refusal because a changed column may hold a copy of a masked value and no exception would help; {columns} lists the changed columns."
+        },
+        "masked_undo_file": {
+          "value": "이 연결에서 마스킹됨: {columns}. 실행 취소 파일에는 기록된 값이 일반 텍스트로 저장됩니다. 값을 암호화하여 보관하는 자격 증명 저장소가 있는 컴퓨터에서 실행하거나 이 열에 대해 '이 연결에서 절대 마스킹하지 않음'을 선택하세요",
+          "location": "Terminal → sqlly-cli change run → --undo-file error message: refusal because the readable undo file would hold masked values; {columns} lists the masked columns."
+        },
+        "row_function": {
+          "value": "여기서 {name}이(가) 열인지 함수 {name}() 호출인지 SQLLY가 구분할 수 없습니다. 하위 쿼리의 열이라면 하위 쿼리에서 열 이름을 바꾸세요. 함수를 쓰려면 {name}(…)로 작성하세요",
+          "location": "Data Change window → Preview and sqlly-cli change commands → error message: PostgreSQL could read p.name as a column or as a function called with the row p; {name} is that name from the SQL."
+        },
+        "masked_undo_file_off": {
+          "value": "마스킹된 값의 사본이 있을 수 있음: {columns}. 실행 취소 파일에는 기록된 값이 일반 텍스트로 저장됩니다. 값을 암호화하여 보관하는 자격 증명 저장소가 있는 컴퓨터에서 실행하거나 이번 실행 동안 설정에서 마스킹을 끄세요",
+          "location": "Terminal → sqlly-cli change run → --undo-file error message: refusal because a changed column may hold a copy of a masked value and no exception would help; {columns} lists the changed columns."
+        },
+        "transaction": {
+          "value": "데이터베이스가 SQLLY가 요청한 트랜잭션을 따르지 않아 롤백을 보장할 수 없었습니다",
+          "location": "Tools menu → Data Change window: refusal when the server opened or closed transactions differently than asked."
+        },
+        "trigger_unreadable": {
+          "value": "SQLLY가 트리거 {name}을(를) 읽을 수 없어 롤백이 유지되는지 확인할 수 없습니다. 테이블에 VIEW DEFINITION 권한이 있는 로그인을 사용하세요",
+          "location": "Tools menu → Data Change window: refusal when SQL Server hides a trigger's text from this login; {name} is the trigger's name."
+        },
+        "encoding": {
+          "value": "이 데이터베이스는 텍스트를 {encoding}(으)로 저장합니다. SQLLY는 이를 정확히 되돌린다고 보장할 수 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the database keeps text in an encoding SQLLY cannot restore byte for byte; {encoding} is its name, such as SQL_ASCII."
+        },
+        "identity_one_sided": {
+          "value": "서버가 미리 보기 때와 지금 중 한 번만 자신을 식별했기 때문에 SQLLY는 같은 서버인지 알 수 없습니다. 같은 권한의 로그인을 사용하거나 다시 미리 보기 하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: the server gave an identity either when the change was previewed or now, but not both times."
+        },
+        "inherited": {
+          "value": "다른 테이블이 {table}을(를) 상속하므로 그 행도 변경됩니다. 행이 들어 있는 테이블을 지정하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: PostgreSQL table inheritance; {table} is the parent table."
+        },
+        "every_column": {
+          "value": "이 로그인은 {table}의 모든 열을 읽을 수 없으므로 SQLLY가 삭제된 행을 완전히 복원할 수 없습니다. 모든 열을 읽을 수 있는 로그인을 사용하세요",
+          "location": "Data Change window and sqlly-cli change commands → error message: a DELETE is refused because the database login may not read every column; {table} is a table name."
+        },
+        "key_lookup": {
+          "value": "일치하는 행 중 {row_count}개를 키로 다시 찾을 수 없어 SQLLY가 결과를 확인하거나 실행 취소할 수 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: matching rows were not found again when looked up by primary key; {row_count} is how many."
+        },
+        "text_not_exact": {
+          "value": "{column}에는 읽고 다시 쓰면 달라지는 텍스트가 있어 SQLLY가 정확히 복원할 수 없습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: a text value would change if it were read and written back; {column} is a column name."
+        },
+        "tunnel_missing": {
+          "value": "이 연결은 여기서 사용할 수 없는 저장된 터널을 사용하므로 SQLLY가 다른 서버에 연결될 수 있습니다",
+          "location": "Data Change window and sqlly-cli change commands → error message: the connection names a saved tunnel that this computer or the command line cannot use."
         }
       }
     },
@@ -67532,6 +68016,12 @@
         "location": "Query tab → AI summary strip: small button at the end of the summary band that regenerates the short and long AI summaries of the current query text."
       }
     },
+    "approved_changes": {
+      "refusal": {
+        "value": "이 연결은 승인된 변경 요청을 통한 데이터 변경만 허용합니다.",
+        "location": "Workbench → Status bar and tool dialogs → Refused write: reason shown when a write is refused on a connection that needs approved change requests (also the transaction mode tooltip, Maintenance and Object Editor, Redis key dialogs, Data Transfer, DACPAC, Restore from File and Lance tables)."
+      }
+    },
     "azure": {
       "arc_probing": {
         "location": "Status bar → Azure discovery → Link & Connect on an Arc instance: shown while SQLly checks which of an Azure Arc SQL Server's host names or IP addresses answers from this network before connecting; {name} is MACHINE or MACHINE\\INSTANCE.",
@@ -67870,6 +68360,34 @@
       "ai_catalog_unavailable": {
         "value": "AI 카탈로그 관리를 사용할 수 없습니다",
         "location": "Workbench → Status bar: message shown in the browser preview when the Build AI Cache and Embeddings or Clear AI Catalog Data command is run; names the feature that the browser build does not support."
+      },
+      "change_quit_title": {
+        "location": "Quit confirmation dialog → data change in progress: dialog title shown when the user quits SQLLY while a change or its undo is still running.",
+        "value": "데이터 변경이 아직 실행 중입니다"
+      },
+      "copy_quit_title": {
+        "location": "Quit confirmation dialog → masked copy in progress: dialog title shown when the user quits SQLLY while a masked copy is still running.",
+        "value": "마스킹된 복사가 아직 실행 중입니다"
+      },
+      "copy_quit_description": {
+        "location": "Quit confirmation dialog → masked copy in progress: body text shown when the user quits SQLLY while a masked copy into a database is still running.",
+        "value": "지금 종료하면 마스킹된 복사가 완료되지 않은 채 중단됩니다. 복사된 행이 취소될 수 있고 복사가 만든 테이블이 대상에 남을 수 있습니다. 복사를 다시 시작하기 전에 대상을 확인하세요."
+      },
+      "script_quit_description": {
+        "location": "Quit confirmation dialog → masked copy in progress: body text shown when the user quits SQLLY while a masked copy that writes a script file is still running.",
+        "value": "지금 종료하면 마스킹된 복사가 스크립트 파일을 쓰지 않고 중단되어 처음부터 다시 시작해야 합니다."
+      },
+      "change_quit_description": {
+        "location": "Quit confirmation dialog → data change in progress: body text shown when the user quits SQLLY while a change or its undo is still running.",
+        "value": "지금 종료하면 변경이 롤백될 수 있습니다. 이후 데이터 변경 창의 기록 탭에서 결과 확인을 선택하면 어떻게 되었는지 볼 수 있습니다. 변경이 거기에 없으면 SQLLY가 아직 커밋하지 않은 것입니다."
+      },
+      "change_quit_confirm": {
+        "location": "Quit confirmation dialog → data change in progress: button that quits at once shown when the user quits SQLLY while a change or its undo is still running.",
+        "value": "그래도 종료"
+      },
+      "change_quit_cancel": {
+        "location": "Quit confirmation dialog → data change in progress: button that closes the dialog and lets the change finish shown when the user quits SQLLY while a change or its undo is still running.",
+        "value": "기다리기"
       },
       "ai_quit_cancel": {
         "value": "기다리기",
@@ -72000,6 +72518,10 @@
       "locked": {
         "value": "읽기 전용",
         "location": "Workbench → status bar → read-only connection chip while writes are locked: connection mode label."
+      },
+      "approved_changes": {
+        "value": "승인된 변경만",
+        "location": "Workbench → Status bar → Read-only connection chip: label shown instead of “Read-only” when the connection, or its client, project or environment, only accepts data changes through an approved change request."
       },
       "unlocked": {
         "value": "읽기 전용 잠금 해제 {remaining}",
@@ -107203,6 +107725,14 @@
         "value": "대상 데이터베이스를 선택하세요.",
         "location": "Tools → Masked Copy → Copy step: reason the button is off while no target database is chosen."
       },
+      "source_gone": {
+        "value": "원본 연결이 삭제되었거나 이제 다른 서버로 연결됩니다. 원본을 다시 선택하세요.",
+        "location": "Tools → Masked Copy → Copy step: reason the button is off when the source connection was deleted or leads to another server since it was chosen."
+      },
+      "target_gone": {
+        "value": "대상 연결이 삭제되었거나 이제 다른 서버로 연결됩니다. 대상을 다시 선택하세요.",
+        "location": "Tools → Masked Copy → Copy step: reason the button is off when the target connection was deleted or leads to another server since it was chosen."
+      },
       "not_anonymous": {
         "value": "마스킹된 데이터는 가명 처리된 것이며 익명이 아닙니다. 남은 정보로 사람을 알아볼 수 있는 경우도 있습니다.",
         "location": "Tools → Masked Copy → Copy step: last line for \"not anonymous\"."
@@ -107318,6 +107848,702 @@
       "finished_check": {
         "value": "{row_count}행을 복사했으며 확인할 사항이 있습니다",
         "location": "Tools → Masked Copy → Result: status and heading when no original was found but something needs a look"
+      }
+    }
+  },
+  "data_change": {
+    "window": {
+      "title": {
+        "value": "데이터 변경",
+        "location": "Tools menu → Data Change window: text in the title bar."
+      },
+      "change_tab": {
+        "value": "변경",
+        "location": "Data Change window → first tab: write, preview, request and run a change."
+      },
+      "history_tab": {
+        "value": "기록",
+        "location": "Data Change window → second tab: list of the changes run on this computer."
+      },
+      "people_tab": {
+        "value": "사람",
+        "location": "Data Change window → third tab: your signing key and the colleagues whose approval you trust."
+      },
+      "open_request": {
+        "value": "요청 열기…",
+        "location": "Data Change window → footer button: choose a change request file, usually from a colleague, to review or run."
+      },
+      "still_running": {
+        "value": "변경이 아직 실행 중입니다. 결과를 기다리거나 취소하세요.",
+        "location": "Data Change window → message bar: the window was asked to close, or to take another statement, while a change is running."
+      }
+    },
+    "connection": {
+      "label": {
+        "value": "연결",
+        "location": "Data Change window → connection list: accessible name for screen readers."
+      },
+      "placeholder": {
+        "value": "연결 선택",
+        "location": "Data Change window → connection list: text shown while no connection is chosen."
+      },
+      "production": {
+        "value": "프로덕션 연결입니다. 여기서 변경하면 실제 데이터가 바뀝니다.",
+        "location": "Tools menu → Data Change window: red banner under the connection when it is a production connection."
+      }
+    },
+    "busy": {
+      "connecting": {
+        "value": "연결 중…",
+        "location": "Data Change window → progress line: checking the connection's settings and signing in, before the work starts."
+      },
+      "previewing": {
+        "value": "변경될 행을 읽는 중…",
+        "location": "Data Change window → progress line: reading the rows a statement would change."
+      },
+      "running": {
+        "value": "변경 실행 중…",
+        "location": "Data Change window → progress line: the approved change is running in the database."
+      },
+      "stopping": {
+        "value": "중지하는 중입니다. 데이터베이스 응답을 기다리는 중…",
+        "location": "Data Change window → progress line after Cancel was pressed during a run: waiting for the database to say how it ended."
+      },
+      "checking": {
+        "value": "실행 결과를 확인하는 중…",
+        "location": "Data Change window → progress line: looking in the database whether an earlier run was kept."
+      },
+      "cancel": {
+        "value": "취소",
+        "location": "Data Change window → button beside the progress line: stop the preview or the run."
+      }
+    },
+    "change": {
+      "statement_label": {
+        "value": "문",
+        "location": "Data Change window → Change tab: label of the SQL editor."
+      },
+      "statement_placeholder": {
+        "value": "UPDATE customers SET city = 'Lyon' WHERE id = 42",
+        "location": "Data Change window → Change tab → SQL editor: example shown while it is empty. Keep the SQL as it is."
+      },
+      "statement_rules": {
+        "value": "기본 키가 있는 테이블 하나에 대한 WHERE 절이 있는 UPDATE 또는 DELETE 하나. 미리 보기는 아무것도 변경하지 않습니다.",
+        "location": "Data Change window → Change tab: grey text under the SQL editor. UPDATE, DELETE and WHERE are SQL words."
+      },
+      "preview": {
+        "value": "미리 보기",
+        "location": "Data Change window → footer button: read the rows the statement would change, without changing them."
+      },
+      "save_request": {
+        "value": "요청 저장…",
+        "location": "Data Change window → footer button: sign the previewed change and save it as a file for a colleague."
+      },
+      "run_now": {
+        "value": "실행",
+        "location": "Data Change window → footer button: run the previewed change without a second person."
+      },
+      "run_needs_approval": {
+        "value": "요청을 저장하고 다른 사람에게 승인을 요청하세요.",
+        "location": "Data Change window → footer, beside the disabled Run button of a preview: why it cannot run yet."
+      },
+      "reason_label": {
+        "value": "사유",
+        "location": "Data Change window → Change tab: label of the required text field for why the change is needed."
+      },
+      "reason_placeholder": {
+        "value": "이 변경이 필요한 이유는 무엇인가요?",
+        "location": "Data Change window → Change tab → Reason field: hint shown while it is empty."
+      },
+      "reason_needed": {
+        "value": "이 변경을 저장하거나 실행하려면 사유를 입력하세요.",
+        "location": "Data Change window → Change tab: grey text shown while the Reason field is empty and the change can be neither saved nor run."
+      },
+      "ticket_label": {
+        "value": "티켓(선택 사항)",
+        "location": "Data Change window → Change tab: label of the optional field for an issue-tracker number."
+      },
+      "ticket_placeholder": {
+        "value": "예: OPS-1234",
+        "location": "Data Change window → Change tab → Ticket field: hint shown while it is empty, an example issue number."
+      },
+      "second_person": {
+        "value": "다른 사람의 승인 필요",
+        "location": "Data Change window → Change tab: checkbox label; when ticked, a colleague must approve the change before it can run."
+      },
+      "second_person_forced": {
+        "value": "이 연결의 설정에 따라 모든 데이터 변경에는 승인된 요청이 필요합니다.",
+        "location": "Data Change window → Change tab: grey text under the ticked, disabled “Needs a second person” checkbox."
+      },
+      "undo_title": {
+        "value": "{table}의 변경 실행 취소",
+        "location": "Data Change window → Change tab: heading of an undo that was just prepared from the history; {table} is the table's name."
+      },
+      "undo_detail": {
+        "value": "실행 전에 기록된 값을 되돌립니다. 새 요청이므로 별도의 승인과 실행이 필요합니다.",
+        "location": "Data Change window → Change tab: grey text under the heading of a prepared undo."
+      },
+      "discard_undo": {
+        "value": "실행 취소 버리기",
+        "location": "Data Change window → Change tab: button that drops the prepared undo and returns to the SQL editor."
+      }
+    },
+    "rows": {
+      "update": {
+        "value": "업데이트할 행: {count}",
+        "location": "Tools menu → Data Change window: row count of an UPDATE; {count} is a number."
+      },
+      "delete": {
+        "value": "삭제할 행: {count}",
+        "location": "Tools menu → Data Change window: row count of a DELETE; {count} is a number."
+      },
+      "insert": {
+        "value": "되돌릴 행: {count}",
+        "location": "Tools menu → Data Change window: row count of an undo that puts deleted rows back; {count} is a number."
+      },
+      "all_columns": {
+        "value": "모든 열 표시",
+        "location": "Data Change window → checkbox above the grid: show unchanged columns as well."
+      },
+      "partial": {
+        "value": "전체 {total}개 행 중 처음 {shown}개를 표시합니다. 개수와 검사는 모든 행에 적용됩니다.",
+        "location": "Tools menu → Data Change window: grey text above the grid when it leaves rows out; {shown} and {total} are numbers."
+      }
+    },
+    "grid": {
+      "key": {
+        "value": "{column}(키)",
+        "location": "Tools menu → Data Change window: grid heading of a primary key column; {column} is its name."
+      },
+      "before": {
+        "value": "{column}(변경 전)",
+        "location": "Tools menu → Data Change window: grid heading of a changed column's current value; {column} is its name."
+      },
+      "after": {
+        "value": "{column}(변경 후)",
+        "location": "Tools menu → Data Change window: grid heading of a changed column's new value; {column} is its name."
+      },
+      "decided_at_run": {
+        "value": "실행 시 결정",
+        "location": "Tools menu → Data Change window: grid cell of a new value the database works out only when the change runs, such as the current time."
+      }
+    },
+    "warning": {
+      "trigger": {
+        "value": "트리거 {name}도 실행됩니다. 실행 취소해도 트리거가 한 작업은 되돌려지지 않습니다.",
+        "location": "Tools menu → Data Change window: warning about a table trigger; {name} is the trigger's name."
+      },
+      "cascade": {
+        "value": "{action}이(가) {table}에도 영향을 줍니다(행: {count}). 실행 취소해도 복원되지 않습니다. 해당 행에 종속된 행도 변경될 수 있습니다.",
+        "location": "Tools menu → Data Change window: warning about a foreign key; {action} is SQL such as ON DELETE CASCADE, {count} a number, {table} the other table."
+      },
+      "cascade_uncounted": {
+        "value": "{action}이(가) {table}에도 영향을 주지만 SQLLY가 행 수를 셀 수 없었습니다. 실행 취소해도 복원되지 않습니다. 해당 행에 종속된 행도 변경될 수 있습니다.",
+        "location": "Tools menu → Data Change window: warning about a foreign key whose rows could not be counted; {action} is SQL such as ON DELETE CASCADE, {table} the other table."
+      },
+      "decided_at_run": {
+        "value": "{column}의 값은 변경이 실행될 때 정해지므로 미리 보기에 표시할 수 없습니다.",
+        "location": "Tools menu → Data Change window: warning about a new value that is not known yet, such as the current time; {column} is a column name."
+      },
+      "filter_decided_at_run": {
+        "value": "WHERE 절은 읽을 때마다 다른 행과 일치할 수 있습니다. 실행할 때 그렇게 되면 아무것도 변경되지 않습니다.",
+        "location": "Tools menu → Data Change window: warning about a WHERE clause that uses the current time or user, or takes only some rows (LIMIT, TOP)."
+      },
+      "not_recorded": {
+        "value": "SQLLY가 {column}을(를) 기록할 수 없으므로 실행 취소해도 복원되지 않습니다.",
+        "location": "Tools menu → Data Change window: warning about a column whose type cannot be stored exactly; {column} is a column name."
+      },
+      "undo_limits": {
+        "value": "실행 취소로는 이 변경의 일부만 되돌릴 수 있습니다.",
+        "location": "Tools menu → Data Change window: last warning when triggers, cascades or unrecorded columns are involved."
+      },
+      "hidden": {
+        "value": "마스킹되어 요청 파일에서 제외됨: {columns}. 문 자체는 포함된 값까지 작성된 그대로 저장됩니다.",
+        "location": "Tools menu → Data Change window: warning about masked columns; {columns} is a list of column names."
+      },
+      "automatic": {
+        "value": "데이터베이스가 {column}도 자동으로 업데이트합니다. 실행 취소로는 복원되지 않습니다.",
+        "location": "Tools menu → Data Change window: warning about a column MySQL updates by itself; {column} is a column name."
+      },
+      "hidden_triggers": {
+        "value": "이 로그인에는 테이블의 모든 트리거가 표시되지 않을 수 있습니다. 다른 트리거도 실행될 수 있습니다.",
+        "location": "Tools menu → Data Change window: warning when this login has no right to see all triggers of the table."
+      },
+      "server_changed": {
+        "value": "장애 조치 등으로 변경을 실행했을 때와 다른 서버가 이 주소에서 응답합니다. SQLLY가 기록된 모든 값을 그곳의 행과 비교했습니다.",
+        "location": "Tools menu → Data Change window: warning on an undo when a different server answers at the same address, for example after a failover."
+      },
+      "row_policy": {
+        "value": "행 정책이 이 로그인에게 이 테이블의 행을 숨길 수 있습니다. 숨겨진 행은 집계되지도 변경되지도 않습니다.",
+        "location": "Tools menu → Data Change window: warning when row-level security is active on the table for this login."
+      },
+      "key_checks_were_off": {
+        "value": "이 연결에서는 외래 키 검사가 꺼져 있습니다. 이 변경에서는 SQLLY가 검사를 켭니다.",
+        "location": "Tools menu → Data Change window: warning when the startup SQL or the MySQL server had switched off foreign key checks."
+      },
+      "replica_role": {
+        "value": "이 세션의 역할은 replica이므로 외래 키와 일반 트리거가 작동하지 않습니다. 다른 테이블에 참조 대상이 없는 행이 남을 수 있습니다.",
+        "location": "Tools menu → Data Change window: warning when a PostgreSQL session runs with session_replication_role set to replica."
+      },
+      "unrecognized": {
+        "value": "최신 버전의 SQLLY가 이 버전에서 알 수 없는 경고를 기록했습니다.",
+        "location": "Tools menu → Data Change window → History: stands for a warning kind that a newer version of the app wrote to the history file."
+      },
+      "cascade_triggers": {
+        "value": "{warning} 해당 테이블의 트리거도 실행될 수 있습니다.",
+        "location": "Tools menu → Data Change window: {warning} is the whole warning about a foreign key; this adds a sentence about triggers on the other table."
+      },
+      "hidden_row_policies": {
+        "value": "행 정책이 이 테이블의 행을 숨기는지 SQLLY에서 확인할 수 없습니다. 숨겨진 행은 집계되지도 변경되지도 않습니다.",
+        "location": "Tools menu → Data Change window: warning when SQLLY has no way to find out whether a row-level security policy applies to the table."
+      },
+      "hidden_foreign_keys": {
+        "value": "이 테이블을 참조하는 외래 키가 더 있는지 SQLLY에서 확인할 수 없습니다. 다른 테이블의 행도 삭제되거나 변경될 수 있습니다.",
+        "location": "Tools menu → Data Change window: warning when SQLLY has no way to find out whether other tables have foreign keys that refer to this one."
+      },
+      "already_set": {
+        "value": "이미 새 값인 행: {count}. 개수에는 포함되지만 변경되지 않습니다.",
+        "location": "Tools menu → Data Change window: warning about matching rows whose values the change would not alter; {count} is a number."
+      }
+    },
+    "who": {
+      "you": {
+        "value": "본인",
+        "location": "Tools menu → Data Change window: stands for the person using this computer wherever an author, approver or runner is named."
+      },
+      "unknown_key": {
+        "value": "알 수 없는 키 {fingerprint}",
+        "location": "Tools menu → Data Change window: stands for a person whose signing key is not in the trusted list; {fingerprint} is a short code."
+      }
+    },
+    "errors": {
+      "connection_gone": {
+        "value": "이 연결은 더 이상 저장되어 있지 않습니다. 다른 연결을 선택하세요.",
+        "location": "Data Change window → error: the chosen connection was deleted from the saved connections, or none is chosen."
+      },
+      "sign_in": {
+        "value": "SQLLY가 이 연결에 로그인하지 못했습니다. 이유는 상태 표시줄에 있습니다.",
+        "location": "Data Change window → error: loading the password or signing in failed; the reason is in the main window's status bar."
+      },
+      "file_changed": {
+        "value": "파일에 표시된 것과 다른 요청이 들어 있습니다. 다시 여세요.",
+        "location": "Data Change window → error: the request file on disk now holds a different change than the one on screen."
+      },
+      "blocked": {
+        "value": "지금은 이 변경을 실행할 수 없습니다.",
+        "location": "Data Change window → error: a general refusal of the run by the workbench, without a more exact reason."
+      },
+      "tenant_check": {
+        "value": "여기서는 테넌트 범위 지정이 필수이지만 문을 검사할 수 없었습니다: {error}",
+        "location": "Data Change window → error: the required check for a tenant filter could not be made, so the change does not run; {error} is the reason."
+      }
+    },
+    "request": {
+      "change_title": {
+        "value": "{table} 변경 요청",
+        "location": "Tools menu → Data Change window: heading of an opened request for an UPDATE or DELETE; {table} is the table's name."
+      },
+      "undo_title": {
+        "value": "{table} 변경 실행 취소 요청",
+        "location": "Tools menu → Data Change window: heading of an opened request that undoes an earlier run; {table} is the table's name."
+      },
+      "back": {
+        "value": "문으로 돌아가기",
+        "location": "Data Change window → button beside an opened request's heading: close the request and return to the SQL editor."
+      },
+      "target": {
+        "value": "대상",
+        "location": "Data Change window → opened request: label before the server and database it was made for."
+      },
+      "reason": {
+        "value": "사유",
+        "location": "Data Change window → opened request: label before the reason its author gave."
+      },
+      "ticket": {
+        "value": "티켓",
+        "location": "Data Change window → opened request: label before the issue-tracker number its author gave."
+      },
+      "author": {
+        "value": "작성자",
+        "location": "Data Change window → opened request: label before the person who signed the request."
+      },
+      "created": {
+        "value": "만든 날짜",
+        "location": "Data Change window → opened request: label before the date it was made."
+      },
+      "expires": {
+        "value": "만료 날짜",
+        "location": "Data Change window → opened request: label before the date after which it can no longer run."
+      },
+      "file": {
+        "value": "파일",
+        "location": "Data Change window → opened request: label before the path of its file."
+      },
+      "saved": {
+        "value": "요청을 저장했습니다. 승인할 사람에게 파일을 보내세요.",
+        "location": "Tools menu → Data Change window: message bar after a request was saved."
+      },
+      "approval_title": {
+        "value": "승인",
+        "location": "Data Change window → opened request: heading above its approval state and decisions."
+      },
+      "checking": {
+        "value": "요청 확인 중…",
+        "location": "Tools menu → Data Change window: footer, beside the disabled Run button, while an opened request's signatures are verified."
+      },
+      "checking_signatures": {
+        "value": "서명 확인 중…",
+        "location": "Data Change window → opened request → Approval: shown while its signatures are verified."
+      },
+      "state_not_required": {
+        "value": "이 요청은 다른 사람의 승인 없이 실행할 수 있습니다.",
+        "location": "Data Change window → opened request → Approval: no second person is needed."
+      },
+      "state_approved": {
+        "value": "신뢰하는 사람이 승인했습니다.",
+        "location": "Data Change window → opened request → Approval: a trusted person approved it."
+      },
+      "state_waiting": {
+        "value": "다른 사람의 승인을 기다리는 중입니다.",
+        "location": "Data Change window → opened request → Approval: nobody has approved it yet."
+      },
+      "state_rejected": {
+        "value": "거부되었습니다.",
+        "location": "Data Change window → opened request → Approval: somebody turned it down."
+      },
+      "approved_line": {
+        "value": "승인: {who}, {time}",
+        "location": "Data Change window → opened request: one approval; {who} is a trusted name, “You” or an unknown key, {time} a date and time."
+      },
+      "rejected_line": {
+        "value": "거부: {who}, {time}",
+        "location": "Data Change window → opened request: one rejection; {who} is a trusted name, “You” or an unknown key, {time} a date and time."
+      },
+      "ran_line": {
+        "value": "실행 및 커밋됨: {who}, {time}, 행: {count}",
+        "location": "Data Change window → opened request: note that it was run and kept; {who} is a trusted name, “You” or an unknown key, {time} a date and time, {count} a number of rows."
+      },
+      "ran_unknown_line": {
+        "value": "실행됨, 결과를 알 수 없음: {who}, {time}",
+        "location": "Data Change window → opened request: note that it was run but the database never confirmed the result; {who} is a trusted name, “You” or an unknown key, {time} a date and time."
+      },
+      "comment_label": {
+        "value": "의견",
+        "location": "Data Change window → opened request: label of the text field for a comment with an approval or rejection."
+      },
+      "comment_placeholder": {
+        "value": "결정에 덧붙일 메모(선택 사항)",
+        "location": "Data Change window → opened request → Comment field: hint shown while it is empty."
+      },
+      "approve": {
+        "value": "승인",
+        "location": "Data Change window → opened request: button that signs an approval into the file."
+      },
+      "reject": {
+        "value": "거부",
+        "location": "Data Change window → opened request: button that signs a rejection into the file."
+      },
+      "own_request": {
+        "value": "본인이 작성한 요청이므로 다른 사람이 승인해야 합니다. 거부는 직접 할 수 있습니다.",
+        "location": "Data Change window → opened request: grey text beside the disabled Approve button of your own request."
+      },
+      "approval_saved": {
+        "value": "승인이 파일에 저장되었습니다. 실행할 사람에게 파일을 다시 보내세요.",
+        "location": "Tools menu → Data Change window: message bar after approving a request."
+      },
+      "rejection_saved": {
+        "value": "거부가 파일에 저장되었습니다.",
+        "location": "Tools menu → Data Change window: message bar after rejecting a request."
+      },
+      "run": {
+        "value": "요청 실행",
+        "location": "Data Change window → footer button of an opened request: run the change in the database."
+      },
+      "already_run": {
+        "value": "이 요청은 이미 실행되었습니다.",
+        "location": "Data Change window → footer, beside the disabled Run button: the request on screen was just run, or its outcome is not known yet."
+      },
+      "choose_connection": {
+        "value": "실행할 연결을 선택하세요.",
+        "location": "Data Change window → footer, beside the disabled Run button: no connection is chosen."
+      },
+      "was_rejected": {
+        "value": "이 요청은 거부되었습니다.",
+        "location": "Data Change window → why a request cannot run: it was turned down. The person is listed separately."
+      },
+      "unknown_author": {
+        "value": "작성자의 키 {fingerprint}이(가) 신뢰하는 사람 목록에 없어 작성자와 승인자가 서로 다른 사람인지 SQLLY가 알 수 없습니다. 작성자와 지문을 비교한 다음 사람 탭에서 키를 추가하세요.",
+        "location": "Data Change window → why a request cannot run: its author's key is not in the trusted list; {fingerprint} is a short code. People is the tab's name."
+      },
+      "unknown_approver": {
+        "value": "키 {fingerprint}(으)로 승인되었지만 신뢰하는 사람 목록에 없습니다. 승인자와 지문을 비교한 다음 사람 탭에서 키를 추가하세요.",
+        "location": "Data Change window → why a request cannot run: the key that approved it is not in the trusted list; {fingerprint} is a short code. People is the tab's name."
+      },
+      "unseen": {
+        "value": "이 파일에는 변경되는 행이나 값의 일부가 빠져 있어 전체가 보이지 않습니다. 나머지를 확인하려면 본인의 연결에서 이 문을 미리 보세요.",
+        "location": "Tools menu → Data Change window: warning above the Approve button when the file does not hold every row or value."
+      },
+      "unseen_masked": {
+        "value": "마스킹 규칙이 이 파일이 변경하는 값 일부를 숨기고 있어 전체가 보이지 않습니다. 값을 보려면 해당 열에 대해 '이 연결에서 절대 마스킹하지 않음'을 선택하세요. 저장된 연결 여러 개가 이 주소를 사용하면 각 연결에서 선택하세요.",
+        "location": "Tools menu → Data Change window: warning above the Approve button when the reader's own masking rules hide values the file does hold."
+      },
+      "accept_unseen": {
+        "value": "이 파일에서 모두 보지 못한 상태로 승인",
+        "location": "Tools menu → Data Change window: checkbox that enables Approve when the file leaves rows or values out."
+      }
+    },
+    "review": {
+      "title": {
+        "value": "이 변경을 실행할까요?",
+        "location": "Tools menu → Data Change window: heading of the confirmation shown before a change runs."
+      },
+      "production_title": {
+        "value": "프로덕션에서 이 변경을 실행할까요?",
+        "location": "Tools menu → Data Change window: heading of the confirmation shown before a change runs on a production connection."
+      },
+      "unbounded": {
+        "value": "이 문은 테이블의 모든 행을 변경할 수 있습니다.",
+        "location": "Data Change window → confirmation: warning that the statement has no real filter."
+      },
+      "ai_reading": {
+        "value": "이 연결에 필요한 AI 검토를 기다리는 중…",
+        "location": "Data Change window → confirmation: waiting for the AI review this connection requires."
+      },
+      "ai_answer": {
+        "value": "AI 검토",
+        "location": "Data Change window → confirmation: label above the AI's review of the statement."
+      },
+      "ai_failed": {
+        "value": "이 연결에는 AI 검토가 필요하지만 실패하여 아무것도 실행하지 않았습니다: {error}",
+        "location": "Data Change window → error: the AI review this connection requires could not be made, so the change does not run; {error} is the reason."
+      },
+      "cancel": {
+        "value": "실행 안 함",
+        "location": "Data Change window → confirmation: button that does not run the change."
+      },
+      "run": {
+        "value": "변경 실행",
+        "location": "Data Change window → confirmation: button that runs the change."
+      }
+    },
+    "outcome": {
+      "committed": {
+        "value": "커밋되었습니다. 이 변경에 포함된 행: {count}",
+        "location": "Tools menu → Data Change window: result after a run that was kept; {count} is the number of rows the request covers, including rows that already held the new values."
+      },
+      "rolled_back": {
+        "value": "이 변경은 롤백되었습니다.",
+        "location": "Tools menu → Data Change window: result after a run that was not kept; the reason follows on the next line."
+      },
+      "unknown": {
+        "value": "결과를 알 수 없음",
+        "location": "Tools menu → Data Change window: result when the connection broke during the commit."
+      },
+      "unknown_detail": {
+        "value": "이 변경이 유지되었는지 SQLLY에서 알 수 없습니다. 다른 작업을 하기 전에 결과를 확인하세요.",
+        "location": "Tools menu → Data Change window: text under “Outcome unknown” after a run."
+      },
+      "check_outcome": {
+        "value": "결과 확인",
+        "location": "Data Change window → button under “Outcome unknown” after a run: look in the database whether the change was kept."
+      },
+      "trigger_wrote": {
+        "value": "트리거가 별도로 무언가를 기록했을 수 있습니다.",
+        "location": "Tools menu → Data Change window: line under “This change was rolled back.” when the table has a trigger, which can write something that is not part of the change."
+      },
+      "also_changed": {
+        "value": "다른 열도 변경되었습니다(대개 트리거 때문): {columns}. 실행 취소해도 이 열은 그대로 유지됩니다.",
+        "location": "Data Change window → result after a run: columns the statement did not set but that changed, usually through a trigger; {columns} is a list of names."
+      },
+      "receipt_not_saved": {
+        "value": "실행은 끝났지만 요청 파일에 기록하지 못했습니다: {error}",
+        "location": "Data Change window → result after a run: the run is over, but the note saying so could not be written to the request file; {error} is the reason."
+      }
+    },
+    "settled": {
+      "committed": {
+        "value": "확인함: 변경이 유지되었습니다.",
+        "location": "Data Change window → message bar after Check Outcome: the change is in the database."
+      },
+      "rolled_back": {
+        "value": "확인함: 변경이 유지되지 않았습니다. 행은 이전 값을 그대로 가지고 있습니다.",
+        "location": "Data Change window → message bar after Check Outcome: the change is not in the database."
+      },
+      "unknown": {
+        "value": "확인했지만 여전히 알 수 없습니다. 행만으로는 변경이 유지되었는지 알 수 없습니다. 직접 확인하세요.",
+        "location": "Data Change window → message bar after Check Outcome: the rows do not settle it."
+      }
+    },
+    "history": {
+      "loading": {
+        "value": "기록을 읽는 중…",
+        "location": "Data Change window → History tab: shown while the list is read."
+      },
+      "empty": {
+        "value": "이 컴퓨터에서 실행된 변경이 아직 없습니다. 실행하면 요청자, 승인자, 실행 취소 방법과 함께 여기에 표시됩니다.",
+        "location": "Data Change window → History tab: shown when no change was ever run on this computer."
+      },
+      "undo_note": {
+        "value": "실행 취소와 결과 확인은 위에서 선택한 연결을 사용합니다. 실행 취소는 새 요청을 준비할 뿐 그 자체로는 아무것도 변경하지 않습니다.",
+        "location": "Data Change window → History tab: grey text above the list."
+      },
+      "committed": {
+        "value": "커밋됨",
+        "location": "Data Change window → History tab: outcome of a run whose change was kept."
+      },
+      "rolled_back": {
+        "value": "롤백됨",
+        "location": "Data Change window → History tab: outcome of a run whose change was rolled back."
+      },
+      "unknown": {
+        "value": "결과를 알 수 없음",
+        "location": "Data Change window → History tab: outcome of a run the database never confirmed."
+      },
+      "undone": {
+        "value": "실행 취소됨",
+        "location": "Data Change window → History tab: outcome of a run that a later run has undone."
+      },
+      "people_approved": {
+        "value": "요청자: {author}. 승인자: {approver}.",
+        "location": "Data Change window → History tab: who was involved in a run; {author} and {approver} are names, “You” or an unknown key."
+      },
+      "people_unapproved": {
+        "value": "요청자: {author}. 다른 사람의 승인 없음.",
+        "location": "Data Change window → History tab: who asked for a run that needed no approval; {author} is a name, “You” or an unknown key."
+      },
+      "details": {
+        "value": "세부 정보",
+        "location": "Data Change window → History tab: button that shows a run's statement and other details."
+      },
+      "hide_details": {
+        "value": "세부 정보 숨기기",
+        "location": "Data Change window → History tab: button that hides a run's details again."
+      },
+      "check_outcome": {
+        "value": "결과 확인",
+        "location": "Data Change window → History tab: button on a run with an unknown outcome: look in the database whether the change was kept."
+      },
+      "undo": {
+        "value": "실행 취소…",
+        "location": "Data Change window → History tab: button that prepares a request to put a run's previous values back."
+      },
+      "copy_script": {
+        "value": "실행 취소 스크립트 복사",
+        "location": "Data Change window → History tab: button that copies the SQL that would put a run's previous values back."
+      },
+      "script_copied": {
+        "value": "실행 취소 스크립트를 복사했습니다. 기록된 값이 들어 있습니다.",
+        "location": "Tools menu → Data Change window: message bar after Copy Undo Script."
+      },
+      "show_more": {
+        "value": "이전 실행 표시({count})",
+        "location": "Data Change window → History tab: button under the list; {count} is how many older runs are not shown yet."
+      },
+      "was_undo": {
+        "value": "이 실행은 이전 실행에서 기록된 값을 되돌렸습니다.",
+        "location": "Tools menu → Data Change window → History tab: details of a run that put back the values of an earlier run."
+      },
+      "ticket": {
+        "value": "티켓: {ticket}",
+        "location": "Data Change window → History tab → details of a run: the issue-tracker number; {ticket} is what the author typed."
+      },
+      "ran_by": {
+        "value": "실행한 사람: {name}",
+        "location": "Data Change window → History tab → details of a run: the person at this computer who ran it; {name} is their name."
+      },
+      "run_id": {
+        "value": "실행 ID: {id}",
+        "location": "Data Change window → History tab → details of a run: its identifier, used by the command-line tool; {id} is a UUID."
+      },
+      "warnings_then": {
+        "value": "실행 전에 표시된 내용:",
+        "location": "Data Change window → History tab → details of a run: heading above the warnings that were shown before the run, such as a trigger that will also run."
+      }
+    },
+    "people": {
+      "me_title": {
+        "value": "본인",
+        "location": "Data Change window → People tab: heading of the part about the person using this computer."
+      },
+      "my_name_label": {
+        "value": "본인 이름",
+        "location": "Data Change window → People tab: label of the field for your own name."
+      },
+      "my_name_placeholder": {
+        "value": "동료들이 알고 있는 이름",
+        "location": "Data Change window → People tab → Your name field: hint shown while it is empty."
+      },
+      "save_name": {
+        "value": "이름 저장",
+        "location": "Data Change window → People tab: button that saves your name and makes your signing key if there is none."
+      },
+      "name_saved": {
+        "value": "이름을 저장했습니다.",
+        "location": "Tools menu → Data Change window: message bar after your name was saved."
+      },
+      "no_key": {
+        "value": "아직 서명 키가 없습니다. 이름을 저장하면 이 컴퓨터의 자격 증명 저장소에 키가 만들어집니다.",
+        "location": "Data Change window → People tab: shown while this computer has no signing key."
+      },
+      "my_key": {
+        "value": "본인의 키입니다. 본인의 요청과 승인을 받아들일 동료에게 전달하세요. 비밀이 아닙니다.",
+        "location": "Data Change window → People tab: grey text above your public signing key."
+      },
+      "copy_key": {
+        "value": "키 복사",
+        "location": "Data Change window → People tab: button that copies your public signing key."
+      },
+      "key_copied": {
+        "value": "키를 복사했습니다.",
+        "location": "Tools menu → Data Change window: message bar after Copy Key."
+      },
+      "fingerprint": {
+        "value": "지문: {fingerprint}",
+        "location": "Data Change window → People tab: short form of a key that two people can compare by voice; {fingerprint} is a short code."
+      },
+      "trusted_title": {
+        "value": "신뢰하는 사람",
+        "location": "Data Change window → People tab: heading of the list of colleagues whose signatures count here."
+      },
+      "compare": {
+        "value": "추가하기 전에 직접 만나거나 전화로 상대방과 지문을 비교하세요. 키가 이 목록에 있는 승인만 여기서 인정됩니다.",
+        "location": "Data Change window → People tab: advice above the list of trusted colleagues."
+      },
+      "nobody": {
+        "value": "아직 아무도 없으므로 이 컴퓨터에서는 어떤 승인도 인정되지 않습니다.",
+        "location": "Data Change window → People tab: shown while the list of trusted colleagues is empty."
+      },
+      "person_name_label": {
+        "value": "동료 이름",
+        "location": "Data Change window → People tab: label of the field for the name of a colleague to add."
+      },
+      "person_name_placeholder": {
+        "value": "이 키에 표시할 이름",
+        "location": "Data Change window → People tab → Colleague's name field: hint shown while it is empty."
+      },
+      "person_key_label": {
+        "value": "동료의 키",
+        "location": "Data Change window → People tab: label of the field for the key of a colleague to add."
+      },
+      "person_key_placeholder": {
+        "value": "상대방이 이 탭에서 복사한 키를 붙여넣으세요",
+        "location": "Data Change window → People tab → Colleague's key field: hint shown while it is empty."
+      },
+      "add": {
+        "value": "사람 추가",
+        "location": "Data Change window → People tab: button that adds the colleague to the trusted list."
+      },
+      "remove": {
+        "value": "제거",
+        "location": "Data Change window → People tab: button on a trusted colleague that takes them off the list."
+      },
+      "person_added": {
+        "value": "신뢰하는 사람에 추가했습니다.",
+        "location": "Tools menu → Data Change window: message bar after a colleague was added."
+      },
+      "person_removed": {
+        "value": "제거했습니다. 이 사람의 승인은 더 이상 이 컴퓨터에서 인정되지 않습니다.",
+        "location": "Tools menu → Data Change window: message bar after a colleague was taken off the list."
       }
     }
   }

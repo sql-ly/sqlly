@@ -1586,6 +1586,7 @@ pub fn preview_to_bundle(
             application_name: "SQLLY".to_string(),
             auto_wrap_rollback: false,
             block_all_but_select: conn.read_only,
+            require_approved_changes: false,
             confirm_data_changes: false,
             allow_unbounded_mutations: true,
             production_override: None,

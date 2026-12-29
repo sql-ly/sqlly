@@ -21,6 +21,7 @@ fn connection_request_maps_to_profile() {
         trust_certificate: false,
         timeout_seconds: Some(45),
         block_all_but_select: false,
+        require_approved_changes: false,
         auto_wrap_rollback: false,
         confirm_data_changes: false,
         database_type: None,
@@ -130,6 +131,7 @@ fn entra_connection_request_maps_to_entra_profile() {
         trust_certificate: false,
         timeout_seconds: None,
         block_all_but_select: false,
+        require_approved_changes: false,
         auto_wrap_rollback: false,
         confirm_data_changes: false,
         database_type: None,
@@ -174,6 +176,7 @@ fn entra_connection_without_safety_fields_does_not_block() {
         trust_certificate: false,
         timeout_seconds: None,
         block_all_but_select: false,
+        require_approved_changes: false,
         auto_wrap_rollback: false,
         confirm_data_changes: false,
         database_type: None,
@@ -213,6 +216,7 @@ fn safety_fields_pass_through_into_profile() {
             trust_certificate: true,
             timeout_seconds: None,
             block_all_but_select: true,
+            require_approved_changes: false,
             auto_wrap_rollback: true,
             confirm_data_changes: false,
             database_type: None,
@@ -1061,6 +1065,7 @@ fn sql_profile(server: &str, db: Option<&str>, user: &str) -> ConnectionProfile 
         trust_certificate: true,
         timeout_seconds: Some(5),
         block_all_but_select: false,
+        require_approved_changes: false,
         auto_wrap_rollback: false,
         confirm_data_changes: false,
         database_type: None,
@@ -1683,6 +1688,7 @@ fn test_connection() -> EngineConnection {
         trust_certificate: true,
         timeout_seconds: None,
         block_all_but_select: false,
+        require_approved_changes: false,
         auto_wrap_rollback: false,
         confirm_data_changes: false,
         database_type: None,
@@ -5599,6 +5605,24 @@ async fn consume_query_stream_sends_rows_after_their_header_and_before_completio
     assert_eq!(order, ["header", "rows", "completed"]);
 }
 
+/// The wire locks an older engine through `block_all_but_select`; this engine
+/// reads the second flag as the real reason and stays read-only either way.
+#[test]
+fn approved_changes_rule_arrives_from_the_wire() {
+    let json = serde_json::json!({
+        "server": "db.example.com",
+        "auth": "sql",
+        "username": "sa",
+        "password": "p",
+        "block_all_but_select": true,
+        "require_approved_changes": true
+    });
+    let ec: EngineConnection = serde_json::from_value(json).expect("deserialize connection");
+    let profile = ec.into_profile().unwrap();
+    assert!(profile.selects_only() && profile.require_approved_changes);
+    assert!(!profile.block_all_but_select);
+}
+
 // ---------------------------------------------------------------------------
 // Proxy mode: the catalog's SELECT-only policy is enforced by the engine
 // ---------------------------------------------------------------------------
@@ -5958,6 +5982,16 @@ async fn proxy_mode_runs_enforced_connections_in_the_databases_read_only_mode() 
     .await;
     let message = failure_message(&frames).expect("the database refuses");
     assert!(message.contains("readonly"), "{message}");
+
+    // Row edits do not go through that mode, so the engine refuses them.
+    for op in ["open_session", "update_row", "apply_batch"] {
+        for id in &ids {
+            let frames = dispatch_to_terminal(&pool, &row_edit_frame("r1", id, op, "{}")).await;
+            assert_eq!(frames.len(), 1, "{op}: {frames:?}");
+            let message = failure_message(&frames).unwrap();
+            assert!(message.contains("read-only by policy"), "{op}: {message}");
+        }
+    }
 
     // Refused before anything starts, and not in words meant for an AI.
     for sql in [

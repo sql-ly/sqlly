@@ -731,7 +731,10 @@ impl LanceBackend for NativeLanceBackend {
         // Overview describes the connection, so those writes count as
         // available (a tag or branch checkout stays read-only).
         let mut capabilities = adapter.capabilities().clone();
-        if self.reference.is_none() && self.profile.validate_lance_local_writable().is_empty() {
+        if self.reference.is_none()
+            && self.profile.validate_lance_local_writable().is_empty()
+            && !crate::mutation_review::requires_approved_changes(&self.profile)
+        {
             capabilities = capabilities.with_profile_writes();
         }
         Ok(OverviewData {

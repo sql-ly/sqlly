@@ -41,6 +41,7 @@ pub enum SafetyField {
     OnlyAllowSelect,
     ConfirmationDialog,
     RequireAiReview,
+    RequireApprovedChanges,
     AllowUnconstrainedUpdate,
     AllowUnconstrainedDelete,
     RequireTouchIdToConnect,
@@ -55,6 +56,7 @@ impl SafetyField {
             Self::OnlyAllowSelect,
             Self::ConfirmationDialog,
             Self::RequireAiReview,
+            Self::RequireApprovedChanges,
             Self::AllowUnconstrainedUpdate,
             Self::AllowUnconstrainedDelete,
             Self::RequireTouchIdToConnect,
@@ -69,6 +71,7 @@ impl SafetyField {
             Self::OnlyAllowSelect => "connections.entities.safety_select_only_label",
             Self::ConfirmationDialog => "connections.entities.safety_confirmation_label",
             Self::RequireAiReview => "connections.entities.safety_ai_review_label",
+            Self::RequireApprovedChanges => "connections.entities.safety_approved_changes_label",
             Self::AllowUnconstrainedUpdate => "connections.entities.safety_unbounded_update_label",
             Self::AllowUnconstrainedDelete => "connections.entities.safety_unbounded_delete_label",
             Self::RequireTouchIdToConnect => "connections.entities.safety_touch_connect_label",
@@ -85,6 +88,9 @@ impl SafetyField {
             Self::OnlyAllowSelect => "connections.entities.safety_select_only_description",
             Self::ConfirmationDialog => "connections.entities.safety_confirmation_description",
             Self::RequireAiReview => "connections.entities.safety_ai_review_description",
+            Self::RequireApprovedChanges => {
+                "connections.entities.safety_approved_changes_description"
+            }
             Self::AllowUnconstrainedUpdate => {
                 "connections.entities.safety_unbounded_update_description"
             }
@@ -111,6 +117,7 @@ pub(crate) fn apply_safety_toggle(safety: &mut SafetyFeatures, field: SafetyFiel
         SafetyField::OnlyAllowSelect => safety.only_allow_select ^= true,
         SafetyField::ConfirmationDialog => safety.use_confirmation_dialog ^= true,
         SafetyField::RequireAiReview => safety.require_ai_review_for_data_changes ^= true,
+        SafetyField::RequireApprovedChanges => safety.require_approved_changes ^= true,
         SafetyField::AllowUnconstrainedUpdate => safety.allow_unconstrained_update ^= true,
         SafetyField::AllowUnconstrainedDelete => safety.allow_unconstrained_delete ^= true,
         SafetyField::RequireTouchIdToConnect => safety.require_touch_id_to_connect ^= true,
@@ -907,6 +914,7 @@ impl Render for EntityManagement {
                         SafetyField::OnlyAllowSelect => safety.only_allow_select,
                         SafetyField::ConfirmationDialog => safety.use_confirmation_dialog,
                         SafetyField::RequireAiReview => safety.require_ai_review_for_data_changes,
+                        SafetyField::RequireApprovedChanges => safety.require_approved_changes,
                         SafetyField::AllowUnconstrainedUpdate => safety.allow_unconstrained_update,
                         SafetyField::AllowUnconstrainedDelete => safety.allow_unconstrained_delete,
                         SafetyField::RequireTouchIdToConnect => safety.require_touch_id_to_connect,
@@ -1155,6 +1163,7 @@ mod tests {
             SafetyField::OnlyAllowSelect => "only_allow_select",
             SafetyField::ConfirmationDialog => "use_confirmation_dialog",
             SafetyField::RequireAiReview => "require_ai_review_for_data_changes",
+            SafetyField::RequireApprovedChanges => "require_approved_changes",
             SafetyField::AllowUnconstrainedUpdate => "allow_unconstrained_update",
             SafetyField::AllowUnconstrainedDelete => "allow_unconstrained_delete",
             SafetyField::RequireTouchIdToConnect => "require_touch_id_to_connect",

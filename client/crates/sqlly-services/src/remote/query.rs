@@ -56,7 +56,7 @@ impl<T: FramedTransport + 'static> RemoteQueryExecutor<T> {
     ) -> StudioResult<QueryHandle> {
         let buffer = row_buffer.max(1);
         let conn_json = engine_connection_json(profile)?;
-        if profile.enforce_read_only {
+        if profile.enforces_read_only() {
             // The wrap itself runs on the remote engine's drivers; the flag
             // rides the connection payload. An engine older than the flag
             // ignores it and applies the SELECT-only parser gate alone.

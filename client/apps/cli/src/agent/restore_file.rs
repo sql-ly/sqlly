@@ -101,9 +101,10 @@ fn posix_quote(value: &str) -> String {
 async fn run_inner(args: RestoreArgs) -> Result<Value, CliError> {
     let store = load_store(&store_path())?;
     let mut profile = resolve_connection(&store, &args.connection)?;
-    profile = apply_database_override(profile, Some(args.database.clone()));
+    profile = apply_database_override(profile, Some(args.database.clone()))?;
     let database = effective_database(&profile)?;
 
+    super::connections::ensure_direct_writes(&profile)?;
     if is_production(&store, &profile) {
         return Err(CliError::policy(
             "restores are refused on production connections from the CLI",

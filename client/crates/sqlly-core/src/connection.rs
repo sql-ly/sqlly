@@ -1159,6 +1159,13 @@ pub struct ConnectionProfile {
     pub auto_wrap_rollback: bool,
     #[serde(default)]
     pub block_all_but_select: bool,
+    /// Accept data changes only through an approved change request. Everything
+    /// else on the connection reads only, exactly as under
+    /// `block_all_but_select` (see [`Self::selects_only`]), and no timed unlock
+    /// lifts it. Kept apart from `block_all_but_select` because an approved
+    /// request may still run here. Off by default.
+    #[serde(default)]
+    pub require_approved_changes: bool,
     /// Show the pre-execution confirmation dialog ("WE WILL MAKE … CHANGES")
     /// for data-changing statements on this connection. Off by default.
     #[serde(default)]
@@ -1452,7 +1459,7 @@ impl ConnectionProfile {
     /// runtime flag, so existing adapter open paths must enforce read-only independently.
     pub fn validate_lance_local(&self) -> Vec<String> {
         let mut errors = self.validate_lance_local_shape();
-        if !self.block_all_but_select {
+        if !self.selects_only() {
             errors.push(
                 "Read-only Lance local profiles must block every statement except SELECT".into(),
             );
@@ -1467,6 +1474,12 @@ impl ConnectionProfile {
         if self.block_all_but_select {
             errors.push(
                 "Writable Lance local profiles require Block all but SELECT to be disabled".into(),
+            );
+        }
+        if self.require_approved_changes {
+            errors.push(
+                "This connection only accepts data changes through an approved change request"
+                    .into(),
             );
         }
         if self.enforce_read_only {
@@ -1575,6 +1588,32 @@ impl ConnectionProfile {
         } else {
             Err(errors.join("; "))
         }
+    }
+
+    /// Whether statements that change data are refused on this connection,
+    /// either because it is SELECT-only or because it only takes changes
+    /// through an approved request. Every write gate asks this.
+    pub fn selects_only(&self) -> bool {
+        self.block_all_but_select || self.require_approved_changes
+    }
+
+    /// Whether statements run in the read-only mode the database itself
+    /// enforces, where it has one. A connection that needs approved requests
+    /// always does: a function called from a SELECT can write, and no parser
+    /// sees that.
+    pub fn enforces_read_only(&self) -> bool {
+        self.enforce_read_only || self.require_approved_changes
+    }
+
+    /// Turns the database's read-only mode on or off for a statement SQLLY
+    /// wrote that only compiles, such as `EXPLAIN PLAN`. Which statements are
+    /// let through stays as strict as it was.
+    pub fn set_read_only_mode(&mut self, on: bool) {
+        if !on && self.require_approved_changes {
+            self.block_all_but_select = true;
+            self.require_approved_changes = false;
+        }
+        self.enforce_read_only = on;
     }
 
     /// Whether this is a Lance profile for an object store or managed LanceDB.
@@ -1722,6 +1761,7 @@ impl ConnectionProfile {
             application_name: "SQLLY".to_string(),
             auto_wrap_rollback: false,
             block_all_but_select: false,
+            require_approved_changes: false,
             confirm_data_changes: false,
             allow_unbounded_mutations: true,
             confirm_redis_flush_commands: true,
@@ -1843,6 +1883,7 @@ impl ConnectionProfile {
             application_name: defaults.application_name,
             auto_wrap_rollback: false,
             block_all_but_select: true,
+            require_approved_changes: false,
             confirm_data_changes: false,
             allow_unbounded_mutations: true,
             confirm_redis_flush_commands: true,
@@ -1974,6 +2015,7 @@ impl ConnectionProfile {
             application_name: "SQLLY".to_string(),
             auto_wrap_rollback: false,
             block_all_but_select: false,
+            require_approved_changes: false,
             confirm_data_changes: false,
             allow_unbounded_mutations: true,
             confirm_redis_flush_commands: true,
@@ -2037,6 +2079,8 @@ pub struct ConnectionPreview {
     pub project: Option<String>,
     pub auto_wrap_rollback: bool,
     pub block_all_but_select: bool,
+    #[serde(default)]
+    pub require_approved_changes: bool,
     pub confirm_data_changes: bool,
     pub allow_unbounded_mutations: bool,
     pub rollback_policy_defaulted: bool,
@@ -2398,6 +2442,7 @@ impl ConnectionProfile {
             project: self.project.clone(),
             auto_wrap_rollback: self.auto_wrap_rollback,
             block_all_but_select: self.block_all_but_select,
+            require_approved_changes: self.require_approved_changes,
             confirm_data_changes: self.confirm_data_changes,
             allow_unbounded_mutations: self.allow_unbounded_mutations,
             rollback_policy_defaulted: self.rollback_policy_defaulted,
@@ -2744,6 +2789,7 @@ mod tests {
             application_name: "SQLLY-reports".into(),
             auto_wrap_rollback: true,
             block_all_but_select: true,
+            require_approved_changes: false,
             confirm_data_changes: true,
             allow_unbounded_mutations: false,
             confirm_redis_flush_commands: true,
@@ -3390,6 +3436,24 @@ mod tests {
         let mut profile = valid.clone();
         profile.transport = populated.transport;
         assert!(!profile.validate_lance_local().is_empty());
+    }
+
+    #[test]
+    fn approved_changes_only_uses_the_databases_read_only_mode() {
+        let mut profile =
+            ConnectionProfile::azure_sql_entra_browser("orders", "localhost", "orders");
+        profile.enforce_read_only = false;
+        profile.block_all_but_select = false;
+        assert!(!profile.enforces_read_only());
+        profile.require_approved_changes = true;
+        assert!(profile.enforces_read_only() && profile.selects_only());
+
+        // A plan has to compile outside that mode. Writes stay refused.
+        profile.set_read_only_mode(false);
+        assert!(!profile.enforces_read_only() && profile.selects_only());
+        profile.block_all_but_select = false;
+        profile.set_read_only_mode(false);
+        assert!(!profile.selects_only());
     }
 
     #[test]

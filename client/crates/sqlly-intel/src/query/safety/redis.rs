@@ -527,14 +527,13 @@ pub fn apply_redis_policy(
         return Err(StudioError::InvalidInput("Empty query".to_string()));
     }
     let commands = parse_script(text)?;
-    if profile.block_all_but_select || profile.enforce_read_only {
+    if profile.selects_only() || profile.enforce_read_only {
         for command in &commands {
             if !command_access(command).is_read_only() {
-                let prefix = if profile.enforce_read_only && !profile.block_all_but_select {
-                    super::read_only::READ_ONLY_REFUSAL_PREFIX.to_string()
-                } else {
-                    "connection policy allows read-only commands only".to_string()
-                };
+                let prefix = super::read_only::reads_only_prefix(
+                    profile,
+                    "connection policy allows read-only commands only",
+                );
                 return Err(StudioError::PermissionDenied(format!(
                     "{prefix}; line {}: {} writes or changes the server",
                     command.line,

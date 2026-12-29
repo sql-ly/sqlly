@@ -132,6 +132,7 @@ pub(super) fn build_profile(params: ConnectionParams) -> Result<ConnectionProfil
         application_name: "sqlly-lsp".to_string(),
         auto_wrap_rollback: false,
         block_all_but_select: false,
+        require_approved_changes: false,
         confirm_data_changes: false,
         allow_unbounded_mutations: true,
         confirm_redis_flush_commands: true,

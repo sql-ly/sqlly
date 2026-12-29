@@ -60,11 +60,16 @@ fn settings_dir() -> PathBuf {
         .join("SQLLY")
 }
 
+/// The app's file of masking rules.
+pub fn masking_rules_path() -> PathBuf {
+    settings_dir().join("masking-rules.json")
+}
+
 impl FileRules {
     /// The app's masking rules, or `None` when there is a file that cannot be
     /// read. [`RulesSource::masking`] takes that for "no rules".
     pub fn readable_masking() -> Option<MaskingRules> {
-        read_masking(&settings_dir().join("masking-rules.json"))
+        read_masking(&masking_rules_path())
     }
 }
 
@@ -78,7 +83,7 @@ fn read_masking(path: &std::path::Path) -> Option<MaskingRules> {
 
 impl RulesSource for FileRules {
     fn masking(&self) -> MaskingRules {
-        std::fs::read_to_string(settings_dir().join("masking-rules.json"))
+        std::fs::read_to_string(masking_rules_path())
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default()

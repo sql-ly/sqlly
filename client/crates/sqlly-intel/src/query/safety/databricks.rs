@@ -1227,7 +1227,7 @@ pub fn apply_databricks_policy(profile: &ConnectionProfile, sql: &str) -> Studio
     if sql.trim().is_empty() {
         return Err(StudioError::InvalidInput("Empty query".to_string()));
     }
-    let locked = profile.block_all_but_select || profile.enforce_read_only;
+    let locked = profile.selects_only() || profile.enforce_read_only;
     if !locked && !profile.auto_wrap_rollback {
         return Ok(());
     }
@@ -1242,11 +1242,10 @@ pub fn apply_databricks_policy(profile: &ConnectionProfile, sql: &str) -> Studio
                 .to_string(),
         ));
     }
-    let prefix = if profile.enforce_read_only && !profile.block_all_but_select {
-        super::read_only::READ_ONLY_REFUSAL_PREFIX
-    } else {
-        "connection policy allows read-only statements only"
-    };
+    let prefix = super::read_only::reads_only_prefix(
+        profile,
+        "connection policy allows read-only statements only",
+    );
     let subject = if found.name.is_empty() {
         "this statement"
     } else {

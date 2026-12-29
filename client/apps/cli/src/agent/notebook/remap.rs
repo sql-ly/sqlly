@@ -15,7 +15,9 @@ use sqlly_services::notebook::fingerprint::DEFAULT_CONNECTION;
 use sqlly_services::notebook::{ConnectionIdentity, Dialects, ExecClass, NotebookDoc};
 
 use crate::agent::CliError;
-use crate::agent::connections::{StoreFile, is_production, resolve_connection};
+use crate::agent::connections::{
+    StoreFile, apply_database_override, is_production, resolve_connection,
+};
 
 /// The slot id a cell uses to run in the notebook's local DuckDB workspace.
 pub const LOCAL_SLOT: &str = "local";
@@ -295,7 +297,7 @@ pub fn resolve(
         match profile {
             Some(mut profile) => {
                 if let Some(database) = slot.database.as_ref().filter(|d| !d.trim().is_empty()) {
-                    profile.database = Some(database.clone());
+                    profile = apply_database_override(profile, Some(database.clone()))?;
                 }
                 let production = is_production(store, &profile);
                 slots.targets.insert(

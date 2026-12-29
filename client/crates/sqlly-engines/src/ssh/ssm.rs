@@ -18,7 +18,7 @@ use tokio::process::Command;
 use tokio::sync::{oneshot, watch};
 use tracing::info;
 
-use crate::ssh::tunnel::TunnelHandle;
+use crate::ssh::tunnel::{TunnelHandle, in_own_task};
 
 /// The two programs a Session Manager port-forward needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +229,19 @@ fn read_lines<R: AsyncRead + Unpin + Send + 'static>(
 /// `timeout`) until the plugin listens, and return the handle. Dropping the
 /// handle ends the CLI and its plugin.
 pub async fn open_ssm_forward(
+    cfg: &SsmPortForward,
+    remote_host: &str,
+    remote_port: u16,
+    timeout: Duration,
+) -> StudioResult<TunnelHandle> {
+    let (cfg, host) = (cfg.clone(), remote_host.to_string());
+    in_own_task(Box::pin(async move {
+        start_session(&cfg, &host, remote_port, timeout).await
+    }))
+    .await
+}
+
+async fn start_session(
     cfg: &SsmPortForward,
     remote_host: &str,
     remote_port: u16,

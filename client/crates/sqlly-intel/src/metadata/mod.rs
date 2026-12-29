@@ -16,7 +16,9 @@ pub mod node;
 pub mod redshift_dialect;
 pub mod snowflake_dialect;
 
-pub use dialect::{MetadataDialect, MetadataUnsupported, sql_for_dialect, sql_for_engine};
+pub use dialect::{
+    MetadataDialect, MetadataUnsupported, full_column_types_sql, sql_for_dialect, sql_for_engine,
+};
 
 /// `TableBody::options` key marking a SQL Server / Azure SQL / Oracle external table
 /// in the data model. IntelliSense completes it like any table; the explorer
@@ -590,8 +592,10 @@ pub fn sql_for(query: &MetadataQuery) -> String {
                 escape_literal(&format!("{schema}.{object}"))
             )
         }
+        // `sys.types` hides an alias type from a login without rights on it;
+        // the column is there all the same.
         MetadataQuery::AllColumns => {
-            "SELECT SCHEMA_NAME(o.schema_id) AS schema_name, o.name AS object_name, c.name AS column_name, t.name AS type_name, c.is_nullable, c.is_identity FROM sys.columns c JOIN sys.objects o ON o.object_id = c.object_id JOIN sys.types t ON t.user_type_id = c.user_type_id WHERE o.type IN (N'U', N'V') ORDER BY schema_name, object_name, c.column_id"
+            "SELECT SCHEMA_NAME(o.schema_id) AS schema_name, o.name AS object_name, c.name AS column_name, t.name AS type_name, c.is_nullable, c.is_identity FROM sys.columns c JOIN sys.objects o ON o.object_id = c.object_id LEFT JOIN sys.types t ON t.user_type_id = c.user_type_id WHERE o.type IN (N'U', N'V') ORDER BY schema_name, object_name, c.column_id"
                 .to_string()
         }
         MetadataQuery::AllForeignKeys => {
