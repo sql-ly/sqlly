@@ -115,10 +115,14 @@ fn split_regions<'a>(tokens: &[Token<'a>], src_len: usize, dialect: Dialect) -> 
     let mut byte_start = 0usize;
     let mut tok_start = 0usize;
 
+    // The two with a batch separator, up to which a routine runs.
     let routine_dialect = matches!(dialect, Dialect::SqlServer | Dialect::Oracle);
     let mut awaiting_head = true;
     let mut in_routine = false;
-    let mut paren_depth = 0i32;
+    let mut parens: Vec<Paren> = Vec::new();
+    // Which parentheses are closed; only worked out where it matters.
+    let mut closed: Option<Vec<bool>> = None;
+    let mut before_prev: Option<&'a str> = None;
     // Head keyword of the current statement, previous significant token, and
     // whether a top-level VALUES has been seen — the facts the
     // unterminated-statement split below needs.
@@ -139,22 +143,29 @@ fn split_regions<'a>(tokens: &[Token<'a>], src_len: usize, dialect: Dialect) -> 
         // head, not a new statement, so adopt it and keep the region whole.
         if !awaiting_head
             && !in_routine
-            && paren_depth == 0
+            && parens.is_empty()
             && head.is_some_and(|h| h.eq_ignore_ascii_case("with"))
-            && prev == Some(")")
             && t.is_word()
             && is_dml_head(t.text)
+            // The list ends in a parenthesis, in a ClickHouse `WITH 1 AS x`,
+            // or in PostgreSQL's `SEARCH … SET x` and `CYCLE … USING x`.
+            && (prev == Some(")")
+                || before_prev.is_some_and(|w| eq_any_ascii_case(w, &["as", "set", "using"])))
         {
             head = Some(t.text);
             seen_values = false;
         } else if !awaiting_head
             && !in_routine
             // An unclosed `(` in the open statement (`SELECT COUNT( FROM t`)
-            // must not swallow the INSERT/UPDATE/DELETE/MERGE typed after it:
-            // those heads never appear bare inside parentheses, so they open
-            // a new statement at any depth. SELECT and WITH do nest, and only
-            // split at the top level.
-            && (paren_depth == 0 || is_hard_dml_head(t.text))
+            // must not swallow the INSERT/UPDATE/DELETE/MERGE typed after it,
+            // so those heads split at any depth, except where a parenthesis
+            // holds a data change of its own (see [`opens_nested_change`]).
+            // SELECT and WITH nest freely, and only split at the top level.
+            && (parens.is_empty()
+                || (is_hard_dml_head(t.text)
+                    && !(opens_nested_change(prev, parens.last())
+                        && closed.get_or_insert_with(|| closed_parens(tokens, dialect))
+                            [parens[0].at])))
             && starts_unterminated_statement(tokens, i, head, prev, seen_values)
         {
             out.push(Region {
@@ -166,7 +177,8 @@ fn split_regions<'a>(tokens: &[Token<'a>], src_len: usize, dialect: Dialect) -> 
             byte_start = t.span.start;
             tok_start = i;
             awaiting_head = true;
-            paren_depth = 0;
+            parens.clear();
+            prev = None;
             if let Some(body) = &mut body {
                 body.reset();
             }
@@ -178,11 +190,29 @@ fn split_regions<'a>(tokens: &[Token<'a>], src_len: usize, dialect: Dialect) -> 
             seen_values = false;
         }
         match t.kind {
-            TokenKind::LParen => paren_depth += 1,
-            TokenKind::RParen => paren_depth = (paren_depth - 1).max(0),
-            _ => {}
+            TokenKind::LParen => parens.push(Paren {
+                at: i,
+                may_hold_change: prev
+                    .is_some_and(|w| eq_any_ascii_case(w, &["as", "materialized", "from"])),
+                awaits_main: false,
+            }),
+            TokenKind::RParen => {
+                parens.pop();
+            }
+            _ => {
+                if let Some(paren) = parens.last_mut()
+                    && paren.may_hold_change
+                    && t.is_word()
+                {
+                    if prev == Some("(") && t.text.eq_ignore_ascii_case("with") {
+                        paren.awaits_main = true;
+                    } else if prev == Some(")") && is_dml_head(t.text) {
+                        paren.awaits_main = false;
+                    }
+                }
+            }
         }
-        if paren_depth == 0 && t.is_word() && t.text.eq_ignore_ascii_case("values") {
+        if parens.is_empty() && t.is_word() && t.text.eq_ignore_ascii_case("values") {
             seen_values = true;
         }
         let in_body = match &mut body {
@@ -198,21 +228,11 @@ fn split_regions<'a>(tokens: &[Token<'a>], src_len: usize, dialect: Dialect) -> 
             _ => false,
         };
         let split = match t.kind {
-            TokenKind::Semicolon if !in_routine && !in_body && paren_depth == 0 => true,
-            // SQL Server batch separator: GO alone on its line.
-            TokenKind::Ident(crate::sqllex::IdentQuote::None) | TokenKind::Keyword
-                if dialect == Dialect::SqlServer
-                    && t.text.eq_ignore_ascii_case("go")
-                    && alone_on_line(tokens, i) =>
-            {
+            TokenKind::Semicolon if !in_routine && !in_body && parens.is_empty() => true,
+            _ if routine_dialect && ends_batch(tokens, i, dialect) => {
                 in_routine = false;
-                true
-            }
-            // Oracle: `/` alone on its line ends a PL/SQL block.
-            TokenKind::Operator
-                if dialect == Dialect::Oracle && t.text == "/" && alone_on_line(tokens, i) =>
-            {
-                in_routine = false;
+                // Also where a parenthesis was never closed.
+                parens.clear();
                 true
             }
             _ => false,
@@ -228,12 +248,14 @@ fn split_regions<'a>(tokens: &[Token<'a>], src_len: usize, dialect: Dialect) -> 
             tok_start = i + 1;
             awaiting_head = true;
             head = None;
+            before_prev = None;
             prev = None;
             seen_values = false;
             if let Some(body) = &mut body {
                 body.reset();
             }
         } else if !t.is_trivia() {
+            before_prev = prev;
             prev = Some(t.text);
         }
         i += 1;
@@ -320,8 +342,185 @@ fn eq_any_ascii_case(word: &str, candidates: &[&str]) -> bool {
     candidates.iter().any(|w| word.eq_ignore_ascii_case(w))
 }
 
-/// The DML heads that never appear bare inside parentheses, so they open a
-/// new statement even while an earlier `(` is unclosed.
+/// An open parenthesis, as far as a change inside it matters.
+struct Paren {
+    /// Its place in the token list.
+    at: usize,
+    /// It follows `AS`, `MATERIALIZED` or `FROM`, the only places where a
+    /// data change can stand in parentheses. A call or a list that was never
+    /// closed (`SELECT COUNT(`, then `UPDATE …`) is not one of them.
+    may_hold_change: bool,
+    /// It holds a `WITH` list whose main statement is still to come.
+    awaits_main: bool,
+}
+
+/// Whether a data-changing keyword after `prev` belongs to the innermost open
+/// parenthesis: it is the first word in it (`WITH a AS (UPDATE …)`, SQL
+/// Server's `FROM (MERGE … OUTPUT …)`), or the main statement of a `WITH`
+/// that is (`AS (WITH b AS (…) UPDATE …)`).
+///
+/// Only for parentheses that are closed (see [`closed_parens`]): after a
+/// `WITH a AS (` that is still being typed, the changes below stay statements
+/// of their own, and their semicolons keep ending them.
+fn opens_nested_change(prev: Option<&str>, paren: Option<&Paren>) -> bool {
+    paren.is_some_and(|p| {
+        p.may_hold_change && (prev == Some("(") || (prev == Some(")") && p.awaits_main))
+    })
+}
+
+/// By token, whether it is a `(` that is closed before the next semicolon or
+/// batch separator.
+fn closed_parens(tokens: &[Token<'_>], dialect: Dialect) -> Vec<bool> {
+    let has_batches = matches!(dialect, Dialect::SqlServer | Dialect::Oracle);
+    let mut closed = vec![false; tokens.len()];
+    let mut open: Vec<usize> = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        match t.kind {
+            TokenKind::LParen => open.push(i),
+            TokenKind::RParen => {
+                if let Some(at) = open.pop() {
+                    closed[at] = true;
+                }
+            }
+            TokenKind::Semicolon => open.clear(),
+            _ if has_batches && ends_batch(tokens, i, dialect) => open.clear(),
+            _ => {}
+        }
+    }
+    closed
+}
+
+/// Whether the token is a batch separator: `GO` alone on its line on SQL
+/// Server, `/` alone on its line on Oracle, where it ends a PL/SQL block.
+#[inline]
+fn ends_batch(tokens: &[Token<'_>], i: usize, dialect: Dialect) -> bool {
+    let t = &tokens[i];
+    let separates = match t.kind {
+        TokenKind::Ident(crate::sqllex::IdentQuote::None) | TokenKind::Keyword => {
+            dialect == Dialect::SqlServer && t.text.eq_ignore_ascii_case("go")
+        }
+        TokenKind::Operator => dialect == Dialect::Oracle && t.text == "/",
+        _ => false,
+    };
+    separates && alone_on_line(tokens, i)
+}
+
+/// The data changes that sit in parentheses inside other statements, by what
+/// is between their parentheses: `WITH a AS (DELETE …)`, SQL Server's
+/// `INSERT … SELECT … FROM (MERGE … OUTPUT …) AS x`, at any depth, in order.
+/// A splitter keeps the whole statement together, so a check that judges
+/// statements by their first word has to judge these as well.
+pub fn nested_changes(src: &str, dialect: Dialect) -> Vec<Span> {
+    let mut out = Vec::new();
+    for_each_body(src, dialect, |_, body| {
+        push_nested_change(&mut out, body, dialect);
+    });
+    out.sort_by_key(|span| span.start);
+    out
+}
+
+/// What the other parentheses after `AS` hold, in the statements that have
+/// one of the [`nested_changes`]: `c` in `WITH c AS (SELECT …), d AS (DELETE …)
+/// SELECT …`.
+pub fn reads_beside_nested_changes(src: &str, dialect: Dialect) -> Vec<Span> {
+    let changes = nested_changes(src, dialect);
+    if changes.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<Span> = Vec::new();
+    for_each_body(src, dialect, |before, body| {
+        if before.is_some_and(|w| eq_any_ascii_case(w, &["as", "materialized"]))
+            && let (Some(first), Some(last)) = (body.first(), body.last())
+        {
+            out.push(Span::new(first.span.start, last.span.end));
+        }
+    });
+    let mut statements: Vec<Span> = split_statements(src, dialect)
+        .iter()
+        .map(|statement| statement.span)
+        .collect();
+    let inside = |span: &Span, outer: &Span| span.start >= outer.start && span.end <= outer.end;
+    statements.retain(|statement| changes.iter().any(|change| inside(change, statement)));
+    out.retain(|span| {
+        !changes.contains(span) && statements.iter().any(|statement| inside(span, statement))
+    });
+    out.sort_by_key(|span| span.start);
+    out
+}
+
+/// Every pair of parentheses: the word before it, and the tokens in it.
+fn for_each_body<'a>(
+    src: &'a str,
+    dialect: Dialect,
+    mut body: impl FnMut(Option<&'a str>, &[Token<'a>]),
+) {
+    let tokens: Vec<Token<'_>> = StrictLexer::tokenize(src, dialect)
+        .into_iter()
+        .filter(|t| !t.is_trivia())
+        .collect();
+    let before = |first: usize| first.checked_sub(2).map(|at| tokens[at].text);
+    let mut open: Vec<usize> = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        match t.kind {
+            TokenKind::LParen => open.push(i + 1),
+            TokenKind::RParen => {
+                if let Some(first) = open.pop() {
+                    body(before(first), &tokens[first..i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    // Still being typed: the open ones reach to the end.
+    for first in open {
+        body(before(first), &tokens[first..]);
+    }
+}
+
+fn push_nested_change(out: &mut Vec<Span>, body: &[Token<'_>], dialect: Dialect) {
+    let (Some(first), Some(last)) = (body.first(), body.last()) else {
+        return;
+    };
+    if !is_bare_word(first) {
+        return;
+    }
+    let mut depth = 0i32;
+    // The words of the body itself, without what its own parentheses hold.
+    let mut own = body.iter().filter(|t| {
+        let before = depth;
+        match t.kind {
+            TokenKind::LParen => depth += 1,
+            TokenKind::RParen => depth -= 1,
+            _ => {}
+        }
+        before == 0 && t.kind != TokenKind::LParen
+    });
+    let main = if first.text.eq_ignore_ascii_case("with") {
+        own.find(|t| is_bare_word(t) && is_dml_head(t.text))
+    } else {
+        own.next()
+    };
+    let Some(main) = main else {
+        return;
+    };
+    // `update` and `delete` may also name a column or a function.
+    let mut has = |word: &str| own.any(|t| t.text.eq_ignore_ascii_case(word));
+    let changes = if main.text.eq_ignore_ascii_case("update") {
+        has("set")
+    } else if main.text.eq_ignore_ascii_case("delete") {
+        dialect == Dialect::SqlServer || has("from")
+    } else if main.text.eq_ignore_ascii_case("insert") {
+        dialect == Dialect::SqlServer || has("into")
+    } else {
+        main.text.eq_ignore_ascii_case("merge") && has("using")
+    };
+    if changes {
+        out.push(Span::new(first.span.start, last.span.end));
+    }
+}
+
+/// The DML heads that open a new statement even while an earlier `(` is
+/// unclosed, unless they are nested in it (see [`opens_nested_change`]).
 fn is_hard_dml_head(word: &str) -> bool {
     eq_any_ascii_case(word, &["insert", "update", "delete", "merge"])
 }

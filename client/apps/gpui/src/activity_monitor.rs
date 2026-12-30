@@ -2825,7 +2825,8 @@ impl ActivityMonitorPane {
         &mut self,
         production: sqlly_intel::query::safety::ProductionDecision,
     ) {
-        let reason = slowlog_write_block_reason(production);
+        let reason = crate::mutation_review::direct_write_refusal(&self.context.profile)
+            .or_else(|| slowlog_write_block_reason(production));
         if reason.is_some() {
             // A statement staged while unlocked must not run once locked.
             self.slowlog_review = None;
@@ -2889,7 +2890,8 @@ impl ActivityMonitorPane {
         if let Some(check) = self.slowlog_production_check.clone() {
             self.apply_production_decision(check(cx));
         }
-        if let Some(reason) = self.slowlog_write_block.clone() {
+        let refusal = crate::mutation_review::direct_write_refusal(&self.context.profile);
+        if let Some(reason) = refusal.or_else(|| self.slowlog_write_block.clone()) {
             self.slowlog_review = None;
             self.slowlog_message = Some((false, reason));
             cx.notify();
@@ -4972,5 +4974,33 @@ mod tests {
             let grid = pane.grid.as_ref().expect("grid");
             crate::tool_dialog::assert_grid_shows_rows(grid, 3, "Activity Monitor", cx);
         });
+    }
+
+    #[gpui::test]
+    fn a_select_only_server_keeps_its_configuration(cx: &mut gpui::TestAppContext) {
+        // The server doesn't exist: its refusal arrives from a Tokio thread.
+        cx.dispatcher.allow_parking();
+        use crate::tool_dialog::{ToolDialogContext, ToolScope};
+        use sqlly_intel::query::safety::ProductionDecision::WritesUnlocked;
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let db = sqlly_core::DatabaseType::Redis;
+        let (_dir, _store, cases) = crate::mutation_review::select_only_cases(db);
+        for (from, profile, select_only) in cases {
+            let context = ToolDialogContext::new(profile, sqlly_services::Services::new());
+            let (scope, tab) = (ToolScope::Server, ActivityTab::Latency);
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                ActivityMonitorPane::new(context, scope, tab, window, cx)
+            });
+            view.update(cx, |pane, cx| {
+                pane.apply_production_decision(WritesUnlocked);
+                assert_eq!(pane.slowlog_write_block.is_some(), select_only, "{from}");
+                pane.review_slowlog_rewrite(cx);
+                assert_eq!(pane.slowlog_review.is_none(), select_only, "{from}");
+            });
+        }
     }
 }

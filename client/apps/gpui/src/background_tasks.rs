@@ -74,6 +74,54 @@ impl TaskProgress {
     }
 }
 
+/// The worker's side of a task that reports its end itself, so that it does
+/// not matter whether the window that started it is still there. Dropped
+/// without [`TaskReporter::end`], as after a panic, the task has failed.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct TaskReporter {
+    ended: tokio::sync::oneshot::Sender<TaskState>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl TaskReporter {
+    pub fn end(self, state: TaskState) {
+        let _ = self.ended.send(state);
+    }
+}
+
+/// The other side, for [`BackgroundTasks::follow`].
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub struct ReportedTask {
+    pub progress: TaskProgress,
+    ended: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<TaskState>>>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ReportedTask {
+    /// Waits for the end. `None` when the worker is gone without a word.
+    pub async fn ended(self) -> Option<TaskState> {
+        let ended = self.ended.lock().expect("task end poisoned").take();
+        ended?.await.ok()
+    }
+}
+
+/// `cancel` is the flag the worker looks at, so that Cancel in the task list
+/// reaches it at once and without the window.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn reported_task(cancel: Arc<AtomicBool>) -> (TaskReporter, ReportedTask) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let reporter = TaskReporter { ended: tx };
+    let task = ReportedTask {
+        progress: TaskProgress {
+            cancel,
+            ..Default::default()
+        },
+        ended: Arc::new(std::sync::Mutex::new(Some(rx))),
+    };
+    (reporter, task)
+}
+
 #[derive(Debug, Clone)]
 pub struct BackgroundTask {
     pub id: TaskId,
@@ -101,22 +149,34 @@ impl BackgroundTasks {
         label: impl Into<String>,
         output_path: Option<PathBuf>,
     ) -> (TaskId, TaskProgress) {
+        let progress = TaskProgress::default();
+        let id = self.follow(kind, label, output_path, progress.clone());
+        (id, progress)
+    }
+
+    /// Lists a task whose worker already has its `progress`.
+    pub fn follow(
+        &mut self,
+        kind: TaskKind,
+        label: impl Into<String>,
+        output_path: Option<PathBuf>,
+        progress: TaskProgress,
+    ) -> TaskId {
         let id = TaskId(self.next_id);
         self.next_id += 1;
-        let progress = TaskProgress::default();
         self.tasks.insert(
             0,
             BackgroundTask {
                 id,
                 kind,
                 label: label.into(),
-                progress: progress.clone(),
+                progress,
                 state: TaskState::Running,
                 started: Instant::now(),
                 output_path,
             },
         );
-        (id, progress)
+        id
     }
 
     pub fn finish(&mut self, id: TaskId, state: TaskState) {

@@ -79,7 +79,7 @@ impl IndexLabView {
                     .child(field(
                         "lance.index_lab.metric_label",
                         Select::new(&self.rehearsal_metric_select)
-                            .w(px(Theme::scaled(110.0)))
+                            .w(px(Theme::scaled(200.0)))
                             .into_any_element(),
                     ))
                     .child(field(
@@ -297,9 +297,6 @@ impl IndexLabView {
             .py(px(Theme::scaled(8.0)));
         body = body.child(note_text("lance.index_lab.compare_intro"));
         body = body.child(self.render_candidate_form(busy, cx));
-        if let Some(element) = self.render_validation() {
-            body = body.child(element);
-        }
         if let Some(error) = self.candidate_validation {
             body = body.child(warning_text(candidate_validation_text(error)));
         }

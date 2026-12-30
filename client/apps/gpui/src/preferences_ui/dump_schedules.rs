@@ -137,7 +137,7 @@ impl PreferencesWindow {
                 ))
                 .into_any_element()
         } else if let Some(grid) = grid {
-            div().child(grid).into_any_element()
+            grid_frame(grid, schedules.schedules.len()).into_any_element()
         } else {
             div()
                 .text_color(Theme::error())
@@ -299,6 +299,15 @@ impl PreferencesWindow {
     }
 }
 
+/// `grid` with room for its header, rows and scrollbar. A grid fills what it
+/// is given: without a height of its own it draws no row at all.
+fn grid_frame(grid: Entity<SqllyDataTable>, rows: usize) -> gpui::Div {
+    const HEADER_AND_SCROLLBAR: f32 = 60.0;
+    const ROW: f32 = 26.0;
+    let height = HEADER_AND_SCROLLBAR + ROW * rows.clamp(4, 12) as f32;
+    div().w_full().h(px(Theme::scaled(height))).child(grid)
+}
+
 /// The schedule grid for `schedules`; `None` when the grid data is invalid.
 /// Built once per store generation, not per render.
 fn build_schedule_grid(
@@ -341,7 +350,7 @@ fn build_schedule_grid(
         Column {
             name: crate::localization::text("settings.dump_schedules.computed.last_result"),
             kind: ColumnKind::Text,
-            width: 200.0,
+            width: 420.0,
         },
         Column {
             name: crate::localization::text("settings.dump_schedules.computed.enabled"),
@@ -393,4 +402,52 @@ fn build_schedule_grid(
         .theme(theme)
         .build(cx);
     Some(cx.new(|_cx| view))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Page(Entity<SqllyDataTable>);
+
+    impl gpui::Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            // As the pane places it: in a box with a least height only.
+            div().size_full().child(
+                div()
+                    .min_h(px(Theme::scaled(160.0)))
+                    .child(grid_frame(self.0.clone(), 2)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_schedule_grid_has_room_for_its_rows(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let (page, cx) = cx.add_window_view(|_, cx| {
+            let column = Column {
+                name: "Database".into(),
+                kind: ColumnKind::Text,
+                width: 100.0,
+            };
+            let rows = vec![vec![GridCell::Text("a".into())]; 2];
+            let data = GridData::new(vec![column], rows).expect("two rows");
+            let grid = SqllyDataTable::builder(data)
+                .config(sqlly_datatable::GridConfig::default())
+                .theme(crate::grid_bridge::build_grid_theme())
+                .build(cx);
+            Page(cx.new(|_| grid))
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, cx| {
+            let state = page.0.read(cx).state.read(cx);
+            let needed = state.header_height + 2.0 * state.row_height;
+            let given = f32::from(state.bounds.size.height);
+            assert!(given >= needed, "{given} of {needed}");
+        });
+    }
 }

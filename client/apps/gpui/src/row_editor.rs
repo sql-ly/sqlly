@@ -41,7 +41,6 @@ use sqlly_services::row_editing::{
 use crate::cell_actions::{self, actions_for};
 use crate::dialog::{Dialog, DialogFrame};
 use crate::fk_autocomplete::{FK_SEARCH_LIMIT, FkFieldState, fk_search_request};
-use crate::mutation_review::SafetyFeatures;
 use crate::pane_divider::{CollapseDirection, PaneDivider};
 use crate::pending_changes::CellEdit;
 use crate::picker_dates;
@@ -1534,8 +1533,7 @@ impl RowEditor {
 
         // Row edits are mutations: honor the connection's confirmation
         // policy with an explicit two-step Save.
-        let safety = SafetyFeatures::from_profile(&self.profile);
-        if safety.use_confirmation_dialog && !self.confirm_pending {
+        if crate::app::asks_before_saving_a_row(&self.profile) && !self.confirm_pending {
             self.confirm_pending = true;
             self.banner_info = Some(crate::localization::format(
                 if request.changes.len() == 1 {
@@ -1597,8 +1595,7 @@ impl RowEditor {
         }
         let target = request.target.quoted_for(self.profile.database_type);
 
-        let safety = SafetyFeatures::from_profile(&self.profile);
-        if safety.use_confirmation_dialog && !self.confirm_pending {
+        if crate::app::asks_before_saving_a_row(&self.profile) && !self.confirm_pending {
             self.confirm_pending = true;
             self.banner_info = Some(crate::localization::format(
                 "results.row_editor.confirm_insert",
@@ -1613,7 +1610,21 @@ impl RowEditor {
         self.spawn_insert(request, cx);
     }
 
+    /// The rules can have changed since the row was opened.
+    fn refuses_to_save(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(reason) = crate::app::why_a_row_is_not_saved(&self.profile) else {
+            return false;
+        };
+        self.phase = Phase::Ready;
+        self.banner_error = Some(reason);
+        cx.notify();
+        true
+    }
+
     fn spawn_insert(&mut self, request: InsertRowRequest, cx: &mut Context<Self>) {
+        if self.refuses_to_save(cx) {
+            return;
+        }
         let services = self.services.clone();
         let profile = self.profile.clone();
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<InsertRowOutcome, StudioError>>(1);
@@ -1769,6 +1780,9 @@ impl RowEditor {
     }
 
     fn spawn_delete(&mut self, request: DeleteRowRequest, cx: &mut Context<Self>) {
+        if self.refuses_to_save(cx) {
+            return;
+        }
         let services = self.services.clone();
         let profile = self.profile.clone();
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<DeleteRowOutcome, StudioError>>(1);
@@ -1824,6 +1838,9 @@ impl RowEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuses_to_save(cx) {
+            return;
+        }
         let services = self.services.clone();
         let profile = self.profile.clone();
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<UpdateRowOutcome, StudioError>>(1);
@@ -3547,6 +3564,114 @@ mod tests {
             Some(true),
             "Dismissed must report saved=true after a committed edit"
         );
+    }
+
+    /// Set on the connection, or on its client, after the row was opened.
+    #[gpui::test]
+    fn a_row_is_saved_by_the_rules_of_now(cx: &mut gpui::TestAppContext) {
+        use crate::connection::{ClientEntity, ConnectionStore, SafetyFeatures, TestStoreGuard};
+        let dir = tempfile::tempdir().unwrap();
+        let _store = TestStoreGuard::with(ConnectionStore::from_path(
+            dir.path().join("connections.json"),
+        ));
+        for (rule, inherited) in ["none", "select", "approved", "rollback", "ask", "server"]
+            .into_iter()
+            .flat_map(|rule| [(rule, false), (rule, true)])
+        {
+            let last_update = Arc::new(Mutex::new(None));
+            let stub = StubRowEditingService {
+                session: person_session(),
+                update_outcome: UpdateRowOutcome::Conflict {
+                    current_columns: Vec::new(),
+                    current_row: None,
+                },
+                last_update: last_update.clone(),
+            };
+            let services = stub.services();
+            prepare_row_editor_windowed_test(cx);
+            let mut profile = test_profile();
+            profile.client = Some("Acme".into());
+            let store = ConnectionStore::global();
+            let acme = |safety| ClientEntity {
+                id: uuid::Uuid::nil(),
+                name: "Acme".into(),
+                color_hex: None,
+                image_path: None,
+                safety,
+            };
+            store.upsert_client(acme(SafetyFeatures::default()));
+            store.change_in_memory(profile.id.0, Some(profile.clone()));
+            let opened = profile.clone();
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let (intent, mode) = (RowEditorIntent::Edit, RowEditorMode::Commit);
+                RowEditor::open_with(services, opened, open_request(), intent, mode, window, cx)
+            });
+            wait_until_session_ready(&view, cx);
+
+            if rule == "server" {
+                profile.server = "moved.example".into();
+            } else if inherited {
+                store.upsert_client(acme(SafetyFeatures {
+                    only_allow_select: rule == "select",
+                    require_approved_changes: rule == "approved",
+                    use_outer_transaction_rollback_scope: rule == "rollback",
+                    use_confirmation_dialog: rule == "ask",
+                    ..Default::default()
+                }));
+            } else {
+                profile.block_all_but_select = rule == "select";
+                profile.require_approved_changes = rule == "approved";
+                profile.auto_wrap_rollback = rule == "rollback";
+                profile.confirm_data_changes = rule == "ask";
+            }
+            store.change_in_memory(profile.id.0, Some(profile));
+
+            let what = format!("{rule}, inherited: {inherited}");
+            let reaches = matches!(rule, "none" | "ask");
+            view.update_in(cx, |editor, window, cx| {
+                let name_index = name_field_index(editor);
+                let model = editor.model.as_mut().expect("session resolved");
+                model.set_text(name_index, "Bob".into());
+                editor.sync_field_inputs(window, cx);
+                editor.save(window, cx);
+                assert_eq!(editor.confirm_pending, rule == "ask", "{what}");
+                if rule == "ask" {
+                    assert!(last_update.lock().unwrap().is_none(), "{what}");
+                    editor.save(window, cx);
+                }
+            });
+            wait_until_update_settled(&view, cx);
+            assert_eq!(last_update.lock().unwrap().is_some(), reaches, "{what}");
+
+            let target = person_session().target;
+            let key = vec![("Id".to_string(), CellValue::I64(1))];
+            for insert in [true, false] {
+                view.update(cx, |editor, cx| {
+                    editor.banner_error = None;
+                    editor.phase = Phase::Saving;
+                    if insert {
+                        let request = InsertRowRequest {
+                            target: target.clone(),
+                            values: key.clone(),
+                            expressions: Vec::new(),
+                        };
+                        editor.spawn_insert(request, cx);
+                    } else {
+                        let request = DeleteRowRequest {
+                            target: target.clone(),
+                            key: key.clone(),
+                            rowversion: None,
+                            original_values: Vec::new(),
+                        };
+                        editor.spawn_delete(request, cx);
+                    }
+                });
+                wait_until_update_settled(&view, cx);
+                let error = view.read_with(cx, |editor, _| editor.banner_error.clone());
+                let error = error.expect("neither is saved by the stub");
+                assert_eq!(error.contains("not stubbed"), reaches, "{what}: {error}");
+            }
+        }
     }
 
     fn new_row_session() -> RowEditSession {

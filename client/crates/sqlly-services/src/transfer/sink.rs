@@ -139,7 +139,7 @@ pub async fn open_sink(profile: &ConnectionProfile) -> StudioResult<NativeSink> 
     let db = profile.database_type;
     match profile.database_type.connection_kind() {
         ConnectionKind::Tds => Ok(NativeSink::Tds(
-            Box::new(sqlly_engines::tds::open_client(profile).await?),
+            Box::new(crate::own_tds::open(profile).await?),
             db,
         )),
         ConnectionKind::PostgresWire => Ok(NativeSink::Pg(
@@ -175,6 +175,15 @@ pub async fn open_sink(profile: &ConnectionProfile) -> StudioResult<NativeSink> 
             "data transfer is not supported for {} ({kind:?} connections)",
             profile.database_type.display_name()
         ))),
+    }
+}
+
+/// SQLite and DuckDB end a transaction themselves after some errors, such as a
+/// full disk, and then have nothing to roll back.
+fn unless_over(done: StudioResult<()>) -> StudioResult<()> {
+    match done {
+        Err(error) if error.to_string().contains("no transaction is active") => Ok(()),
+        done => done,
     }
 }
 
@@ -347,9 +356,7 @@ impl TransferSink for NativeSink {
 
     async fn commit(&mut self) -> StudioResult<()> {
         match self {
-            NativeSink::Tds(client, _) => {
-                sqlly_engines::tds::execute_batch_on_client(client, "COMMIT").await
-            }
+            NativeSink::Tds(client, _) => crate::own_tds::commit(client).await,
             NativeSink::Pg(client, _) => {
                 sqlly_engines::pg::execute_batch_on_client(client, "COMMIT").await
             }
@@ -375,7 +382,9 @@ impl TransferSink for NativeSink {
     async fn rollback(&mut self) -> StudioResult<()> {
         match self {
             NativeSink::Tds(client, _) => {
-                sqlly_engines::tds::execute_batch_on_client(client, "ROLLBACK").await
+                // An error such as a failed conversion has ended it already.
+                let sql = "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION";
+                sqlly_engines::tds::execute_batch_on_client(client, sql).await
             }
             NativeSink::Pg(client, _) => {
                 sqlly_engines::pg::execute_batch_on_client(client, "ROLLBACK").await
@@ -384,13 +393,14 @@ impl TransferSink for NativeSink {
                 sqlly_engines::mysql::execute_batch_on_client(client, "ROLLBACK").await
             }
             NativeSink::Sqlite(client, _) => {
-                sqlly_engines::sqlite::execute_params_on_client(client, "ROLLBACK", &[]).await?;
-                Ok(())
+                let done =
+                    sqlly_engines::sqlite::execute_params_on_client(client, "ROLLBACK", &[]).await;
+                unless_over(done.map(|_| ()))
             }
             NativeSink::LibSql(sink, _) => sink.finish("ROLLBACK").await,
-            NativeSink::DuckDb(client, _) => {
-                sqlly_engines::duckdb::execute_batch_on_client(client, "ROLLBACK").await
-            }
+            NativeSink::DuckDb(client, _) => unless_over(
+                sqlly_engines::duckdb::execute_batch_on_client(client, "ROLLBACK").await,
+            ),
             // Nothing to undo: rows already written by earlier statements
             // stay; the runner reports the failing table.
             NativeSink::ClickHouse(_, _) => Ok(()),
@@ -423,6 +433,63 @@ mod tests {
         );
         profile.database_type = db;
         profile
+    }
+
+    /// Only the target's rule counts: reading from a SELECT-only connection
+    /// is what that connection is for.
+    #[tokio::test]
+    async fn rows_are_copied_from_a_select_only_connection_but_not_into_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = file_profile(DatabaseType::Sqlite, &dir.path().join("source.db"));
+        let mut target = file_profile(DatabaseType::DuckDb, &dir.path().join("target.duckdb"));
+        let sqlite = sqlly_engines::sqlite::open_client(&source).await.unwrap();
+        for statement in [
+            "CREATE TABLE items (id INTEGER PRIMARY KEY)",
+            "INSERT INTO items VALUES (1), (2)",
+        ] {
+            sqlly_engines::sqlite::execute_params_on_client(&sqlite, statement, &[])
+                .await
+                .unwrap();
+        }
+        drop(sqlite);
+        source.block_all_but_select = true;
+        source.enforce_read_only = true;
+        target.block_all_but_select = true;
+        assert!(open_sink(&target).await.is_err());
+
+        target.block_all_but_select = false;
+        let mut sink = open_sink(&target).await.unwrap();
+        let plan = TransferPlan {
+            source: DatabaseType::Sqlite,
+            target: DatabaseType::DuckDb,
+            target_schema: Some("main".into()),
+            mode: TransferMode::CreateTable,
+            casing: NameCasing::AsIs,
+            tables: vec![TransferTable {
+                schema: None,
+                name: "items".into(),
+                columns: vec![TransferColumn {
+                    name: "id".into(),
+                    source_type: "INTEGER".into(),
+                    nullable: false,
+                    is_identity: false,
+                    pk_ordinal: Some(1),
+                }],
+                depends_on: vec![],
+            }],
+        };
+        let (progress, _events) = tokio::sync::mpsc::channel(64);
+        let outcome = run_transfer(
+            &crate::services::Services::new(),
+            &source,
+            &mut sink,
+            &plan,
+            progress,
+            TransferCancel::default(),
+        )
+        .await;
+        assert_eq!(outcome.error, None, "{outcome:?}");
+        assert_eq!(outcome.tables, vec![("items".to_string(), 2)]);
     }
 
     /// SQLite source → DuckDB sink through the real runner: the DuckDB sink
@@ -547,6 +614,195 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(sets[0].rows.len(), 1);
+    }
+
+    /// The database has ended the transaction: that is no failed rollback.
+    #[tokio::test]
+    async fn a_transaction_that_is_over_needs_no_rollback() {
+        for db in [DatabaseType::Sqlite, DatabaseType::DuckDb] {
+            let dir = tempfile::tempdir().unwrap();
+            let target = file_profile(db, &dir.path().join("target.db"));
+            let mut sink = open_sink(&target).await.unwrap();
+            sink.begin().await.unwrap();
+            sink.execute("ROLLBACK", &[]).await.unwrap();
+            sink.rollback()
+                .await
+                .unwrap_or_else(|error| panic!("{db:?}: {error}"));
+        }
+    }
+
+    /// Presses Stop while a statement that starts with one of `verbs` and
+    /// names the table `at` runs.
+    struct StopsAt {
+        sink: NativeSink,
+        verbs: &'static [&'static str],
+        at: &'static str,
+        cancel: TransferCancel,
+        sent: Vec<String>,
+    }
+
+    impl StopsAt {
+        fn sends(&mut self, sql: &str) {
+            let verb = self.verbs.iter().any(|verb| sql.starts_with(verb));
+            if verb && sql.contains(self.at) {
+                self.cancel.request();
+            }
+            self.sent.push(sql.to_string());
+        }
+    }
+
+    #[async_trait]
+    impl TransferSink for StopsAt {
+        fn database_type(&self) -> DatabaseType {
+            self.sink.database_type()
+        }
+        async fn execute(&mut self, sql: &str, params: &[SqlParam]) -> StudioResult<u64> {
+            self.sends(sql);
+            self.sink.execute(sql, params).await
+        }
+        async fn query(&mut self, sql: &str) -> StudioResult<Vec<Vec<CellValue>>> {
+            self.sink.query(sql).await
+        }
+        async fn begin(&mut self) -> StudioResult<()> {
+            self.sink.begin().await
+        }
+        async fn commit(&mut self) -> StudioResult<()> {
+            self.sink.commit().await
+        }
+        async fn rollback(&mut self) -> StudioResult<()> {
+            self.sink.rollback().await
+        }
+    }
+
+    async fn run_all(at: &ConnectionProfile, statements: &[String]) {
+        use sqlly_engines::{duckdb, sqlite};
+        if at.database_type == DatabaseType::DuckDb {
+            let client = duckdb::open_client(at).await.unwrap();
+            for sql in statements {
+                duckdb::execute_batch_on_client(&client, sql).await.unwrap();
+            }
+        } else {
+            let client = sqlite::open_client(at).await.unwrap();
+            for sql in statements {
+                sqlite::execute_params_on_client(&client, sql, &[])
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+
+    async fn ids(at: &ConnectionProfile, table: &str) -> Vec<Vec<CellValue>> {
+        use sqlly_engines::{duckdb, sqlite};
+        let sql = format!("SELECT id FROM {table} ORDER BY id");
+        let sets = if at.database_type == DatabaseType::DuckDb {
+            let client = duckdb::open_client(at).await.unwrap();
+            duckdb::query_rows_on_client(&client, &sql, &[]).await
+        } else {
+            let client = sqlite::open_client(at).await.unwrap();
+            sqlite::query_rows_on_client(&client, &sql, &[]).await
+        };
+        sets.unwrap()[0].rows.clone()
+    }
+
+    /// An empty source sends no rows, so nothing after the emptying statement
+    /// looked for Stop: the target was emptied and the last transfer
+    /// "finished". The same goes for Stop during the last insert.
+    #[tokio::test]
+    async fn stop_before_the_commit_keeps_the_rows_of_the_target() {
+        const EMPTYING: &[&str] = &["DELETE", "TRUNCATE"];
+        // The tables of the source and whether each has a row. Stop always
+        // comes at `tb_stop`.
+        type Case = (&'static [&'static str], &'static [(&'static str, bool)]);
+        let cases: [Case; 3] = [
+            (EMPTYING, &[("tb_stop", false)]),
+            (&["INSERT"], &[("tb_stop", true)]),
+            (
+                EMPTYING,
+                &[("ta_done", true), ("tb_stop", false), ("tc_later", true)],
+            ),
+        ];
+        for db in [DatabaseType::Sqlite, DatabaseType::DuckDb] {
+            for (verbs, tables) in cases {
+                let case = format!("{db:?}, {verbs:?}, {tables:?}");
+                let dir = tempfile::tempdir().unwrap();
+                let source = file_profile(DatabaseType::Sqlite, &dir.path().join("source.db"));
+                let target = file_profile(db, &dir.path().join("target.db"));
+                let mut plan = TransferPlan {
+                    source: DatabaseType::Sqlite,
+                    target: db,
+                    target_schema: (db == DatabaseType::DuckDb).then(|| "main".into()),
+                    mode: TransferMode::TruncateThenInsert,
+                    casing: NameCasing::AsIs,
+                    tables: Vec::new(),
+                };
+                for (name, filled) in tables {
+                    let create = format!("CREATE TABLE {name} (id INTEGER PRIMARY KEY)");
+                    let mut fill = vec![create.clone()];
+                    if *filled {
+                        fill.push(format!("INSERT INTO {name} VALUES (1)"));
+                    }
+                    run_all(&source, &fill).await;
+                    let old = format!("INSERT INTO {name} VALUES (8), (9)");
+                    run_all(&target, &[create, old]).await;
+                    plan.tables.push(TransferTable {
+                        schema: None,
+                        name: (*name).into(),
+                        columns: vec![TransferColumn {
+                            name: "id".into(),
+                            source_type: "INTEGER".into(),
+                            nullable: false,
+                            is_identity: false,
+                            pk_ordinal: Some(1),
+                        }],
+                        depends_on: Vec::new(),
+                    });
+                }
+
+                let cancel = TransferCancel::default();
+                let mut sink = StopsAt {
+                    sink: open_sink(&target).await.unwrap(),
+                    verbs,
+                    at: "tb_stop",
+                    cancel: cancel.clone(),
+                    sent: Vec::new(),
+                };
+                let services = crate::services::Services::new();
+                let (progress, mut events) = tokio::sync::mpsc::channel(64);
+                let stop = cancel.clone();
+                let outcome =
+                    run_transfer(&services, &source, &mut sink, &plan, progress, stop).await;
+                let sent = std::mem::take(&mut sink.sent);
+                drop(sink);
+                assert!(cancel.is_requested(), "{case}: {sent:?}");
+
+                // Stopped, and only what was saved counts as finished.
+                assert!(outcome.cancelled, "{case}: {outcome:?}");
+                assert_eq!(outcome.error, None, "{case}");
+                let saved: Vec<_> = tables
+                    .iter()
+                    .take_while(|(name, _)| *name != "tb_stop")
+                    .map(|(name, _)| (name.to_string(), 1))
+                    .collect();
+                assert_eq!(outcome.tables, saved, "{case}");
+                for (name, _) in tables {
+                    let done = saved.iter().any(|(saved, _)| saved == name);
+                    let kept: &[i64] = if done { &[1] } else { &[8, 9] };
+                    let kept: Vec<_> = kept.iter().map(|id| vec![CellValue::I64(*id)]).collect();
+                    assert_eq!(ids(&target, name).await, kept, "{case}: {name}");
+                }
+                let later = sent.iter().any(|sql| sql.contains("tc_later"));
+                assert!(!later, "{case}: {sent:?}");
+
+                // The app takes the first Finished as the end.
+                let mut ends = Vec::new();
+                while let Ok(event) = events.try_recv() {
+                    if let crate::transfer::run::TransferProgress::Finished(end) = event {
+                        ends.push(end.cancelled);
+                    }
+                }
+                assert_eq!(ends, [true], "{case}");
+            }
+        }
     }
 
     /// A failing statement rolls the DuckDB sink's transaction back so the

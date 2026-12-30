@@ -561,6 +561,7 @@ fn errors_and_results_of_masked_columns_stay_out_of_the_context() {
         ..Default::default()
     };
     let inputs = super::AiRunInputs {
+        origins: Default::default(),
         trust: sqlly_services::notebook_security::TrustDecision::untrusted(&doc),
         doc,
         outputs: [(ids[0].clone(), output)].into(),
@@ -569,9 +570,115 @@ fn errors_and_results_of_masked_columns_stay_out_of_the_context() {
         ai_cell: String::new(),
         previous: None,
     };
-    let context = inputs.context(Default::default());
+    let context = inputs.context(Default::default(), Default::default());
     assert!(context.masked[&ids[0]].contains(&0), "by id, not by name");
     let error = context.runtime[&ids[1]].error.as_deref().unwrap();
     assert!(error.contains("invalid input syntax"), "{error}");
     assert!(!error.contains("ann@"), "{error}");
+}
+
+/// `users` alone is a whole KQL query, and nothing in it names a masked column.
+#[test]
+fn the_error_of_a_kusto_cell_quotes_no_value_in_the_context() {
+    use sqlly_core::DatabaseType;
+    use sqlly_services::notebook_security::ConnectionFacts;
+    let error_with = |engine: Option<DatabaseType>| {
+        let mut doc = ai_doc();
+        for cell in &mut doc.cells {
+            cell.source = "users".into();
+        }
+        let id = doc.cells[0].id.clone();
+        let failed = sqlly_services::notebook_agent::context::CellRuntime {
+            error: Some("Could not convert 'ann@x.org'".into()),
+            ..Default::default()
+        };
+        let inputs = super::AiRunInputs {
+            origins: Default::default(),
+            trust: sqlly_services::notebook_security::TrustDecision::untrusted(&doc),
+            doc,
+            outputs: Default::default(),
+            runtime: [(id.clone(), failed)].into(),
+            request: Default::default(),
+            ai_cell: String::new(),
+            previous: None,
+        };
+        let facts = ConnectionFacts {
+            engine,
+            ..Default::default()
+        };
+        let connections = [("main".to_string(), facts)];
+        let context = inputs.context(connections.into(), Default::default());
+        context.runtime[&id].error.clone().unwrap()
+    };
+    for engine in [Some(DatabaseType::Kusto), None] {
+        let error = error_with(engine);
+        assert!(!error.contains("ann@"), "{engine:?}: {error}");
+    }
+    let error = error_with(Some(DatabaseType::Postgres));
+    assert!(error.contains("ann@"), "{error}");
+}
+
+/// No rule names what is in a file that DuckDB reads in place of a table.
+#[test]
+fn the_error_of_a_cell_that_reads_a_file_quotes_no_value_in_the_context() {
+    use sqlly_core::DatabaseType::{DuckDb, Postgres};
+    let error_of = |engine, source: &str| {
+        let mut doc = ai_doc();
+        for cell in &mut doc.cells {
+            cell.source = "SELECT 1 AS one".into();
+        }
+        let sql = |cell: &&mut Cell| cell.kind == CellKind::Sql;
+        let cell = doc.cells.iter_mut().find(sql).expect("a SQL cell");
+        cell.source = source.into();
+        let id = cell.id.clone();
+        let failed = sqlly_services::notebook_agent::context::CellRuntime {
+            error: Some("Could not convert string 'harmless text' to INT32".into()),
+            ..Default::default()
+        };
+        let trust = sqlly_services::notebook_security::TrustDecision::untrusted(&doc);
+        let slots: Vec<String> = doc
+            .connection_refs
+            .iter()
+            .map(|own| own.id.clone())
+            .collect();
+        let inputs = super::AiRunInputs {
+            origins: Default::default(),
+            trust,
+            doc,
+            outputs: Default::default(),
+            runtime: [(id.clone(), failed)].into(),
+            request: Default::default(),
+            ai_cell: String::new(),
+            previous: None,
+        };
+        let current = sqlly_services::notebook_security::trust::CURRENT_CONNECTION;
+        let facts = sqlly_services::notebook_security::ConnectionFacts {
+            engine: Some(engine),
+            ..Default::default()
+        };
+        let slots = slots.into_iter().chain([current.to_string()]);
+        let connections = slots.map(|slot| (slot, facts.clone())).collect();
+        let context = inputs.context(connections, Default::default());
+        context.runtime[&id].error.clone().unwrap()
+    };
+    let error = error_of(DuckDb, "SELECT CAST(note AS INT) FROM '/data/x.csv'");
+    assert!(!error.contains("harmless"), "{error}");
+    for (engine, sql) in [
+        (
+            DuckDb,
+            "SELECT CAST(note AS INT) FROM read_csv('/data/x.csv')",
+        ),
+        (DuckDb, "FROM notes"),
+        (Postgres, "SELECT id FROM notes WHERE city = pick_fn(1)"),
+    ] {
+        let error = error_of(engine, sql);
+        assert!(!error.contains("harmless"), "{engine:?}: {error}");
+    }
+    for (engine, sql) in [
+        (DuckDb, "SELECT CAST(note AS INT) FROM notes"),
+        (Postgres, "SELECT CAST(note AS INT) FROM x.csv"),
+    ] {
+        let error = error_of(engine, sql);
+        assert!(error.contains("harmless"), "{engine:?}: {error}");
+    }
 }

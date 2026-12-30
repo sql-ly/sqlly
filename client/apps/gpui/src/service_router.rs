@@ -36,16 +36,32 @@ pub fn proxy_session_not_open_message() -> String {
 #[cfg(not(target_arch = "wasm32"))]
 pub use crate::remote_session::relay_session_not_open_message;
 
+/// The relay device and the pair. The hint is only advice.
+type RelayWay = (String, String);
+
+pub(crate) fn relay_way(profile: &ConnectionProfile) -> Option<RelayWay> {
+    match &profile.route {
+        ConnectionRoute::Direct => None,
+        ConnectionRoute::ViaRelay {
+            relay_device_id,
+            pair_id,
+            ..
+        } => Some((relay_device_id.clone(), pair_id.clone())),
+    }
+}
+
 #[derive(Clone)]
 pub struct ServiceRouter {
     /// The in-process services every Direct profile (and all client-side
     /// ports) use.
     in_process: Services,
     /// Remote-backed `Services` for established Via-Relay sessions, keyed by
-    /// connection id. Shared with spawned dialogs so resolution is live.
+    /// connection id. Each serves only the relay device and pair it was
+    /// opened with, which an edit of the connection can change. Shared with
+    /// spawned dialogs so resolution is live.
     /// Native only — the browser build has no relay client.
     #[cfg(not(target_arch = "wasm32"))]
-    remote_sessions: Arc<StdMutex<HashMap<ConnectionId, Services>>>,
+    remote_sessions: Arc<StdMutex<HashMap<ConnectionId, (RelayWay, Services)>>>,
     /// The one relay-proxy session's services (browser build): every profile
     /// the proxy handed over ([`ConnectionProvenance::Proxied`]) runs through
     /// it. Shared with spawned dialogs like the relay map.
@@ -83,16 +99,11 @@ impl ServiceRouter {
             ConnectionRoute::ViaRelay { .. } => {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    self.remote_sessions
-                        .lock()
-                        .expect("remote session map poisoned")
-                        .get(&profile.id)
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            sqlly_services::remote::unavailable_services(
-                                relay_session_not_open_message(),
-                            )
-                        })
+                    self.session(profile).unwrap_or_else(|| {
+                        sqlly_services::remote::unavailable_services(
+                            relay_session_not_open_message(),
+                        )
+                    })
                 }
                 // Browser build: no relay client exists, and the in-process
                 // services answer from the in-tab sample database — nothing
@@ -105,14 +116,29 @@ impl ServiceRouter {
         }
     }
 
-    /// Install the remote-backed [`Services`] for an established Via-Relay
-    /// session.
+    /// The session of `profile`, if it was opened for the way it takes now.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn install(&self, id: ConnectionId, services: Services) {
+    fn session(&self, profile: &ConnectionProfile) -> Option<Services> {
+        let way = relay_way(profile)?;
+        let sessions = self
+            .remote_sessions
+            .lock()
+            .expect("remote session map poisoned");
+        let (opened_for, services) = sessions.get(&profile.id)?;
+        (*opened_for == way).then(|| services.clone())
+    }
+
+    /// Install the remote-backed [`Services`] for an established Via-Relay
+    /// session. It replaces an earlier one of the same connection.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn install(&self, profile: &ConnectionProfile, services: Services) {
+        let Some(way) = relay_way(profile) else {
+            return;
+        };
         self.remote_sessions
             .lock()
             .expect("remote session map poisoned")
-            .insert(id, services);
+            .insert(profile.id, (way, services));
     }
 
     /// Drop any cached remote session for `id` (on disconnect or profile
@@ -143,13 +169,10 @@ impl ServiceRouter {
         self.proxy.lock().expect("proxy session poisoned").is_some()
     }
 
-    /// Whether a remote session is currently installed for `id`.
+    /// Whether a remote session is installed that `profile` can use.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn has_session(&self, id: &ConnectionId) -> bool {
-        self.remote_sessions
-            .lock()
-            .expect("remote session map poisoned")
-            .contains_key(id)
+    pub fn has_session(&self, profile: &ConnectionProfile) -> bool {
+        self.session(profile).is_some()
     }
 }
 
@@ -249,17 +272,50 @@ mod tests {
     fn install_and_remove_swap_the_via_relay_resolution() {
         let router = ServiceRouter::new(Services::new());
         let profile = profile(via_relay());
-        assert!(!router.has_session(&profile.id));
+        assert!(!router.has_session(&profile));
 
         // Any distinct Services stands in for a relay-backed bundle here; the
         // router only stores and resolves it.
         let session = Services::new();
-        router.install(profile.id, session.clone());
-        assert!(router.has_session(&profile.id));
+        router.install(&profile, session.clone());
+        assert!(router.has_session(&profile));
         assert!(same_services(&router.services_for(&profile), &session));
 
         router.remove(&profile.id);
-        assert!(!router.has_session(&profile.id));
+        assert!(!router.has_session(&profile));
         assert!(!same_services(&router.services_for(&profile), &session));
+    }
+
+    /// A session belongs to the relay device and the pair it was opened with.
+    #[test]
+    fn a_session_serves_only_the_way_it_was_opened_for() {
+        let router = ServiceRouter::new(Services::new());
+        let opened = profile(via_relay());
+        let on = |device: &str, pair: &str, hint: Option<&str>| {
+            let mut other = opened.clone();
+            other.route = ConnectionRoute::ViaRelay {
+                relay_device_id: device.into(),
+                pair_id: pair.into(),
+                relay_hint: hint.map(Into::into),
+            };
+            other
+        };
+        let first = Services::new();
+        router.install(&opened, first.clone());
+        let hinted = on("dev", "pair", Some("near"));
+        assert!(router.has_session(&hinted));
+        assert!(same_services(&router.services_for(&hinted), &first));
+
+        for moved in [on("dev2", "pair", None), on("dev", "pair2", None)] {
+            router.install(&opened, first.clone());
+            assert!(!router.has_session(&moved));
+            assert!(!same_services(&router.services_for(&moved), &first));
+            let second = Services::new();
+            router.install(&moved, second.clone());
+            assert!(router.has_session(&moved));
+            assert!(same_services(&router.services_for(&moved), &second));
+            assert!(!router.has_session(&opened));
+            assert!(!same_services(&router.services_for(&opened), &second));
+        }
     }
 }

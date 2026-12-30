@@ -584,6 +584,24 @@ pub fn find_tool(locations: &[ToolLocation], tool: NativeTool) -> Option<&ToolLo
     locations.iter().find(|loc| loc.tool == tool)
 }
 
+/// Write `text` as a program that a test starts at once. A child writes it: a
+/// file this process had open for writing could still be open in a child that
+/// another test starts at that moment, and Linux doesn't run such a file.
+#[cfg(all(test, unix))]
+pub(crate) fn write_script(path: &std::path::Path, text: &str) {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start sh");
+    let mut stdin = child.stdin.take().expect("stdin");
+    stdin.write_all(text.as_bytes()).expect("write script");
+    drop(stdin);
+    assert!(child.wait().expect("wait for sh").success());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -715,19 +733,14 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_hung_version_probe_is_killed_at_the_timeout() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("pid");
         let script = dir.path().join("psql");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n",
-                pid_file.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let text = format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n",
+            pid_file.display()
+        );
+        write_script(&script, &text);
         let version = probe_version_within(&script, Duration::from_millis(500)).await;
         assert_eq!(version, None);
         // On a loaded machine the timeout can fire before the shell even

@@ -169,7 +169,7 @@ const PG_SCHEMA_FUNCTIONS: &[(&str, &str)] = &[
 ];
 
 /// Functions that run a query given as text, and which arguments hold one.
-const PG_TEXT_QUERIES: &[(&str, &[usize])] = &[
+pub(super) const PG_TEXT_QUERIES: &[(&str, &[usize])] = &[
     ("CROSSTAB", &[0, 1]),
     ("CROSSTAB2", &[0]),
     ("CROSSTAB3", &[0]),
@@ -231,7 +231,7 @@ const ORACLE_PACKAGES: &[&str] = &[
 ];
 
 /// How deep SQL inside SQL text is followed before it is refused.
-const MAX_DEPTH: usize = 4;
+pub(super) const MAX_DEPTH: usize = 4;
 
 /// The first thing in one reading of a unit that acts although every
 /// statement reads. `text` is what `view` is a reading of.
@@ -605,7 +605,7 @@ fn runs_text_that_acts(
 
 /// The arguments of a call whose first token is its parenthesis, or `None`
 /// when it never closes.
-fn arguments<'t, 'a>(call: &[&'t Token<'a>]) -> Option<Vec<Vec<&'t Token<'a>>>> {
+pub(super) fn arguments<'t, 'a>(call: &[&'t Token<'a>]) -> Option<Vec<Vec<&'t Token<'a>>>> {
     let mut depth = 0usize;
     let mut args = vec![Vec::new()];
     for &token in call {
@@ -634,7 +634,17 @@ fn arguments<'t, 'a>(call: &[&'t Token<'a>]) -> Option<Vec<Vec<&'t Token<'a>>>> 
 }
 
 /// The text of an argument that is one plain literal, with or without a cast.
-fn literal(text: &str, arg: &[&Token<'_>]) -> Option<String> {
+pub(super) fn literal(text: &str, arg: &[&Token<'_>]) -> Option<String> {
+    // `N'…'` is a word and a text.
+    let arg = match arg {
+        [n, rest @ ..]
+            if n.text.eq_ignore_ascii_case("n")
+                && rest.first().is_some_and(|own| own.start == n.end) =>
+        {
+            rest
+        }
+        _ => arg,
+    };
     let (first, cast) = arg.split_first()?;
     let plain_cast = match cast {
         [] => true,
@@ -646,6 +656,9 @@ fn literal(text: &str, arg: &[&Token<'_>]) -> Option<String> {
     }
     // The token is blank in the shadow; its span is the literal in the text.
     let source = &text[first.start..first.end];
+    if let Some(body) = oracle_q_body(source) {
+        return Some(body.to_string());
+    }
     if let Some(body) = source.strip_prefix('\'') {
         return Some(body.strip_suffix('\'')?.replace("''", "'"));
     }
@@ -655,7 +668,23 @@ fn literal(text: &str, arg: &[&Token<'_>]) -> Option<String> {
         .map(str::to_string)
 }
 
+/// What is in Oracle's `q'[…]'`, where nothing is written twice.
+fn oracle_q_body(source: &str) -> Option<&str> {
+    let source = source.strip_prefix(['n', 'N']).unwrap_or(source);
+    let quoted = source.strip_prefix(['q', 'Q'])?.strip_prefix('\'')?;
+    let open = quoted.chars().next()?;
+    let close = match open {
+        '[' => ']',
+        '(' => ')',
+        '{' => '}',
+        '<' => '>',
+        _ => open,
+    };
+    let body = quoted.strip_prefix(open)?.strip_suffix('\'')?;
+    body.strip_suffix(close)
+}
+
 /// Uppercase a word with its quoting stripped.
-fn name_of(text: &str) -> String {
+pub(super) fn name_of(text: &str) -> String {
     text.trim_matches(['[', ']', '"', '`']).to_ascii_uppercase()
 }

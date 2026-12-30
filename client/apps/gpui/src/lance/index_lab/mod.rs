@@ -50,7 +50,8 @@ use super::view_support::{
     ChartInsets, column, disabled_because, disclosure_toggle, empty_text, error_text, field,
     filling_grid, metric_at, metric_index, metric_items, note, note_text, optional_f64,
     paint_label, paint_line, path_status_line, resizable_pane, sanitize_filename, section_label,
-    shape_label, sized_grid_pane, status_line, text_column, verdict_line, warning_text,
+    section_text, shape_label, sized_grid_pane, status_line, text_column, verdict_line,
+    warning_text,
 };
 use index_lab_model::{
     AnnLaneDraft, ApplyReview, AttemptRow, ChartPoint, ChartScale, ConfigurationRow, IndexLabForm,
@@ -131,6 +132,7 @@ impl LabSection {
 
 struct LaneInputs {
     id: String,
+    name: Entity<InputState>,
     nprobes: Entity<InputState>,
     refine: Entity<InputState>,
     ef: Entity<InputState>,
@@ -299,7 +301,7 @@ impl IndexLabView {
         let id_select = cx.new(|cx| SelectState::new(Vec::<String>::new(), None, window, cx));
         let metric_select = cx.new(|cx| {
             SelectState::new(
-                metric_items(),
+                crate::localization::select_labels(window, cx, metric_items),
                 Some(IndexPath::new(metric_index(form.metric))),
                 window,
                 cx,
@@ -321,7 +323,7 @@ impl IndexLabView {
         });
         let rehearsal_metric_select = cx.new(|cx| {
             SelectState::new(
-                metric_items(),
+                crate::localization::select_labels(window, cx, metric_items),
                 Some(IndexPath::new(metric_index(rehearsal_form.metric))),
                 window,
                 cx,
@@ -834,7 +836,9 @@ impl IndexLabView {
     }
 
     fn invalidate_prepared(&mut self) {
-        if self.prepared.take().is_some() || self.report.take().is_some() {
+        let had_sample = self.prepared.take().is_some();
+        let had_report = self.report.take().is_some();
+        if had_sample || had_report {
             self.chart = Arc::from([]);
             self.clear_result_grids();
         }

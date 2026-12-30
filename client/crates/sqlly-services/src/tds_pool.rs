@@ -65,6 +65,35 @@ struct WarmEntry<C> {
     last_used: Instant,
 }
 
+/// A transaction the person began with a statement of their own, outside manual
+/// mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TabTransaction {
+    Open,
+    /// A statement that may commit was sent, and nothing was heard since.
+    MaybeSaved,
+}
+
+/// Where a tab's [`TabTransaction`] is.
+struct Noted {
+    key: String,
+    state: TabTransaction,
+    /// A run has the client, so its absence from the pool means nothing.
+    in_use: bool,
+}
+
+/// What a run finds out about its tab's transaction before it begins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BeforeRun {
+    Nothing,
+    /// In the client the run is about to take, if that is still there.
+    Here(TabTransaction),
+    InUse,
+    /// It was in a client under another key that is gone: the tab or a `USE`
+    /// changed the database, or the profile was edited. Told once.
+    LostElsewhere(TabTransaction),
+}
+
 /// A pool of warm clients keyed by `(lane, pool identity)`. `Clone` shares
 /// the same underlying pool (query executor + row-editing service hold clones
 /// of one instance so the reaper and eviction cover both).
@@ -75,6 +104,9 @@ pub struct WarmPool<C> {
     checkouts_served_warm: Arc<AtomicUsize>,
     /// Lane prefixes given up for good; see [`close_lanes`](Self::close_lanes).
     closed: Arc<Mutex<Vec<String>>>,
+    /// Per tab and connection, the key of the client in which a transaction was
+    /// open. Outlives the client, so that its loss can be told.
+    in_transaction: Arc<Mutex<HashMap<String, Noted>>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -85,6 +117,7 @@ impl<C> Clone for WarmPool<C> {
             reaper_armed: self.reaper_armed.clone(),
             checkouts_served_warm: self.checkouts_served_warm.clone(),
             closed: self.closed.clone(),
+            in_transaction: self.in_transaction.clone(),
         }
     }
 }
@@ -97,6 +130,7 @@ impl<C: Send + 'static> WarmPool<C> {
             reaper_armed: Arc::new(AtomicBool::new(false)),
             checkouts_served_warm: Arc::new(AtomicUsize::new(0)),
             closed: Arc::default(),
+            in_transaction: Arc::default(),
         }
     }
 
@@ -121,6 +155,55 @@ impl<C: Send + 'static> WarmPool<C> {
     /// The part of [`Self::pinned_key`] that names the connection.
     pub(crate) fn pinned_identity(profile: &ConnectionProfile) -> String {
         format!("{}|connection:{}", profile.pool_identity(), profile.id.0)
+    }
+
+    /// Remembers what is known about a transaction in the client under `key`,
+    /// which the caller has until [`Self::release_transaction`].
+    pub(crate) fn note_transaction(&self, tab: &str, key: &str, state: Option<TabTransaction>) {
+        let mut tabs = self.in_transaction.lock().expect("warm pool poisoned");
+        if let Some(state) = state {
+            let key = key.to_string();
+            let in_use = true;
+            tabs.insert(tab.to_string(), Noted { key, state, in_use });
+        } else if tabs.get(tab).is_some_and(|noted| noted.key == key) {
+            tabs.remove(tab);
+        }
+    }
+
+    pub(crate) fn release_transaction(&self, tab: &str, key: &str) {
+        let mut tabs = self.in_transaction.lock().expect("warm pool poisoned");
+        if let Some(noted) = tabs.get_mut(tab).filter(|noted| noted.key == key) {
+            noted.in_use = false;
+        }
+    }
+
+    pub(crate) fn has_transaction(&self, tab: &str, key: &str) -> bool {
+        let tabs = self.in_transaction.lock().expect("warm pool poisoned");
+        tabs.get(tab).is_some_and(|noted| noted.key == key)
+    }
+
+    /// Asked before the client under `key` is taken; `Here` takes the note.
+    pub(crate) fn transaction_before_run(&self, tab: &str, key: &str) -> BeforeRun {
+        let clients = self.inner.lock().expect("warm pool poisoned");
+        let mut tabs = self.in_transaction.lock().expect("warm pool poisoned");
+        let Some(noted) = tabs.get_mut(tab) else {
+            return BeforeRun::Nothing;
+        };
+        if noted.key == key {
+            if std::mem::replace(&mut noted.in_use, true) {
+                return BeforeRun::InUse;
+            }
+            return BeforeRun::Here(noted.state);
+        }
+        let alive = clients
+            .get(&noted.key)
+            .is_some_and(|entry| is_fresh(entry.last_used, Instant::now()));
+        if noted.in_use || alive {
+            return BeforeRun::Nothing;
+        }
+        let state = noted.state;
+        tabs.remove(tab);
+        BeforeRun::LostElsewhere(state)
     }
 
     /// Take the warm client for `key` if one exists and is fresh. The entry

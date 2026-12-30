@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use sqlly_core::{ConnectionProfile, EventBus, RowSender, SessionId, StudioError, StudioResult};
 
-use super::producer::{CancelSlot, ReleaseHook, warm_failure_is_retryable};
+use super::producer::{CancelSlot, ReleaseHook, disarm, warm_failure_is_retryable};
 use crate::cloud_auth::{self, warehouse::signed_in};
 use crate::tds_pool::PgPool;
 
@@ -144,7 +144,9 @@ pub(super) async fn run_redshift(
         match redshift::execute_on_client(&client, &ready.profile, sql, events, Some(rows_tx)).await
         {
             Ok(()) => {
-                if let Some(warm) = client.into_pooled() {
+                if !disarm(cancel_slot)
+                    && let Some(warm) = client.into_pooled()
+                {
                     pool.checkin(key, warm);
                 }
                 return Ok(None);
@@ -159,7 +161,9 @@ pub(super) async fn run_redshift(
     let client = open_redshift(profile, &ready).await?;
     register_cancel(&client);
     redshift::execute_on_client(&client, &ready.profile, sql, events, Some(rows_tx)).await?;
-    if let Some(warm) = client.into_pooled() {
+    if !disarm(cancel_slot)
+        && let Some(warm) = client.into_pooled()
+    {
         pool.checkin(key, warm);
     }
     Ok(None)

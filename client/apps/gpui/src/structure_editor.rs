@@ -396,6 +396,12 @@ pub fn preview_set(change_set: &ChangeSet) -> ToolQuerySet {
     ToolQuerySet { columns, rows }
 }
 
+/// The warnings from loading the table, in the user's language.
+fn load_warnings(snapshot: &TableSnapshot) -> Vec<String> {
+    let warnings = snapshot.load_warnings.iter();
+    warnings.map(crate::localization::message).collect()
+}
+
 fn describe_change(change: &Change) -> (String, String, String) {
     match change {
         Change::AddColumn(c) => (
@@ -1426,6 +1432,15 @@ impl Render for StructureEditorDialog {
             })
             .unwrap_or_else(|| div().into_any_element());
 
+        // What could not be read when the editor opened, on every tab: it
+        // limits what the script can keep.
+        let load_warnings = load_warnings(&self.snapshot).into_iter().map(|warning| {
+            div()
+                .text_size(px(Theme::font_size_ratio(0.82)))
+                .text_color(Theme::warning())
+                .child(warning)
+        });
+
         // Rendered through the unified dialog chrome: `AppView` stacks this
         // entity after the full-size workbench, so a plain block would be
         // laid out below the window and never seen (the status bar said
@@ -1444,6 +1459,7 @@ impl Render for StructureEditorDialog {
                     .text_color(Theme::text_dim())
                     .child(header),
             )
+            .children(load_warnings)
             .child(tabs)
             .child(body)
             .child(engine_opts)
@@ -1728,6 +1744,22 @@ mod tests {
             stored_table_ddl: None,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn what_could_not_be_read_is_shown() {
+        let mut snapshot = sample_snapshot();
+        assert!(load_warnings(&snapshot).is_empty());
+        snapshot.load_warnings.push(
+            sqlly_core::DisplayMessage::new(
+                "services.table_snapshot.warnings.show_create_failed",
+                "SHOW CREATE TABLE failed: denied",
+            )
+            .with_arg("detail", "denied"),
+        );
+        let shown = load_warnings(&snapshot);
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].contains("denied"), "{shown:?}");
     }
 
     /// Edit Structure opened (status bar: "Structure editor ready") but the

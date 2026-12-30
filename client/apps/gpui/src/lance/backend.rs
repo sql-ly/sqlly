@@ -733,7 +733,7 @@ impl LanceBackend for NativeLanceBackend {
         let mut capabilities = adapter.capabilities().clone();
         if self.reference.is_none()
             && self.profile.validate_lance_local_writable().is_empty()
-            && !crate::mutation_review::requires_approved_changes(&self.profile)
+            && crate::mutation_review::direct_write_refusal(&self.profile).is_none()
         {
             capabilities = capabilities.with_profile_writes();
         }

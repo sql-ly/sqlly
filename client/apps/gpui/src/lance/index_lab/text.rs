@@ -185,6 +185,10 @@ pub(super) fn validation_text(error: &IndexLabValidation) -> String {
         }
         IndexLabValidation::LaneIdDuplicate(lane) => crate::localization::format(
             "lance.index_lab.validation_lane_id_duplicate",
+            &[("lane", &configuration_label(lane))],
+        ),
+        IndexLabValidation::LaneNameReserved(lane) => crate::localization::format(
+            "lance.index_lab.validation_lane_name_reserved",
             &[("lane", lane)],
         ),
         IndexLabValidation::LaneLimit => {
@@ -198,7 +202,7 @@ pub(super) fn validation_text(error: &IndexLabValidation) -> String {
             });
             crate::localization::format(
                 "lance.index_lab.validation_lane_parameter",
-                &[("lane", lane), ("message", &message)],
+                &[("lane", &configuration_label(lane)), ("message", &message)],
             )
         }
         IndexLabValidation::ConsentRequired => {

@@ -5,7 +5,7 @@
 //! the data itself (row counts, checksums and, with both outputs, the
 //! analytics result diff).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sqlly_core::StoredMessage;
 
@@ -227,6 +227,20 @@ pub fn explain_cell(
     out
 }
 
+fn not_shared(id: usize, cell: &str, label: &str, run: &str) -> Finding {
+    finding(
+        id,
+        FindingKind::Hypothesis,
+        "notebook.ai.explain.held_back",
+        format!(
+            "{label} is not compared, because the table list in Settings ▸ AI ▸ MCP keeps its result from AI."
+        ),
+        vec![("cell".into(), label.to_string())],
+        cell,
+        [run, ""],
+    )
+}
+
 /// Explain every cell the baseline observed against the notebook as it is
 /// now. Cells without a current result are reported as not comparable.
 pub fn explain_since(
@@ -255,6 +269,11 @@ pub fn explain_since(
             .cell(cell)
             .map(|c| c.relation_name().to_string())
             .unwrap_or_else(|| cell.clone());
+        if ctx.held_back.contains(cell) {
+            next_id += 1;
+            out.push(not_shared(next_id, cell, &label, &before.run_id));
+            continue;
+        }
         let Some(output) = ctx.outputs.get(cell) else {
             next_id += 1;
             out.push(finding(
@@ -288,6 +307,8 @@ pub fn explain_since(
 pub struct RecordedRun {
     pub run_id: String,
     pub outputs: BTreeMap<String, CellOutput>,
+    /// Cells of it whose results the table lists keep from a model.
+    pub held_back: BTreeSet<String>,
     pub parts: BTreeMap<String, crate::notebook::fingerprint::FingerprintParts>,
 }
 
@@ -319,6 +340,12 @@ pub fn explain_runs(
             .cell(cell)
             .map(|c| c.relation_name().to_string())
             .unwrap_or_else(|| cell.clone());
+        let now_held_back = after.map_or(&ctx.held_back, |run| &run.held_back);
+        if before.held_back.contains(cell) || now_held_back.contains(cell) {
+            next_id += 1;
+            out.push(not_shared(next_id, cell, &label, &before.run_id));
+            continue;
+        }
         let (new, parts) = match after {
             Some(run) => (run.outputs.get(cell), run.parts.get(cell).cloned()),
             None => (
@@ -442,9 +469,11 @@ mod tests {
         let run = |id: &str, rows: Vec<i64>, params: &str| RecordedRun {
             run_id: id.into(),
             outputs: [("c1".to_string(), out(rows, id))].into(),
+            held_back: Default::default(),
             parts: [("c1".to_string(), parts(params))].into(),
         };
         let mut ctx = NotebookContext {
+            held_back: Default::default(),
             masked: Default::default(),
             doc,
             outputs: BTreeMap::new(),
@@ -497,5 +526,21 @@ mod tests {
             empty[0].message.as_ref().unwrap().key,
             "notebook.ai.explain.no_run_outputs"
         );
+
+        // A result that the table lists hold back, on either side.
+        let only = |found: Vec<Finding>| {
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(
+                found[0].message.as_ref().unwrap().key,
+                "notebook.ai.explain.held_back"
+            );
+        };
+        let mut denied = run("r1", vec![1, 2], "eu");
+        denied.held_back = ["c1".to_string()].into();
+        only(explain_runs(&ctx, &denied, Some(&second)));
+        only(explain_runs(&ctx, &second, Some(&denied)));
+        only(explain_runs(&ctx, &denied, None));
+        ctx.hold_back(["c1".to_string()].into());
+        only(explain_runs(&ctx, &first, None));
     }
 }

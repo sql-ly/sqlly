@@ -2,6 +2,8 @@
 # `raw_cells_tests.rs` fails when one is missing here. Before adding one, mask
 # what it shows: ResultsView::hide_masked for rows of a result on screen,
 # tool_dialog::masked_in_results_of for a query of its own.
+access_review/mod.rs execute_full_values | passes the call on to the connection; only the review asks through it, and it reads accounts, rights and definitions from the server's catalog, never a table's rows
+access_review/mod.rs update_decision_cells | writes the decision, reviewer and note of the review into its own grid and reads no value
 activity_monitor.rs apply_live_rows | shows what the server records about queries and sessions, not the columns of a table
 activity_monitor.rs apply_slowlog_review | shows what the server records about queries and sessions, not the columns of a table
 activity_monitor.rs load_keyspace_flags | shows what the server records about queries and sessions, not the columns of a table
@@ -85,6 +87,8 @@ masked_copy_pane.rs load_databases | reads names and settings from the server's 
 mcp_preflight.rs run_bounded_query | reads a row count and a plan
 migration_check.rs load_databases | reads names and settings from the server's catalog, not from tables
 native_restore_dialog.rs load_databases | reads names and settings from the server's catalog, not from tables
+notebook/ai/mod.rs ai_origins | takes only what each result was made from, no value of it
+notebook/ai/mod.rs ai_run_origins | takes only what each recorded result was made from, no value of it
 notebook/analysis/full_values.rs read_full_values | feeds a cell that computes from the values and hides them when it shows them
 notebook/analysis/inputs.rs cell_output | feeds a cell that computes from the values and hides them when it shows them
 notebook/analysis/inputs.rs for_each_batch | feeds a cell that computes from the values and hides them when it shows them
@@ -304,7 +308,7 @@ schema_history.rs save | reads names and settings from the server's catalog, not
 schema_tree/redis.rs list_indexes | reads names and settings from the server's catalog, not from tables
 schema_tree/redis.rs load_redis_children | reads names and settings from the server's catalog, not from tables
 schema_tree/redis.rs scan | reads the Redis server or the key it changes; Redis keys have no columns to mask
-security_dialog.rs apply | reads names and settings from the server's catalog, not from tables
+security_dialog.rs apply_statements | takes only the error or the note that a change was not kept, no rows
 security_dialog.rs build_all_users_script | reads names and settings from the server's catalog, not from tables
 security_dialog.rs collect | reads names and settings from the server's catalog, not from tables
 security_dialog.rs run_query | reads names and settings from the server's catalog, not from tables

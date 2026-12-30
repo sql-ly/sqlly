@@ -37,11 +37,11 @@ impl CatalogQuery {
 
     pub fn list_columns(table_id: i32) -> String {
         format!(
-            "SELECT c.name, c.column_id, tp.name AS type_name, c.max_length, \
+            "SELECT c.name, c.column_id, COALESCE(tp.name, TYPE_NAME(c.system_type_id)) AS type_name, c.max_length, \
              c.precision, c.scale, c.is_nullable, c.is_identity, c.is_computed, \
              dc.definition AS default_value, c.collation_name \
              FROM sys.columns c \
-             INNER JOIN sys.types tp ON c.user_type_id = tp.user_type_id \
+             LEFT JOIN sys.types tp ON c.user_type_id = tp.user_type_id \
              LEFT JOIN sys.default_constraints dc ON c.default_object_id = dc.object_id \
              WHERE c.object_id = {table_id} \
              ORDER BY c.column_id"

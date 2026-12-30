@@ -19,6 +19,11 @@ const TENANT_SCOPE_RESET_VERSION: u32 = 2;
 
 pub trait RulesSource: Send + Sync {
     fn masking(&self) -> MaskingRules;
+    /// The rules for the text of a database error, or `None` when they cannot
+    /// be read: nothing of the error may be told then.
+    fn masking_for_errors(&self) -> Option<MaskingRules> {
+        Some(self.masking())
+    }
     fn tenant_scope(&self, server: &str, database: &str) -> TenantScopePolicy;
 }
 
@@ -89,6 +94,10 @@ impl RulesSource for FileRules {
             .unwrap_or_default()
     }
 
+    fn masking_for_errors(&self) -> Option<MaskingRules> {
+        Self::readable_masking()
+    }
+
     fn tenant_scope(&self, server: &str, database: &str) -> TenantScopePolicy {
         std::fs::read_to_string(settings_dir().join("tenant-scoping.json"))
             .ok()
@@ -118,6 +127,22 @@ fn parse_tenant_scope(text: &str, server: &str, database: &str) -> TenantScopePo
         fail_closed: entry.mode == TenantMode::Required,
         tenant_column_folds: (!column.is_empty()).then(|| vec![column.to_lowercase()]),
     }
+}
+
+/// What a database said about running `sql` on `profile`, without the masked
+/// values it may quote. Without `rules`, which could not be read then, nothing
+/// of it.
+pub fn error_without_masked_values(
+    rules: Option<&MaskingRules>,
+    profile: &ConnectionProfile,
+    sql: &str,
+    message: &str,
+) -> String {
+    let Some(rules) = rules else {
+        return "The error text is left out: SQLly could not read the masking rules.".into();
+    };
+    let engine = profile.database_type;
+    crate::masking::mask_error_values_on(engine, rules, &profile.masking, sql, message)
 }
 
 /// Whether one column of a known table is masked on this connection.
@@ -197,6 +222,17 @@ mod tests {
             ),
             [false]
         );
+    }
+
+    #[test]
+    fn an_error_is_left_out_when_the_rules_cannot_be_read() {
+        let error = "Conversion failed when converting the varchar value 'x1' to data type int.";
+        let sql = "SELECT id FROM t";
+        let rules = MaskingRules::default();
+        let told = error_without_masked_values(Some(&rules), &profile(), sql, error);
+        assert_eq!(told, error);
+        let told = error_without_masked_values(None, &profile(), sql, error);
+        assert!(!told.contains("x1") && told.contains("left out"), "{told}");
     }
 
     #[test]

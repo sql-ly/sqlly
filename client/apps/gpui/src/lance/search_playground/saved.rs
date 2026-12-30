@@ -265,6 +265,10 @@ impl SearchPlaygroundPanel {
         if self.saved.closed {
             return;
         }
+        if let Err(error) = self.draft.check_saveable() {
+            self.show_validation(error, cx);
+            return;
+        }
         let Some(context) = &self.context else {
             return;
         };

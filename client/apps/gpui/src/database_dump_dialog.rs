@@ -966,23 +966,17 @@ impl DatabaseDumpDialog {
             self.context.profile.database_type.connection_kind(),
             ConnectionKind::SqliteFile | ConnectionKind::HranaHttp | ConnectionKind::DuckDbFile
         ) {
-            self.databases_loading = false;
-            if let Some(db) = self
-                .context
-                .profile
-                .database
-                .clone()
-                .filter(|d| !d.is_empty())
-            {
-                self.databases = vec![db.clone()];
-                if self.model.database.is_empty() {
-                    self.pending_path_prefill = Some(self.suggested_path_for(&db));
-                    self.model.database = db;
-                }
-                self.selects_dirty = true;
+            let saved = self.context.profile.database.clone();
+            if let Some(db) = saved.filter(|d| !d.is_empty()) {
+                self.databases_loaded(Ok(vec![db]), cx);
+                return;
             }
-            cx.notify();
-            return;
+            // SQLite's catalog reads only the main file, so an attached one is
+            // no choice here: its export would hold the main file's data.
+            if self.context.profile.database_type.connection_kind() != ConnectionKind::DuckDbFile {
+                self.databases_loaded(Ok(vec!["main".to_string()]), cx);
+                return;
+            }
         }
         self.databases_loading = true;
         let sql = match self.context.profile.database_type.connection_kind() {
@@ -993,14 +987,15 @@ impl DatabaseDumpDialog {
                 "SELECT datname FROM pg_database WHERE datallowconn ORDER BY datname".to_string()
             }
             ConnectionKind::MySqlWire => "SHOW DATABASES".to_string(),
+            // The connection's own file first, so that it is the one chosen,
+            // wherever the startup SQL goes.
+            ConnectionKind::DuckDbFile => "SELECT database_name FROM duckdb_databases() WHERE NOT internal ORDER BY database_oid".to_string(),
             _ => "SELECT name FROM sqlite_master WHERE type='database' ORDER BY name".to_string(),
         };
         crate::tool_dialog::run_query(&self.context, sql, cx, |this, outcome, cx| {
-            this.databases_loading = false;
-            if let Some(err) = outcome.error {
-                this.load_error = Some(err);
-            } else {
-                this.databases = outcome
+            let names = match outcome.error {
+                Some(err) => Err(err),
+                None => Ok(outcome
                     .sets
                     .first()
                     .map(|set| {
@@ -1012,24 +1007,33 @@ impl DatabaseDumpDialog {
                             })
                             .collect()
                     })
-                    .unwrap_or_default();
-                let initial = if !this.model.database.is_empty()
-                    && this.databases.contains(&this.model.database)
-                {
-                    Some(this.model.database.clone())
-                } else {
-                    this.databases.first().cloned()
-                };
-                if let Some(db) = initial {
-                    if this.model.database.is_empty() {
-                        this.pending_path_prefill = Some(this.suggested_path_for(&db));
-                        this.model.database = db;
+                    .unwrap_or_default()),
+            };
+            this.databases_loaded(names, cx);
+        });
+    }
+
+    /// Offer these databases, and choose the first when none is chosen yet.
+    fn databases_loaded(
+        &mut self,
+        names: Result<Vec<String>, String>,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.databases_loading = false;
+        match names {
+            Err(err) => self.load_error = Some(err),
+            Ok(names) => {
+                self.databases = names;
+                if let Some(first) = self.databases.first().cloned() {
+                    if self.model.database.is_empty() {
+                        self.pending_path_prefill = Some(self.suggested_path_for(&first));
+                        self.model.database = first;
                     }
-                    this.selects_dirty = true;
+                    self.selects_dirty = true;
                 }
             }
-            cx.notify();
-        });
+        }
+        cx.notify();
     }
 
     fn close(&mut self, cx: &mut gpui::Context<Self>) {
@@ -1252,7 +1256,6 @@ impl DatabaseDumpDialog {
         let services = self.context.services.clone();
         let database = self.model.database.clone();
         let output = PathBuf::from(self.model.path.trim());
-        let output_fallback = output.clone();
         cx.emit(ToolDialogEvent::DumpStarted {
             output_path: output.clone(),
         });
@@ -1361,18 +1364,9 @@ impl DatabaseDumpDialog {
                                 this.last_task_rows = report.rows_written;
                                 this.last_task_bytes = report.bytes_written;
                             }
-                            this.last_output = report
-                                .files
-                                .first()
-                                .cloned()
-                                .or(Some(output_fallback.clone()));
+                            this.last_output = report.files.first().cloned();
                             this.last_report = Some(report.clone());
-                            let path = this
-                                .last_output
-                                .as_ref()
-                                .map(|p| p.display().to_string())
-                                .unwrap_or_default();
-                            let (level, message) = dump_outcome(&report, &path);
+                            let (level, message) = dump_outcome(&report);
                             cx.emit(ToolDialogEvent::DumpCompleted {
                                 message,
                                 level,
@@ -1381,12 +1375,15 @@ impl DatabaseDumpDialog {
                             });
                         }
                         Err(err) => {
-                            cx.emit(ToolDialogEvent::Status {
+                            // Also ends its background task.
+                            cx.emit(ToolDialogEvent::DumpCompleted {
                                 level: StatusLevel::Error,
                                 message: crate::localization::format(
                                     "explorer.database_dump.failed",
                                     &[("error", &crate::localization::message(err.message()))],
                                 ),
+                                primary_path: None,
+                                cancelled: false,
                             });
                         }
                     }
@@ -1596,17 +1593,18 @@ fn task_from_index(row: Option<usize>, native_capable: bool) -> ScheduleTask {
 }
 
 /// What the status bar says about a dump that returned.
-fn dump_outcome(report: &DumpReport, path: &str) -> (StatusLevel, String) {
+fn dump_outcome(report: &DumpReport) -> (StatusLevel, String) {
+    let path = report.saved_to.as_ref().map(|path| path.display());
+    let path = path.map(|path| path.to_string()).unwrap_or_default();
     if report.cancelled {
-        let message =
-            crate::localization::format("explorer.database_dump.cancelled", &[("path", path)]);
+        let message = crate::localization::text("explorer.database_dump.cancelled");
         (StatusLevel::Info, message)
-    } else if !report.incomplete.is_empty() {
+    } else if !report.is_complete() {
         let message = crate::localization::format(
             "explorer.database_dump.incomplete",
             &[
-                ("tables", report.incomplete.join(", ").as_str()),
-                ("path", path),
+                ("objects", report.gaps().join(", ").as_str()),
+                ("path", &path),
             ],
         );
         (StatusLevel::Error, message)
@@ -1615,7 +1613,7 @@ fn dump_outcome(report: &DumpReport, path: &str) -> (StatusLevel, String) {
             "explorer.database_dump.saved",
             &[
                 ("count", report.rows_written.to_string().as_str()),
-                ("path", path),
+                ("path", &path),
             ],
         );
         (StatusLevel::Success, message)
@@ -2261,7 +2259,7 @@ impl Render for DatabaseDumpDialog {
         if let Some(report) = self.last_report.as_ref().filter(|_| !self.running) {
             let lines = report_lines(report);
             if !lines.is_empty() {
-                let color = if report.incomplete.is_empty() {
+                let color = if report.is_complete() || report.cancelled {
                     Theme::text_dim()
                 } else {
                     Theme::error()
@@ -2409,10 +2407,12 @@ mod tests {
     fn report(rows_written: u64, cancelled: bool) -> DumpReport {
         DumpReport {
             files: Vec::new(),
+            saved_to: Some("a.sql".into()),
             rows_written,
             bytes_written: 0,
             warnings: Vec::new(),
             incomplete: Vec::new(),
+            missing_definitions: Vec::new(),
             elapsed_ms: 0,
             cancelled,
         }
@@ -2421,12 +2421,17 @@ mod tests {
     #[test]
     fn an_incomplete_dump_is_not_reported_as_saved() {
         let mut report = report(19, false);
-        assert_eq!(dump_outcome(&report, "a.sql").0, StatusLevel::Success);
+        assert_eq!(dump_outcome(&report).0, StatusLevel::Success);
         report.incomplete = vec!["public.orders".into()];
-        let (level, message) = dump_outcome(&report, "a.sql");
+        report.missing_definitions = vec!["public.totals".into()];
+        report.saved_to = Some("a.incomplete.sql".into());
+        let (level, message) = dump_outcome(&report);
         assert_eq!(level, StatusLevel::Error);
-        assert!(message.contains("public.orders"), "{message}");
-        assert!(message.contains("a.sql"), "{message}");
+        for part in ["public.orders", "public.totals", "a.incomplete.sql"] {
+            assert!(message.contains(part), "{message}");
+        }
+        report.incomplete.clear();
+        assert_eq!(dump_outcome(&report).0, StatusLevel::Error);
     }
 
     #[test]
@@ -2974,5 +2979,120 @@ mod tests {
             ..Default::default()
         };
         assert!(model.validate(true, DumpDialogMode::Schedule).is_ok());
+    }
+
+    fn file_profile(
+        db: sqlly_core::DatabaseType,
+        file: &std::path::Path,
+        startup_sql: Option<String>,
+    ) -> sqlly_core::ConnectionProfile {
+        let path = file.display().to_string();
+        let mut profile = crate::connection::ConnectionStore::create_sql_login(
+            "Shop", &path, 0, None, "", "", true, false,
+        );
+        profile.database_type = db;
+        profile.database = None;
+        profile.startup_sql = startup_sql;
+        profile
+    }
+
+    /// The export dialog of a connection, with its databases loaded.
+    fn open_export(
+        profile: sqlly_core::ConnectionProfile,
+        database: Option<String>,
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        gpui::Entity<DatabaseDumpDialog>,
+        &mut gpui::VisualTestContext,
+    ) {
+        crate::ensure_test_tokio_runtime();
+        cx.dispatcher.allow_parking();
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let context = ToolDialogContext::new(profile, sqlly_services::Services::new());
+        let (dialog, cx) = cx.add_window_view(|window, cx| {
+            DatabaseDumpDialog::new_export(context, database, None, window, cx)
+        });
+        wait_until(&dialog, cx, |d| !d.databases_loading);
+        (dialog, cx)
+    }
+
+    fn wait_until(
+        dialog: &gpui::Entity<DatabaseDumpDialog>,
+        cx: &mut gpui::VisualTestContext,
+        ready: impl Fn(&DatabaseDumpDialog) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            cx.run_until_parked();
+            if dialog.read_with(cx, |d, _| ready(d)) {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "the dialog hangs");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    fn a_sqlite_file_without_a_saved_database_offers_its_own(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let attach = "ATTACH ':memory:' AS archive".to_string();
+        let file = dir.path().join("shop.db");
+        let profile = file_profile(sqlly_core::DatabaseType::Sqlite, &file, Some(attach));
+        let (dialog, cx) = open_export(profile, None, cx);
+        dialog.read_with(cx, |d, _| {
+            assert_eq!(d.load_error, None);
+            assert_eq!(d.databases, ["main"]);
+            assert_eq!(d.model.database, "main");
+        });
+    }
+
+    #[gpui::test]
+    fn a_duckdb_file_is_chosen_before_one_attached_to_it(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let attach = "ATTACH ':memory:' AS archive; USE archive".to_string();
+        let file = dir.path().join("shop.duckdb");
+        let profile = file_profile(sqlly_core::DatabaseType::DuckDb, &file, Some(attach));
+        let (dialog, cx) = open_export(profile, None, cx);
+        dialog.read_with(cx, |d, _| {
+            assert_eq!(d.load_error, None);
+            assert_eq!(d.databases, ["shop", "archive"]);
+            assert_eq!(d.model.database, "shop");
+        });
+    }
+
+    #[gpui::test]
+    fn an_export_that_cannot_run_reports_that_it_failed(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let attach = "ATTACH ':memory:' AS archive".to_string();
+        let file = dir.path().join("shop.db");
+        let profile = file_profile(sqlly_core::DatabaseType::Sqlite, &file, Some(attach));
+        let (dialog, cx) = open_export(profile, Some("archive".into()), cx);
+        let ended = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = ended.clone();
+        let _events = cx.update(|_, cx| {
+            cx.subscribe(&dialog, move |_, event: &ToolDialogEvent, _| {
+                if let ToolDialogEvent::DumpCompleted {
+                    level, cancelled, ..
+                } = event
+                {
+                    seen.borrow_mut().push((*level, *cancelled));
+                }
+            })
+        });
+        let output = dir.path().join("archive.sql");
+        // The app's main thread runs inside the runtime.
+        let _runtime = crate::tokio_handle().enter();
+        dialog.update(cx, |d, cx| {
+            d.model.path = output.display().to_string();
+            d.start_export(cx);
+            assert!(d.running);
+        });
+        wait_until(&dialog, cx, |d| !d.running);
+        assert_eq!(*ended.borrow(), [(StatusLevel::Error, false)]);
+        assert!(!output.exists());
     }
 }

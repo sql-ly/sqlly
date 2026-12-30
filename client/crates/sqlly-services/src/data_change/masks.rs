@@ -17,8 +17,8 @@ use super::{
     parse_change, refuse,
 };
 use crate::masking::{
-    MaskingRules, Traced, columns_for_ai_from, identifiers, mask_error_values_from, rule_matches,
-    same_name, table_column_is_masked,
+    MaskingRules, Traced, columns_for_people_from, identifiers, mask_error_values_for_people,
+    rule_matches, same_name, table_column_is_masked,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -211,7 +211,7 @@ impl Masks {
     fn trace(&self, target: &Target, query: &str) -> Traced {
         let name = [super::statement::TRACED_NAME.to_string()];
         let engine = Some(target.engine);
-        columns_for_ai_from(engine, &self.rules, &self.overrides, query, &name)
+        columns_for_people_from(engine, &self.rules, &self.overrides, query, &name)
     }
 
     /// For a request file read without choosing a connection: the masks of
@@ -669,46 +669,17 @@ impl Masks {
                 // The table is read whole and its triggers may read others,
                 // so any quoted value counts, not only the statement's.
                 let known = format!("{sql} {}", self.names);
-                let safe =
-                    mask_error_values_from(&self.rules, &self.overrides, "*", &known, &detail);
+                let engine = self.engine.or(keys.map(|(target, _)| target.engine));
+                let (rules, own) = (&self.rules, &self.overrides);
+                let safe = mask_error_values_for_people(engine, rules, own, "*", &known, &detail);
                 if safe == detail {
                     return error;
                 }
-                // Elsewhere a trigger could write a text that looks the same.
-                let engine = self.engine.or(keys.map(|(target, _)| target.engine));
-                let names = engine
-                    .filter(|db| db.connection_kind() == ConnectionKind::Tds)
-                    .and_then(|_| names_only(&detail));
-                super::database_error(names.unwrap_or(safe))
+                super::database_error(safe)
             }
             _ => error,
         }
     }
-}
-
-/// SQL Server's message, where it holds nothing but names. The driver quotes
-/// the whole of it, so it would be lost with the values. A message with a
-/// value outside of these, or from a trigger, is not told apart.
-fn names_only(detail: &str) -> Option<String> {
-    let rest = detail.strip_prefix("Query execution error: Token error: '")?;
-    let (message, after) = rest.split_once("' on server ")?;
-    let (_, code) = after.rsplit_once("(code: ")?;
-    let code: u32 = code.split_once(',')?.0.parse().ok()?;
-    let message = match code {
-        // Rights, NULL, foreign keys and checks, deadlock, lock wait, a
-        // transaction that ended in a trigger.
-        229 | 515 | 547 | 1205 | 1222 | 3609 => message,
-        // A key that is taken. In English the names come first and the value
-        // stands in parentheses.
-        2601 | 2627
-            if message.starts_with("Violation of ")
-                || message.starts_with("Cannot insert duplicate key row in object ") =>
-        {
-            &format!("{}[masked]", message.split_once('(')?.0)
-        }
-        _ => return None,
-    };
-    Some(format!("{message} (code: {code})"))
 }
 
 /// Whether the exemption `rule` can cover a column called `column`.

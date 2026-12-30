@@ -52,18 +52,21 @@ pub fn sp_helptext_sql(schema: &str, name: &str) -> String {
 /// Rich column metadata for CREATE TABLE generation. Columns per row:
 /// name, type_name, max_length, precision, scale, is_nullable, is_identity,
 /// identity_seed, identity_increment, is_computed, computed_definition,
-/// default_definition, collation_name.
+/// default_definition, collation_name, type_hidden. `sys.types` leaves out a type
+/// that the login has no right to; its columns go by the built-in type below it,
+/// or by [`HIDDEN_CLR_TYPE`].
 pub fn table_ddl_columns_sql(schema: &str, table: &str) -> String {
     let object = object_literal(schema, table);
     format!(
-        "SELECT c.name, t.name AS type_name, c.max_length, c.precision, c.scale, \
+        "SELECT c.name, COALESCE(t.name, TYPE_NAME(c.system_type_id), '{HIDDEN_CLR_TYPE}') AS type_name, c.max_length, c.precision, c.scale, \
          c.is_nullable, c.is_identity, \
          CAST(IDENT_SEED(N'{object}') AS bigint) AS identity_seed, \
          CAST(IDENT_INCR(N'{object}') AS bigint) AS identity_increment, \
          c.is_computed, cc.definition AS computed_definition, \
-         dc.definition AS default_definition, c.collation_name \
+         dc.definition AS default_definition, c.collation_name, \
+         CASE WHEN t.user_type_id IS NULL THEN 1 ELSE 0 END AS type_hidden \
          FROM sys.columns c \
-         JOIN sys.types t ON c.user_type_id = t.user_type_id \
+         LEFT JOIN sys.types t ON c.user_type_id = t.user_type_id \
          LEFT JOIN sys.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id \
          LEFT JOIN sys.default_constraints dc ON dc.object_id = c.default_object_id \
          WHERE c.object_id = OBJECT_ID(N'{object}') \
@@ -102,11 +105,12 @@ pub fn type_definition_sql(schema: &str, name: &str) -> String {
 }
 
 /// Columns of a user-defined table type. Columns per row: name, type_name,
-/// max_length, precision, scale, is_nullable.
+/// max_length, precision, scale, is_nullable, type_hidden.
 pub fn table_type_columns_sql(schema: &str, name: &str) -> String {
     format!(
-        "SELECT c.name, TYPE_NAME(c.user_type_id) AS type_name, c.max_length, c.precision, \
-         c.scale, c.is_nullable \
+        "SELECT c.name, COALESCE(TYPE_NAME(c.user_type_id), TYPE_NAME(c.system_type_id), '{HIDDEN_CLR_TYPE}') AS type_name, c.max_length, c.precision, \
+         c.scale, c.is_nullable, \
+         CASE WHEN TYPE_NAME(c.user_type_id) IS NULL THEN 1 ELSE 0 END AS type_hidden \
          FROM sys.table_types tt \
          JOIN sys.columns c ON c.object_id = tt.type_table_object_id \
          JOIN sys.schemas s ON s.schema_id = tt.schema_id \
@@ -212,6 +216,8 @@ pub struct TableDdlColumn {
     pub computed_definition: Option<String>,
     pub default_definition: Option<String>,
     pub collation: Option<String>,
+    /// The login cannot see the column's own type.
+    pub type_hidden: bool,
 }
 
 /// Primary key parsed from [`table_primary_key_sql`] rows.
@@ -221,6 +227,20 @@ pub struct PrimaryKeyDdl {
     pub clustered: bool,
     /// `(column_name, is_descending)` in key order.
     pub columns: Vec<(String, bool)>,
+}
+
+/// Stands for a CLR type that the login cannot see. There is no built-in type
+/// below it, and a script with this name fails instead of making another column.
+pub const HIDDEN_CLR_TYPE: &str = "clr type";
+
+/// What a script says after the type of a column whose own type the login
+/// cannot see.
+pub fn hidden_type_note(type_name: &str) -> &'static str {
+    if type_name == HIDDEN_CLR_TYPE {
+        " /* your login cannot see this column's CLR type */"
+    } else {
+        " /* built-in type: your login cannot see this column's alias type */"
+    }
 }
 
 /// Render a SQL Server type spelling with its length/precision/scale
@@ -282,6 +302,9 @@ pub fn build_create_table_ddl(
                 col.precision,
                 col.scale,
             ));
+            if col.type_hidden {
+                line.push_str(hidden_type_note(&col.type_name));
+            }
             if let Some(collation) = &col.collation {
                 line.push_str(&format!(" COLLATE {collation}"));
             }
@@ -484,9 +507,14 @@ pub fn build_table_type_ddl(schema: &str, name: &str, columns: &[TableDdlColumn]
         .iter()
         .map(|col| {
             format!(
-                "    {} {}{}",
+                "    {} {}{}{}",
                 quote_name(&col.name),
                 render_sql_type(&col.type_name, col.max_length, col.precision, col.scale),
+                if col.type_hidden {
+                    hidden_type_note(&col.type_name)
+                } else {
+                    ""
+                },
                 if col.nullable { " NULL" } else { " NOT NULL" }
             )
         })
@@ -655,6 +683,7 @@ mod tests {
         assert!(sql.contains("OBJECT_ID(N'dbo.Users')"));
         assert!(sql.contains("sys.computed_columns"));
         assert!(sql.contains("sys.default_constraints"));
+        assert!(sql.contains("LEFT JOIN sys.types t"));
         assert!(sql.contains("ORDER BY c.column_id"));
     }
 
@@ -781,6 +810,34 @@ mod tests {
         assert!(ddl.contains("[Doubled] AS ([UserId]*(2))"));
         assert!(ddl.contains("CONSTRAINT [PK_Users] PRIMARY KEY CLUSTERED ([UserId])"));
         assert!(ddl.trim_end().ends_with(')'));
+    }
+
+    #[test]
+    fn a_script_says_where_the_type_is_not_the_columns_own() {
+        let columns = [
+            TableDdlColumn {
+                max_length: Some(20),
+                type_hidden: true,
+                ..col("Phone", "varchar")
+            },
+            TableDdlColumn {
+                type_hidden: true,
+                ..col("Place", HIDDEN_CLR_TYPE)
+            },
+            col("Id", "int"),
+        ];
+        for ddl in [
+            build_create_table_ddl("dbo", "People", &columns, None),
+            build_table_type_ddl("dbo", "PeopleRows", &columns),
+        ] {
+            for line in [
+                "[Phone] varchar(20) /* built-in type: your login cannot see this column's alias type */ NOT NULL,",
+                "[Place] clr type /* your login cannot see this column's CLR type */ NOT NULL,",
+                "[Id] int NOT NULL",
+            ] {
+                assert!(ddl.contains(line), "{ddl}");
+            }
+        }
     }
 
     #[test]

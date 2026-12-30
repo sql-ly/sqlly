@@ -6,9 +6,9 @@ use sqlly_lang::sqlmodel::DatabaseType;
 
 use crate::alter::diff::{Change, ChangeSet};
 use crate::alter::script::{
-    AlterScript, MysqlAlgorithm, MysqlLock, RenderOptions, apply_view_wrap, collect_changes,
-    comments, find_draft_column, header, is_add_col, is_add_fk, is_add_index, is_drop_col,
-    is_drop_fk, is_drop_index, is_replace_pk, qualified_table, render_comment_changes,
+    AlterError, AlterScript, MysqlAlgorithm, MysqlLock, RenderOptions, apply_view_wrap,
+    collect_changes, comments, find_draft_column, header, is_add_col, is_add_fk, is_add_index,
+    is_drop_col, is_drop_fk, is_drop_index, is_replace_pk, qualified_table, render_comment_changes,
 };
 use crate::alter::snapshot::{
     ColumnDef, ColumnExtras, ForeignKeyDef, IndexDef, TableDraft, TableSnapshot,
@@ -20,7 +20,7 @@ pub fn render(
     draft: &TableDraft,
     set: &ChangeSet,
     opts: &RenderOptions,
-) -> Result<AlterScript, crate::alter::script::AlterError> {
+) -> Result<AlterScript, AlterError> {
     let mut warnings = vec![
         "Each ALTER TABLE auto-commits on MySQL/MariaDB; the script cannot be rolled back as a unit"
             .to_string(),
@@ -98,23 +98,19 @@ pub fn render(
             continue;
         };
         let origin = renamed_from.as_deref().unwrap_or(name);
+        // The clause replaces the whole definition, and only the engine's own
+        // text shows what the rebuilt one leaves out. Nothing is written
+        // without it: a comment or an index of this edit would build on a
+        // column that is not there.
         let source_line = draft
             .source_ddl
             .as_deref()
-            .and_then(|ddl| comments::mysql_column_definition_line(ddl, origin));
+            .and_then(|ddl| comments::mysql_column_definition_line(ddl, origin))
+            .ok_or_else(|| definition_unreadable(origin))?;
         let extras = snapshot.column_extras.get(origin);
-        let comment = rebuilt_comment(
-            snapshot,
-            draft,
-            name,
-            source_line.as_deref(),
-            db,
-            &mut warnings,
-        );
-        let on_update = carried_on_update(&def, extras, source_line.as_deref());
-        if let Some(line) = &source_line {
-            warn_dropped_attributes(&def, line, &mut warnings);
-        }
+        let comment = rebuilt_comment(snapshot, draft, name, &source_line, db);
+        let on_update = carried_on_update(&def, extras, &source_line);
+        warn_dropped_attributes(&def, &source_line, &mut warnings);
         let definition = column_definition(db, &def, comment.as_deref(), on_update.as_deref());
         clauses.push(match renamed_from {
             Some(from) => format!(
@@ -242,9 +238,8 @@ fn rebuilt_comment(
     snapshot: &TableSnapshot,
     draft: &TableDraft,
     name: &str,
-    source_line: Option<&str>,
+    source_line: &str,
     db: DatabaseType,
-    warnings: &mut Vec<String>,
 ) -> Option<String> {
     if snapshot.comment_read_error.is_none() {
         return draft
@@ -253,24 +248,23 @@ fn rebuilt_comment(
             .filter(|text| !text.is_empty())
             .map(|text| format!("COMMENT {}", comments::string_literal(db, text)));
     }
-    match source_line {
-        Some(line) => comments::mysql_comment_clause(line).map(str::to_string),
-        None => {
-            warnings.push(format!(
-                "Column {name}: its description could not be read, so the rebuilt definition may clear it"
-            ));
-            None
-        }
-    }
+    comments::mysql_comment_clause(source_line).map(str::to_string)
+}
+
+/// Why there is no script for a column whose current definition is not known.
+fn definition_unreadable(column: &str) -> AlterError {
+    AlterError::Localized(
+        sqlly_core::DisplayMessage::new(
+            "services.alter.errors.mysql_definition_unreadable",
+            format!("The current definition of column {column} could not be read, so changing it could lose its character set, collation or other attributes. No script was written. Reopen the editor, or write the ALTER TABLE yourself."),
+        )
+        .with_arg("column_name", column),
+    )
 }
 
 /// Keep a rebuilt temporal column's `ON UPDATE` (MySQL drops it on MODIFY
 /// otherwise). Read from the catalog extras, else the engine's definition.
-fn carried_on_update(
-    def: &ColumnDef,
-    extras: Option<&ColumnExtras>,
-    source_line: Option<&str>,
-) -> Option<String> {
+fn carried_on_update(def: &ColumnDef, extras: Option<&ColumnExtras>, line: &str) -> Option<String> {
     let ty = def.data_type.trim().to_ascii_lowercase();
     if !(ty.starts_with("timestamp") || ty.starts_with("datetime")) {
         return None;
@@ -278,7 +272,6 @@ fn carried_on_update(
     if let Some(expr) = extras.and_then(|e| e.on_update.clone()) {
         return Some(expr);
     }
-    let line = source_line?;
     let at = comments::mysql_top_level_word(line, "ON UPDATE")?;
     line[at + "ON UPDATE ".len()..]
         .split_whitespace()

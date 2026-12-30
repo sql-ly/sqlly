@@ -29,13 +29,13 @@ pub use adapters::{
 };
 pub use core::{
     AccessRequest, ActionCategory, CapabilityEntry, CapabilityId, CapabilitySet, CapabilityStatus,
-    CatalogProvenance, DataOutcome, Decision, DecisionCache, Effect, EngineSecurityConfig,
-    EngineVersion, Evidence, EvidenceCategory, EvidenceCompleteness, ExecutionSecurityMode, Grant,
-    GrantPath, IdentityMapping, IdentityMappingKind, MaskKind, MaskingRule, Membership,
-    MembershipClosure, MembershipOptions, NativeAction, NativeId, Outcome, PolicyCommand,
-    PolicyModality, PolicyRule, PrerequisiteStatus, Principal, PrincipalAttributes, PrincipalKind,
-    RejectedPath, Resource, ResourceAttributes, ResourceKind, ScopeId, SecuritySnapshot,
-    SessionContext, SimText, SqlServerPredicateKind, VerificationLevel,
+    CatalogProvenance, CompletenessGap, DataOutcome, Decision, DecisionCache, Effect,
+    EngineSecurityConfig, EngineVersion, Evidence, EvidenceCategory, EvidenceCompleteness,
+    ExecutionSecurityMode, Grant, GrantPath, IdentityMapping, IdentityMappingKind, MaskKind,
+    MaskingRule, Membership, MembershipClosure, MembershipOptions, NativeAction, NativeId, Outcome,
+    PolicyCommand, PolicyModality, PolicyRule, PrerequisiteStatus, Principal, PrincipalAttributes,
+    PrincipalKind, RejectedPath, Resource, ResourceAttributes, ResourceKind, ScopeId,
+    SecuritySnapshot, SessionContext, SimText, SqlServerPredicateKind, VerificationLevel,
 };
 pub use fixtures::{
     demo_postgres_snapshot, demo_redis_snapshot, demo_snapshot_for, demo_sqlserver_snapshot,
@@ -62,12 +62,16 @@ pub use scenarios::{
     FindingSuppression, HypotheticalChange, RiskFinding, apply_hypothetical_overlay,
     compare_principals, compare_snapshots, evaluate_risk_findings,
 };
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use store::load_or_create_once;
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::{
     EncryptedSnapshotStore, KeyringSnapshotKey, MemorySnapshotKey, SnapshotKeyProvider,
-    SnapshotMasterKey,
+    SnapshotMasterKey, snapshot_key_lock, snapshots_folder,
 };
 pub use store::{
-    SignedSnapshotManifest, is_snapshot_stale, preserve_known_facts_on_partial_failure,
-    sign_snapshot_manifest, verify_snapshot_manifest,
+    SignedSnapshotManifest, SnapshotStoreError, is_snapshot_stale,
+    preserve_known_facts_on_partial_failure, sign_snapshot_manifest, verify_snapshot_manifest,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use store::{lock_file, open_sealed, seal_to_file};

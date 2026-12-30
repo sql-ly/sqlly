@@ -9,6 +9,9 @@
 //!   `pg_terminate_backend`) still answers the next query, transparently, on
 //!   a new connection.
 //!
+//! What happens to a statement that was already sent when the connection
+//! broke is tested in `src/query/producer/resend_tests.rs`, without a server.
+//!
 //! Gated on `SQLLY_RETRY_LIVE=1` plus, per engine, `SQLLY_RETRY_{MSSQL,PG,
 //! MYSQL}_{SERVER,PORT,USER,PASSWORD}` for an administrator login. Each engine
 //! test skips with a note when its variables are missing. The tests create

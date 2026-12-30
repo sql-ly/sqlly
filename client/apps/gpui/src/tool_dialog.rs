@@ -62,6 +62,49 @@ impl ToolDialogContext {
 pub type ProductionCheck =
     std::rc::Rc<dyn Fn(&gpui::App) -> sqlly_intel::query::safety::ProductionDecision>;
 
+/// A tool's production lock: how it was when the tool opened, for what the
+/// tool shows, and the [`ProductionCheck`] to ask before each write.
+#[derive(Clone)]
+pub struct ProductionLock {
+    pub locked_at_open: bool,
+    check: ProductionCheck,
+}
+
+impl ProductionLock {
+    pub fn new(
+        at_open: sqlly_intel::query::safety::ProductionDecision,
+        check: ProductionCheck,
+    ) -> Self {
+        Self {
+            locked_at_open: is_locked(at_open),
+            check,
+        }
+    }
+
+    /// Whether production is locked now. Same rule as [`ProductionCheck`]:
+    /// only from event handlers.
+    pub fn is_locked(&self, cx: &gpui::App) -> bool {
+        is_locked((self.check)(cx))
+    }
+}
+
+fn is_locked(decision: sqlly_intel::query::safety::ProductionDecision) -> bool {
+    decision == sqlly_intel::query::safety::ProductionDecision::ReadOnly
+}
+
+/// A lock whose verdict a test changes while the tool is open.
+#[cfg(test)]
+pub(crate) fn test_production_lock() -> (
+    ProductionLock,
+    std::rc::Rc<std::cell::Cell<sqlly_intel::query::safety::ProductionDecision>>,
+) {
+    use sqlly_intel::query::safety::ProductionDecision;
+    let now = std::rc::Rc::new(std::cell::Cell::new(ProductionDecision::NotProduction));
+    let asked = now.clone();
+    let check: ProductionCheck = std::rc::Rc::new(move |_: &gpui::App| asked.get());
+    (ProductionLock::new(now.get(), check), now)
+}
+
 /// What a tool dialog asks of `AppView`. Dialogs stay passive: they never
 /// open tabs, run SQL against the workbench, or write the status bar
 /// themselves.
@@ -118,15 +161,21 @@ pub enum ToolDialogEvent {
         primary_path: Option<std::path::PathBuf>,
         cancelled: bool,
     },
+    /// A native restore ended.
+    RestoreCompleted {
+        message: String,
+        level: StatusLevel,
+        cancelled: bool,
+    },
     /// A database dump export job started.
     DumpStarted { output_path: std::path::PathBuf },
     /// Open Run SQL File with a preselected path (plan 173).
     #[cfg(not(target_arch = "wasm32"))]
     RunSqlFile { path: std::path::PathBuf },
-    /// A cross-connection data transfer started.
-    TransferStarted,
-    /// A cross-connection data transfer finished.
-    TransferFinished { cancelled: bool, failed: bool },
+    /// A cross-connection data transfer started. Its end comes through the
+    /// task, not as an event: the pane may be gone by then.
+    #[cfg(not(target_arch = "wasm32"))]
+    TransferStarted(crate::background_tasks::ReportedTask),
     /// Persist a scheduled dump from the schedule-mode dialog.
     SaveDumpSchedule {
         schedule: Box<crate::dump_schedule::DumpSchedule>,
@@ -207,7 +256,7 @@ pub(crate) fn masked_in_results_of(
         <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load();
     let saved = crate::connection::ConnectionStore::global().last_masking(profile.id.0);
     let overrides = saved.unwrap_or_else(|| profile.masking.clone());
-    let words = sqlly_services::masking::identifiers(sql);
+    let words = sqlly_services::masking::identifiers_on(Some(profile.database_type), sql);
     let mut masked = masked_column_indices(columns, &rules, &overrides, &words);
     // The formats chosen per column in Settings: a mask among them counts too.
     let mut own = saved_formats();

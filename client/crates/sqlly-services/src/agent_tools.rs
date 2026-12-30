@@ -12,6 +12,8 @@ use crate::masking::{
     MASKED, MaskingRules, columns_for_ai_from, mask_error_values_on, table_column_is_masked,
     why_all_is_masked,
 };
+use crate::mcp::table_access::TableAccess;
+use crate::mcp::table_catalog::{stays_inside, table_stays_inside};
 use crate::metadata::{MetadataNode, MetadataService};
 use crate::query::{QueryEvent, QueryExecutor};
 
@@ -24,6 +26,7 @@ pub struct ServicesToolHost {
     masking: MaskingRules,
     metadata: Arc<dyn MetadataService>,
     queries: Arc<dyn QueryExecutor>,
+    lists: Option<TableAccess>,
 }
 
 impl ServicesToolHost {
@@ -40,6 +43,22 @@ impl ServicesToolHost {
             masking,
             metadata,
             queries,
+            lists: None,
+        }
+    }
+
+    /// Let the model reach only what the table lists allow. The MCP server
+    /// checks each call itself before it comes here.
+    pub fn with_table_lists(mut self, lists: TableAccess) -> Self {
+        self.lists = Some(lists);
+        self
+    }
+
+    async fn check_table(&self, table: &str) -> Result<(), String> {
+        table_stays_inside(self.metadata.as_ref(), &self.profile, table).await?;
+        match &self.lists {
+            Some(lists) => lists.check_table(&self.profile, table).await,
+            None => Ok(()),
         }
     }
 
@@ -282,6 +301,8 @@ pub fn pipe_cell(text: &str) -> String {
 impl AgentToolHost for ServicesToolHost {
     async fn list_tables(&self, schema: Option<&str>) -> Result<String, String> {
         let database = self.database()?;
+        let shown = self.lists.as_ref().map(|lists| lists.shown(&self.profile));
+        let shown = shown.transpose()?;
         let nodes = self
             .metadata
             .list_tables(&self.profile, database, schema)
@@ -289,6 +310,10 @@ impl AgentToolHost for ServicesToolHost {
             .map_err(|error| error.to_string())?;
         let mut lines: Vec<String> = nodes
             .iter()
+            .filter(|node| {
+                let shown = shown.as_ref();
+                shown.is_none_or(|shown| shown.table(node.schema.as_deref(), &node.name))
+            })
             .map(|MetadataNode { schema, name, .. }| match schema {
                 Some(s) => format!("{s}.{name}"),
                 None => name.clone(),
@@ -304,6 +329,7 @@ impl AgentToolHost for ServicesToolHost {
 
     async fn get_columns(&self, table: &str) -> Result<String, String> {
         let database = self.database()?;
+        self.check_table(table).await?;
         let (schema, name) = Self::split_table(table);
         let schema = schema.unwrap_or_else(|| self.default_schema());
         let nodes = self
@@ -321,6 +347,7 @@ impl AgentToolHost for ServicesToolHost {
     }
 
     async fn get_sample_rows(&self, table: &str, limit: usize) -> Result<String, String> {
+        self.check_table(table).await?;
         let (schema, name) = Self::split_table(table);
         let schema = schema.unwrap_or_else(|| self.default_schema());
         let sql = self.sample_sql(&schema, &name, limit);
@@ -338,6 +365,11 @@ impl AgentToolHost for ServicesToolHost {
             return Err(format!(
                 "refused: {reason}; only SELECT statements may run in agent mode"
             ));
+        }
+        // Before the lists, whose refusals the app shows as such.
+        stays_inside(self.metadata.as_ref(), &self.profile, sql).await?;
+        if let Some(lists) = &self.lists {
+            lists.check_sql(&self.profile, sql).await?;
         }
         let (columns, mut rows, more) = self.collect_limited_rows(sql, limit).await?;
         let hidden = self.hidden_columns(sql, &columns).await;

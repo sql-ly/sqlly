@@ -46,8 +46,9 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use futures::FutureExt;
 use redis::aio::{ConnectionLike, MultiplexedConnection};
@@ -55,15 +56,15 @@ use redis::cluster::ClusterClientBuilder;
 use redis::cluster_async::{ClusterConnection, Connect};
 use redis::cluster_routing::{Route, RoutingInfo, SingleNodeRoutingInfo, SlotAddr};
 use redis::{
-    AsyncConnectionConfig, Cmd, IntoConnectionInfo, Pipeline, ProtocolVersion, RedisFuture,
-    RedisResult, Value,
+    AsyncConnectionConfig, Cmd, ErrorKind, IntoConnectionInfo, Pipeline, ProtocolVersion,
+    RedisError, RedisFuture, RedisResult, Value,
 };
 use sqlly_core::connection::ConnectionId;
 use sqlly_core::redis_cluster::{
     RedisClusterConfig, RedisClusterMode, cluster_mode, has_host_list, seed_nodes,
 };
 use sqlly_core::{CellValue, ConnectionProfile, StudioError, StudioResult, TlsMode};
-use sqlly_intel::query::safety::redis::RedisCommand;
+use sqlly_intel::query::safety::redis::{RedisCommand, command_access};
 use tokio_util::sync::CancellationToken;
 
 use super::Refusal;
@@ -102,6 +103,85 @@ struct DialContext {
 pub struct CountingConnection {
     inner: MultiplexedConnection,
     redirects: Arc<AtomicU64>,
+    writes: Arc<WriteState>,
+}
+
+/// How long a connection may be quiet before a write asks it for a sign of
+/// life. Shorter than any firewall waits, and a busy script pays nothing.
+const QUIET_BEFORE_PING: Duration = Duration::from_secs(1);
+
+/// The crate sends a command again, whatever it does, when its connection
+/// breaks or the answer takes too long. What may write must not run twice, so
+/// here such a failure becomes one that the crate passes on, and the broken
+/// connection is given up before the next write is sent. Redirects and other
+/// answers of the server stay as they are: that command was not carried out.
+struct WriteState {
+    broken: AtomicBool,
+    last_answer: parking_lot::Mutex<Instant>,
+}
+
+impl WriteState {
+    fn new() -> Self {
+        Self {
+            broken: AtomicBool::new(false),
+            last_answer: parking_lot::Mutex::new(Instant::now()),
+        }
+    }
+
+    fn answered(&self) {
+        *self.last_answer.lock() = Instant::now();
+    }
+
+    fn quiet_for(&self) -> Duration {
+        self.last_answer.lock().elapsed()
+    }
+
+    /// The outcome of something that may write, once it was sent.
+    fn settle<T>(&self, result: RedisResult<T>) -> RedisResult<T> {
+        match result {
+            Err(error) if error.code().is_none() => {
+                self.broken.store(true, Ordering::Relaxed);
+                Err(change_unknown(&error.to_string()))
+            }
+            answer => {
+                self.answered();
+                answer
+            }
+        }
+    }
+}
+
+const CHANGE_UNKNOWN: &str = "The connection was lost after the command was sent, so it is not known whether it was carried out. It was not run again automatically. Check the data before you run it again.";
+
+/// An error of the kind that the crate never answers with another attempt.
+fn change_unknown(detail: &str) -> RedisError {
+    RedisError::from((ErrorKind::Client, CHANGE_UNKNOWN, detail.to_string()))
+}
+
+fn only_reads(cmd: &Cmd) -> bool {
+    let args = cmd
+        .args_iter()
+        .filter_map(|arg| match arg {
+            redis::Arg::Simple(bytes) => Some(bytes.to_vec()),
+            _ => None,
+        })
+        .collect();
+    command_access(&RedisCommand { line: 0, args }).is_read_only()
+}
+
+impl CountingConnection {
+    /// Fails, with nothing sent, on a connection that is gone. The crate then
+    /// opens a new one and sends the write there for the first time.
+    async fn ready_to_write(&mut self) -> RedisResult<()> {
+        if self.writes.broken.load(Ordering::Relaxed) {
+            return Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset).into());
+        }
+        if self.writes.quiet_for() >= QUIET_BEFORE_PING {
+            self.inner.req_packed_command(&redis::cmd("PING")).await?;
+            self.writes.answered();
+        }
+        Ok(())
+    }
 }
 
 fn is_redirect_code(code: Option<&str>) -> bool {
@@ -127,7 +207,13 @@ fn count_result<T>(counter: &AtomicU64, result: &RedisResult<T>) {
 impl ConnectionLike for CountingConnection {
     fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, Value> {
         async move {
-            let result = self.inner.req_packed_command(cmd).await;
+            let result = if only_reads(cmd) {
+                self.inner.req_packed_command(cmd).await
+            } else {
+                self.ready_to_write().await?;
+                let result = self.inner.req_packed_command(cmd).await;
+                self.writes.settle(result)
+            };
             count_result(&self.redirects, &result);
             if let Ok(value) = &result {
                 count_value(&self.redirects, value);
@@ -144,14 +230,29 @@ impl ConnectionLike for CountingConnection {
         count: usize,
     ) -> RedisFuture<'a, Vec<Value>> {
         async move {
-            let result = self
+            let writes = !pipeline.cmd_iter().all(only_reads);
+            if writes {
+                self.ready_to_write().await?;
+            }
+            let mut result = self
                 .inner
                 .req_packed_commands(pipeline, offset, count)
                 .await;
+            if writes {
+                result = self.writes.settle(result);
+            }
             count_result(&self.redirects, &result);
             if let Ok(values) = &result {
                 for value in values {
                     count_value(&self.redirects, value);
+                }
+                // The crate follows a redirect by sending all of it again.
+                let refused = |value: &Value| matches!(value, Value::ServerError(_));
+                if writes && values.iter().any(refused) && !values.iter().all(refused) {
+                    return Err(RedisError::from((
+                        ErrorKind::Client,
+                        "The server carried out only some of these commands. They were not run again automatically. Check the data before you run them again.",
+                    )));
                 }
             }
             result
@@ -194,7 +295,11 @@ impl Connect for CountingConnection {
                     }
                     None => Arc::default(),
                 };
-                Ok(CountingConnection { inner, redirects })
+                Ok(CountingConnection {
+                    inner,
+                    redirects,
+                    writes: Arc::new(WriteState::new()),
+                })
             })
             .boxed()
     }
@@ -2001,6 +2106,184 @@ pub(crate) mod tests {
         p.database_type = sqlly_core::DatabaseType::Redis;
         p.port = 7100;
         p
+    }
+
+    /// One node that says it owns every slot. It counts `INCR` and `GET`,
+    /// and answers the next of them with `next`.
+    struct FakeNode {
+        port: u16,
+        log: Arc<std::sync::Mutex<NodeLog>>,
+    }
+
+    #[derive(Default)]
+    struct NodeLog {
+        arrived: Vec<String>,
+        /// `None` hangs up without an answer.
+        next: Option<Option<String>>,
+        sockets: Vec<std::net::TcpStream>,
+    }
+
+    impl FakeNode {
+        fn start() -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let log = Arc::new(std::sync::Mutex::new(NodeLog::default()));
+            let shared = log.clone();
+            std::thread::spawn(move || {
+                while let Ok((socket, _)) = listener.accept() {
+                    let log = shared.clone();
+                    log.lock()
+                        .unwrap()
+                        .sockets
+                        .push(socket.try_clone().unwrap());
+                    std::thread::spawn(move || {
+                        let _ = Self::serve(&socket, port, &log);
+                        let _ = socket.shutdown(std::net::Shutdown::Both);
+                    });
+                }
+            });
+            Self { port, log }
+        }
+
+        fn serve(
+            socket: &std::net::TcpStream,
+            port: u16,
+            log: &std::sync::Mutex<NodeLog>,
+        ) -> std::io::Result<()> {
+            use std::io::{BufRead, BufReader, Read, Write};
+            let mut from = BufReader::new(socket);
+            let mut to = socket;
+            loop {
+                let mut line = String::new();
+                if from.read_line(&mut line)? == 0 {
+                    return Ok(());
+                }
+                let mut words = Vec::new();
+                for _ in 0..line.trim()[1..].parse::<usize>().unwrap() {
+                    line.clear();
+                    from.read_line(&mut line)?;
+                    let mut word = vec![0; line.trim()[1..].parse::<usize>().unwrap() + 2];
+                    from.read_exact(&mut word)?;
+                    words.push(String::from_utf8_lossy(&word[..word.len() - 2]).into_owned());
+                }
+                let mut answer = match words[0].as_str() {
+                    "HELLO" => "-ERR unknown command 'HELLO'\r\n".to_string(),
+                    "PING" => "+PONG\r\n".into(),
+                    "CLUSTER" => {
+                        format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{port}\r\n")
+                    }
+                    "INCR" | "GET" => ":1\r\n".into(),
+                    _ => "+OK\r\n".into(),
+                };
+                if matches!(words[0].as_str(), "INCR" | "GET") {
+                    let mut log = log.lock().unwrap();
+                    log.arrived.push(words[0].clone());
+                    match log.next.take() {
+                        Some(Some(other)) => answer = other,
+                        Some(None) => return Ok(()),
+                        None => {}
+                    }
+                }
+                to.write_all(answer.as_bytes())?;
+            }
+        }
+
+        async fn client(&self) -> RedisClient {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let mut profile = profile();
+            profile.port = self.port;
+            profile.encrypt = false;
+            profile.timeout_seconds = 5;
+            connect_cluster_any(&profile, None).await.unwrap()
+        }
+
+        fn next(&self, answer: Option<&str>) {
+            self.log.lock().unwrap().next = Some(answer.map(str::to_string));
+        }
+
+        fn arrived(&self, name: &str) -> usize {
+            let log = self.log.lock().unwrap();
+            log.arrived.iter().filter(|word| *word == name).count()
+        }
+    }
+
+    fn on_a_key(name: &str) -> Cmd {
+        let mut cmd = redis::cmd(name);
+        cmd.arg("n");
+        cmd
+    }
+
+    #[tokio::test]
+    async fn a_write_whose_connection_broke_is_not_sent_again() {
+        let node = FakeNode::start();
+        let client = node.client().await;
+        node.next(None);
+        let error = client.run(&on_a_key("INCR")).await.unwrap_err();
+        assert_eq!(node.arrived("INCR"), 1, "{error}");
+        assert!(error.to_string().contains("not known"), "{error}");
+
+        // The next one goes out on a new connection, once.
+        client.run(&on_a_key("INCR")).await.unwrap();
+        assert_eq!(node.arrived("INCR"), 2);
+    }
+
+    #[tokio::test]
+    async fn a_pipeline_whose_connection_broke_is_not_sent_again() {
+        let node = FakeNode::start();
+        let client = node.client().await;
+        let mut pipe = redis::pipe();
+        pipe.cmd("INCR").arg("n").cmd("INCR").arg("n");
+        node.next(None);
+        assert!(client.run_pipeline(&pipe).await.is_err());
+        assert_eq!(node.arrived("INCR"), 1);
+
+        // One was carried out, the other sent on: not both again.
+        node.next(Some("-MOVED 5 127.0.0.1:1\r\n"));
+        assert!(client.run_pipeline(&pipe).await.is_err());
+        assert_eq!(node.arrived("INCR"), 3);
+    }
+
+    #[tokio::test]
+    async fn a_read_whose_connection_broke_is_repeated() {
+        let node = FakeNode::start();
+        let client = node.client().await;
+        node.next(None);
+        client.run(&on_a_key("GET")).await.unwrap();
+        assert_eq!(node.arrived("GET"), 2);
+    }
+
+    #[tokio::test]
+    async fn a_write_after_the_idle_connection_died_works_at_once() {
+        let node = FakeNode::start();
+        let client = node.client().await;
+        client.run(&on_a_key("INCR")).await.unwrap();
+        for socket in &node.log.lock().unwrap().sockets {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        client.run(&on_a_key("INCR")).await.unwrap();
+        assert_eq!(node.arrived("INCR"), 2);
+    }
+
+    #[tokio::test]
+    async fn a_write_that_was_sent_on_is_followed() {
+        let (from, to) = (FakeNode::start(), FakeNode::start());
+        let client = from.client().await;
+        for code in ["MOVED", "ASK"] {
+            from.next(Some(&format!("-{code} 5 127.0.0.1:{}\r\n", to.port)));
+            client.run(&on_a_key("INCR")).await.unwrap();
+        }
+        assert_eq!(from.arrived("INCR") + to.arrived("INCR"), 4);
+        assert_eq!(
+            to.arrived("INCR"),
+            if from.arrived("INCR") == 2 { 2 } else { 3 }
+        );
+
+        let node = FakeNode::start();
+        let client = node.client().await;
+        node.next(Some("-TRYAGAIN later\r\n"));
+        client.run(&on_a_key("INCR")).await.unwrap();
+        assert_eq!(node.arrived("INCR"), 2);
     }
 
     #[tokio::test]

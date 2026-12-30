@@ -112,6 +112,9 @@ pub struct ExecuteOutcome {
     /// read. The client MUST be discarded so its leftover transaction/locks
     /// never enroll the next unrelated pooled query.
     pub session_dirty: bool,
+    /// The only error is that later batches were not run, because a batch had
+    /// ended the transaction they belong to.
+    pub stopped: bool,
 }
 
 impl ExecuteOutcome {
@@ -137,7 +140,15 @@ pub async fn execute_on_client(
     events: &EventBus,
     rows_tx: Option<&RowSender>,
 ) -> StudioResult<ExecuteOutcome> {
-    execute_on_client_with(client, profile, sql, events, rows_tx, false).await
+    execute_on_client_with(
+        client,
+        profile,
+        sql,
+        events,
+        rows_tx,
+        OpenTransaction::RollBack,
+    )
+    .await
 }
 
 /// Like [`execute_on_client`], but leaves any transaction the batch opened
@@ -149,8 +160,47 @@ pub async fn execute_on_client_keep_transaction(
     events: &EventBus,
     rows_tx: Option<&RowSender>,
 ) -> StudioResult<ExecuteOutcome> {
-    let keep_open_transaction = true;
-    execute_on_client_with(client, profile, sql, events, rows_tx, keep_open_transaction).await
+    execute_on_client_with(client, profile, sql, events, rows_tx, OpenTransaction::Keep).await
+}
+
+/// Like [`execute_on_client_keep_transaction`], for a run that belongs to one
+/// transaction: when a batch ended it (an error, or a COMMIT or ROLLBACK of
+/// its own), the batches after it would be committed one by one, so they are
+/// not run ([`ExecuteOutcome::stopped`]).
+pub async fn execute_on_client_in_transaction(
+    client: &mut TdsClient,
+    profile: &ConnectionProfile,
+    sql: &str,
+    events: &EventBus,
+    rows_tx: Option<&RowSender>,
+) -> StudioResult<ExecuteOutcome> {
+    execute_on_client_with(
+        client,
+        profile,
+        sql,
+        events,
+        rows_tx,
+        OpenTransaction::Require,
+    )
+    .await
+}
+
+/// What a run does about a transaction that is open on the connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenTransaction {
+    /// Roll back what the run leaves open.
+    RollBack,
+    Keep,
+    /// Keep it, and stop once it has ended.
+    Require,
+}
+
+impl OpenTransaction {
+    /// After a batch: whether the ones after it must not run, as they would
+    /// be committed at once.
+    fn is_over(self, open: bool) -> bool {
+        self == Self::Require && !open
+    }
 }
 
 /// The text one `GO` batch is sent as under `profile`'s connection policy.
@@ -233,7 +283,7 @@ async fn execute_on_client_with(
     sql: &str,
     events: &EventBus,
     rows_tx: Option<&RowSender>,
-    keep_open_transaction: bool,
+    open_transaction: OpenTransaction,
 ) -> StudioResult<ExecuteOutcome> {
     if sql.trim().is_empty() {
         return Err(StudioError::InvalidInputMessage(
@@ -244,12 +294,11 @@ async fn execute_on_client_with(
     let session_id = sqlly_core::SessionId::new();
     let started = Instant::now();
 
-    // `QueryStarted` is published lazily — only once the connection has actually
+    // `QueryStarted` is published lazily, only once the connection has actually
     // responded (see `run_one_batch`). A warm client that went stale while idle
     // must fail its first `simple_query` having published ZERO events, so the
-    // pool's stale-warm probe (`run_producer`) can tell "nothing reached the
-    // server" apart from a genuine mid-query failure and retry on a fresh
-    // connection.
+    // query producer can tell it apart from a failure after an answer and repeat
+    // a certain read on a fresh connection.
     let mut query_started = false;
 
     // Split on `GO` batch separators (semicolons within a batch are preserved)
@@ -266,11 +315,33 @@ async fn execute_on_client_with(
     // then only compiles, so later batches need no wrap.
     let mut showplan = false;
 
+    let mut stopped = false;
+    // The transaction the run belongs to is over.
+    let mut ended = false;
+    let mut skipped = false;
+    // Nobody takes the rows any more: the last answer was not read to its end.
+    let mut unread = false;
+    let counters = sqlly_intel::query::safety::session_counters_sql();
+
     'batches: for batch in &batches {
         // Apply the connection policy per batch so a rolled-back-transaction
         // wrap never straddles a `GO`. A client-side refusal (SELECT-only) is
         // reported inline and the run continues to the next batch.
         let (text, offset, stops) = sendable(batch.text);
+        if ended && text.trim() != counters {
+            if !std::mem::replace(&mut skipped, true) {
+                let text = "A batch ended the tab's transaction, so the batches after it \
+                            were not run."
+                    .to_string();
+                events.publish(EventPayload::Message {
+                    session_id: session_id.clone(),
+                    text: text.clone(),
+                })?;
+                stopped = first_error.is_none();
+                first_error.get_or_insert(text);
+            }
+            continue 'batches;
+        }
         let toggle = sqlly_intel::query::safety::showplan_toggle(text);
         let policied = match policied_batch(profile, text, showplan) {
             Ok(sql) => sql,
@@ -318,10 +389,12 @@ async fn execute_on_client_with(
             publish_stopped(events, &session_id)?;
             break 'batches;
         }
+        ended |= open_transaction.is_over(client.transaction_open());
         if progress.consumer_gone {
             // The row consumer went away (tab closed / torn down); stop before
             // running further batches, which for a GO script could have side
             // effects nobody is waiting on.
+            unread = true;
             break 'batches;
         }
     }
@@ -370,18 +443,44 @@ async fn execute_on_client_with(
 
     let had_error = first_error.is_some();
 
-    // Before the terminal event and any re-pool: if a batch left a transaction
-    // open — the classic case is a mid-batch runtime error inside
-    // `BEGIN TRANSACTION … ` — roll it back so this warm client is not returned
-    // to the pool mid-transaction, holding locks and silently enrolling the next
-    // unrelated query. If the session can't be cleaned, flag it for discard. Skip
-    // when the client is already being discarded (its stream is unknown anyway).
+    // Before the terminal event and any re-pool: if the run left a transaction
+    // open — a mid-batch runtime error inside `BEGIN TRANSACTION … `, a missing
+    // `COMMIT`, a procedure, or implicit transactions — roll it back, so this
+    // warm client is not returned to the pool mid-transaction, holding locks and
+    // silently enrolling the next unrelated query. If the session can't be
+    // cleaned, flag it for discard. Skip when the client is already being
+    // discarded (its stream is unknown anyway).
     let mut session_dirty = false;
-    if !keep_open_transaction
-        && !database_confirmation_failed
-        && (had_error || may_open_transaction(sql))
-    {
-        session_dirty = !reset_open_transaction(client, events, &session_id).await;
+    if open_transaction == OpenTransaction::RollBack && !database_confirmation_failed {
+        use sqlly_intel::query::safety::{classify_select_only_for, read_only_violation};
+        let db = profile.database_type;
+        // Reads the whole text, so an ordinary run does without it.
+        let reads = || {
+            classify_select_only_for(db, sql).select_only && read_only_violation(db, sql).is_none()
+        };
+        // The server reports a transaction in its answer, so this asks nothing.
+        let open = client.transaction_open();
+        if unread && !open && reads() {
+            // A query begins one before its first row or not at all, so the
+            // rest of a big result need not be read.
+        } else if unread {
+            session_dirty = !matches!(
+                tokio::time::timeout(
+                    UNREAD_LIMIT,
+                    reset_open_transaction(client, events, &session_id, !reads()),
+                )
+                .await,
+                Ok(true)
+            );
+        } else if had_error || open || may_open_transaction(sql) {
+            session_dirty = !reset_open_transaction(client, events, &session_id, !reads()).await;
+        }
+        if session_dirty && (unread || open || may_open_transaction(sql)) {
+            events.publish(EventPayload::Message {
+                session_id: session_id.clone(),
+                text: MAY_BE_ROLLED_BACK.to_string(),
+            })?;
+        }
     }
 
     // Terminal event: a run where any batch errored ends in `Error` (so the UI
@@ -406,47 +505,63 @@ async fn execute_on_client_with(
         first_error: first_error_for_outcome,
         database_confirmation_failed,
         session_dirty,
+        stopped,
     })
 }
 
+/// What a run says after it has rolled back what it left open.
+const ROLLED_BACK: &str = "Rolled back a transaction that this run left open. \
+                           To commit in a later run, use manual commit mode.";
+
+/// What a run says when it could not find out.
+const MAY_BE_ROLLED_BACK: &str = "SQLLY could not make sure that this run left no transaction open, \
+                                  so it closed the connection. An open transaction is rolled back \
+                                  with it, and statements that were still to come may not have run.";
+
+/// Whether this message of a run says that its changes were, or may have been,
+/// rolled back at the end.
+pub fn says_changes_not_kept(message: &str) -> bool {
+    message == ROLLED_BACK || message == MAY_BE_ROLLED_BACK
+}
+
+/// How long the end of a run waits for the rest of an answer nobody reads.
+const UNREAD_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Roll back any transaction the batches left open, so the warm client can be
 /// safely re-pooled. Returns whether the session is clean and reusable; a
-/// `false` return means the caller MUST discard the client. Emits an
-/// informational message when it actually rolls something back so the leftover
+/// `false` return means the caller MUST discard the client. With `tell`, emits
+/// an informational message when it actually rolls something back so the leftover
 /// transaction isn't silently discarded behind the user's back.
 async fn reset_open_transaction(
     client: &mut TdsClient,
     events: &EventBus,
     session_id: &sqlly_core::SessionId,
+    tell: bool,
 ) -> bool {
-    let count = match query_rows_on_client(client, "SELECT @@TRANCOUNT", &[]).await {
-        Ok(sets) => sets
-            .first()
-            .and_then(|s| s.rows.first())
-            .and_then(|r| r.first())
-            .and_then(|c| match c {
-                CellValue::I64(n) => Some(*n),
-                _ => None,
-            })
-            .unwrap_or(0),
+    let open = match query_rows_on_client(client, "SELECT @@TRANCOUNT", &[]).await {
+        Ok(sets) => match sets.first().and_then(|s| s.rows.first()?.first()) {
+            Some(CellValue::I64(count)) => *count > 0,
+            // Under SHOWPLAN the answer is the text of a plan.
+            _ => client.transaction_open(),
+        },
         // Can't tell whether a transaction is open: discard to be safe.
         Err(_) => return false,
     };
-    if count <= 0 {
+    if !open {
         return true;
     }
-    match query_rows_on_client(client, "IF @@TRANCOUNT > 0 ROLLBACK", &[]).await {
-        Ok(_) => {
-            let _ = events.publish(EventPayload::Message {
-                session_id: session_id.clone(),
-                text: "Rolled back a transaction the batch left open before \
-                       reusing the connection."
-                    .to_string(),
-            });
-            true
-        }
-        Err(_) => false,
+    // A plain batch: a call has to end with as many transactions as it found.
+    let done = execute_batch_on_client(client, "IF @@TRANCOUNT > 0 ROLLBACK").await;
+    if done.is_err() || client.transaction_open() {
+        return false;
     }
+    if tell {
+        let _ = events.publish(EventPayload::Message {
+            session_id: session_id.clone(),
+            text: ROLLED_BACK.to_string(),
+        });
+    }
+    true
 }
 
 /// Publishes [`EventPayload::QueryStarted`] exactly once per execution, the
@@ -497,8 +612,8 @@ async fn run_one_batch(
 ) -> StudioResult<BatchProgress> {
     // `simple_query_with_server_messages().await` blocks until the server
     // begins responding, so a stale warm client fails HERE with no events yet
-    // published — leave `query_started` false in that case so the pool can
-    // retry fresh. Once the server responds (a stream, or even a server-side
+    // published — leave `query_started` false in that case so a certain
+    // read can be repeated. Once the server responds (a stream, or even a server-side
     // error), the connection is alive and we publish `QueryStarted`. The
     // stream also yields PRINT / RAISERROR (severity <= 10) messages and each
     // statement's DONE row count (the vendored tiberius patch).
@@ -522,9 +637,10 @@ async fn run_one_batch(
                 first_error: Some(text),
             });
         }
-        // The socket died before the server answered this run's first
-        // request: nothing ran, and the caller may retry on a new connection.
-        Err(err) if !*query_started && is_transport_failure(&err) => {
+        // The socket died before the server answered this batch. It may have
+        // run it all the same, so the caller may repeat only a certain read,
+        // and nothing once an earlier batch has published an event.
+        Err(err) if is_transport_failure(&err) => {
             return Err(crate::driver::connection_lost(err));
         }
         Err(err) => return Err(to_query_error(err)),
@@ -570,6 +686,9 @@ async fn run_one_batch(
                     })?;
                     first_error.get_or_insert(text);
                     continue 'items;
+                }
+                Err(err) if is_transport_failure(&err) => {
+                    return Err(crate::driver::connection_lost_after_sending(err));
                 }
                 Err(err) => return Err(to_query_error(err)),
             },
@@ -907,6 +1026,15 @@ pub async fn execute_params_on_client(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batch_that_ends_the_transaction_stops_the_next_ones() {
+        assert!(OpenTransaction::Require.is_over(false));
+        assert!(!OpenTransaction::Require.is_over(true));
+        // Outside a tab's transaction there is none to lose.
+        assert!(!OpenTransaction::Keep.is_over(false));
+        assert!(!OpenTransaction::RollBack.is_over(false));
+    }
 
     fn read_only_profile() -> ConnectionProfile {
         let mut p = ConnectionProfile::sql_login(

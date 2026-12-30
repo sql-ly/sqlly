@@ -777,10 +777,13 @@ impl AppView {
                     {
                         profile.database = active.database.clone();
                     }
-                    self.connect_profile(profile, cx);
+                    self.connect_profile(self.with_tabs_own_database(profile), cx);
                 }
             }
             SidebarEvent::DisconnectRequested => {
+                if let Some(id) = self.active_profile.as_ref().map(|p| p.id.0) {
+                    self.connection_ended(id, cx);
+                }
                 self.active_profile = None;
                 self.agent_write_grant = None;
                 self.sidebar.update(cx, |s, cx| {
@@ -1639,7 +1642,7 @@ impl AppView {
                 if let Some(sid) = context.server_id {
                     let store = ConnectionStore::global();
                     if let Some(profile) = store.get(sid) {
-                        self.connect_profile(profile, cx);
+                        self.connect_profile(self.with_tabs_own_database(profile), cx);
                     }
                 } else if let NodeKind::AzureDatabase(discovery) = &context.kind {
                     self.link_azure_database(discovery, cx);
@@ -1947,15 +1950,10 @@ impl AppView {
                     // The editor runs live metadata queries against `profile`,
                     // so it must use that profile's route (relay or direct).
                     let services = self.services_for_profile(&profile);
-                    let production_read_only = self.production_writes_locked(&profile);
+                    let production = self.production_lock(&profile, cx);
                     let view = cx.new(|cx| {
                         crate::object_editor::ObjectEditorView::new(
-                            services,
-                            profile,
-                            target,
-                            production_read_only,
-                            window,
-                            cx,
+                            services, profile, target, production, window, cx,
                         )
                     });
                     cx.subscribe(&view, Self::handle_object_editor_event)
@@ -3998,6 +3996,8 @@ impl AppView {
             }
             ExplorerTool::SqlAgent => self.handle_sql_agent(&SqlAgent, window, cx),
             ExplorerTool::Security => self.handle_security(&Security, window, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            ExplorerTool::AccessReview => self.handle_access_review(&AccessReview, window, cx),
             ExplorerTool::SecuritySimulator => {
                 self.handle_security_simulator(&SecuritySimulator, window, cx)
             }
@@ -4086,15 +4086,10 @@ impl AppView {
         // Follows the active connection's route (see the explorer Properties
         // branch for the same rule).
         let services = self.services_for_profile(&profile);
-        let production_read_only = self.production_writes_locked(&profile);
+        let production = self.production_lock(&profile, cx);
         let view = cx.new(|cx| {
             crate::object_editor::ObjectEditorView::new(
-                services,
-                profile,
-                target,
-                production_read_only,
-                window,
-                cx,
+                services, profile, target, production, window, cx,
             )
         });
         cx.subscribe(&view, Self::handle_object_editor_event)

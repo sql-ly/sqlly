@@ -5865,6 +5865,10 @@
         "unresolved_run": {
           "value": "运行此单元格前，请为 {connection_name} 选择一个本地连接。",
           "location": "SQL notebook → status bar and cell: error shown when a cell's saved connection does not exist on this computer."
+        },
+        "other_file_run": {
+          "value": "{connection_name} 打开的不是保存此单元格时使用的 {file}。请为该文件选择一个连接，或重新选择 {connection_name} 以使用它自己的文件。",
+          "location": "SQL notebook → status bar and cell: error shown when a cell was saved with a database file that its connection does not open; {file} is the path of that file."
         }
       },
       "run": {
@@ -7296,6 +7300,10 @@
           "value": "{cell_name} 中 {column} 列的值",
           "location": "SQL notebook → AI cell → Cloud sharing preview: item in the never-sent list for a sensitive-looking result column; {column} is the column, {cell_name} the cell whose result has it."
         },
+        "excluded_result": {
+          "value": "{cell_name} 的结果（因 设置 ▸ AI ▸ MCP 中的表列表）",
+          "location": "SQL notebook → AI cell → Cloud sharing preview: item in the never-sent list for a cell whose whole result is left out because of the table lists; {cell_name} is the cell."
+        },
         "excluded_credentials": {
           "value": "连接凭据以及任何看起来像密码、密钥或令牌的内容",
           "location": "SQL notebook → AI cell → Cloud sharing preview: item in the never-sent list about credentials and secrets."
@@ -7375,6 +7383,10 @@
         "not_run": {
           "value": "{cell} 目前没有结果，无法比较。",
           "location": "SQL notebook → AI cell → Explain changes findings: finding that a cell has no current result to compare; {cell} is the cell."
+        },
+        "held_back": {
+          "value": "未比较 {cell}，因为 设置 ▸ AI ▸ MCP 中的表列表不允许将其结果与 AI 共享。",
+          "location": "SQL notebook → AI cell → Explain changes findings: finding that a cell is not compared because the table lists keep its result from the AI; {cell} is the cell. Settings ▸ AI ▸ MCP is a place in the app."
         },
         "parameters": {
           "value": "{cell} 发生变化，因为它使用的参数变了。",
@@ -7495,6 +7507,14 @@
         "no_model": {
           "value": "尚未设置 AI 模型。请在“设置 ▸ AI”中选择云端配置，或启动 Ollama 等本地运行环境。",
           "location": "SQL notebook → AI cell: error shown instead of a result when no AI model is set up (no cloud profile chosen and no local runtime found)."
+        },
+        "checking_results": {
+          "value": "正在检查哪些结果可以与 AI 共享…",
+          "location": "SQL notebook → AI cell: status line while SQLLY checks which earlier results of the notebook the AI may see, before the run starts."
+        },
+        "held_back": {
+          "value": "未与 AI 共享的结果：{cells}。设置 ▸ AI ▸ MCP 中的表列表不允许它们读取的某个表，或者 SQLLY 无法判断它们读取了哪些表。",
+          "location": "SQL notebook → AI cell: note during and after a run that names the cells whose results were left out because of the table lists; {cells} is a comma-separated list of cell names."
         },
         "instructions_echoed": {
           "value": "模型返回的是它自己的指令而不是回答，因此不显示该回复。请检查“设置 ▸ AI”中选择的模型。",
@@ -7698,6 +7718,10 @@
           "value": "{query}（{connection}）失败",
           "location": "SQL notebook → AI cell → Queries the agent ran: line of a query that failed; {query} is its id, {connection} the connection slot."
         },
+        "table_list": {
+          "value": "因 设置 ▸ AI ▸ MCP 中的表列表而被拒绝：某个表不被允许，或者 SQLLY 无法判断该查询读取哪些表。",
+          "location": "SQL notebook → AI cell → Queries the agent ran: reason below a query that the table lists refused."
+        },
         "hide": {
           "value": "隐藏",
           "location": "SQL notebook → AI cell → Queries the agent ran: button that collapses the list."
@@ -7727,6 +7751,10 @@
         "not_runnable": {
           "value": "已拒绝：{cell} 不是只读查询或本地单元格，不能为智能体运行。",
           "location": "SQL notebook → AI cell → Proposed changes: why SQLLY refused to run a cell that is not a read-only query or local cell; {cell} is the cell."
+        },
+        "reaches_outside": {
+          "location": "SQL notebook → AI cell → Proposed changes: why SQLLY refused proposed SQL that reads files, a web address or another server.",
+          "value": "已拒绝：此 SQL 会读取文件、网址或其他服务器，而此连接不允许 AI 这样做。对于 DuckDB，你可以在连接设置的“安全防护”部分允许读取本地文件。"
         },
         "self_edit": {
           "value": "已拒绝：智能体不能修改自己的 AI 单元格。",
@@ -9342,6 +9370,10 @@
       "uuid": {
         "value": "会话和请求的唯一标识符。",
         "location": "About SQLLY and Open Source Licenses → Dependencies → uuid: explanation of the credited unique identifier generation."
+      },
+      "unicode_data": {
+        "value": "DuckDB 内置的排序规则和时区。",
+        "location": "About SQLLY and Open Source Licenses → Dependencies → Unicode data: explanation of the credited sorting and time zone data."
       }
     },
     "store_update_status": {
@@ -9809,6 +9841,10 @@
         "value": "已停止：已达到轮次上限（{limit}）。请在设置 ▸ AI 中提高上限，或细化请求。",
         "location": "AI → Assistant Panel → Generate and Ask → Agent mode: note added when the agent stops after reaching the maximum number of turns; {limit} is that maximum, which can be raised in Settings ▸ AI."
       },
+      "table_list_refused": {
+        "value": "SQLLY 拒绝了 AI 的一个请求。设置 ▸ AI ▸ MCP 中的表列表不允许其中的某个表，或者 SQLLY 无法判断它读取哪些表。您可以在那里更改列表，或自行运行查询。",
+        "location": "AI → Assistant Panel → Agent mode: note below a tool call that the table lists refused, shown once for each question."
+      },
       "agent_turn_status": {
         "value": "第 {current}/{total} 轮",
         "location": "AI → Assistant Panel → Generate and Ask → Agent mode: progress note added to the conversation as a local coding-agent CLI starts each turn; {current} is the turn number and {total} is the maximum turns."
@@ -10180,6 +10216,10 @@
       "validation_review_title": {
         "value": "需要审核",
         "location": "AI → Assistant Panel → Generate and Ask → Conversation → Generated SQL → Validation: amber heading in the validation box when the generated SQL contains an operation, such as a data change, that needs the user's review before running."
+      },
+      "context_cut": {
+        "value": "表列表已更改。AI 不再接收上方的消息。",
+        "location": "AI → Assistant Panel: note in the chat after the table lists changed; messages above it are no longer sent to the model."
       }
     },
     "playground": {
@@ -10378,6 +10418,28 @@
       "optimize_selection_name": {
         "value": "优化所选内容",
         "location": "AI assistant panel → Prompt box → Templates menu: built-in menu item that fills the prompt with a request for a faster rewrite of the selected SQL and switches the panel to the Generate tab; short imperative command name."
+      }
+    },
+    "table_lists": {
+      "read_again": {
+        "value": "重新读取文件",
+        "location": "Settings → AI → MCP → Which tables AI may read: button below the warning that the settings file can't be read; reads it again after the user repaired it."
+      },
+      "set_aside": {
+        "value": "旧文件现在位于 {file}。此页面上的所有设置已恢复为默认值，表列表为空。",
+        "location": "Settings → AI → MCP → Which tables AI may read: status after Start with a new file; {file} is the full path that the old, unreadable file was moved to."
+      },
+      "start_over": {
+        "value": "使用新文件重新开始",
+        "location": "Settings → AI → MCP → Which tables AI may read: button below the warning that the settings file can't be read; keeps the old file under another name and starts with defaults."
+      },
+      "unreadable": {
+        "value": "SQLLY 无法读取其设置文件 {file}。该文件可能指定了 AI 可以读取哪些表，因此 AI 目前无法使用任何表。请修复该文件，或打开 设置 ▸ AI ▸ MCP 以使用新文件重新开始。",
+        "location": "AI Assistant Panel, SQL notebook → AI cell, and Settings → AI → MCP → Which tables AI may read: warning that the settings file with the table lists can't be read; {file} is its full path."
+      },
+      "changed": {
+        "value": "打开此页面后，这些设置已发生更改，因此您的上一次更改未保存。请重新读取文件，然后再次进行更改。",
+        "location": "Settings → AI → MCP → Which tables AI may read: warning, with the button to read the file again, that the settings file was changed elsewhere and the last change on the page was not saved."
       }
     }
   },
@@ -11833,6 +11895,10 @@
         "report_servers": {
           "value": "报表服务器",
           "location": "Command palette → Tools: command opening the Report Servers tab for SQL Server Reporting Services and Power BI Report Server."
+        },
+        "access_review": {
+          "value": "访问审查…",
+          "location": "Command Palette → Commands list → Tools category: command name that opens the Access Review tab, for collecting, deciding on and documenting who can access what."
         }
       },
       "transaction": {
@@ -13005,6 +13071,14 @@
         "value": "数据更改需要已批准的请求",
         "location": "New/Edit Connection dialog → Connection options: checkbox label under “Block all but SELECT”; when ticked, direct data changes are refused on this connection and only an approved change request can change data."
       },
+      "ai_files_label": {
+        "location": "New/Edit Connection dialog → Safety section: checkbox label, shown for DuckDB only; when ticked, queries written by an AI may read files on this computer. Off by default.",
+        "value": "AI 可以通过此连接读取本地文件"
+      },
+      "ai_files_hint": {
+        "location": "New/Edit Connection dialog → Safety section: note under the checkbox “AI may read local files through this connection”; says plainly how far the permission goes.",
+        "value": "这包括你在这台电脑上能读取的任何文件，不只是数据文件。网址和其他数据库仍不对 AI 开放。你自己的查询始终可以读取文件。开启屏蔽规则后，AI 看到的文件中的值会显示为 [masked]，但列名仍然可见。没有屏蔽规则时，AI 会看到真实的值。此时 PII 脱敏只对通过 MCP 连接的代理生效，而且只处理看起来像个人信息的值。"
+      },
       "browse_private_key_button": {
         "value": "浏览…",
         "location": "New/Edit Connection dialog → Tunnel / Proxy → SSH tunnel: button beside the Private key file field (key-file authentication) that opens a file picker to choose the SSH private key."
@@ -13580,6 +13654,10 @@
       "summary_approved_changes": {
         "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: data changes need an approved change request.",
         "value": "仅限已批准的更改"
+      },
+      "summary_ai_files": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: AI may read local files through this connection.",
+        "value": "AI 可读取本地文件"
       },
       "summary_rollback": {
         "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: the guardrail that wraps execution in a transaction and rolls it back is on.",
@@ -16138,6 +16216,10 @@
       "sql_servers_root": {
         "value": "SQL 服务器",
         "location": "Connections & Settings dialog → Connections pane → Connection list: top-level root node of the saved-connection tree, under which connections are grouped by client, project, environment and server."
+      },
+      "files_root": {
+        "value": "SQLite、DuckDB 和 Lance",
+        "location": "Connections & Settings dialog → Connections pane → connection tree: section heading above connections that open a file or folder (SQLite, DuckDB, Lance and LanceDB)."
       },
       "kusto_root": {
         "value": "Azure Data Explorer",
@@ -22052,8 +22134,8 @@
         "location": "Export Database as SQL → Running: button cancelling the active dump."
       },
       "cancelled": {
-        "value": "转储已取消 — 部分输出位于 {path}",
-        "location": "Export Database as SQL → Completion: status shown after cancellation with partial output."
+        "value": "导出已取消。未写入任何文件，原有文件保持不变",
+        "location": "Export Database as SQL → Completion: status after the person cancelled the export; nothing was written, and an earlier file with the chosen name is unchanged."
       },
       "choose_button": {
         "value": "选择…",
@@ -22392,8 +22474,8 @@
         "value": "每个对象一个文件时无法使用“包装在一个事务中”：BEGIN 和 COMMIT 会位于不同的文件中，只有所有文件在同一会话中按顺序运行时才构成一个事务。"
       },
       "incomplete": {
-        "value": "导出不完整 — {tables} 中有部分行未能读取。{path} 中缺少部分行",
-        "location": "Export Database as SQL → Completion: error status when the rows of some tables could not be read to the end; {tables} lists them, {path} is the file or folder."
+        "value": "导出不完整：无法读取 {objects} 的行或定义。已读取的内容位于 {path}",
+        "location": "Export Database as SQL → Completion: error status when rows of some tables, or the definitions of some views or procedures, could not be read; {objects} lists them, {path} is the file or folder with what was read. It is not the chosen name, which only a complete export gets."
       },
       "more_warnings": {
         "value": "未显示的警告：{count}",
@@ -22603,9 +22685,9 @@
         "value": "还没有收集任何对象 — 右键点击表、视图、存储过程或函数，选择“部署清单 ▸ 添加到部署清单”。",
         "location": "Deploy Cart → Items: empty state explaining how to collect database objects."
       },
-      "export_cancelled_partial": {
-        "value": "已取消 — 部分文件保留在 {path}",
-        "location": "Deploy Cart → Files: cancellation status warning where partial output remains."
+      "export_cancelled": {
+        "value": "已取消，未写入任何文件",
+        "location": "Deploy Cart → Files: reason why the export to files ended when the person cancelled it; no files were written."
       },
       "export_failed": {
         "value": "{group} 的部署清单导出失败：{error}",
@@ -22712,8 +22794,8 @@
         "location": "Deploy Cart → Target conflicts: warning identifying a group that generation will skip."
       },
       "export_incomplete": {
-        "value": "{tables} 中有部分行未能读取；{path} 中的文件不完整",
-        "location": "Deploy Cart → Status: reason why the export to files failed when the rows of some tables could not be read to the end; {tables} lists them, {path} is the folder."
+        "value": "无法读取 {objects} 的行或定义；已读取的内容位于 {path}",
+        "location": "Deploy Cart → Status: reason why the export to files failed when rows of some tables, or the definitions of some objects, could not be read; {objects} lists them, {path} is the folder with what was read."
       },
       "data_incomplete": {
         "value": "{tables} 中有部分行未能读取，因此未生成脚本",
@@ -24310,6 +24392,10 @@
       "find_reports": {
         "value": "查找使用此对象的报表",
         "location": "Explorer object context menu → Tools: item on tables, views, procedures and functions that finds the reports using the object."
+      },
+      "tool_access_review": {
+        "value": "访问审查…",
+        "location": "Explorer → Server or database context menu → Tools: command opening the Access Review tab."
       }
     },
     "native_restore": {
@@ -25123,9 +25209,37 @@
         "value": "可空性",
         "location": "Object Editor → Columns: column containing NULL or NOT NULL."
       },
+      "nullability_masked": {
+        "location": "Object Editor → Columns: why the NULL checkbox is off for a column that SQL Server masks. MASKED WITH is SQL and stays as it is.",
+        "value": "{name} 由 SQL Server 屏蔽。在此更改 NULL 会移除掩码。请自行编写 ALTER COLUMN，并在其中重复 MASKED WITH。"
+      },
+      "nullability_sparse": {
+        "location": "Object Editor → Columns: why the NULL checkbox is off for a SPARSE column. SPARSE is SQL and stays as it is.",
+        "value": "{name} 是稀疏列。在此更改 NULL 会移除该属性。请自行编写 ALTER COLUMN，并在其中重复 SPARSE。"
+      },
+      "nullability_type_hidden": {
+        "value": "您的登录名无法查看 {name} 的类型。在此更改 NULL 会将其替换为内置类型。",
+        "location": "Object Editor → Columns: why the NULL checkbox is off when the login has no right to see the column's type."
+      },
+      "nullability_unreadable": {
+        "location": "Object Editor → Columns: why the NULL checkbox is off when it could not be read whether SQL Server masks the column.",
+        "value": "无法读取 {name} 是否已屏蔽或为稀疏列。在此更改 NULL 可能会移除掩码。请重新打开编辑器，或自行编写 ALTER COLUMN。"
+      },
+      "nullability_unreadable_reason": {
+        "location": "Object Editor → Columns: why the NULL checkbox is off when the query for masked columns failed. {reason} is the database's own message.",
+        "value": "无法读取 {name} 是否已屏蔽或为稀疏列。在此更改 NULL 可能会移除掩码。原因：{reason}"
+      },
       "nullability_unsupported_engine": {
         "value": "{engine} 不支持更改列的可为空性。",
         "location": "Object Editor → Apply: error when the engine cannot alter column nullability."
+      },
+      "nullability_whole_definition": {
+        "value": "在 {engine} 上，在此更改 NULL 会替换整个列定义。请改用“编辑结构…”，并阅读其脚本中的警告。",
+        "location": "Object Editor → Columns: why the NULL checkbox is off on MySQL and MariaDB."
+      },
+      "nullability_xml_schema": {
+        "value": "{name} 绑定到 XML 架构集合。在此更改 NULL 会移除该绑定。",
+        "location": "Object Editor → Columns: why the NULL checkbox is off for an xml column with an XML schema collection."
       },
       "order_column": {
         "value": "顺序",
@@ -32679,6 +32793,14 @@
         "where_clause_title": {
           "value": "从网格构建 WHERE 子句",
           "location": "Help → Tip of the Day → Build a WHERE clause from the grid: title text for this specific tip."
+        },
+        "access_review_title": {
+          "value": "为访问审计做好准备",
+          "location": "Help → Tip of the Day → Ready for the access audit: title text for this specific tip."
+        },
+        "access_review_body": {
+          "value": "访问审查会读取各服务器上谁可以访问什么，显示自上次以来的变更，并记录由谁批准。可从命令面板或服务器右键菜单的“工具”中打开。",
+          "location": "Help → Tip of the Day → Ready for the access audit: body text for this specific tip."
         }
       }
     }
@@ -33403,6 +33525,14 @@
         "value": "试运行成功（{duration_ms} 毫秒）— 已回滚",
         "location": "MCP Approval Modal → Verification card: summary line when a rolled-back dry-run succeeded without reporting an affected row count."
       },
+      "simulation_rolled_back_note": {
+        "value": "此次试运行已回滚。但触发器、序列和自动编号仍可能已产生影响。",
+        "location": "MCP Approval Modal → Verification card: muted note under the dry-run summary, saying what a rolled-back trial run can still leave behind."
+      },
+      "simulation_unconfirmed_note": {
+        "value": "SQLly 无法确认此次试运行已回滚。批准前请先检查数据。",
+        "location": "MCP Approval Modal → Verification card: second line of the danger alert when the trial run failed or its connection was lost, so its rollback is not certain."
+      },
       "simulation_sample_rows_label": {
         "value": "示例变更行（已回滚）",
         "location": "MCP Approval Modal → Verification card: subheading above the sample rows returned by the dry-run simulation."
@@ -34069,6 +34199,10 @@
       "location": "Workbench → Status bar → Notifications dialog: small dim header line above each notification message; {label} is the notification type (e.g. “Query completed”) and {time} is when it happened."
     },
     "kind": {
+      "export_failed": {
+        "value": "导出失败",
+        "location": "Workbench → Status bar → Notifications dialog: notification type label for an export or a scheduled dump that failed, or whose file lacks rows; shown before the time in the row header."
+      },
       "export_saved": {
         "value": "导出已保存",
         "location": "Workbench → Status bar → Notifications dialog: notification type label for a finished file deliverable (result export, table data export or schema documentation); shown before the time."
@@ -34088,6 +34222,14 @@
       "update_available": {
         "value": "有可用更新",
         "location": "Workbench → Status bar → Notifications dialog: notification type label for a notice that a newer SQLLY version can be installed; shown before the time in the row header."
+      },
+      "restore_finished": {
+        "value": "恢复完成",
+        "location": "Workbench → Status bar → Notifications dialog: notification type label for a database restore that ended; shown before the time in the row header."
+      },
+      "restore_failed": {
+        "value": "恢复失败",
+        "location": "Workbench → Status bar → Notifications dialog: notification type label for a database restore that failed; shown before the time in the row header."
       }
     },
     "system_toggle": {
@@ -35701,6 +35843,10 @@
       }
     },
     "sql_validation": {
+      "change_inside_statement": {
+        "value": "括号中的部分会更改数据。请将该更改写成单独的语句。",
+        "location": "AI panel → Generated SQL review: the finding shown when generated SQL has an INSERT, UPDATE, DELETE or MERGE in parentheses inside another statement, such as WITH a AS (DELETE …) SELECT …. The SQL is refused."
+      },
       "issue_count_many": {
         "value": "{count} 个问题",
         "location": "Workbench → Status bar → Validate SQL result: plural count of findings inserted into the validation summary; {count} is the number of issues (2+, or 0 in some cases)."
@@ -43592,6 +43738,22 @@
           "value": "无法读取当前描述（{detail}）；请先重新打开编辑器，再进行更改。",
           "location": "Structure Editor → Description changes: error preventing edits when current server descriptions could not be loaded; preserve the raw detail."
         },
+        "mssql_column_masked": {
+          "location": "Structure Editor → Script on SQL Server: error when a column with a new type or NULL is masked by the server.",
+          "value": "SQL Server 屏蔽了列 {column_name}。如果语句中未重复掩码，更改其类型或 NULL 会移除掩码。未生成脚本。请自行编写 ALTER COLUMN，并在其中重复 MASKED WITH。"
+        },
+        "mssql_column_sparse": {
+          "location": "Structure Editor → Script on SQL Server: error when a column with a new type or NULL is SPARSE.",
+          "value": "列 {column_name} 是稀疏列。如果语句中未重复 SPARSE，更改其类型或 NULL 会移除该属性。未生成脚本。请自行编写 ALTER COLUMN，并在其中重复 SPARSE。"
+        },
+        "mssql_column_unreadable": {
+          "location": "Structure Editor → Script on SQL Server: error when a column with a new type or NULL may be masked, which could not be read.",
+          "value": "无法读取列 {column_name} 是否已屏蔽或为稀疏列。更改其类型或 NULL 可能会移除掩码。未生成脚本。请重新打开编辑器，或自行编写 ALTER COLUMN。"
+        },
+        "mysql_definition_unreadable": {
+          "value": "无法读取列 {column_name} 的当前定义，更改它可能会丢失字符集、排序规则或其他属性。未生成脚本。请重新打开编辑器，或自行编写 ALTER TABLE。",
+          "location": "Structure Editor → Script on MySQL and MariaDB: error when the current definition of a changed column could not be read."
+        },
         "unsupported_engine": {
           "value": "结构编辑器尚不支持该引擎",
           "location": "Structure Editor → Engine capability error: message shown when table structure editing is unavailable for the connected engine."
@@ -44317,7 +44479,33 @@
         "row_history": {
           "value": "{object_name}：导出内容包含此系统版本控制表的当前行，但不包含其行历史记录",
           "location": "Database Dump → Warnings: MariaDB, one line per system-versioned table whose rows are exported; {object_name} is its name."
+        },
+        "interrupted_export": {
+          "location": "Database Dump → Export Warnings: warning when an earlier export to the same folder crashed while it replaced files; {path} is the folder with the earlier files it had taken out, which SQLly leaves alone.",
+          "value": "之前导出到此文件夹时，在替换文件的过程中中断。已移出的旧文件位于 {path}"
         }
+      },
+      "attached_database": {
+        "value": "“{database}”是附加到此 SQLite 连接的数据库。请直接连接其自身的文件再导出。",
+        "location": "Database Dump → Export: error when the chosen database is a second file attached to a SQLite connection, which cannot be exported from there."
+      },
+      "other_database": {
+        "location": "Database Dump → Export: error when the connection ends up in another database than the chosen one, usually because its startup SQL switches; {current} is the database it is in, {database} the chosen one.",
+        "value": "连接当前位于数据库“{current}”，而不是“{database}”，因此未导出任何内容。请检查其启动 SQL。"
+      }
+    },
+    "safe_output": {
+      "not_replaced": {
+        "location": "Any export or dump → Error: the export is complete, but the earlier file with the chosen name could not be replaced, for example because another program has it open; {path} is that file, {detail} the reason from the system, {kept_path} the new file with the complete export.",
+        "value": "无法替换 {path}：{detail}。完整的导出位于 {kept_path}"
+      },
+      "damaged": {
+        "location": "Any export or dump → Error: the export is complete, but copying it over the chosen file stopped halfway, for example because the disk is full, so what the file held before is lost; {path} is that file, {detail} the reason from the system, {kept_path} the file with the complete export.",
+        "value": "{path} 未能完整写入：{detail}。其中原有的内容已丢失。完整的导出位于 {kept_path}"
+      },
+      "mixed": {
+        "location": "Export Database as SQL, one file per object → Error: replacing the files of the chosen folder stopped halfway and could not be undone; {path} is the folder, {detail} the reason from the system, {kept_path} the folder with the earlier and new files that are not in it.",
+        "value": "{path} 中现在混有旧导出和新导出的文件：{detail}。两者的其余文件位于 {kept_path}"
       }
     },
     "embedded": {
@@ -55891,6 +56079,58 @@
         "pooled_connection_timeout": {
           "value": "连接错误：池化连接在 {seconds} 秒内没有应答",
           "location": "Query tab → Run query → Connection reuse: error when a kept-open SQL Server connection does not answer its health check in time; {seconds} is the time limit."
+        },
+        "change_unknown": {
+          "value": "语句发送后连接中断，因此无法确定它是否已执行。系统没有自动重新运行该语句。如果它会更改数据，请在再次运行之前检查数据。{detail}",
+          "location": "Query tab → Run query: error in the results when the connection to SQL Server or MySQL broke after a statement that may change data was sent and before the server answered; {detail} is the technical message."
+        },
+        "transaction_lost": {
+          "value": "此标签页的事务已不存在，未提交的更改也已丢失。该语句未运行。",
+          "location": "Query tab → Manual commit mode → Run: error in the results when the tab's transaction no longer exists on the server; the statement was not run, because it would have been committed at once."
+        },
+        "commit_transaction_lost": {
+          "value": "未提交任何内容：此标签页的事务已不存在，未提交的更改也已丢失。",
+          "location": "Query tab → Manual commit mode → Commit: error when the transaction no longer exists on the server, so there was nothing to commit."
+        },
+        "commit_rolled_back": {
+          "value": "未提交任何内容：此事务中的一条语句失败，服务器只能将其回滚。",
+          "location": "Query tab → Manual commit mode → Commit on PostgreSQL: error when an earlier statement of the transaction had failed, so the server rolled the transaction back instead of committing it."
+        },
+        "commit_no_transaction": {
+          "value": "没有可提交的打开事务：某条语句或某个错误已将其结束。",
+          "location": "Query tab → Manual commit mode → Commit: error when the server has no transaction open any more, because a statement or an error had ended it."
+        },
+        "commit_not_confirmed": {
+          "location": "Results grid → Edit Row → Save, Tools → Data Transfer or Tools → Masked Copy on SQL Server: error when the server still had a transaction open after the commit and the rollback was not confirmed.",
+          "value": "SQLly 无法确认更改是否已保存。重复操作之前请检查数据。"
+        },
+        "commit_not_saved": {
+          "location": "Results grid → Edit Row → Save, Tools → Data Transfer or Tools → Masked Copy on SQL Server: error when the server still had the transaction open after the commit and SQLly rolled it back.",
+          "value": "更改未保存：提交后服务器仍保持事务打开，因此 SQLly 已将其回滚。"
+        },
+        "commit_unknown": {
+          "value": "提交期间连接中断，因此无法确定更改是否已保存。再次运行之前请检查数据。{detail}",
+          "location": "Query tab → Manual commit mode → Commit, or saving edited rows: error when the connection broke before the server had answered the commit; {detail} is the technical message."
+        },
+        "transaction_unsure": {
+          "value": "此标签页的事务已经结束，SQLLY 无法判断其更改是否已保存。之后没有再执行或提交任何内容。请先检查数据，再重做更改。",
+          "location": "Query tab → Manual commit mode → Run or Commit: error when the tab's transaction has already ended in a run that may have committed it, so SQLLY cannot say whether the changes were saved."
+        },
+        "commit_not_carried_out": {
+          "value": "服务器没有执行提交，事务仍处于打开状态。如果此标签页中启用了 SHOWPLAN、NOEXEC 或 PARSEONLY，请先将其关闭。",
+          "location": "Query tab → Manual commit mode → Commit: error when the server answered the commit without carrying it out, for example while SHOWPLAN is on. Keep SHOWPLAN, NOEXEC and PARSEONLY as they are."
+        },
+        "transaction_already_open": {
+          "location": "Query tab → Manual commit mode → Run: error on MySQL and MariaDB when the person typed BEGIN in auto commit mode and then switched the tab to manual mode. (A) is the letter on the mode button.",
+          "value": "此标签页中已有一个在自动提交 (A) 下开始的事务，且尚未结束。未运行任何内容。请将标签页切换为自动提交 (A)，并先在那里提交或回滚。"
+        },
+        "begin_not_carried_out": {
+          "value": "服务器没有启动事务，因此没有执行任何内容。标签页的连接已关闭，SHOWPLAN 等设置也随之失效。如果再次运行该语句，它将真正执行。",
+          "location": "Query tab → Manual commit mode → Run: error when the server did not begin the tab's transaction, for example because SHOWPLAN was on for the connection. The connection is closed with its settings; the next run uses a new one and really carries out the statement."
+        },
+        "commit_rest_rolled_back": {
+          "value": "有语句失败，因此服务器只能回滚仍处于打开状态的更改。如果在此之前运行过 COMMIT，先前的更改可能已经保存。请先检查数据再重做。",
+          "location": "Query tab → Manual commit mode → Commit: error on PostgreSQL when a statement had failed after a COMMIT in the same run; the rest was rolled back."
         }
       },
       "exact_values_need_update": {
@@ -57214,6 +57454,10 @@
           "value": "无法读取说明：{detail}",
           "location": "Structure Editor → Snapshot Load Warnings: warning shown when table and column descriptions cannot be read; preserve the raw detail."
         },
+        "masks_unreadable": {
+          "location": "Structure Editor → Snapshot Load Warnings: warning when the query for SQL Server's masked and SPARSE columns failed. {detail} is the database's own message.",
+          "value": "无法读取哪些列已屏蔽或为稀疏列：{detail}"
+        },
         "oracle_column_fallback": {
           "value": "列类型是通过共享目录结构读取的（{detail}）；CHAR/BYTE 长度语义和 INTEGER 列的定义可能不完全准确",
           "location": "Structure Editor → Oracle Snapshot Warning: lower-fidelity fallback notice after the native column read fails; preserve the raw detail."
@@ -57474,11 +57718,11 @@
         },
         "mysql_delete": {
           "location": "Data Transfer → Plan summary box: note for MySQL and MariaDB targets in the truncate mode, shown before the start. Keep SQL words.",
-          "value": "旧行与复制在同一个事务中删除，失败时会恢复。AUTO_INCREMENT 会继续计数。如果表有删除触发器、有引用自身且没有 CASCADE 的外键、引擎不支持事务，或者您的登录名可能看不到所有外键，SQLly 会使用无法撤消的 TRUNCATE。"
+          "value": "旧行与复制在同一个事务中删除，失败或停止时会恢复。AUTO_INCREMENT 会继续计数。如果表有删除触发器、有引用自身且没有 CASCADE 的外键、引擎不支持事务，或者您的登录名可能看不到所有外键，SQLly 会使用无法撤消的 TRUNCATE。"
         },
         "truncate_not_undone": {
           "location": "Data Transfer → Truncate Warnings: notice for one MySQL table, shown before it is emptied and in the summary. Keep TRUNCATE.",
-          "value": "{table_name}：已用 TRUNCATE 清空。如果传输失败，目标中的旧行不会恢复。"
+          "value": "{table_name}：已用 TRUNCATE 清空。如果传输失败或被停止，目标中的旧行不会恢复。"
         },
         "time_rounded": {
           "location": "Data Transfer → Value Conversion Warnings: notice shown when a source time has more decimal places than the target keeps.",
@@ -57491,6 +57735,34 @@
         "non_finite_null": {
           "value": "非有限浮点值已作为 NULL 发送",
           "location": "Data Transfer → Value Conversion Warnings: notice shown when non-finite floating-point values are written as NULL."
+        },
+        "no_rollback": {
+          "location": "Data Transfer → Rollback Warnings: notice for one target table without reliable transactions, shown before its rows are written and in the summary.",
+          "value": "{table_name}：SQLly 无法确保此表可以回滚。如果传输失败或被停止，已写入的行可能会留在目标中。"
+        },
+        "rows_left": {
+          "location": "Data Transfer results window → Outcome report (rows left behind): the transfer failed or was stopped inside a table that cannot be rolled back; {row_count} is the smallest number of rows known to be written.",
+          "value": "{table_name}：已写入一些行（至少 {row_count} 行），它们可能仍在目标中。再次运行传输前请先检查。"
+        },
+        "finished_after_stop": {
+          "location": "Data Transfer results window → Outcome report (late Stop): the user pressed Stop, but the table was completed because undoing it would have lost its old rows. Use the name of the Stop button.",
+          "value": "{table_name}：您点击“停止”时，SQLly 无法确定能将此表恢复原状，因此完成了它的传输。"
+        },
+        "rollback_unknown": {
+          "location": "Data Transfer results window → Outcome report (rollback failed): undoing a table after Stop or an error did not succeed, so its state is not known; keep {detail} last.",
+          "value": "{table_name}：SQLly 无法确认对此表的更改已撤消。再次运行传输前请先检查目标。{detail}"
+        },
+        "rows_maybe_left": {
+          "location": "Data Transfer results window → Outcome report (first rows unclear): the first insert into a table that cannot be rolled back failed, so nobody knows whether some of its rows were written.",
+          "value": "{table_name}：可能已写入部分行，它们可能仍在目标中。再次运行传输前请先检查。"
+        },
+        "empty_table_left": {
+          "location": "Data Transfer results window → Outcome report (new table left): copying into a table that the transfer had just created failed or was stopped, and its creation cannot be undone.",
+          "value": "{table_name}：新表会保留在目标中，但没有行。"
+        },
+        "new_table_maybe_left": {
+          "location": "Data Transfer results window → Outcome report (new table unclear): as the line for a new table left behind, on servers where nobody knows whether its creation was undone.",
+          "value": "{table_name}：新表可能会保留在目标中。"
         }
       }
     },
@@ -59273,6 +59545,10 @@
             "value": "'{owner}' 拥有 '{resource_name}' 并持有隐式 CONTROL；DENY 无法应用于所有者。",
             "location": "Security Simulator → Explain access → Grant paths (SQL Server): why this permission path grants or denies the request; message about \"owns holds implicit control deny cannot\". Placeholders: {owner} = owner (user or role) name; {resource_name} = object name."
           },
+          "revoked_columns_block_full_row": {
+            "value": "{resource} 的列 {columns_list} 上的 {action_up} 已被撤销，因此无法读取或更改全部列",
+            "location": "Security Simulator → Explain access → Grant paths (SQL Server): why reading or changing every column of a table fails although the table is granted. Placeholders: {action_up} = privilege name such as SELECT; {columns_list} = comma-separated names; {resource} = object name (table, view, routine or schema)."
+          },
           "sysadmin_bypasses_permission_checks": {
             "value": "sysadmin 成员身份会绕过所有权限检查，包括 DENY；该登录名以 dbo 身份操作。",
             "location": "Security Simulator → Explain access → Grant paths (SQL Server): why this permission path grants or denies the request; message about \"sysadmin bypasses permission checks\"."
@@ -59515,6 +59791,10 @@
       }
     },
     "script_runner": {
+      "stopped_at_time_limit": {
+        "value": "已停止：语句结束时恰好达到时间限制，因此该语句可能已执行。SQLly 已关闭连接，服务器会回滚未提交的内容。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the statement time limit ran out at the moment a statement ended, so SQLly closed the connection."
+      },
       "connection_lost": {
         "value": "已停止：与服务器的连接已断开，服务器已回滚其打开的事务。",
         "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to the server dropped in the middle of the script."
@@ -61421,6 +61701,564 @@
           "value": "此系统只允许一个程序打开 {count} 个文件。如果在检查期间用完，Oracle 客户端可能会使 SQLly 退出，并且不会有报告。请先将打开文件数的硬限制提高到至少 1024"
         }
       }
+    },
+    "access_review": {
+      "read_cancelled": {
+        "value": "读取已取消",
+        "location": "Access Review → Evidence → What could not be read: cause placed in the {error} part of another message when the read was cancelled."
+      },
+      "result_too_large": {
+        "value": "结果过大，无法完整读取",
+        "location": "Access Review → Evidence → What could not be read: cause placed in the {error} part of another message when the answer was too big to load."
+      },
+      "connection_ended": {
+        "value": "连接在结果完整返回之前已断开",
+        "location": "Access Review → Evidence → What could not be read: cause placed in the {error} part of another message when the connection dropped partway."
+      },
+      "tunnel_changed": {
+        "value": "收集期间此连接保存的隧道已更改，因此这可能是另一台服务器；请重新收集",
+        "location": "Access Review → Evidence → What could not be read: reason beside a server or database, and cause placed in the {error} part of another message, when the saved tunnel was edited meanwhile."
+      },
+      "no_database_read": {
+        "value": "无法读取此服务器上的任何数据库。",
+        "location": "Access Review → Evidence → What could not be read: reason for a server where every database failed."
+      },
+      "database_unavailable": {
+        "value": "数据库不可用（{state}）。",
+        "location": "Access Review → Evidence → What could not be read: reason for a database that is offline or restoring; {state} is the server’s own word for its state."
+      },
+      "database_refuses_connections": {
+        "value": "该数据库不允许连接。",
+        "location": "Access Review → Evidence → What could not be read: reason for a PostgreSQL database set to allow no connections."
+      },
+      "no_database_access": {
+        "value": "用于收集的账户无权访问此数据库。",
+        "location": "Access Review → Evidence → What could not be read: reason for a database the signed-in account may not open."
+      },
+      "database_missing": {
+        "value": "此数据库不存在，或用于收集的账户看不到它。",
+        "location": "Access Review → Evidence → What could not be read: reason for a database asked for by name that no server lists."
+      },
+      "no_accounts_read": {
+        "value": "无法读取任何账户。",
+        "location": "Access Review → Evidence → What could not be read: reason when no account list came back."
+      },
+      "object_limit": {
+        "value": "对象超过 {limit} 个；其余对象的所有者未读取。",
+        "location": "Access Review → Evidence → What could not be read: reason when a database has too many objects; {limit} is how many were read."
+      },
+      "effective_limit": {
+        "value": "有效访问权限在 {limit} 行处截断；直接分配的权限是完整的。",
+        "location": "Access Review → Evidence → What could not be read: reason when the list of effective access was too long; {limit} is the row limit."
+      },
+      "database_list_unread": {
+        "value": "无法读取数据库列表：{error}",
+        "location": "Access Review → Evidence → What could not be read: warning that the list of databases could not be read; {error} is the cause, often the server’s own text."
+      },
+      "login_dates_unread": {
+        "value": "无法读取登录名的日期：{error}",
+        "location": "Access Review → Evidence → What could not be read: warning that login creation and password dates could not be read; {error} is the cause, often the server’s own text."
+      },
+      "endpoint_permissions_unread": {
+        "value": "无法读取端点和可用性组的权限：{error}",
+        "location": "Access Review → Evidence → What could not be read: warning that SQL Server endpoint and availability group permissions could not be read; {error} is the cause, often the server’s own text."
+      },
+      "role_attributes_unread": {
+        "value": "无法读取角色属性：{error}",
+        "location": "Access Review → Evidence → What could not be read: warning that PostgreSQL role attributes such as SUPERUSER could not be read; {error} is the cause, often the server’s own text."
+      },
+      "password_dates_unread": {
+        "value": "无法读取密码日期：{error}",
+        "location": "Access Review → Evidence → What could not be read: warning that MySQL password change dates could not be read; {error} is the cause, often the server’s own text."
+      },
+      "sign_in_dates_unread": {
+        "value": "无法读取上次登录日期：{error}",
+        "location": "Access Review → Evidence → What could not be read: warning that Oracle last sign-in dates could not be read; {error} is the cause, often the server’s own text."
+      },
+      "other_permissions_unread": {
+        "value": "无法读取对类型、证书、密钥和程序集的权限：{error}",
+        "location": "Access Review → Evidence → What could not be read: warning that SQL Server permissions on types, certificates, keys and assemblies could not be read; {error} is the cause, often the server’s own text."
+      },
+      "database_privileges_unread": {
+        "value": "无法读取数据库级权限：{error}",
+        "location": "Access Review → Evidence → What could not be read: warning that PostgreSQL privileges on the database itself could not be read; {error} is the cause, often the server’s own text."
+      },
+      "catalog_unread": {
+        "value": "无法读取 {source}：{error}",
+        "location": "Access Review → Evidence → What could not be read: warning that one system table or view, named by {source}, could not be read; {error} is the cause, often the server’s own text."
+      },
+      "grants_partly_visible": {
+        "value": "{source} 中的授权仅部分可见：{error}",
+        "location": "Access Review → Evidence → What could not be read: reason when the MySQL grant table {source} is closed to the account, so only some grants show; {error} is the server’s text."
+      },
+      "catalog_unexpected_shape": {
+        "value": "{source} 没有预期的列，因此未读取其中的授权。",
+        "location": "Access Review → Evidence → What could not be read: reason when the system table {source} lacks columns SQLly needs."
+      },
+      "partial_revokes_unread": {
+        "value": "partial_revokes 为 ON，但无法读取 mysql.user 中的限制，因此部分全局权限可能比显示的更窄。",
+        "location": "Access Review → Evidence → What could not be read: reason when MySQL partial revokes are on but cannot be read."
+      },
+      "no_view_definition": {
+        "value": "用于收集的账户对此数据库没有 VIEW DEFINITION 权限，因此只能看到部分账户和权限。",
+        "location": "Access Review → Evidence → What could not be read: reason when the SQL Server account lacks the VIEW DEFINITION permission."
+      },
+      "no_view_any_definition": {
+        "value": "用于收集的账户没有 VIEW ANY DEFINITION 权限，因此只能看到自己的登录名和固定服务器角色。",
+        "location": "Access Review → Evidence → What could not be read: reason when the SQL Server account lacks the VIEW ANY DEFINITION permission."
+      },
+      "oracle_own_login_only": {
+        "value": "无法读取 DBA_ 视图（{error}），因此仅列出用于收集的账户自身可见的内容。",
+        "location": "Access Review → Evidence → What could not be read: reason when the Oracle DBA_ views are closed to the account; {error} is the server’s text."
+      },
+      "oracle_schema_privileges_unread": {
+        "value": "无法读取针对整个架构授予的权限。",
+        "location": "Access Review → Evidence → What could not be read: reason when Oracle schema-level privileges could not be read."
+      },
+      "accounts_unconfirmed": {
+        "value": "无法确定是否已读取所有账户。",
+        "location": "Access Review → Evidence → What could not be read: reason when the engine never said whether the account list was complete."
+      },
+      "memberships_unconfirmed": {
+        "value": "无法确定是否已读取所有角色成员身份。",
+        "location": "Access Review → Evidence → What could not be read: reason when the engine never said whether role memberships were complete."
+      },
+      "permissions_unconfirmed": {
+        "value": "无法确定是否已读取所有权限。",
+        "location": "Access Review → Evidence → What could not be read: reason when the engine never said whether permissions were complete."
+      },
+      "duplicate_connection": {
+        "value": "{connection} 指向此审查中已有的服务器，因此只读取了一次。",
+        "location": "Access Review → Evidence → Limits of this review: note that the connection named {connection} leads to a server already covered."
+      },
+      "system_databases_skipped": {
+        "value": "系统数据库未纳入范围：{names}。",
+        "location": "Access Review → Evidence → Limits that may hide access: note listing the system databases {names} that were not collected."
+      },
+      "default_privileges": {
+        "value": "会对以后创建的对象授予访问权限的默认权限规则 (ALTER DEFAULT PRIVILEGES) 数量：{count}。它们未作为访问权限列出。",
+        "location": "Access Review → Evidence → Limits of this review: note about PostgreSQL default privileges; {count} is the number of rules."
+      },
+      "azure_server_level": {
+        "value": "Azure SQL Database 不会在数据库内显示服务器级登录名和角色，服务器管理员显示为 dbo。请在 Azure 中审查服务器管理员和 Azure 角色分配。",
+        "location": "Access Review → Evidence → Limits that may hide access: note about what Azure SQL Database hides."
+      },
+      "azure_entra_groups": {
+        "value": "Azure SQL Database 无法通过 T-SQL 列出 Microsoft Entra 组的成员。",
+        "location": "Access Review → Evidence → What this review does not cover: note that Azure SQL Database hides who is in Entra groups."
+      },
+      "sql_server_no_sign_in_dates": {
+        "value": "SQL Server 不会长期保留上次登录日期，因此无法通过此审查识别未使用的登录名。",
+        "location": "Access Review → Evidence → What this review does not cover: note that SQL Server does not keep sign-in dates."
+      },
+      "postgres_no_sign_in_dates": {
+        "value": "PostgreSQL 不记录上次登录日期。",
+        "location": "Access Review → Evidence → What this review does not cover: note that PostgreSQL does not keep sign-in dates."
+      },
+      "mysql_no_sign_in_dates": {
+        "value": "MySQL 和 MariaDB 不记录上次登录日期。",
+        "location": "Access Review → Evidence → What this review does not cover: note that MySQL and MariaDB do not keep sign-in dates."
+      },
+      "unused_imported_groups": {
+        "value": "成员文件中列出的以下组在此处没有访问权限；请检查拼写（包括域）：{names}。",
+        "location": "Access Review → Evidence → Limits of this review: note that the imported membership file names groups {names} that matched nothing."
+      },
+      "database_elsewhere": {
+        "value": "此服务器上未列出 {name}，因此仅在其所在的服务器上读取。",
+        "location": "Access Review → Evidence → Limits of this review: note that the database {name}, asked for by name, exists only on another chosen server."
+      },
+      "database_named_twice": {
+        "value": "{name} 是已用不同大小写指定过的数据库。它在此审查中只出现一次。",
+        "location": "Access Review → Evidence → Limits of this review: note about a database named twice in the choice; {name} is the second spelling."
+      },
+      "entra_group": {
+        "value": "这是 Microsoft Entra 组。从数据库中看不到其成员；请导入从 Entra 导出的成员文件以列出成员。",
+        "location": "Access Review → People → Group members: note under a Microsoft Entra group whose members the database cannot show."
+      },
+      "nested_group_not_in_file": {
+        "value": "{name} 嵌套在此组中，但成员文件未列出其成员。",
+        "location": "Access Review → People → Group members: note that the nested group {name} is missing from the imported membership file."
+      },
+      "members_without_type": {
+        "value": "未注明类型的成员：{count}。它们显示为人员，但其中任何一个都可能是组，而其成员未在此列出。请在 member_type 列中填写 user 或 group。",
+        "location": "Access Review → People → Group members: note that the nested group {name} is missing from the imported membership file. member_type, user and group are typed in a file and stay as they are."
+      },
+      "nested_group_limit": {
+        "value": "嵌套组超过 {limit} 个；其余未读取。",
+        "location": "Access Review → People → Group members: note that a group contains too many nested groups; {limit} is the maximum followed."
+      },
+      "group_read_cancelled": {
+        "value": "在读取此组之前，收集已取消。",
+        "location": "Access Review → People → Group members: note that collection was stopped before this group was reached."
+      },
+      "group_name_invalid": {
+        "value": "{name} 不是 SQL Server 可以查找的名称。",
+        "location": "Access Review → People → Group members: note that the group name {name} contains characters that cannot be sent to the server."
+      },
+      "group_no_answer": {
+        "value": "SQL Server 未返回 {name} 的任何成员。这可能表示该组为空、无法读取该组，或无法访问域控制器。",
+        "location": "Access Review → People → Group members: note that SQL Server answered with an empty list for the group {name}."
+      },
+      "group_unread": {
+        "value": "无法读取 {name}：{error}",
+        "location": "Access Review → People → Group members: note that looking up the group {name} failed; {error} is the cause, often the server’s own text."
+      },
+      "nested_groups_caveat": {
+        "value": "SQL Server 只列出它能解析的成员，可能遗漏嵌套的域组和通用组。为确保准确，请从目录导入成员文件。",
+        "location": "Access Review → People → Group members: note under every group whose members came from SQL Server."
+      },
+      "addition_unconfirmed": {
+        "value": "之前的审查无法确认这一点：{reason}",
+        "location": "Access Review → Changes → Detail column: why new access may not be new; {reason} is another whole message about the earlier review."
+      },
+      "removal_unconfirmed": {
+        "value": "这次未看到，但未确认已移除：{reason}",
+        "location": "Access Review → Changes → Detail column: why missing access may still exist; {reason} is another whole message about this review."
+      },
+      "place_not_reviewed": {
+        "value": "该位置不在审查范围内。",
+        "location": "Access Review → Changes → Detail column: reason placed inside another message when the server or database was not in that review."
+      },
+      "not_fully_read": {
+        "value": "未完整读取。",
+        "location": "Access Review → Changes → Detail column: reason placed inside another message when no better cause is known."
+      },
+      "now_elevated": {
+        "value": "该账户之前在此服务器上没有高权限，现在有了。",
+        "location": "Access Review → Changes → Detail column: an account without strong rights has gained an elevated one."
+      },
+      "now_critical": {
+        "value": "该账户之前在此服务器上没有高权限，现在拥有关键权限。",
+        "location": "Access Review → Changes → Detail column: an account without strong rights has gained a critical one, such as full control of the server."
+      },
+      "elevated_to_critical": {
+        "value": "该账户在此服务器上的最高权限之前为高权限，现在为关键权限。",
+        "location": "Access Review → Changes → Detail column: an account with elevated rights has gained a critical one."
+      },
+      "role_now_elevated": {
+        "value": "{entitlement} 现在带有高权限（{source}）。",
+        "location": "Access Review → Changes → Detail column: the role {entitlement} became stronger because it now includes {source}."
+      },
+      "role_now_critical": {
+        "value": "{entitlement} 现在带有关键权限（{source}）。",
+        "location": "Access Review → Changes → Detail column: the role {entitlement} became critical because it now includes {source}."
+      },
+      "right_now_elevated": {
+        "value": "{entitlement} 现在被视为高权限。",
+        "location": "Access Review → Changes → Detail column: the right or role {entitlement} itself now counts as elevated."
+      },
+      "right_now_critical": {
+        "value": "{entitlement} 现在被视为关键权限。",
+        "location": "Access Review → Changes → Detail column: the right or role {entitlement} itself now counts as critical."
+      },
+      "can_now_grant": {
+        "value": "现在可以将此权限授予他人。",
+        "location": "Access Review → Changes → Detail column: the account gained the option to grant this right to others."
+      },
+      "was_disabled": {
+        "value": "之前已禁用，现在可以登录。",
+        "location": "Access Review → Changes → Detail column: an account that was disabled is enabled again."
+      },
+      "was_expired": {
+        "value": "之前已过期，现在可以登录。",
+        "location": "Access Review → Changes → Detail column: an account that had expired is valid again."
+      },
+      "could_not_connect": {
+        "value": "之前无法连接，现在可以登录。",
+        "location": "Access Review → Changes → Detail column: an account that lacked permission to connect has it now."
+      },
+      "database_gone": {
+        "value": "服务器上不再列出该数据库。",
+        "location": "Access Review → Changes → Detail column: why access was removed when its whole database disappeared."
+      },
+      "deny_removed": {
+        "value": "已移除一条 DENY，因此它阻止的访问现在可能生效。",
+        "location": "Access Review → Changes → Detail column: why a removed DENY counts as more access."
+      },
+      "exception_removed": {
+        "value": "此帐户原本无法访问的列现在可能又可以访问了。",
+        "location": "Access Review → Changes → Detail column: why a column that is no longer closed to the account counts as more access."
+      },
+      "member_through": {
+        "value": "通过 {path}。",
+        "location": "Access Review → Changes → Detail column: the chain of nested groups {path} through which a person belongs to the group."
+      },
+      "earlier_group_unread": {
+        "value": "之前的审查无法完整读取此组。",
+        "location": "Access Review → Changes → Detail column: why a new group member may not be new."
+      },
+      "current_group_unread": {
+        "value": "这次无法完整读取此组。",
+        "location": "Access Review → Changes → Detail column: why a missing group member may still belong to the group."
+      },
+      "server_added": {
+        "value": "{server} 不在之前的审查中。",
+        "location": "Access Review → Changes → Notes above the list: the server {server} is new in this review."
+      },
+      "server_missing": {
+        "value": "{server} 在之前的审查中，但不在此次审查中。",
+        "location": "Access Review → Changes → Notes above the list: the server {server} was reviewed before but not this time."
+      },
+      "server_answers_differently": {
+        "value": "{server} 现在返回的名称是 {now}；之前的审查中是 {before}。这可能是另一台服务器，也可能是发生了故障转移或容器被重新创建。此比较未经确认。",
+        "location": "Access Review → Changes → Notes above the list: the address {server} now reports the server name {now} instead of {before}."
+      },
+      "server_change_accepted": {
+        "value": "{name} 已为此审查接受另一台服务器，{time}：{server} 返回的名称是 {now}，之前是 {before}。原因：{because}",
+        "location": "Access Review tab → Changes page: note and row detail after someone accepted that another server answered; {name} accepted it, {time} is a UTC timestamp, {now} and {before} are server names, {because} is the reason they typed."
+      },
+      "elsewhere_unread": {
+        "value": "{place} 未完整读取，访问权限现在可能在那里。",
+        "location": "Access Review → Changes → Detail column: why access that is gone does not count as removed. {place} is a server, or a server and a database."
+      },
+      "collector_changed": {
+        "value": "{server} 以 {now} 身份读取；之前的审查使用 {before}。两个账户看到的内容可能不同。",
+        "location": "Access Review → Changes → Notes above the list: the account used to read {server} was {before} and is now {now}."
+      },
+      "group_now_from_file": {
+        "value": "{group} 的成员这次来自导入的文件，上次来自服务器。",
+        "location": "Access Review → Changes → Notes above the list: members of {group} were read from the server before and from an imported file now."
+      },
+      "group_now_from_server": {
+        "value": "{group} 的成员这次来自服务器，上次来自导入的文件。",
+        "location": "Access Review → Changes → Notes above the list: members of {group} were read from an imported file before and from the server now."
+      },
+      "earlier_is_later": {
+        "value": "“之前的”审查收集时间晚于此次审查；请检查两者顺序是否正确。",
+        "location": "Access Review → Changes → Notes above the list: warning that the two reviews may be swapped."
+      },
+      "database_list_partial": {
+        "value": "服务器只向此账户显示部分数据库，因此此次审查可能缺少其他数据库。",
+        "location": "Access Review → Evidence → What could not be read: the server hides some of its databases from the signed-in account."
+      },
+      "database_owner_unknown": {
+        "value": "无法读取此数据库的所有者。",
+        "location": "Access Review → Evidence → What could not be read: reason for a database whose owner the server did not return."
+      },
+      "database_filter_ignored": {
+        "value": "MySQL、MariaDB 和 Oracle 的账户属于整个服务器，因此此处未应用所选的数据库。",
+        "location": "Access Review → Evidence → Limits of this review: databases were chosen by name for an engine whose accounts belong to the whole server."
+      },
+      "group_member_unnamed": {
+        "value": "SQL Server 返回了 {name} 的一个没有名称的成员。",
+        "location": "Access Review → People → Group members: the server listed someone in the group {name} but sent no account name."
+      },
+      "current_incomplete": {
+        "value": "此次审查不完整，因此可能缺少某些差异。",
+        "location": "Access Review → Changes → Notes above the list: the review being looked at has gaps."
+      },
+      "earlier_incomplete": {
+        "value": "之前的审查不完整，因此可能缺少某些差异。",
+        "location": "Access Review → Changes → Notes above the list: the review being compared with has gaps."
+      },
+      "oracle_pdbs_unread": {
+        "value": "此连接只读取根容器。以下可插拔数据库未读取：{names}。请为每个数据库添加一个连接。",
+        "location": "Access Review → Evidence → What could not be read: the connection is to the root of an Oracle container database; {names} are pluggable databases nothing in this review read."
+      },
+      "oracle_pdbs_unknown": {
+        "value": "此连接只读取根容器，且用于收集的账户看不到有哪些可插拔数据库，因此此次审查可能有遗漏。",
+        "location": "Access Review → Evidence → What could not be read: the connection is to the root of an Oracle container database and the account cannot list what is in it."
+      },
+      "oracle_one_pdb": {
+        "value": "只读取了可插拔数据库 {name}。同一容器数据库中的其他数据库需要各自的连接。",
+        "location": "Access Review → Evidence → Limits of this review: the connection is to one Oracle pluggable database, {name}, so its neighbours are outside the review."
+      },
+      "ambiguous_name": {
+        "value": "账户名 {name} 与另一个账户的标识相同，因此两者的行可能混在一起。",
+        "location": "Access Review → Evidence → What could not be read: reason when an account is named so that it cannot be told apart from another; {name} is that account."
+      },
+      "current_group_unverified": {
+        "value": "SQL Server 可能在列表中遗漏了此成员；请在目录中核实。",
+        "location": "Access Review → Changes → Detail column: why a missing group member may still belong to a group whose member list came from SQL Server."
+      },
+      "mariadb_role_admin_omitted": {
+        "value": "MariaDB 不显示角色所拥有的 10.5 及更高版本新增的管理权限（例如 READ_ONLY ADMIN），而此服务器有角色（{count} 个）。账户的这些权限已列出。",
+        "location": "Access Review → Evidence → Limits that may hide access: the server has {count} roles whose newer administrative rights cannot be read; READ_ONLY ADMIN is a privilege name."
+      },
+      "possibly_same_server": {
+        "value": "{connection} 和 {other} 可能连接到同一台服务器。由于无法证实，两者都已读取，同一访问权限可能会列出两次。",
+        "location": "Access Review → Evidence → Limits of this review: two connections share an address; {connection} and {other} are connection names."
+      },
+      "other_rights_unread": {
+        "value": "无法读取对内置对象的权限以及其他较少见的权限（例如代理账户）：{error}",
+        "location": "Access Review → Evidence → Limits that may hide access: a read of less common rights failed; {error} is the cause."
+      },
+      "way_out_groups": {
+        "value": "请使用从目录导出的成员文件重新收集。",
+        "location": "Access Review → Evidence → Limits that may hide access, line under a limit saying how to close it: about directory groups listed by SQL Server."
+      },
+      "way_out_unread_groups": {
+        "value": "请在目录中或服务器的操作系统上查找成员，将其写入组成员文件，然后重新收集。",
+        "location": "Access Review → Evidence → Limits that may hide access: line under a group whose members could not be read, saying how to close the limit."
+      },
+      "unread_group": {
+        "value": "无法得知 {group} 中有哪些成员，因此任何人都可能在其中。",
+        "location": "Access Review → Evidence → Limits that may hide access: first line about the directory group {group} whose members could not be read at all."
+      },
+      "unread_group_partly": {
+        "value": "只能读取 {group} 的部分成员，因此其中可能还有其他人。",
+        "location": "Access Review → Evidence → Limits that may hide access: first line about the directory group {group} when only part of its members could be read."
+      },
+      "unread_group_full_control": {
+        "value": "其成员将拥有对 {server} 的完全控制权。",
+        "location": "Access Review → Evidence → Limits that may hide access: added for an unread group that is an administrator of the server {server}; “its” refers to the group named just before."
+      },
+      "unread_group_shut_out": {
+        "value": "{group} 已被禁用或拒绝登录，因此其成员目前无法通过它登录。",
+        "location": "Access Review → Evidence → Limits that may hide access: added when the unread group {group} has a disabled login or a DENY on connecting."
+      },
+      "group_not_compared": {
+        "value": "{server} 上的 {group} 未能在两次审查中都完整读取，因此无法得知谁加入或离开了该组。",
+        "location": "Access Review → Changes → note above the list: the members of the directory group {group} on the server {server} cannot be compared."
+      },
+      "way_out_system_databases": {
+        "value": "请在包含系统数据库的情况下重新收集。",
+        "location": "Access Review → Evidence → Limits that may hide access, line under a limit saying how to close it: about system databases that were skipped."
+      },
+      "way_out_azure": {
+        "value": "请在 Azure 中检查服务器管理员、服务器登录名和角色分配。",
+        "location": "Access Review → Evidence → Limits that may hide access, line under a limit saying how to close it: about Azure SQL Database server logins and the server admin."
+      },
+      "way_out_rights": {
+        "value": "请使用能够读取这些权限的账户在服务器上检查它们。",
+        "location": "Access Review → Evidence → Limits that may hide access, line under a limit saying how to close it: about kinds of rights this review does not list."
+      },
+      "way_out_other_server": {
+        "value": "请确认此服务器确实代替了之前的服务器，例如故障转移后的另一个节点。如果不是，请与此服务器的审查进行比较。",
+        "location": "Access Review tab → Evidence page → Limits: what to do instead of accepting that another server answered at this address."
+      },
+      "built_in_rights": {
+        "value": "服务器自带的权限（{count} 项），例如 PUBLIC 对系统对象的权限，保存在单独的列表中，不逐项审查。服务器不会说明其中是否有某项是在此次审查之前由他人添加的；之后添加的权限会在下次比较时显示为更改。",
+        "location": "Access Review → Evidence → What this review does not cover: {count} is a number; PUBLIC is a role name."
+      },
+      "oracle_os_groups": {
+        "value": "操作系统组 OSDBA 和 OSOPER 的成员可以管理员身份登录，而任何查询都无法显示这些成员是谁。请在数据库主机上检查这些组。",
+        "location": "Access Review → Evidence → What this review does not cover: Oracle administrators defined in the operating system; OSDBA and OSOPER are group names."
+      },
+      "sql_server_owners": {
+        "value": "列出所有者的对象包括数据库、架构、表、视图、序列、过程和函数。角色、证书、程序集、同义词或终结点等其他对象的所有者同样可以控制它们，但不会作为所有者列出。",
+        "location": "Access Review → Evidence → What this review does not cover: SQL Server objects whose owner is not read."
+      },
+      "postgres_owners": {
+        "value": "列出所有者的对象包括数据库、模式、表、视图、序列、过程和函数。类型、聚合、表空间、外部服务器或扩展及其函数等其他对象的所有者同样可以控制它们，但不会作为所有者列出。",
+        "location": "Access Review → Evidence → What this review does not cover: PostgreSQL objects whose owner is not read."
+      },
+      "oracle_owners": {
+        "value": "每个 Oracle 用户都拥有与其同名的架构，不会为此另列一行。同样未列出的还有：Oracle 自带账户和角色对 Oracle 自带对象的权限，以及 PUBLIC 对这些对象中单个列的权限。",
+        "location": "Access Review → Evidence → What this review does not cover: Oracle rights that are left out; PUBLIC is a keyword."
+      },
+      "postgres_sign_in_rules": {
+        "value": "访问还取决于 pg_hba.conf 或云提供商的登录规则，而数据库查询无法完整显示这些规则。请在服务器上或通过提供商进行检查。",
+        "location": "Access Review → Evidence → What this review does not cover: pg_hba.conf is a file name."
+      },
+      "provider_databases": {
+        "value": "云提供商保留这些数据库供自己使用，不允许任何客户账户进入，因此未读取：{names}。",
+        "location": "Access Review → Evidence → What this review does not cover: databases a cloud provider keeps for itself; {names} are database names."
+      },
+      "built_in_changed": {
+        "value": "这是服务器自带的角色或账户的权限，不在需要作出决定的访问权限之中。",
+        "location": "Access Review → Changes → Detail column: a right of a built-in role or account, such as PUBLIC, appeared or disappeared since the earlier review."
+      },
+      "access_reduced": {
+        "value": "这会减少访问权限。",
+        "location": "Access Review → Changes → Detail column: a new DENY, a column taken out of a right, or a role that only takes access away; listed as Removed."
+      },
+      "restriction_left": {
+        "value": "此角色或组也曾限制访问，因此现在可访问的内容可能更多。",
+        "location": "Access Review → Changes → Detail column: why leaving a role or group that had a DENY counts as more access."
+      },
+      "older_format": {
+        "value": "审查 {name} 使用较旧的格式。它不记录从 SQL Server 权限中排除的列，也不记录角色何时生效，因此可能缺少相关更改。请收集新的审查以进行比较。",
+        "location": "Access Review → Changes → Notes above the list: one of the two reviews was saved by an older version; {name} is the review's name."
+      },
+      "other_match_applies": {
+        "value": "服务器只使用最匹配的一项。另一个同样匹配的权限或帐户现在可能生效，并给予更多访问权限。",
+        "location": "Access Review → Changes → Detail column: a MySQL grant or account is gone, and another one that also matches takes its place."
+      },
+      "earlier_restrictions_unknown": {
+        "value": "之前的审查没有完整读取 {place}。那里可能曾有 DENY 或其他限制，而现在已不存在，但不会显示为更改。",
+        "location": "Access Review → Changes → Notes above the list: the earlier review could not read this place; {place} is a server, or a server and database or group."
+      },
+      "role_now_applies": {
+        "value": "该角色以前不会自动生效，现在会。",
+        "location": "Access Review → Changes → Detail column: a role membership that had to be switched on now works in every session."
+      },
+      "role_can_be_switched_on": {
+        "value": "以前不能切换到此角色，现在可以。",
+        "location": "Access Review → Changes → Detail column: the member may now use SET ROLE to switch to this role."
+      },
+      "login_changed": {
+        "value": "以前属于 {before}，现在属于 {now}，由后者获得此访问权限。",
+        "location": "Access Review → Changes → Detail column: a database user now belongs to another login; {before} and {now} are login names."
+      },
+      "created_again": {
+        "value": "在之前的审查中创建于 {before}，在本次审查中创建于 {now}，因此可能是同名的另一个帐户。",
+        "location": "Access Review → Changes → Detail column: the creation date of the account differs; {before} and {now} are dates."
+      },
+      "kind_changed": {
+        "value": "类型以前是 {before}，现在是 {now}。其他人可能拥有此访问权限。",
+        "location": "Access Review → Changes → Detail column: the account is of another type; {before} and {now} are type codes such as login or group."
+      },
+      "also_granted_by": {
+        "value": "现在也由 {grantors} 授予。该权限可能包含以前被排除的列。",
+        "location": "Access Review → Changes → Detail column: someone else granted the same right as well; {grantors} is a list of account names."
+      },
+      "now_for_everyone": {
+        "value": "现在适用于所有人。",
+        "location": "Access Review → Changes → Detail column: the account now stands for everyone."
+      },
+      "also_includes": {
+        "value": "现在还包括 {rights}。",
+        "location": "Access Review → Changes → Detail column: the MySQL ALL PRIVILEGES row stands for more rights than before; {rights} is a list of privilege names."
+      },
+      "access_stays": {
+        "value": "此权限已不存在，但该帐户仍通过其他途径拥有相同的访问权限或其中一部分：{ways}。",
+        "location": "Access Review → Changes → Detail column: a grant is gone but the review shows the same or a wider right another way; {ways} is a list such as SELECT on hr.pay (staff)."
+      },
+      "another_way_in": {
+        "value": "此帐户已不存在，但同一个人现在可能以 {ways} 的身份进入。",
+        "location": "Access Review → Changes → Detail column: an account is gone, but the person may sign in as a group or as guest; {ways} is a list of account names."
+      },
+      "row_policies_may_open": {
+        "value": "行安全策略可以检查角色和权限，因此现在可能会看到更多行：{policies}。",
+        "location": "Access Review → Changes → Detail column: a grant is gone, and row security policies exist there; {policies} is a list of policy names."
+      },
+      "row_policies_unread": {
+        "value": "行安全策略可以检查角色和权限，而 {places} 的策略未能读取。现在可能会看到更多行。",
+        "location": "Access Review → Changes → Detail column: a grant is gone, and row security policies could not be read; {places} is a list of databases."
+      },
+      "may_be_taken_over": {
+        "value": "以下帐户现在可能可以更改此帐户，例如其密码：{accounts}。",
+        "location": "Access Review → Changes → Detail column: an account lost a powerful right that kept others from changing it; {accounts} is a list of account names."
+      },
+      "removed_means_grant": {
+        "value": "“已移除”表示这一行已不存在。该帐户可能仍能通过其他途径访问。",
+        "location": "Access Review → Changes → Notes above the list: shown when something was removed. The quoted word is the label access_review.change.removed."
+      },
+      "sign_in_rules_may_open": {
+        "value": "pg_hba.conf 中的登录规则提到了 {names}。现在适用另一条规则，它可能允许该帐户登录，或要求更少。",
+        "location": "Access Review → Changes → Detail column: someone left a PostgreSQL role that pg_hba.conf names; {names} is a list of role names."
+      },
+      "row_policies_changed": {
+        "value": "{places} 中的行安全策略与之前不同、数量过多无法比较，或未能读取。现在可能有人能看到更多行。",
+        "location": "Access Review → Changes → Notes above the list: row security policies differ between the two reviews, the list may be cut, or they were not read; {places} is a list of servers and databases."
+      },
+      "fixed_role_gone": {
+        "value": "SQLly 不了解角色 {role} 授予的全部内容，因此无法判断这改变了什么。",
+        "location": "Access Review → Changes → Detail column: someone left a role that came with the server; {role} is the name of the role."
+      },
+      "sign_in_rules_unread": {
+        "value": "未读取 pg_hba.conf 中的登录规则。现在可能适用另一条规则，从而允许该帐户进入或降低要求。",
+        "location": "Access Review → Changes → Detail column: someone left a PostgreSQL role and the rules in pg_hba.conf could not be read."
+      },
+      "no_changes_in_what_was_read": {
+        "value": "已读取的内容中没有更改。",
+        "location": "Access Review → Changes → Below the notes: shown in place of the list when the reviews are the same but something was not read or is unclear."
+      },
+      "only_row_policies": {
+        "value": "所比较的行中没有新增或移除访问权限。请查看有关行安全策略的说明。",
+        "location": "Access Review → Changes → Below the notes: shown in place of the list when only the row security policies changed or were not read."
+      }
     }
   },
   "settings": {
@@ -61847,7 +62685,7 @@
       },
       "hint": {
         "agent_read_only_safeguards": {
-          "value": "代理查询受到双重只读保护：SQLLY 会检查每条查询都是 SELECT，数据库则在始终回滚的只读事务中运行它（SQLite 上为仅查询模式；SQL Server 没有只读事务，因此改为回滚事务外加语句筛查）。",
+          "value": "代理查询受到双重只读保护：SQLLY 会检查每条查询都是 SELECT，数据库则在始终回滚的只读事务中运行它（SQLite 上为仅查询模式；SQL Server 没有只读事务，因此改为回滚事务外加语句筛查）。在 ClickHouse、Snowflake、BigQuery 和 Databricks 上，SQLLY 对语句的检查是唯一的保护。",
           "location": "Settings → AI → On device → Agent mode section: help text under Max agent turns explaining the two safeguards that keep the AI agent's database lookups read-only, with per-engine caveats."
         },
         "app_backend_help": {
@@ -65231,7 +66069,7 @@
           "location": "Settings → AI → MCP → External MCP servers → Server row test result: failure text after “✗” when the server's reply to the initialize request is not valid JSON."
         },
         "server_intro": {
-          "value": "允许 Claude Code、Cursor 和其他 MCP 客户端以只读方式使用你保存的连接。机密信息保存在系统密钥环中。生产连接默认被拒绝，除非你在下方通过应急访问解锁或授予完全访问权限。只读不仅由 SQLLY 的 SQL 检查保证，也由数据库本身强制执行：在 PostgreSQL、MySQL 和 MariaDB 中，每个查询都在始终回滚的只读事务中运行；在 SQLite 中以 query-only 模式运行；在 SQL Server 上（它没有只读事务）则使用回滚事务并逐条筛查语句。",
+          "value": "允许 Claude Code、Cursor 和其他 MCP 客户端以只读方式使用你保存的连接。机密信息保存在系统密钥环中。生产连接默认被拒绝，除非你在下方通过应急访问解锁或授予完全访问权限。只读不仅由 SQLLY 的 SQL 检查保证，也由数据库本身强制执行：在 PostgreSQL、MySQL 和 MariaDB 中，每个查询都在始终回滚的只读事务中运行；在 SQLite 中以 query-only 模式运行；在 SQL Server 上（它没有只读事务）则使用回滚事务并逐条筛查语句。在 ClickHouse、Snowflake、BigQuery 和 Databricks 上，SQLLY 对语句的检查是唯一的保护。",
           "location": "Settings → AI → MCP → SQLLY as an MCP server: introductory paragraph under the section title explaining that external AI tools can use saved connections read-only, production is refused, and how each database enforces read-only."
         },
         "server_s_answer_has_no_result": {
@@ -65425,16 +66263,28 @@
           "location": "Settings → AI → MCP → SQLLY as an MCP server: section heading for exposing saved queries and history as MCP resources."
         },
         "table_access_rules": {
-          "value": "模式与表允许/拒绝规则",
-          "location": "Settings → AI → MCP → SQLLY as an MCP server: section heading for global schema and table allow/deny glob rules."
+          "value": "AI 可以读取哪些表",
+          "location": "Settings → AI → MCP, below SQLLY as an MCP server: heading of the lists of allowed and denied tables, which agents over MCP, agent mode and AI cells in notebooks follow."
         },
         "table_allow_patterns": {
           "value": "允许模式（逗号分隔，可选）",
-          "location": "Settings → AI → MCP → SQLLY as an MCP server → Schema & table rules: label above the comma-separated allow patterns input."
+          "location": "Settings → AI → MCP → Which tables AI may read: label above the comma-separated allow patterns input."
         },
         "table_deny_patterns": {
           "value": "拒绝模式（逗号分隔，始终优先）",
-          "location": "Settings → AI → MCP → SQLLY as an MCP server → Schema & table rules: label above the comma-separated deny patterns input."
+          "location": "Settings → AI → MCP → Which tables AI may read: label above the comma-separated deny patterns input."
+        },
+        "table_rules_hint": {
+          "value": "不含点的拒绝模式（如 hr）涵盖该名称的表，以及该名称的架构或数据库中的所有内容。*.hr 仅涵盖表。如果视图的定义中包含被拒绝的表，SQLLY 会拒绝该视图。如果数据库不显示视图的定义，请将该视图也加入拒绝模式。如果在数据库中查找失败，SQLLY 也会拒绝查询，并且可能拒绝它无法读取的视图。它不检查函数读取的内容、数据库链接，以及以自身名称指定的分区。对于分区，可以使用 salaries* 这样的模式。",
+          "location": "Settings → AI → MCP → Which tables AI may read: small hint below the deny patterns input that says what a pattern without a dot covers and what happens with views. hr and *.hr are example patterns and stay as they are."
+        },
+        "table_rules_scope": {
+          "value": "这些模式适用于通过 MCP 连接的代理、AI 面板中的代理模式以及笔记本中的 AI 单元格。聊天提问、SQL 生成和补全仍可能使用被拒绝的表的名称。代理模式和笔记本遵循此页面上的规则，但不遵循 .sqlly-mcp.json 文件中的规则。",
+          "location": "Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. .sqlly-mcp.json is a file name and stays as it is."
+        },
+        "table_rules_scope_app_store": {
+          "value": "这些模式适用于 AI 面板中的代理模式以及笔记本中的 AI 单元格。聊天提问、SQL 生成和补全仍可能使用被拒绝的表的名称。",
+          "location": "Mac App Store edition → Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. Other apps can't connect to this edition over MCP, so it doesn't mention them."
         },
         "http_access": {
           "value": "HTTP 访问",
@@ -68451,11 +69301,11 @@
       },
       "delete_all_confirm": {
         "value": "是，删除所有数据",
-        "location": "Delete all SQLLY data confirmation (system alert) → Confirm button: destructive confirm button that wipes every SQLLY setting, connection, credential and unsaved query and then closes the app."
+        "location": "Delete all SQLLY data confirmation (system alert) → Confirm button: destructive confirm button that deletes SQLLY's settings, connections, history and unsaved queries and then closes the app; some saved passwords stay, as the message says."
       },
       "delete_all_description": {
-        "value": "我们将永久删除与此应用相关的所有数据，然后关闭 SQLLY。未保存的查询也会被删除。下次打开 SQLLY 时，它将回到出厂状态。此操作无法撤销。",
-        "location": "Delete all SQLLY data confirmation (system alert) → Message body: explanatory body text opened from Settings → Advanced → Clear all data, warning that the reset is permanent, deletes unsaved queries and quits the app."
+        "value": "这将删除此计算机上 SQLLY 的设置、连接、历史记录、未保存的查询、计划的笔记本、访问审查和快照，以及 Microsoft Entra 登录信息和已保存 SQL 账户的密码。请再打开一次 SQLLY 以完成删除。此操作无法撤销。\n\n部分内容会保留，例如 SQLLY 账户登录、其他密码和密钥，以及系统计划程序中的笔记本条目。删除方法（有些需在继续之前进行）：sqlly.app/docs 上的“Clear all data”。",
+        "location": "Delete all SQLLY data confirmation (system alert) → Message body: opened from Settings → Workspace → Advanced → Clear all data. Says what is deleted, that the app has to be opened once more, and that some things stay. Keep it short, the alert has to fit a small screen. “Clear all data” is the title of a page in the English docs; keep it in English."
       },
       "delete_all_failed": {
         "value": "无法删除所有应用数据：{error}",
@@ -68464,6 +69314,26 @@
       "delete_all_title": {
         "value": "删除所有 SQLLY 数据？",
         "location": "Delete all SQLLY data confirmation (system alert) → Alert title: title of the critical alert opened from Settings → Advanced → Clear all data, asking whether to erase all app data."
+      },
+      "clear_blocked_title": {
+        "location": "Clear all data refused (dialog with one button) → Title: shown in place of the deletion while a transaction, a data change, a masked copy or another tool that writes to a server is open. Nothing has been deleted.",
+        "value": "请先完成未结束的工作"
+      },
+      "clear_blocked_jobs": {
+        "location": "Clear all data refused (dialog with one button) → Body text, line about running tools: {job} lists the titles of the tools at work, e.g. Data Transfer, Run SQL File.",
+        "value": "仍在运行：{job}。"
+      },
+      "clear_blocked_description": {
+        "location": "Clear all data refused (dialog with one button) → Body text, last paragraph: says why nothing was deleted and what to do first. It stands below one line for each kind of open work.",
+        "value": "仍有未完成的工作时，SQLLY 无法清除其数据。请先提交或回滚未提交的更改，并等待正在运行的作业完成或将其停止，然后重试。"
+      },
+      "clear_blocked_close": {
+        "location": "Clear all data refused (dialog with one button) → The only button: closes the dialog. The app stays open.",
+        "value": "确定"
+      },
+      "delete_all_with_bridge": {
+        "value": "此计算机上的 SQLLY 桥接设置也会被删除。",
+        "location": "Delete all SQLLY data confirmation (system alert) → Message body: paragraph added on macOS and Windows, where the bridge (the separate sqlly-bridge program for remote connections) keeps its setup in the same folder as the app."
       },
       "deploy_cart_unavailable": {
         "value": "部署清单不可用",
@@ -68553,6 +69423,46 @@
         "value": "重置应用数据不可用",
         "location": "Delete all SQLLY data → Status bar (browser build): clause saying the app-data reset is unavailable, inserted as {feature} into the browser-preview notice that becomes {notice} in the reset error."
       },
+      "reset_elsewhere_message": {
+        "value": "在另一个打开的 SQLLY 中选择了“清除所有数据”。请也退出此 SQLLY，然后打开一次 SQLLY 以完成删除。在此之前在这里保存的内容可能会被删除。",
+        "location": "Message in a running app after Delete all SQLLY data was confirmed in another running copy (system alert) → Message body: text of the native alert. Clear all data is the red button in Settings → Workspace → Advanced."
+      },
+      "reset_elsewhere_title": {
+        "value": "请也退出此 SQLLY",
+        "location": "Message in a running app after Delete all SQLLY data was confirmed in another running copy (system alert) → Alert title: headline of the native alert."
+      },
+      "reset_unfinished_close": {
+        "value": "确定",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Button: the only button, closes the alert."
+      },
+      "reset_unfinished_files": {
+        "value": "以下文件仍然存在，可能是因为其他程序正在使用它们：\n\n{files}\n\n请关闭所有其他 SQLLY 窗口以及使用 SQLLY 的所有程序，例如 sqlly-cli 或 AI 助手。然后在设置中再次选择“清除所有数据”。",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Message body: {files} is a list of full file paths, one per line; Clear all data is the red button in Settings → Workspace → Advanced."
+      },
+      "reset_unfinished_marker": {
+        "value": "SQLLY 无法将此次删除标记为已完成。下次启动时，SQLLY 会再次删除所有数据，包括你现在设置的内容。要避免这种情况，请退出 SQLLY 并删除此文件：\n\n{path}",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Message body: paragraph shown when the app could not record that the deletion is over; {path} is the full path of the file to delete."
+      },
+      "reset_unfinished_more": {
+        "value": "…以及另外 {count} 个",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Message body: last line of the list of file paths; {count} is how many further files are not listed."
+      },
+      "reset_unfinished_running": {
+        "value": "您选择“清除所有数据”时 SQLLY 已删除的内容不会恢复，但可能仍有一些文件存在。本次启动时，另一个 SQLLY 处于打开状态，可能又保存了数据，因此没有继续删除。请退出它，然后在设置中再次选择“清除所有数据”。",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Message body: paragraph shown when a second copy of the app was running, so the last cleanup was left out; Clear all data is the red button in Settings → Workspace → Advanced."
+      },
+      "reset_unfinished_title": {
+        "value": "未能删除所有 SQLLY 数据",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Alert title: shown when some of the app's files could not be deleted."
+      },
+      "reset_unknown_files": {
+        "value": "SQLLY 无法判断目录文件夹中的以下文件或文件夹是否由它创建，因此未作改动：\n\n{files}\n\n如果不需要，请自行删除。",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Message body: paragraph about files or folders in a schema catalog folder the user chose that may belong to another program; {files} is a list of full paths, one per line."
+      },
+      "reset_unknown_title": {
+        "value": "目录文件夹中的部分文件已保留",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Alert title: shown when everything of SQLLY's own is deleted and only files that may belong to another program are named."
+      },
       "results_window_failed": {
         "value": "无法打开结果窗口",
         "location": "Workbench → Status bar: error shown when Detach Results to Window could not create the separate results window; the results stay in the query tab."
@@ -68588,6 +69498,46 @@
       "unlocked_one_minute": {
         "value": "生产写入已解锁 1 分钟",
         "location": "Workbench → Status bar: confirmation shown after Unlock Production Writes for 1 Minute; writes on the production connection run without the extra confirmation for one minute."
+      },
+      "transaction_quit_title": {
+        "value": "仍有打开的事务",
+        "location": "Quit or close-window confirmation dialog → open manual transaction: dialog title."
+      },
+      "transaction_quit_description": {
+        "value": "如果现在退出，查询标签页中未提交的更改将被回滚。",
+        "location": "Quit confirmation dialog → open manual transaction: body text shown when the user quits SQLLY while a query tab has uncommitted changes."
+      },
+      "transaction_close_description": {
+        "value": "如果现在关闭此窗口，其查询标签页中未提交的更改将被回滚。",
+        "location": "Close-window confirmation dialog → open manual transaction: body text shown when the user closes a window whose query tabs have uncommitted changes."
+      },
+      "transaction_close_confirm": {
+        "value": "回滚并关闭",
+        "location": "Close-window confirmation dialog → open manual transaction: button that closes the window and rolls back."
+      },
+      "transaction_quit_cancel": {
+        "value": "取消",
+        "location": "Quit or close-window confirmation dialog → open manual transaction: button that closes the dialog and keeps everything open."
+      },
+      "job_quit_title": {
+        "value": "SQLLY 仍在向服务器写入",
+        "location": "Quit confirmation dialog → running tool: dialog title when a tool such as Data Transfer or Run SQL File is still writing to a database or server."
+      },
+      "job_quit_description": {
+        "value": "仍在运行：{job}。如果现在退出，工作会中途停止。已写入的内容可能保留，其余部分将缺失。",
+        "location": "Quit confirmation dialog → running tool: body text; {job} lists the titles of the tools at work, e.g. Data Transfer, Run SQL File."
+      },
+      "commit_quit_title": {
+        "value": "服务器尚未确认提交",
+        "location": "Quit or close-window confirmation dialog → unanswered commit: dialog title while the server has not answered the COMMIT of a query tab."
+      },
+      "commit_quit_description": {
+        "value": "如果现在停止等待，SQLLY 无法判断更改是否已保存。请随后检查数据。",
+        "location": "Quit or close-window confirmation dialog → unanswered commit: body text while the server has not answered the COMMIT of a query tab."
+      },
+      "commit_close_confirm": {
+        "value": "仍然关闭",
+        "location": "Close-window confirmation dialog → unanswered commit: button that closes the window without waiting for the server's answer."
       }
     },
     "connections": {
@@ -68850,6 +69800,10 @@
       "query_opened": {
         "value": "已从链接打开查询 — 在运行前请检查",
         "location": "Workbench → Status bar: message shown after a sqlly:// query link from outside the app opens its SQL in a new query tab on the named connection."
+      },
+      "other_file": {
+        "value": "此连接对应一个文件，而请求指定了另一个文件。请先为另一个文件创建连接。",
+        "location": "Workbench → Status bar: error when a link or the header of a SQL file names another database file than the connection it is for."
       }
     },
     "delete_connection": {
@@ -68957,6 +69911,18 @@
       }
     },
     "execute": {
+      "actual_plan_only_reads": {
+        "location": "Workbench → Status bar: error shown when an actual execution plan is requested for a data-changing statement on a connection that allows only SELECT or only approved changes, where neither Run nor an estimated plan would work.",
+        "value": "未运行任何内容。实际计划会真正执行该语句，而此连接受到保护，不允许这样做。"
+      },
+      "actual_plan_runs_statement": {
+        "location": "Workbench → Status bar: error shown when an actual execution plan is requested for a data-changing statement on a connection that asks before data changes or is locked for production.",
+        "value": "未运行任何内容。实际计划会真正执行该语句，而此连接受到保护，不允许这样做。请使用估计计划，或使用“运行”。"
+      },
+      "agent_grant_database": {
+        "location": "Workbench → Status bar: error shown when a change that an AI agent proposed is for another database than the one open on that connection, so it was not run. {approved} is the database the change is for, {open} the open one.",
+        "value": "未执行任何操作。您批准此更改时针对的是数据库 {approved}，但现在打开的是 {open}。"
+      },
       "agent_grant_mismatch": {
         "value": "代理写入权限不匹配 — 未执行任何操作",
         "location": "Workbench → Status bar: error shown when SQL proposed by the AI assistant or an MCP agent no longer matches the write approval it was granted (edited text or different connection), so the run was refused and nothing executed."
@@ -68981,9 +69947,25 @@
         "value": "自动刷新不支持在多个目标上运行",
         "location": "Workbench → Status bar: error shown when a query tab with auto-refresh turned on is run on several connections at once; auto-refresh only works with a single connection."
       },
+      "changed_while_connecting": {
+        "location": "Editor → Status bar: info after Run waited for the sign-in of the tab's own connection and the text or selection was changed meanwhile; {tab} is that connection, e.g. Shop / sales.",
+        "value": "未执行任何操作。窗口现已连接到此标签页所属的 {tab}，但标签页在此期间已被更改。请检查文本，然后重新运行。"
+      },
       "confirm_mutation": {
         "value": "确认变更",
         "location": "Workbench → Status bar: short info prompt shown when a single-connection query that changes data opens the data-change review dialog (no AI review required); asks the user to confirm or cancel the change."
+      },
+      "confirmed_for_other_connection": {
+        "location": "Editor → data-change review dialog → Execute → Status bar: error when the connection or database changed while the dialog was open; {tab} and {window} are places such as Shop / sales.",
+        "value": "未执行任何操作。您是针对 {tab} 确认的，但现在会在 {window} 上运行。请连接到 {tab}，重新运行并在那里确认。"
+      },
+      "connection_changed_before_run": {
+        "location": "Editor → notification at the bottom right and Status bar: shown when Run waited for the sign-in of the tab's connection and that connection was changed, disconnected or deleted meanwhile.",
+        "value": "未执行任何操作。在运行等待登录期间，此标签页的连接已被更改。请检查连接，然后重新运行。"
+      },
+      "connected_run_again": {
+        "location": "Editor → notification at the bottom right and Status bar: shown after Run or a plan in a tab that belongs to another server or database than the window was on; {place} is that place, e.g. Shop / sales.",
+        "value": "此标签页属于 {place}。SQLly 已切换到该处，但未执行任何操作。请再次按“运行”以在该处运行。"
       },
       "count_cte_unsupported": {
         "value": "计算总行数无法包裹 CTE",
@@ -69141,6 +70123,18 @@
         "value": "影响了 {count} 行",
         "location": "AI assistant / MCP agent → write proposal record and audit log: plural note saved when an approved agent write runs and zero or several rows were changed; {rows} is the affected row count."
       },
+      "rows_from_other_connection": {
+        "location": "Results grid → editing, pasting, inserting, deleting or saving rows → Status bar and notification at the bottom right: shown when the rows came from another connection or database than the window is on; {tab} and {window} are places such as Shop / sales.",
+        "value": "未更改任何内容。这些行来自 {tab}，但窗口已连接到 {window}。请连接到 {tab}，然后重试。"
+      },
+      "rows_of_earlier_run": {
+        "location": "Results grid → editing, pasting, inserting, deleting or saving rows → Status bar and notification at the bottom right: shown for the results of an earlier run or from history.",
+        "value": "无法在此处编辑先前运行的行，因为 SQLly 不知道它们来自哪个数据库。要编辑这些行，请重新运行查询。"
+      },
+      "rows_read_before_use": {
+        "location": "Results grid → editing, pasting, inserting, deleting or saving rows → Status bar and notification at the bottom right: shown when the script had a USE after the statement that read the rows.",
+        "value": "无法编辑这些行，因为脚本在读取它们之后切换到了另一个数据库。要编辑这些行，请单独运行该查询。"
+      },
       "snapshot_read_only": {
         "value": "SQLLY 导出标签是只读快照，无法执行查询",
         "location": "Workbench → Status bar: info message shown when the user tries to run a query in a tab opened from a saved SQLLY result export, which only displays a frozen snapshot and has no connection to execute on."
@@ -69204,6 +70198,10 @@
       "tab_closed_before_token": {
         "value": "查询选项卡在令牌到达前已关闭",
         "location": "Workbench → Status bar: info message shown when a query was waiting for a sign-in access token (Microsoft Entra ID or cloud IAM) and its tab was closed before the token arrived, so the run is dropped."
+      },
+      "tab_on_other_connection": {
+        "location": "Editor → Status bar: error after Run when the tab's own connection could not be opened and the window is on another; {tab} and {window} are places such as Shop / sales.",
+        "value": "未执行任何操作。此标签页属于 {tab}，但窗口已连接到 {window}。请连接到 {tab}，或为此标签页选择其他连接，然后重新运行。"
       },
       "target_cancelled": {
         "value": "[{name}] 已取消",
@@ -70199,6 +71197,14 @@
       }
     },
     "mcp": {
+      "already_handled": {
+        "location": "Workbench → Status bar: info message when an approved change of an external AI agent is not sent, because it was already sent, declined or expired, perhaps in another SQLly window.",
+        "value": "此更改已处理过。SQLly 未发送它。"
+      },
+      "claim_failed": {
+        "location": "Workbench → Status bar: error when an approved change of an external AI agent is not sent, because SQLly could not first write to disk that it is being sent; {error} is the reason, for example a full disk.",
+        "value": "SQLly 未发送此更改,因为无法事先保存记录:{error}"
+      },
       "command_run": {
         "location": "Workbench → Status bar: info message after an external AI agent asked, through the MCP server, to open one of the app's tools.",
         "value": "从 MCP 客户端运行了命令"
@@ -70206,6 +71212,10 @@
       "diagram_opened": {
         "location": "Workbench → Status bar: info message after an external AI agent asked, through the MCP server, for a database diagram and it opened in a new tab.",
         "value": "从 MCP 客户端打开了图表"
+      },
+      "one_at_a_time": {
+        "location": "Workbench → Status bar: info message when the user opens or approves a change of an external AI agent while another change still runs or waits for an answer.",
+        "value": "另一项更改仍在运行或等待您的答复。请先完成它。"
       },
       "production_rejected": {
         "location": "Workbench → Status bar: error shown when a request from an external AI agent through the MCP server targeted a production connection it may not use, and was rejected.",
@@ -70883,6 +71893,18 @@
       }
     },
     "staged_save": {
+      "made_elsewhere": {
+        "location": "Results grid → staged edits → adding one or Save Changes → Status bar and notification at the bottom right: shown when they were made on another server or database than the tab is on now; {tab} and {window} are places such as Shop / sales.",
+        "value": "这些更改是在 {tab} 上进行的，但此标签页现在位于 {window}。未保存任何内容。请返回 {tab} 进行保存，或放弃这些更改。"
+      },
+      "connection_deleted": {
+        "location": "Results grid → staged edits → adding one or Save Changes → Status bar and notification at the bottom right: shown when the connection they were made on was deleted; {tab} is a place such as Shop / sales.",
+        "value": "这些更改是在 {tab} 上进行的，但该连接已不存在。未保存任何内容。您只能放弃这些更改。"
+      },
+      "other_table": {
+        "location": "Results grid → staged edits → adding one → Status bar and notification at the bottom right: shown when it is in another table than the staged ones; {table} is their table, e.g. [dbo].[orders].",
+        "value": "{table} 仍有未保存的更改。请先保存或放弃这些更改，再编辑其他表。"
+      },
       "ai_pending": {
         "value": "等待 AI 审查…",
         "location": "Confirm Staged Changes dialog → AI review pending note: dimmed note under the SQL preview while the required AI review of the pending changes is still running; Save stays disabled until it finishes."
@@ -71526,8 +72548,8 @@
         "location": "Settings → Scheduled Dumps → Query export task: failure reason shown when the saved query is not a read-only SELECT and so will not run unattended; {query} is the query name, {reason} why it was refused."
       },
       "schedule_result_cancelled": {
-        "value": "已取消 — 部分输出位于 {path}",
-        "location": "Settings → Scheduled Dumps → Last result column: result recorded when a scheduled run was cancelled before it finished; {path} is the partial output file."
+        "value": "已取消，未写入文件",
+        "location": "Settings → Scheduled Dumps → Last result column: result recorded when a scheduled run was cancelled before it finished; it wrote no file."
       },
       "schedule_result_error": {
         "value": "错误：{error}",
@@ -71642,12 +72664,12 @@
         "location": "Tools → Tenant Scoping → Status bar: info message shown when Tenant Scoping is opened with no active connection; asks the user to connect to a database first."
       },
       "schedule_result_incomplete": {
-        "value": "不完整 — {tables} 中有部分行未能读取；旧文件已保留。输出位于 {path}",
-        "location": "Settings → Scheduled Dumps → Last result column: result when the rows of some tables could not be read to the end; {tables} lists them, {path} is the output file. Older files are kept."
+        "value": "不完整：无法读取 {objects} 的行或定义。旧文件已保留。已读取的内容位于 {path}",
+        "location": "Settings → Scheduled Dumps → Last result column: result when rows of some tables, or the definitions of some views or procedures, could not be read; {objects} lists them, {path} is the file or folder with what was read. Older files are kept."
       },
       "schedule_incomplete": {
-        "value": "{database} 的计划{kind}任务不完整：{tables} 中有部分行未能读取",
-        "location": "Workbench → Status bar: error shown when a scheduled task finished but could not read some tables to the end; {kind} is the task kind (dump, backup, or export), {database} the database, {tables} the tables."
+        "value": "{database} 的计划{kind}任务不完整：无法读取 {objects} 的行或定义",
+        "location": "Workbench → Status bar and bell: error shown when a scheduled task finished but could not read rows of some tables or the definitions of some views or procedures; {kind} is the task kind (dump, backup, or export), {database} the database, {objects} lists them."
       },
       "schedule_result_with_warnings": {
         "value": "{result} · 警告（{count}）：{warnings}",
@@ -71670,6 +72692,10 @@
       "uncommitted_prompt": {
         "value": "选项卡“{tab_name}”有 {count} 条未提交的语句。",
         "location": "Uncommitted transaction dialog → Message body: body text asking what to do with the open transaction; {tab_name} is the editor tab’s name and {count} the number of uncommitted statements."
+      },
+      "cancel_button": {
+        "value": "取消",
+        "location": "Uncommitted transaction dialog → Footer buttons (cancel): leaves the dialog without doing anything; the tab, its transaction and any unsaved connection settings stay as they are."
       }
     },
     "transactions": {
@@ -71681,13 +72707,21 @@
         "value": "开始手动事务失败",
         "location": "Editor → Manual commit mode → Status bar: error shown when SQLLY could not start the manual transaction on the server before running the statement."
       },
+      "cancel_kept_transaction": {
+        "value": "已发送取消请求。事务仍处于打开状态并保留先前的更改；语句本身可能已先执行完毕。",
+        "location": "Editor → Manual commit mode → Status bar: after Cancel, when the tab's transaction is still open. The cancelled statement may have finished before the cancel reached the server."
+      },
       "cancel_lost_transaction": {
-        "value": "事务丢失 — 连接中断；服务器已回滚",
-        "location": "Workbench → cancelled manual-transaction query: error shown when cancellation leaves the server transaction in the Lost state."
+        "value": "已取消。这也结束了该标签页的事务：未提交的更改已丢失。",
+        "location": "Workbench → cancelled manual-transaction query: error shown when cancelling the statement also ended the tab's transaction on the server."
       },
       "committed": {
         "value": "已提交 {count} 条语句",
         "location": "Editor → Manual commit mode → Status bar: success message shown after Transaction: Commit; {count} is the number of statements committed. Also the last count line of the Run SQL File summary after a script that ran as a single transaction."
+      },
+      "committed_in_doubt": {
+        "value": "已提交仍处于打开状态的更改。之前的一次运行失败，可能已经保存或丢弃了部分更改。请检查数据。",
+        "location": "Editor → Manual commit mode → Status bar: info after Commit when an earlier failed run contained a statement that may have ended the transaction."
       },
       "connect_manual": {
         "value": "连接到数据库以使用手动提交模式",
@@ -71696,6 +72730,10 @@
       "end_failed": {
         "value": "未能结束手动事务",
         "location": "Editor → Manual commit mode → Status bar: error shown when the commit or rollback request to the server could not be completed."
+      },
+      "ended_by_statement": {
+        "value": "此次运行结束了该标签页的事务，新事务已开始。在 MySQL 和 MariaDB 上，架构更改会提交其之前的所有内容。",
+        "location": "Editor → Manual commit mode → Toast notification: warning after a run that ended the tab's transaction although it did not start with COMMIT or ROLLBACK, e.g. CREATE TABLE on MySQL, or a script with its own COMMIT."
       },
       "forced_rollback": {
         "value": "此连接的环境会强制每次运行都回滚",
@@ -71706,8 +72744,20 @@
         "location": "Workbench → Toast notification: warning shown when an idle manual transaction is rolled back automatically; {tab} is the editor tab’s name and {minutes} how long it was idle."
       },
       "lost": {
-        "value": "事务丢失 — 连接中断；服务器已回滚",
-        "location": "Editor → Manual commit mode → Status bar: error shown when the connection dropped during an open manual transaction, so the server has rolled the transaction back."
+        "value": "该标签页的事务已在服务器上结束。未提交的更改已丢失。",
+        "location": "Editor → Manual commit mode → Status bar: error shown when the tab's open transaction no longer exists on the server (the connection dropped, an error such as a deadlock ended it, or the connection was edited)."
+      },
+      "lost_before_run": {
+        "value": "事务已不存在，其未提交的更改也已丢失。如仍需要，请重做这些更改。没有执行任何内容；再次运行将开始新事务。",
+        "location": "Editor → Manual commit mode → Status bar: error when a run was held back because the tab's transaction no longer exists on the server."
+      },
+      "lost_unsure": {
+        "value": "标签页的事务已结束，SQLLY 无法判断其更改是否已保存。请先检查数据，再重做更改。",
+        "location": "Editor → Manual commit mode → Status bar: error when the tab's transaction ended in a run that may have committed it, or when a run was held back because of that."
+      },
+      "manual_browser_unavailable": {
+        "location": "Editor toolbar → Transaction mode badge: tooltip and status-bar reason shown when manual commit mode is unavailable because SQLly runs in a web browser (the browser version or SQLly Embedded).",
+        "value": "浏览器中无法使用手动提交模式"
       },
       "manual_enabled": {
         "value": "手动提交模式",
@@ -71717,6 +72767,10 @@
         "value": "中继连接不支持手动提交模式",
         "location": "Editor toolbar → Transaction mode badge: tooltip and status-bar reason shown when manual commit mode is unavailable because the connection goes through a relay bridge."
       },
+      "maybe_ended": {
+        "value": "此次运行失败，但其中包含会结束事务的语句。先前的更改可能已经保存或丢弃。请先检查数据再继续。",
+        "location": "Editor → Manual commit mode → Toast notification: warning after a failed run that contained a COMMIT, a ROLLBACK or, on MySQL and MariaDB, a schema change; SQLLY cannot tell whether the run got that far."
+      },
       "no_active_connection": {
         "value": "没有活动连接",
         "location": "Workbench → Status bar → Read-only chip → Unlock: info message shown when the user tries to unlock writes but no connection is active."
@@ -71724,6 +72778,34 @@
       "not_read_only": {
         "value": "活动连接不是只读的",
         "location": "Workbench → Status bar → Read-only chip → Unlock: info message shown when unlocking writes is requested but the active connection is not a read-only connection."
+      },
+      "nothing_open": {
+        "value": "没有打开的事务，因此这次没有提交或回滚任何内容。您之前运行的语句已经结束了事务，并保存或丢弃了其中的更改。",
+        "location": "Editor → Manual commit mode → Status bar: info after Commit or Rollback when the server had no open transaction, for example after a schema change on MySQL or the user's own COMMIT or ROLLBACK."
+      },
+      "open_elsewhere": {
+        "value": "此标签页的事务仍在 {place} 上打开。请先提交或回滚。",
+        "location": "Editor → Manual commit mode → Status bar: error when the tab now points to another connection or database than its open transaction; {place} is where the transaction is open, e.g. Shop / sales. Nothing was run."
+      },
+      "plan_outside": {
+        "value": "实际计划会在另一个连接上运行该语句并立即提交，不在此标签页的事务之内。未运行任何内容。请使用估计计划，或将标签页切换为自动提交 (A)。",
+        "location": "Editor → Manual commit mode → Status bar: error when asking for the actual execution plan of a statement that changes data in a tab in manual commit mode. A = the badge for auto commit in the toolbar."
+      },
+      "unstopped": {
+        "location": "Query run → Cancel → Notification: a cancelled SQL Server statement may still be running because the server was not told or did not confirm. {connection} = name of the connection.",
+        "value": "已在此处取消，但“{connection}”未确认。服务器仍可能执行完该语句。再次运行前请检查数据。"
+      },
+      "unstopped_in_transaction": {
+        "location": "Query run in manual commit mode → Cancel → Notification: a cancelled SQL Server statement may still be running; another message tells what became of the transaction. {connection} = name of the connection.",
+        "value": "已在此处取消，但“{connection}”未确认。服务器会回滚未提交的内容，这可能需要一点时间，在此之前会保留锁。"
+      },
+      "cell_read_only": {
+        "location": "SQL notebook → Manual commit mode → Status bar and cell: error when a read-only cell is run in a tab in manual commit mode. A = the badge for auto commit in the toolbar.",
+        "value": "此单元格为只读，无法在事务中运行。未执行任何内容。请允许该单元格写入，或将标签页切换为自动提交 (A)。"
+      },
+      "procedure_outside": {
+        "value": "过程面板会在此标签页的事务之外自行提交。未运行任何内容。请先提交或回滚，然后将标签页切换为自动提交 (A)。",
+        "location": "Editor → Manual commit mode → Status bar: error when running a procedure with the procedure panel in a tab in manual commit mode. A = the badge for auto commit in the toolbar."
       },
       "production_commit_locked": {
         "value": "生产环境为只读 — 请先解锁写入再提交",
@@ -71745,6 +72827,14 @@
         "value": "已回滚",
         "location": "Editor → Manual commit mode → Status bar: short success message shown after Transaction: Rollback discards the tab’s uncommitted statements."
       },
+      "rolled_back_in_doubt": {
+        "value": "已回滚仍处于打开状态的更改。之前的一次运行失败，可能已经保存了部分更改。请检查数据。",
+        "location": "Editor → Manual commit mode → Status bar: info after Rollback when an earlier failed run contained a statement that may have ended the transaction."
+      },
+      "row_edit_outside": {
+        "value": "行编辑会在另一个连接上保存并立即提交，不在此标签页的事务之内。未保存任何内容。请先提交或回滚，然后将标签页切换为自动提交 (A) 再保存。",
+        "location": "Results grid → editing a row or saving staged edits in a tab in manual commit mode → Status bar: error. Staged edits stay in the grid. A = the badge for auto commit in the toolbar."
+      },
       "select_only": {
         "value": "此连接仅允许 SELECT",
         "location": "Editor toolbar → Transaction mode badge: tooltip and status-bar reason shown when manual commit mode is unavailable because the connection only allows SELECT statements."
@@ -71756,6 +72846,18 @@
       "wait_for_statement": {
         "value": "请等待正在运行的语句完成",
         "location": "Editor → Manual commit mode → Status bar: error shown when Commit or Rollback is requested while a statement is still running in the tab; the user must wait for it to finish."
+      },
+      "workspace_blocked": {
+        "value": "某个标签页有未提交更改的打开事务。请先提交或回滚，再打开其他工作区。",
+        "location": "Workspaces dialog → Open: error in the dialog when a query tab still has uncommitted changes in manual commit mode; opening a workspace closes all tabs."
+      },
+      "ended_by_run": {
+        "value": "本次运行结束了该标签页的事务，并已开始新事务。之前的更改可能已保存或已丢弃。继续之前请检查数据。",
+        "location": "Editor → Manual commit mode → Toast notification: warning on SQL Server and PostgreSQL after a run that ended the tab's transaction although it did not start with COMMIT or ROLLBACK, e.g. a procedure with its own COMMIT."
+      },
+      "committed_uncounted": {
+        "value": "已提交",
+        "location": "Editor → Manual commit mode → Status bar: success message after Transaction: Commit when the number of statements is not known, because one of them failed or was cancelled, or a run held several."
       }
     },
     "validation": {
@@ -72556,6 +73658,14 @@
       "pending": {
         "value": "手动 · {count} 待处理",
         "location": "Workbench → status bar → manual-commit chip: transaction mode followed by the number of uncommitted statements in {count}."
+      },
+      "pending_earlier_server": {
+        "value": "手动 · 先前服务器上 {count} 待处理",
+        "location": "Workbench → status bar → manual-commit chip after the connection's tunnel was edited: the open transaction is still on the server from before the edit; {count} is the number of uncommitted statements. Keep it short."
+      },
+      "pending_elsewhere": {
+        "value": "手动 · {place} 上 {count} 待处理",
+        "location": "Workbench → Status bar → Manual-commit chip: text when the tab points to another connection or database than its open transaction; {count} is the number of uncommitted statements, {place} where it is open, e.g. Shop / sales. Keep it short."
       }
     },
     "update": {
@@ -73440,8 +74550,8 @@
         "location": "Workbench → Query toolbar: tooltip on the Commit button shown in manual commit mode, which commits the tab's open transaction to the database."
       },
       "lost_tooltip": {
-        "value": "事务丢失 — 重新运行以启动新事务",
-        "location": "Workbench → Query toolbar: tooltip on the transaction-mode badge when the tab's manual transaction was lost (e.g. the session dropped); running again starts a new one."
+        "value": "此标签页的事务已结束，先前的更改可能需要重做。下一次运行会被拦下一次；再次运行将开始新事务。",
+        "location": "Workbench → Query toolbar: tooltip on the transaction-mode badge when the tab's manual transaction no longer exists on the server."
       },
       "manual_tooltip": {
         "value": "手动提交模式 — 点击切换到自动提交",
@@ -73454,6 +74564,10 @@
       "rollback_tooltip": {
         "value": "回滚事务",
         "location": "Workbench → Query toolbar: tooltip on the Rollback button in manual commit mode, which rolls back (discards) the tab's open transaction."
+      },
+      "committing_label": {
+        "value": "正在提交…",
+        "location": "Workbench → Query toolbar: text on the disabled Commit button in manual commit mode while the server has not answered the commit yet. Keep it short."
       }
     },
     "sqlcmd": {
@@ -84305,6 +85419,10 @@
         "value": "有两个通道都名为 {lane}。",
         "location": "Lance Studio → Index Autopsy → Setup tab → validation warning: shown when two approximate lanes share a name; {lane} is the repeated name."
       },
+      "validation_lane_name_reserved": {
+        "value": "{lane} 不能用作通道名称。请不要使用斜杠，并选择 SQLly 自身未使用的名称。",
+        "location": "Lance Studio → Index Autopsy → Setup tab → validation warning: shown when a typed lane name contains a slash or is one of the app’s own internal lane names; {lane} is the typed name."
+      },
       "validation_lane_id_empty": {
         "value": "每个近似通道都需要名称。",
         "location": "Lance Studio → Index Autopsy → Setup tab → validation warning: shown when an approximate lane has no name."
@@ -84883,7 +86001,7 @@
       },
       "lane_id_column": {
         "value": "通道",
-        "location": "Lance Studio → Index Autopsy → Setup tab → Approximate lanes row: label above the read-only lane name such as ann_nprobes_4."
+        "location": "Lance Studio → Index Autopsy → Setup tab → Approximate lanes row: label above the editable lane name, whose placeholder is the built-in name."
       },
       "lanes_label": {
         "value": "近似通道",
@@ -85132,6 +86250,10 @@
       "context_sdk_not_built": {
         "value": "未构建",
         "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: fallback shown in the SDK versions row when the LanceDB library was not built into this binary."
+      },
+      "queries_for_label": {
+        "value": "查询 · {configuration}",
+        "location": "Lance Studio → Index Autopsy → Results tab: title above the grid with one row per sampled query, naming the selected index configuration."
       }
     },
     "import": {
@@ -90333,6 +91455,18 @@
         "result_reranked": {
           "value": "已使用 `{model}` 重排（`_rerank_score`：越高越好）。",
           "location": "Lance table tab → Search section → search playground: provenance line shown above hybrid results when post-fusion cross-encoder reranking ran; {model} is the reranker model name."
+        },
+        "metric_binary_column": {
+          "value": "此列存储二进制向量，只能用汉明距离进行比较。",
+          "location": "Lance table tab → Search section → search playground: note under the metric dropdown when the chosen column stores binary vectors."
+        },
+        "error_reranker_top_n": {
+          "value": "请为重排序器的 Top N 输入大于零的整数，或将其留空。",
+          "location": "Lance table tab → Search section → search playground: validation error when the reranker's Top N input is not a whole number above zero."
+        },
+        "error_reranker_endpoint_secret": {
+          "value": "重排序器端点中包含密码或密钥。请先将其移到 API 密钥字段，再保存或复制。",
+          "location": "Lance table tab → Search section → search playground: validation error when saving a search or copying code while the reranker endpoint address holds a password or key."
         }
       },
       "execution_hybrid_rrf": {
@@ -90622,10 +91756,6 @@
         "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the dropdown of saved embedding provider profiles."
       },
       "hybrid": {
-        "custom_summary": {
-          "value": "混合搜索在 {ms} 毫秒内返回了 {rows} 行。",
-          "location": "Lance Search tab → Hybrid search results: summary line shown above results when custom hybrid fusion completes without reranking."
-        },
         "fusion_linear": {
           "value": "线性加权",
           "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting weighted linear fusion of vector and full-text scores."
@@ -90637,10 +91767,6 @@
         "fusion_strategy_label": {
           "value": "融合方式",
           "location": "Lance Search tab & Search Lab → Hybrid options: label above the fusion strategy dropdown (RRF vs Linear)."
-        },
-        "reranked_summary": {
-          "value": "重排后的混合搜索在 {ms} 毫秒内返回了 {rows} 行。",
-          "location": "Lance Search tab → Hybrid search results: summary line shown above results when hybrid search with a reranker completes."
         },
         "reranker_api_key_label": {
           "value": "重排器 API 密钥",
@@ -90698,26 +91824,10 @@
           "value": "10",
           "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the optional reranker top-N cutoff input."
         },
-        "rrf_k_label": {
-          "value": "RRF k",
-          "location": "Lance Search tab → Hybrid options: label above the Reciprocal Rank Fusion k constant input."
-        },
-        "running": {
-          "value": "正在运行混合搜索…",
-          "location": "Lance Search tab → Hybrid search results: progress note shown while a custom hybrid or reranked search is executing."
-        },
-        "text_query_required": {
-          "value": "请输入全文查询并选择用于混合搜索的文本列。",
-          "location": "Lance Search tab → Hybrid search validation: error shown when running custom hybrid search without a text query or FTS column."
-        },
         "vector_weight_label": {
           "value": "向量权重（0–1）",
           "location": "Lance Search tab & Search Lab → Hybrid options: label above the linear fusion vector weight input."
         }
-      },
-      "metric_selector_label": {
-        "value": "度量",
-        "location": "Lance Search tab → Options: label above the distance metric button group (L2, Cosine, Dot, Hamming)."
       },
       "vector_hint_binary": {
         "value": "二进制向量（{bytes} 字节）：输入 [0..255]、逗号分隔的字节或十六进制（例如 0x0102ff）。",
@@ -90742,6 +91852,14 @@
       "adhoc_model_placeholder": {
         "value": "text-embedding-3-small",
         "location": "Lance Search → Question bar: placeholder inside the model name input used with an ad-hoc query embedder."
+      },
+      "metric_cosine": {
+        "value": "余弦",
+        "location": "Lance Studio → Vector search controls, Search Playground, Search Lab and Retrieval Detective → Distance metric selectors and messages: name of the cosine distance metric."
+      },
+      "metric_dot": {
+        "value": "点积",
+        "location": "Lance Studio → Vector search controls, Search Playground, Search Lab and Retrieval Detective → Distance metric selectors and messages: name of the dot-product metric."
       }
     },
     "detective": {
@@ -107848,6 +108966,800 @@
       "finished_check": {
         "value": "已复制 {row_count} 行，有需要检查的事项",
         "location": "Tools → Masked Copy → Result: status and heading when no original was found but something needs a look"
+      }
+    }
+  },
+  "access_review": {
+    "tab_title": {
+      "value": "访问审查",
+      "location": "Workbench → Query tab strip: title of the Access Review tab."
+    },
+    "nav": {
+      "setup": {
+        "value": "审查",
+        "location": "Access Review tab → Left navigation: button that opens the page where a review is started or a saved one is opened."
+      },
+      "access": {
+        "value": "访问权限",
+        "location": "Access Review tab → Left navigation: button that opens the page listing every access assignment to decide on."
+      },
+      "changes": {
+        "value": "变更",
+        "location": "Access Review tab → Left navigation: button that opens the page listing what changed since an earlier review; a count in brackets may follow."
+      },
+      "people": {
+        "value": "人员",
+        "location": "Access Review tab → Left navigation: button that opens the page for looking up a person and the members of directory groups."
+      },
+      "evidence": {
+        "value": "证据",
+        "location": "Access Review tab → Left navigation: button that opens the page with gaps, exported files and the revoke script."
+      }
+    },
+    "header": {
+      "signing_in": {
+        "value": "正在登录。如果没有继续，原因显示在状态栏中。",
+        "location": "Access Review tab → Header strip above the page: shown while passwords and sign-ins are loaded before reading starts."
+      },
+      "starting": {
+        "value": "正在开始…",
+        "location": "Access Review tab → Header strip above the page: shown after sign-in, before the first server has been read."
+      },
+      "collecting": {
+        "value": "正在读取 {done}/{total}：{server} {database}",
+        "location": "Access Review tab → Header strip above the page: progress while access is read; {done} of {total} steps, then the {server} and {database} being read."
+      },
+      "collected_at": {
+        "value": "收集于 {time}",
+        "location": "Access Review tab → Header strip above the page: when the open review was collected; {time} is a UTC timestamp."
+      },
+      "decided": {
+        "value": "已决定 {decided}/{total}",
+        "location": "Access Review tab → Header strip above the page: how many access assignments have a decision."
+      },
+      "incomplete": {
+        "value": "不完整：查看缺少的内容",
+        "location": "Access Review tab → Header strip above the page: warning button that opens the list of what could not be read."
+      },
+      "unsaved": {
+        "value": "尚未保存：{reviews}。{error}",
+        "location": "Access Review tab → Header strip above the page: warning that stays until the reviews are written to disk; {reviews} is a list of review names."
+      },
+      "retry": {
+        "value": "重试",
+        "location": "Access Review tab → Header strip above the page: button beside the warning about unsaved reviews; saves them again."
+      },
+      "none_open": {
+        "value": "未打开审查",
+        "location": "Access Review tab → Header strip above the page: shown when no review is open."
+      },
+      "cancel": {
+        "value": "取消",
+        "location": "Access Review tab → Header strip above the page: button that stops the sign-in or reading in progress."
+      }
+    },
+    "setup": {
+      "new_heading": {
+        "value": "新建审查",
+        "location": "Access Review tab → Reviews page → New review: heading above the form."
+      },
+      "new_intro": {
+        "value": "读取登录名、角色、组成员和权限。不会更改服务器上的任何内容。",
+        "location": "Access Review tab → Reviews page → New review: explanation under the heading."
+      },
+      "name_label": {
+        "value": "名称",
+        "location": "Access Review tab → Reviews page → New review: label of the review name field."
+      },
+      "name_placeholder": {
+        "value": "例如：2026 年第四季度",
+        "location": "Access Review tab → Reviews page → New review: example in the empty review name field."
+      },
+      "connections_label": {
+        "value": "要读取的连接",
+        "location": "Access Review tab → Reviews page → New review: label above the list of saved connections with check boxes."
+      },
+      "no_connections": {
+        "value": "没有已保存的 SQL Server、PostgreSQL、MySQL 或 Oracle 连接。请先添加一个。",
+        "location": "Access Review tab → Reviews page → New review: shown in place of the connection list when none can be reviewed."
+      },
+      "databases_label": {
+        "value": "数据库",
+        "location": "Access Review tab → Reviews page → New review: label of the optional database list field."
+      },
+      "databases_placeholder": {
+        "value": "全部，或以逗号分隔的名称",
+        "location": "Access Review tab → Reviews page → New review: hint in the empty database list field."
+      },
+      "skip_system": {
+        "value": "不读取系统数据库",
+        "location": "Access Review tab → Reviews page → New review: check box to not read the server's own databases such as master or postgres."
+      },
+      "groups_file_label": {
+        "value": "来自文件的组成员（CSV：group、member、member_type）",
+        "location": "Access Review tab → Reviews page → New review: label above the choice of an optional CSV file with directory group members."
+      },
+      "groups_file_choose": {
+        "value": "选择文件…",
+        "location": "Access Review tab → Reviews page → New review: button that opens the file picker for the group members file."
+      },
+      "groups_file_clear": {
+        "value": "移除",
+        "location": "Access Review tab → Reviews page → New review: button that stops using the chosen group members file."
+      },
+      "groups_file_loaded": {
+        "value": "{file}，组数：{count}",
+        "location": "Access Review tab → Reviews page → New review: the chosen group members file and how many groups it holds."
+      },
+      "collect": {
+        "value": "收集访问权限",
+        "location": "Access Review tab → Reviews page → New review: button that starts reading access."
+      },
+      "saved_heading": {
+        "value": "已保存的审查",
+        "location": "Access Review tab → Reviews page → Saved reviews: heading above the list."
+      },
+      "saved_empty": {
+        "value": "您收集的审查会加密保存在此计算机上，并显示在这里。",
+        "location": "Access Review tab → Reviews page → Saved reviews: shown when the list is empty."
+      },
+      "saved_unreadable": {
+        "value": "无法打开的已保存审查：{count}",
+        "location": "Access Review tab → Reviews page → Saved reviews: warning about files in the library that cannot be opened."
+      },
+      "saved_details": {
+        "value": "{time} · {servers} · 已决定 {decided}/{total}",
+        "location": "Access Review tab → Reviews page → Saved reviews: details after the review name; {time} is a UTC timestamp, {servers} a list of addresses."
+      },
+      "saved_open": {
+        "value": "打开",
+        "location": "Access Review tab → Reviews page → Saved reviews: button that opens the review on its row."
+      },
+      "saved_delete": {
+        "value": "删除",
+        "location": "Access Review tab → Reviews page → Saved reviews: button that asks to delete the review on its row."
+      },
+      "saved_delete_confirm": {
+        "value": "永久删除？",
+        "location": "Access Review tab → Reviews page → Saved reviews: the same button after the first click; a second click deletes."
+      },
+      "open_file": {
+        "value": "打开审查文件…",
+        "location": "Access Review tab → Reviews page → Saved reviews: button that opens a review file made by the command line or another computer."
+      }
+    },
+    "access": {
+      "search_placeholder": {
+        "value": "搜索帐户、权限或数据库",
+        "location": "Access Review tab → Access page: hint in the search field above the grid."
+      },
+      "filter_all": {
+        "value": "全部",
+        "location": "Access Review tab → Access page: filter button above the grid that shows every assignment."
+      },
+      "filter_undecided": {
+        "value": "未决定",
+        "location": "Access Review tab → Access page: filter button above the grid that shows only assignments without a decision."
+      },
+      "filter_elevated": {
+        "value": "高权限",
+        "location": "Access Review tab → Access page: filter button above the grid that shows only powerful rights."
+      },
+      "filter_flagged": {
+        "value": "帐户问题",
+        "location": "Access Review tab → Access page: filter button above the grid that shows only disabled, expired, orphaned or unused accounts."
+      },
+      "show_builtin": {
+        "value": "显示内置帐户（{count}）",
+        "location": "Access Review tab → Access page → Filter row: check box that also lists accounts the database creates for itself; {count} is how many rows they have."
+      },
+      "filter_new": {
+        "value": "自上次审查以来新增",
+        "location": "Access Review tab → Access page: filter button above the grid that shows only rights added since the earlier review."
+      },
+      "shown": {
+        "value": "显示 {shown}/{total}",
+        "location": "Access Review tab → Access page: how many rows the filters leave."
+      },
+      "nothing_shown": {
+        "value": "没有符合这些筛选条件的内容。",
+        "location": "Access Review tab → Access page: shown in place of the grid when no row matches the filters."
+      },
+      "server_wide": {
+        "value": "整个服务器",
+        "location": "Access Review tab → Access page: value of the Database column for rights that apply to the whole server."
+      },
+      "column_decision": {
+        "value": "决定",
+        "location": "Access Review tab → Access page: grid column header for keep, revoke or follow-up."
+      },
+      "column_account": {
+        "value": "帐户",
+        "location": "Access Review tab → Access page: grid column header for the login, user, role or group that holds the right."
+      },
+      "column_access": {
+        "value": "访问权限",
+        "location": "Access Review tab → Access page: grid column header for the right or role membership."
+      },
+      "column_elevated": {
+        "value": "级别",
+        "location": "Access Review tab → Access page: grid column header for how powerful the right is."
+      },
+      "column_people": {
+        "value": "人数",
+        "location": "Access Review tab → Access page: grid column header for how many people are in a directory group."
+      },
+      "column_flags": {
+        "value": "帐户备注",
+        "location": "Access Review tab → Access page: grid column header for facts about the account such as disabled."
+      },
+      "column_server": {
+        "value": "服务器",
+        "location": "Access Review tab → Access page: grid column header for the server address."
+      },
+      "column_database": {
+        "value": "数据库",
+        "location": "Access Review tab → Access page: grid column header for the database name."
+      },
+      "column_reviewer": {
+        "value": "审查人",
+        "location": "Access Review tab → Access page: grid column header for who decided."
+      },
+      "column_note": {
+        "value": "备注",
+        "location": "Access Review tab → Access page: grid column header for the reviewer’s note."
+      },
+      "column_last_time": {
+        "value": "上次决定",
+        "location": "Access Review tab → Access page: grid column header for the decision in the earlier review."
+      },
+      "selected": {
+        "value": "已选择：{count}",
+        "location": "Access Review tab → Access page → Decision bar under the grid: how many grid rows are selected."
+      },
+      "reviewer_placeholder": {
+        "value": "您的姓名",
+        "location": "Access Review tab → Access page → Decision bar under the grid: hint in the field for the name of the person deciding."
+      },
+      "note_placeholder": {
+        "value": "备注（可选）",
+        "location": "Access Review tab → Access page → Decision bar under the grid: hint in the optional note field."
+      },
+      "keep_button": {
+        "value": "保留",
+        "location": "Access Review tab → Access page → Decision bar under the grid: button that records Keep for the selected rows."
+      },
+      "revoke_button": {
+        "value": "标记为撤销",
+        "location": "Access Review tab → Access page → Decision bar under the grid: button that marks the selected rows for revoking; it changes nothing on the server."
+      },
+      "follow_up_button": {
+        "value": "需要跟进",
+        "location": "Access Review tab → Access page → Decision bar under the grid: button that marks the selected rows as needing follow-up."
+      },
+      "right_except": {
+        "value": "{right}（{columns} 除外）",
+        "location": "Access Review tab → Access, Changes and People pages: a right that leaves out some columns; {right} is a permission and table such as SELECT on dbo.pay, {columns} the column names."
+      }
+    },
+    "decision": {
+      "keep": {
+        "value": "保留",
+        "location": "Access Review tab → Access page: value shown for a decision that was to keep the access."
+      },
+      "revoke": {
+        "value": "撤销",
+        "location": "Access Review tab → Access page: value shown for a decision that was to revoke the access."
+      },
+      "follow_up": {
+        "value": "跟进",
+        "location": "Access Review tab → Access page: value shown for a decision that was to look into the access further."
+      }
+    },
+    "elevation": {
+      "none": {
+        "value": "普通",
+        "location": "Access Review tab → Access and Changes pages: value of the Level column for ordinary rights."
+      },
+      "elevated": {
+        "value": "高权限",
+        "location": "Access Review tab → Access and Changes pages: value of the Level column for broad rights over one database."
+      },
+      "critical": {
+        "value": "关键",
+        "location": "Access Review tab → Access and Changes pages: value of the Level column for control of the whole server."
+      }
+    },
+    "flags": {
+      "disabled": {
+        "value": "已禁用",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that is disabled."
+      },
+      "expired": {
+        "value": "已过期",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that has expired."
+      },
+      "orphaned": {
+        "value": "没有匹配的登录名",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that is a database user without a matching login."
+      },
+      "cannot_connect": {
+        "value": "无法连接",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that has no right to connect."
+      },
+      "temporarily_locked": {
+        "value": "暂时锁定",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that locked after too many failed sign-ins; the lock ends by itself."
+      },
+      "stale": {
+        "value": "近期未使用",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that has not signed in for a long time."
+      },
+      "system": {
+        "value": "内置",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that ships with the database engine."
+      },
+      "public": {
+        "value": "所有人",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that stands for everyone."
+      },
+      "directory_group": {
+        "value": "目录组",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that is a Windows or Entra group."
+      }
+    },
+    "detail": {
+      "elevated_by": {
+        "value": "因 {source} 而具有高权限",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: why the right is powerful; {source} is a role or permission name."
+      },
+      "created": {
+        "value": "创建于 {time}",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: when the account was created."
+      },
+      "last_login": {
+        "value": "上次登录 {time}",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: when the account last signed in."
+      },
+      "password_changed": {
+        "value": "密码更改于 {time}",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: when the password last changed."
+      },
+      "expires": {
+        "value": "到期时间 {time}",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: when the account expires."
+      },
+      "history_heading": {
+        "value": "决定记录",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: heading above every decision made on this row, newest first."
+      },
+      "history_line": {
+        "value": "{decision}：{reviewer}，{time}",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: one decision; {decision} is Keep, Revoke or Follow up."
+      }
+    },
+    "changes": {
+      "choose_intro": {
+        "value": "与早期审查比较：",
+        "location": "Access Review tab → Changes page: explanation above the buttons for choosing an earlier review."
+      },
+      "no_earlier": {
+        "value": "还没有其他已保存的审查。稍后再收集一次即可查看变更。",
+        "location": "Access Review tab → Changes page: shown when there is no other saved review."
+      },
+      "none": {
+        "value": "没有变更。",
+        "location": "Access Review tab → Changes page: shown when the two reviews are the same."
+      },
+      "unchanged": {
+        "value": "未变更的授权：{count}",
+        "location": "Access Review tab → Changes page: how many assignments are the same in both reviews."
+      },
+      "outstanding": {
+        "value": "上次标记为撤销但仍然存在：{count}",
+        "location": "Access Review tab → Changes page: warning about rights marked for revoking last time that still exist."
+      },
+      "unconfirmed_note": {
+        "value": "“未确认”表示两次审查中有一次无法读取该位置，因此变更可能并不真实。",
+        "location": "Access Review tab → Changes page: explains rows marked Not confirmed."
+      },
+      "server_wide": {
+        "value": "整个服务器",
+        "location": "Access Review tab → Changes page: value of the Database column for changes that apply to the whole server."
+      },
+      "column_change": {
+        "value": "变更",
+        "location": "Access Review tab → Changes page: grid column header for the kind of change."
+      },
+      "column_account": {
+        "value": "帐户",
+        "location": "Access Review tab → Changes page: grid column header for the account or person that changed."
+      },
+      "column_right": {
+        "value": "权限或组",
+        "location": "Access Review tab → Changes page: grid column header for the right, or the group someone joined or left."
+      },
+      "column_resource": {
+        "value": "对象",
+        "location": "Access Review tab → Changes page: grid column header for the object the right applies to."
+      },
+      "column_elevated": {
+        "value": "级别",
+        "location": "Access Review tab → Changes page: grid column header for how powerful the right is."
+      },
+      "column_server": {
+        "value": "服务器",
+        "location": "Access Review tab → Changes page: grid column header for the server address."
+      },
+      "column_database": {
+        "value": "数据库",
+        "location": "Access Review tab → Changes page: grid column header for the database name."
+      },
+      "column_detail": {
+        "value": "详细信息",
+        "location": "Access Review tab → Changes page: grid column header for an explanation of the change."
+      }
+    },
+    "change": {
+      "escalated": {
+        "value": "权限提升",
+        "location": "Access Review tab → Changes page: value of the Change column when an existing account gained stronger rights."
+      },
+      "added": {
+        "value": "新增",
+        "location": "Access Review tab → Changes page: value of the Change column when access is new."
+      },
+      "member_added": {
+        "value": "加入组",
+        "location": "Access Review tab → Changes page: value of the Change column when a person joined a directory group."
+      },
+      "removed": {
+        "value": "已移除",
+        "location": "Access Review tab → Changes page: value of the Change column when a grant is gone."
+      },
+      "member_removed": {
+        "value": "离开组",
+        "location": "Access Review tab → Changes page: value of the Change column when a person left a directory group."
+      },
+      "unconfirmed_addition": {
+        "value": "新增，未确认",
+        "location": "Access Review tab → Changes page: value of the Change column when access looks new but the earlier review was incomplete there."
+      },
+      "unconfirmed_removal": {
+        "value": "未发现，未确认",
+        "location": "Access Review tab → Changes page: value of the Change column when access was not seen but this review is incomplete there."
+      },
+      "access_stays": {
+        "value": "仍有访问权限",
+        "location": "Access Review → Changes → Change column: the grant is gone, but the account still has the access another way."
+      },
+      "effect_unknown": {
+        "value": "已移除，影响未知",
+        "location": "Access Review → Changes → Change column: the grant is gone, and SQLly cannot tell whether that gave more access."
+      }
+    },
+    "people": {
+      "lookup_heading": {
+        "value": "某个人可以访问什么？",
+        "location": "Access Review tab → People page: heading above the field for a person’s account name."
+      },
+      "person_placeholder": {
+        "value": "帐户名，例如 CORP\\lee",
+        "location": "Access Review tab → People page: hint in the field for a person’s account name."
+      },
+      "no_access": {
+        "value": "未找到 {person} 的访问权限。",
+        "location": "Access Review tab → People page: shown when the review holds nothing for the person."
+      },
+      "unread_groups": {
+        "value": "可能还有更多权限来自无法完整读取的组：{groups}",
+        "location": "Access Review tab → People page: warning that the person may be in groups nobody could read; {groups} is a list of names."
+      },
+      "incomplete": {
+        "value": "此次审查不完整，因此可能还有更多。",
+        "location": "Access Review tab → People page: warning under what one person can reach, when parts of the review could not be read."
+      },
+      "more_access": {
+        "value": "另有 {count} 项。证据文件列出全部内容。",
+        "location": "Access Review tab → People page: how many rights of the person are not listed."
+      },
+      "groups_heading": {
+        "value": "目录组中的人员",
+        "location": "Access Review tab → People page: heading above the directory groups and their members."
+      },
+      "no_groups": {
+        "value": "此审查中没有目录组拥有访问权限。",
+        "location": "Access Review tab → People page: shown when no directory group holds access."
+      },
+      "count": {
+        "value": "{count}",
+        "location": "Access Review tab → Access and People pages: number of people in a directory group, when the whole group was read."
+      },
+      "at_least": {
+        "value": "至少 {count}",
+        "location": "Access Review tab → Access and People pages: number of people in a directory group, when only part of the group was read."
+      },
+      "not_known": {
+        "value": "无法读取",
+        "location": "Access Review tab → Access and People pages: number of people in a directory group, when the group could not be read at all."
+      },
+      "more": {
+        "value": "另有 {count} 人",
+        "location": "Access Review tab → Access and People pages: how many members of a group are not listed."
+      },
+      "unverified": {
+        "value": "已列出 {count} 人，可能更多",
+        "location": "Access Review tab → Access and People pages: number of people SQL Server listed for a directory group; it may have left some out."
+      }
+    },
+    "evidence": {
+      "gaps_heading": {
+        "value": "无法读取的内容",
+        "location": "Access Review tab → Evidence page → What could not be read: heading above this section."
+      },
+      "gaps_none": {
+        "value": "范围内的所有服务器、数据库和目录组均已读取。",
+        "location": "Access Review tab → Evidence page → What could not be read: shown when nothing is missing."
+      },
+      "scope_failed": {
+        "value": "{place}：未读取",
+        "location": "Access Review tab → Evidence page → What could not be read: a server or database that could not be read; {place} names it."
+      },
+      "scope_partial": {
+        "value": "{place}：部分读取",
+        "location": "Access Review tab → Evidence page → What could not be read: a server or database that was read only in part; {place} names it."
+      },
+      "export_heading": {
+        "value": "证据文件",
+        "location": "Access Review tab → Evidence page → Evidence files: heading above this section."
+      },
+      "export_intro": {
+        "value": "写入一个文件夹，其中包含报告、电子表格、已运行的查询以及每个文件的哈希值。",
+        "location": "Access Review tab → Evidence page → Evidence files: what the folder holds."
+      },
+      "write": {
+        "value": "写入证据文件夹…",
+        "location": "Access Review tab → Evidence page → Evidence files: button that asks for a place and writes the folder."
+      },
+      "export_review": {
+        "value": "保存审查文件…",
+        "location": "Access Review tab → Evidence page → Evidence files: button that saves the review as one file."
+      },
+      "not_certification": {
+        "value": "报告记录数据库返回的内容和审查人的决定，并非认证。",
+        "location": "Access Review tab → Evidence page → Evidence files: limit stated under the buttons."
+      },
+      "sheet_heading": {
+        "value": "没有 SQLly 的审查人",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: heading above this section."
+      },
+      "sheet_intro": {
+        "value": "发送电子表格，请他们填写 keep、revoke 或 follow_up，然后导入。",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: how the spreadsheet is used; keep, revoke and follow_up are literal values."
+      },
+      "sheet_export": {
+        "value": "保存电子表格…",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: button that saves the spreadsheet."
+      },
+      "sheet_import": {
+        "value": "导入决定…",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: button that reads a filled-in spreadsheet."
+      },
+      "revoke_heading": {
+        "value": "撤销脚本",
+        "location": "Access Review tab → Evidence page → Revoke script: heading above this section."
+      },
+      "revoke_intro": {
+        "value": "SQLly 只编写此脚本，绝不会运行它。请自行阅读、测试并运行。",
+        "location": "Access Review tab → Evidence page → Revoke script: states that the script is never run by the app."
+      },
+      "revoke_none": {
+        "value": "没有标记为撤销的内容。",
+        "location": "Access Review tab → Evidence page → Revoke script: shown when no row is marked for revoking."
+      },
+      "revoke_copy": {
+        "value": "复制脚本",
+        "location": "Access Review tab → Evidence page → Revoke script: button that copies the script."
+      },
+      "revoke_save": {
+        "value": "保存脚本…",
+        "location": "Access Review tab → Evidence page → Revoke script: button that saves the script to a file."
+      },
+      "may_hide_heading": {
+        "value": "可能隐藏访问权限的限制",
+        "location": "Access Review tab → Evidence page → Limits: heading above limits that may hide access and need a decision."
+      },
+      "accept_intro": {
+        "value": "请消除这些限制，或为此审查接受它们。您的姓名和理由会写入报告。",
+        "location": "Access Review tab → Evidence page → Limits: explanation above the name and reason fields."
+      },
+      "accept_reason_placeholder": {
+        "value": "理由（可选）",
+        "location": "Access Review tab → Evidence page → Limits: hint in the optional field for why the limits are acceptable."
+      },
+      "accept": {
+        "value": "为此审查接受",
+        "location": "Access Review tab → Evidence page → Limits: button that accepts the limit above it for this review."
+      },
+      "accepted": {
+        "value": "由 {name} 接受，{time}",
+        "location": "Access Review tab → Evidence page → Limits: shown in place of the button once accepted; {time} is a UTC timestamp."
+      },
+      "not_covered_heading": {
+        "value": "此审查不涵盖的内容",
+        "location": "Access Review tab → Evidence page → Not covered: heading above what no such review can show for these servers."
+      },
+      "built_in_rights": {
+        "value": "显示服务器自带的权限（{count}）",
+        "location": "Access Review tab → Evidence page → Not covered: check box that unfolds the list of rights that came with the server; {count} is how many."
+      },
+      "built_in_more": {
+        "value": "还有 {count} 项；证据文件夹中的 built-in-rights.csv 列出了全部",
+        "location": "Access Review tab → Evidence page → Not covered: last line of the list when it is cut; built-in-rights.csv is a file name."
+      },
+      "sheet_questions": {
+        "value": "未记录：电子表格程序可能更改了这些姓名或备注。",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: warning above a list of rows after importing a spreadsheet."
+      },
+      "sheet_question": {
+        "value": "{account}，{access}：已记录“{recorded}”，电子表格中为“{sheet}”",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: one row of that list; {recorded} and {sheet} are a name, or a name and a note."
+      },
+      "sheet_questions_keep": {
+        "value": "保留已记录的内容",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: button that leaves the recorded names and notes as they are."
+      },
+      "sheet_questions_take": {
+        "value": "记录电子表格中的版本",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: button that records the names and notes from the spreadsheet."
+      },
+      "notes_heading": {
+        "value": "关于此审查的说明",
+        "location": "Access Review tab → Evidence page → Notes: heading above remarks that do not affect the result."
+      },
+      "hash_heading": {
+        "value": "所收集数据的 SHA-256",
+        "location": "Access Review tab → Evidence page → Hash: heading above the SHA-256 of the collected data."
+      },
+      "hash_note": {
+        "value": "请在别处保存一份副本。它能显示数据是否更改，但不能说明由谁收集。",
+        "location": "Access Review tab → Evidence page → Hash: what the hash does and does not prove."
+      },
+      "gaps_none_databases": {
+        "value": "范围内的所有服务器和数据库均已读取。",
+        "location": "Access Review tab → Evidence page → What could not be read: shown when every database was read; says nothing about directory groups."
+      }
+    },
+    "status": {
+      "cancelled": {
+        "value": "已取消。未保存任何内容。",
+        "location": "Access Review tab → Status line under the header: after Cancel or Escape during collection."
+      },
+      "collected": {
+        "value": "已收集的访问授权：{count}",
+        "location": "Access Review tab → Status line under the header: after a collection that read everything."
+      },
+      "collected_incomplete": {
+        "value": "已收集的访问分配：{count}。有内容缺失或需要决定；请查看“证据”。",
+        "location": "Access Review tab → Status line under the header: after a collection that missed something or has a limit to decide on; Evidence is the page name."
+      },
+      "decided": {
+        "value": "已为 {count} 项记录决定",
+        "location": "Access Review tab → Status line under the header: after a decision on the selected rows."
+      },
+      "limit_accepted": {
+        "value": "仅为此审查接受。",
+        "location": "Access Review tab → Status line under the header: after accepting a limit that may hide access."
+      },
+      "sheet_imported": {
+        "value": "已导入的决定：{count}",
+        "location": "Access Review tab → Status line under the header: after importing a filled-in spreadsheet."
+      },
+      "groups_loaded": {
+        "value": "已加载 {file}，组数：{count}",
+        "location": "Access Review tab → Status line under the header: after choosing a group members file."
+      },
+      "file_already_saved": {
+        "value": "此审查已保存过。已打开保存的副本；已做决定的分配：{count}",
+        "location": "Access Review tab → Status line under the header: after opening a review file that is already in the library, when the saved copy has every decision the file has. {count} is the number of access assignments with a decision."
+      },
+      "file_newer": {
+        "value": "{file} 包含您保存的副本中没有的决定。保存的副本已更新。",
+        "location": "Access Review tab → Status line under the header: after opening a review file that is already in the library, when the file has everything the saved copy had, and more."
+      },
+      "file_kept_both": {
+        "value": "您保存的副本与 {file} 的决定不同。现在两者都已保存，当前打开的是来自文件的副本。",
+        "location": "Access Review tab → Status line under the header: after opening a review file that is already in the library, when each of the two has decisions the other does not have."
+      },
+      "file_unchecked": {
+        "value": "SQLly 无法检查此审查是否已保存过。{file} 已作为单独的副本添加；没有替换任何内容。",
+        "location": "Access Review tab → Status line under the header: after opening a review file that is already in the library, or may be: the library or the saved copy could not be read."
+      },
+      "decisions_merged": {
+        "value": "此审查在其他地方也有更改。那些决定现在也包含在这里。",
+        "location": "Access Review tab → Status line under the header: after a save found decisions or accepted limits from another window or another running SQLly and added them to the review on screen."
+      },
+      "decisions_kept_both": {
+        "value": "其他地方对同一访问作出了不同的决定。两个版本都已保存。您的版本以 {name} 的名称打开。",
+        "location": "Access Review tab → Status line under the header: after a save when another window or another running SQLly decided differently on the same access; {name} is the review's name with the reviewer and time after it."
+      },
+      "saved_copy_unread": {
+        "value": "无法读取此审查已保存的副本，因此未替换它。您的版本已保存为 {name}。",
+        "location": "Access Review tab → Status line under the header: after a save when the copy that was saved before is damaged or from a newer SQLly; {name} is the review's name with the reviewer and time after it."
+      },
+      "open_in_other_window": {
+        "value": "此审查已在另一个窗口中打开，该窗口现已置于最前。",
+        "location": "Access Review tab → Status line under the header: after opening a review that another window already shows; that window is brought to the front."
+      },
+      "file_saved": {
+        "value": "已保存 {path}",
+        "location": "Access Review tab → Status line under the header: after saving a file."
+      },
+      "evidence_written": {
+        "value": "已写入 {path}。请在别处保存 manifest.json 的 SHA-256：{hash}",
+        "location": "Access Review tab → Status line under the header: after writing the evidence folder; {hash} is a SHA-256 value."
+      },
+      "script_copied": {
+        "value": "脚本已复制。未运行任何内容。",
+        "location": "Access Review tab → Status line under the header: after copying the revoke script."
+      }
+    },
+    "errors": {
+      "name_required": {
+        "value": "请为审查命名。",
+        "location": "Access Review tab → Status line under the header: error when the review has no name."
+      },
+      "connection_required": {
+        "value": "请至少选择一个连接。",
+        "location": "Access Review tab → Status line under the header: error when no connection is checked."
+      },
+      "reviewer_required": {
+        "value": "请先输入您的姓名，再作决定。",
+        "location": "Access Review tab → Status line under the header: error when a decision is made without a reviewer name."
+      },
+      "accept_name_required": {
+        "value": "请先输入您的姓名，再接受。",
+        "location": "Access Review tab → Status line under the header: error when a limit is accepted without a name."
+      },
+      "accept_reason_required": {
+        "value": "请输入原因。它会与您的姓名一起写入报告。",
+        "location": "Access Review tab → Status line under the header: error when another server is accepted without a reason."
+      },
+      "accept_tick_group": {
+        "value": "请勾选您接受的组。",
+        "location": "Access Review tab → Status line under the header: error when the accept button for unread directory groups is clicked with no group ticked."
+      },
+      "selection_required": {
+        "value": "请先选择一行或多行。",
+        "location": "Access Review tab → Status line under the header: error when a decision is made with no rows selected."
+      },
+      "decision_failed": {
+        "value": "未记录决定：{error}",
+        "location": "Access Review tab → Status line under the header: error when a decision could not be recorded."
+      },
+      "collect_failed": {
+        "value": "无法收集访问权限：{error}",
+        "location": "Access Review tab → Status line under the header: error when the collection could not start."
+      },
+      "library_failed": {
+        "value": "已保存的审查不可用：{error}",
+        "location": "Access Review tab → Status line under the header: error when the saved reviews on this computer cannot be read or changed."
+      },
+      "file_failed": {
+        "value": "{file}：{error}",
+        "location": "Access Review tab → Status line under the header: error when a chosen file cannot be read or written."
+      },
+      "file_altered": {
+        "value": "此审查在保存后被更改，因此未打开。",
+        "location": "Access Review tab → Status line under the header: error when a review no longer matches its own hash."
+      },
+      "sheet_failed": {
+        "value": "未从 {file} 导入任何内容：{error}",
+        "location": "Access Review tab → Status line under the header: error when a filled-in spreadsheet has bad rows."
+      },
+      "evidence_failed": {
+        "value": "证据文件夹未完成：{error}",
+        "location": "Access Review tab → Status line under the header: error when the evidence folder could not be written."
       }
     }
   },

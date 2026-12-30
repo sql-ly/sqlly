@@ -353,6 +353,15 @@ pub fn summary_text(
     lines.join("\n")
 }
 
+/// For a transfer whose worker is gone without a word, as after a panic.
+#[cfg(not(target_arch = "wasm32"))]
+fn cut_short() -> sqlly_core::DisplayMessage {
+    sqlly_core::DisplayMessage::new(
+        "results.data_transfer.failed_status",
+        "Data transfer failed",
+    )
+}
+
 fn format_outcome_summary(
     plan: &TransferPlan,
     target_db: &str,
@@ -486,8 +495,6 @@ pub struct DataTransferPane {
     progress_index: usize,
     progress_total: usize,
     cancel: TransferCancel,
-    task_progress: Option<crate::background_tasks::TaskProgress>,
-    last_task_rows: u64,
     plan_warnings: Vec<String>,
     plan_routes: Vec<String>,
     error: Option<String>,
@@ -763,8 +770,6 @@ impl DataTransferPane {
             progress_index: 0,
             progress_total: 0,
             cancel: TransferCancel::default(),
-            task_progress: None,
-            last_task_rows: 0,
             plan_warnings: Vec::new(),
             plan_routes: Vec::new(),
             error: None,
@@ -1252,9 +1257,10 @@ impl DataTransferPane {
             self.progress_rows = 0;
             self.error = None;
 
+            let running = crate::quit_question::begin_job("results.data_transfer.dialog_title", cx);
             let (plan_tx, mut plan_rx) =
                 tokio::sync::mpsc::channel::<Result<TransferPlan, String>>(1);
-            let (progress_tx, mut progress_rx) = tokio::sync::mpsc::channel::<TransferProgress>(64);
+            let (progress_tx, progress_rx) = tokio::sync::mpsc::channel::<TransferProgress>(64);
 
             cx.background_spawn({
                 let source_services = source_services.clone();
@@ -1311,23 +1317,36 @@ impl DataTransferPane {
                             .ok();
                         return;
                     }
-                    None => return,
+                    None => {
+                        let mut cx = async_cx.clone();
+                        weak_self
+                            .update(&mut cx, |this, cx| {
+                                this.running = false;
+                                this.error = Some(crate::localization::message(cut_short()));
+                                cx.notify();
+                            })
+                            .ok();
+                        return;
+                    }
                 };
 
                 let source_services = source_services.clone();
                 let source_profile = source_profile.clone();
                 let target_profile = target_profile.clone();
-                let cancel = cancel.clone();
-                let progress_tx = progress_tx.clone();
+                let (reporter, task) = crate::background_tasks::reported_task(cancel.flag());
+                let progress = task.progress.clone();
                 let mut emit_cx = async_cx.clone();
-                weak_self
-                    .update(&mut emit_cx, |_, cx| {
-                        cx.emit(ToolDialogEvent::TransferStarted);
-                    })
-                    .ok();
+                let shown = weak_self.update(&mut emit_cx, |_, cx| {
+                    cx.emit(ToolDialogEvent::TransferStarted(task));
+                });
+                // The window was closed meanwhile: nobody could see or stop it.
+                if shown.is_err() {
+                    return;
+                }
                 _cx.background_spawn(async move {
                     crate::tokio_handle()
                         .spawn(async move {
+                            let _running = running;
                             let mut sink = match open_sink(&target_profile).await {
                                 Ok(sink) => sink,
                                 Err(error) => {
@@ -1351,6 +1370,14 @@ impl DataTransferPane {
                                 cancel,
                             )
                             .await;
+                            // Without a word the task counts as failed.
+                            if outcome.error.is_none() {
+                                reporter.end(if outcome.cancelled {
+                                    crate::background_tasks::TaskState::Cancelled
+                                } else {
+                                    crate::background_tasks::TaskState::Finished
+                                });
+                            }
                             let _ = progress_tx.send(TransferProgress::Finished(outcome)).await;
                         })
                         .await
@@ -1358,29 +1385,50 @@ impl DataTransferPane {
                 })
                 .detach();
 
-                while let Some(event) = progress_rx.recv().await {
-                    let mut cx = async_cx.clone();
-                    let finished = matches!(event, TransferProgress::Finished(_));
-                    weak_self
-                        .update(&mut cx, |this, cx| {
-                            this.apply_progress(event, cx);
-                        })
-                        .ok();
-                    if finished {
-                        break;
-                    }
-                }
+                let mut cx = async_cx.clone();
+                Self::follow(weak_self, progress_rx, progress, &mut cx).await;
             })
             .detach();
             cx.notify();
         }
     }
 
-    pub(crate) fn apply_progress(&mut self, event: TransferProgress, cx: &mut gpui::Context<Self>) {
-        let stopped = |task: &crate::background_tasks::TaskProgress| task.is_cancelled();
-        if self.task_progress.as_ref().is_some_and(stopped) {
-            self.cancel.request();
+    /// Counts what a transfer reports and shows it while the pane is there.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn follow(
+        pane: gpui::WeakEntity<Self>,
+        mut events: tokio::sync::mpsc::Receiver<TransferProgress>,
+        task: crate::background_tasks::TaskProgress,
+        cx: &mut gpui::AsyncApp,
+    ) {
+        let mut counted = 0;
+        while let Some(event) = events.recv().await {
+            match &event {
+                TransferProgress::TableStarted { .. } => counted = 0,
+                TransferProgress::Rows { copied, .. } => {
+                    task.add_rows(copied.saturating_sub(counted));
+                    counted = *copied;
+                }
+                _ => {}
+            }
+            let finished = matches!(event, TransferProgress::Finished(_));
+            pane.update(cx, |this, cx| this.apply_progress(event, cx))
+                .ok();
+            if finished {
+                return;
+            }
         }
+        let lost = TransferOutcome {
+            error: Some(cut_short()),
+            ..Default::default()
+        };
+        pane.update(cx, |this, cx| {
+            this.apply_progress(TransferProgress::Finished(lost), cx);
+        })
+        .ok();
+    }
+
+    pub(crate) fn apply_progress(&mut self, event: TransferProgress, cx: &mut gpui::Context<Self>) {
         match event {
             TransferProgress::TableStarted {
                 table,
@@ -1391,16 +1439,8 @@ impl DataTransferPane {
                 self.progress_rows = 0;
                 self.progress_index = index + 1;
                 self.progress_total = total;
-                self.last_task_rows = 0;
             }
             TransferProgress::Rows { copied, .. } => {
-                if let Some(task_progress) = &self.task_progress {
-                    let delta = copied.saturating_sub(self.last_task_rows);
-                    if delta > 0 {
-                        task_progress.add_rows(delta);
-                    }
-                }
-                self.last_task_rows = copied;
                 self.progress_rows = copied;
             }
             TransferProgress::TableFinished { .. } => {}
@@ -1431,19 +1471,10 @@ impl DataTransferPane {
                     (self.chosen_plan(), target_db)
                 });
                 self.last_summary = Some(format_outcome_summary(&plan, &target_db, &outcome));
-                cx.emit(ToolDialogEvent::TransferFinished {
-                    cancelled: outcome.cancelled,
-                    failed: outcome.error.is_some(),
-                });
                 cx.emit(ToolDialogEvent::Status { level, message });
             }
         }
         cx.notify();
-    }
-
-    pub fn attach_task(&mut self, progress: crate::background_tasks::TaskProgress) {
-        self.task_progress = Some(progress);
-        self.last_task_rows = 0;
     }
 
     fn stop(&mut self, cx: &mut gpui::Context<Self>) {
@@ -1897,6 +1928,268 @@ mod tests {
         assert_eq!(pick(cx), None);
         store.remove(saved.id.0);
         store.remove_tunnel_profile(tunnel.id);
+    }
+
+    /// A worker that panics says nothing any more, and a closed window hears
+    /// nothing; neither may leave the pane or the task list waiting.
+    #[gpui::test]
+    fn a_transfer_ends_without_a_word_and_without_its_pane(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let context = crate::tool_dialog::unreachable_tool_context(DatabaseType::SqlServer);
+        let router = ServiceRouter::new(context.services.clone());
+        let (view, cx) = cx
+            .add_window_view(|window, cx| DataTransferPane::new(context, router, None, window, cx));
+        let start = |pane: gpui::WeakEntity<DataTransferPane>, cx: &mut gpui::VisualTestContext| {
+            let (tx, rx) = tokio::sync::mpsc::channel(8);
+            let task = crate::background_tasks::TaskProgress::default();
+            let follows = task.clone();
+            cx.update(|_, cx| {
+                cx.spawn(async move |cx| {
+                    DataTransferPane::follow(pane, rx, follows, cx).await;
+                })
+                .detach();
+            });
+            (tx, task)
+        };
+        let rows = |copied| TransferProgress::Rows {
+            table: "orders".into(),
+            copied,
+        };
+
+        view.update(cx, |pane, _| pane.running = true);
+        let (tx, task) = start(view.downgrade(), cx);
+        tx.try_send(rows(5)).expect("room");
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |pane, _| pane.running && pane.progress_rows == 5));
+        drop(tx);
+        cx.run_until_parked();
+        assert_eq!(task.rows(), 5);
+        let summary = view.update(cx, |pane, _| (pane.running, pane.take_last_summary()));
+        assert!(!summary.0);
+        assert!(summary.1.is_some_and(|text| text.contains("failed")));
+
+        // Closed with the system's button while it runs.
+        let (tx, task) = start(gpui::WeakEntity::new_invalid(), cx);
+        tx.try_send(rows(5)).expect("room");
+        tx.try_send(rows(7)).expect("room");
+        cx.run_until_parked();
+        assert_eq!(task.rows(), 7);
+    }
+
+    /// Nobody could see or stop a transfer whose window was closed while its
+    /// plan was made. Cancel in the task list has to reach the worker without
+    /// an event in between: an empty table sends none while it is emptied. The
+    /// last round shows that the transfer runs otherwise.
+    #[gpui::test]
+    fn a_transfer_without_its_window_or_cancelled_in_the_task_list_changes_nothing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // The databases are files that Tokio threads read.
+        cx.dispatcher.allow_parking();
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let dir = tempfile::tempdir().expect("a folder");
+        // Another test's connection would be loaded as the first target.
+        let _store = crate::connection::TestStoreGuard::with(ConnectionStore::from_path(
+            dir.path().join("connections.json"),
+        ));
+        let store = ConnectionStore::global();
+        let [source, target] = ["source", "target"].map(|name| {
+            let path = dir.path().join(format!("{name}.db"));
+            let path = path.display().to_string();
+            let mut profile =
+                ConnectionStore::create_sql_login(name, &path, 0, None, "", "", true, false);
+            profile.database_type = DatabaseType::Sqlite;
+            store.add(profile.clone());
+            profile
+        });
+        let write = |profile: &ConnectionProfile, statements: &[&str]| {
+            crate::tokio_handle().block_on(async {
+                let client = sqlly_engines::sqlite::open_client(profile).await.unwrap();
+                for sql in statements {
+                    sqlly_engines::sqlite::execute_params_on_client(&client, sql, &[])
+                        .await
+                        .unwrap();
+                }
+            });
+        };
+        let table = "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)";
+        write(&source, &[table, "INSERT INTO items VALUES (1, 'new')"]);
+        write(&target, &[table, "INSERT INTO items VALUES (9, 'old')"]);
+
+        for (closes, cancels) in [(true, false), (false, true), (false, false)] {
+            let mut context = crate::tool_dialog::unreachable_tool_context(DatabaseType::Sqlite);
+            context.profile = source.clone();
+            let columns = context.services.metadata.list_full_columns(&source, "main");
+            let columns = crate::tokio_handle().block_on(columns).unwrap();
+            let schema = columns[0].schema.clone();
+            let router = ServiceRouter::new(context.services.clone());
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                DataTransferPane::new(context, router, None, window, cx)
+            });
+            let listed = std::rc::Rc::new(std::cell::RefCell::new(None));
+            cx.update(|_, cx| {
+                let listed = listed.clone();
+                cx.subscribe(&view, move |pane, event: &ToolDialogEvent, cx| {
+                    let ToolDialogEvent::TransferStarted(task) = event else {
+                        return;
+                    };
+                    if cancels {
+                        task.progress.cancel();
+                        let seen = pane.read(cx).cancel.is_requested();
+                        assert!(seen, "the worker's flag, before any event");
+                    }
+                    *listed.borrow_mut() = Some(task.clone());
+                })
+                .detach();
+            });
+            view.update(cx, |pane, cx| {
+                // What the pane is still loading must not change the choice.
+                pane.source_database_generation += 1;
+                pane.target_database_generation += 1;
+                pane.invalidate_tables();
+                pane.source_profile = Some(source.clone());
+                pane.target_profile = Some(target.clone());
+                pane.source_db = Some("main".into());
+                pane.target_db = Some("main".into());
+                pane.target_schema = String::new();
+                pane.mode = TransferMode::TruncateThenInsert;
+                let key = table_key(Some(&schema), "items");
+                pane.tables = vec![TableEntry {
+                    schema: Some(schema),
+                    name: "items".into(),
+                    key: key.clone(),
+                }];
+                pane.selected = HashSet::from([key]);
+                assert!(pane.run_enabled(), "{:?}", pane.gate_error());
+                pane.run_transfer(cx);
+            });
+            let running = |cx: &mut gpui::VisualTestContext| {
+                gpui::TestAppContext::update(cx, |cx| crate::quit_question::running(cx))
+            };
+            assert_eq!(running(cx), 1);
+            let mut shown = Some(view);
+            if closes {
+                let pane = shown.take().expect("the pane").downgrade();
+                cx.update(|window, _| window.remove_window());
+                assert!(pane.upgrade().is_none(), "something keeps the pane");
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                cx.run_until_parked();
+                if running(cx) == 0 {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "quitting would still ask about it"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let rows = crate::tokio_handle().block_on(async {
+                let client = sqlly_engines::sqlite::open_client(&target).await.unwrap();
+                let sql = "SELECT name FROM items";
+                sqlly_engines::sqlite::query_rows_on_client(&client, sql, &[])
+                    .await
+                    .unwrap()
+            });
+            let name = if closes || cancels { "old" } else { "new" };
+            let expected = vec![vec![sqlly_core::CellValue::String(name.into())]];
+            let case = format!("window closed: {closes}, cancelled: {cancels}");
+            assert_eq!(rows[0].rows, expected, "{case}");
+            use crate::background_tasks::TaskState;
+            let task = listed.borrow_mut().take();
+            let end = task.and_then(|task| crate::tokio_handle().block_on(task.ended()));
+            let expected = match (closes, cancels) {
+                (true, _) => None,
+                (_, true) => Some(TaskState::Cancelled),
+                _ => Some(TaskState::Finished),
+            };
+            assert_eq!(end, expected, "{case}");
+        }
+    }
+
+    /// The pane opens with the first other connection as target. If that one
+    /// can't be reached, it says so, stays with it, and takes another one.
+    #[gpui::test]
+    fn an_unreachable_target_is_named_and_can_be_replaced(cx: &mut gpui::TestAppContext) {
+        cx.dispatcher.allow_parking();
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let dir = tempfile::tempdir().expect("a folder");
+        let _store = crate::connection::TestStoreGuard::with(ConnectionStore::from_path(
+            dir.path().join("connections.json"),
+        ));
+        let store = ConnectionStore::global();
+        let mut context = crate::tool_dialog::unreachable_tool_context(DatabaseType::Sqlite);
+        let mut away = crate::tool_dialog::unreachable_tool_context(DatabaseType::SqlServer);
+        away.profile.name = "away".into();
+        store.add(away.profile.clone());
+        let [source, target] = ["source", "target"].map(|name| {
+            let path = dir.path().join(format!("{name}.db"));
+            let path = path.display().to_string();
+            let mut profile =
+                ConnectionStore::create_sql_login(name, &path, 0, None, "", "", true, false);
+            profile.database_type = DatabaseType::Sqlite;
+            store.add(profile.clone());
+            profile
+        });
+        crate::tokio_handle().block_on(async {
+            let client = sqlly_engines::sqlite::open_client(&source).await.unwrap();
+            let table = "CREATE TABLE items (id INTEGER PRIMARY KEY)";
+            sqlly_engines::sqlite::execute_params_on_client(&client, table, &[])
+                .await
+                .unwrap();
+        });
+        context.profile = source;
+        let router = ServiceRouter::new(context.services.clone());
+        let (view, cx) = cx
+            .add_window_view(|window, cx| DataTransferPane::new(context, router, None, window, cx));
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while view.read_with(cx, |pane, _| {
+                pane.tables_loading || pane.target_databases_loading
+            }) {
+                assert!(std::time::Instant::now() < deadline, "still loading");
+                cx.run_until_parked();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        settle(cx);
+        view.update(cx, |pane, cx| {
+            pane.selected = pane.tables.iter().map(|table| table.key.clone()).collect();
+            assert_eq!(pane.selected.len(), 1);
+            // The answer about the target can come before or after the tables.
+            let generation = pane.target_database_generation;
+            let refused = Some("refused".to_string());
+            pane.apply_databases(TransferSide::Target, generation, vec![], refused, cx);
+            let error = pane.error.clone().expect("the reason");
+            assert!(
+                error.contains("away") && error.contains("refused"),
+                "{error}"
+            );
+            assert!(!pane.run_enabled());
+            let chosen = pane.target_profile.as_ref().map(|profile| profile.id);
+            assert_eq!(chosen, Some(away.profile.id), "no other one by itself");
+        });
+        let list = view.read_with(cx, |pane, _| pane.target_profile_select.clone());
+        let label = profile_label(&target);
+        list.update(cx, |_, cx| cx.emit(SelectEvent::Confirm(Some(label))));
+        settle(cx);
+        view.read_with(cx, |pane, _| {
+            assert_eq!(pane.error, None);
+            assert!(pane.run_enabled(), "{:?}", pane.gate_error());
+        });
     }
 
     /// Protecting a connection counts for a pane that is open already.

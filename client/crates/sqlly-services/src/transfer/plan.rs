@@ -201,10 +201,73 @@ pub(super) fn truncate_not_undone(table: &str) -> sqlly_core::DisplayMessage {
     sqlly_core::DisplayMessage::new(
         "services.transfer.warnings.truncate_not_undone",
         format!(
-            "{table}: emptied with TRUNCATE. If the transfer fails, the old rows of the target do not come back."
+            "{table}: emptied with TRUNCATE. If the transfer fails or is stopped, the old rows of the target do not come back."
         ),
     )
     .with_arg("table_name", table)
+}
+
+pub(super) fn no_rollback(table: &str) -> sqlly_core::DisplayMessage {
+    sqlly_core::DisplayMessage::new(
+        "services.transfer.warnings.no_rollback",
+        format!(
+            "{table}: SQLly can't count on a rollback for this table. If the transfer fails or is stopped, rows that were already written can stay in the target."
+        ),
+    )
+    .with_arg("table_name", table)
+}
+
+/// What a rollback brings back of the table that is being copied. The warnings
+/// and what Stop does both follow it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rollback {
+    /// The table as it was before.
+    Whole,
+    /// Creating or emptying the table stays, only the new rows go.
+    NewRows,
+    /// Not even the new rows go, or nobody knows.
+    Nothing,
+}
+
+/// `pre` is what is sent before the rows. A MySQL table can still have a
+/// storage engine without transactions, which only the server knows. Every
+/// engine is named, so that a new one has to be decided on.
+pub(super) fn rollback_of(engine: DatabaseType, mode: TransferMode, pre: &[String]) -> Rollback {
+    use DatabaseType::*;
+    let truncates = pre.iter().any(|sql| sql.starts_with("TRUNCATE"));
+    let commits = truncates || mode == TransferMode::CreateTable;
+    match engine {
+        SqlServer
+        | AzureSqlDatabase
+        | Postgres
+        | AmazonAuroraPostgres
+        | AmazonRdsPostgres
+        | AzurePostgresFlexible
+        | CloudSqlPostgres
+        | Neon
+        | Supabase
+        | WarehousePg
+        | Sqlite
+        | LibSql
+        | DuckDb => Rollback::Whole,
+        // CREATE and TRUNCATE commit there, and the runner begins again.
+        Oracle | MySql | MariaDb | AmazonAurora | AmazonRds | AzureMySqlFlexible
+        | CloudSqlMySql | PlanetScale | TiDb => match commits {
+            true => Rollback::NewRows,
+            false => Rollback::Whole,
+        },
+        // They call TRUNCATE not transactional, and by version and setting it
+        // ends the transaction, so that every insert is saved on its own.
+        CockroachDb | YugabyteDb | Redshift => match commits {
+            true => Rollback::Nothing,
+            false => Rollback::Whole,
+        },
+        ClickHouse => Rollback::Nothing,
+        // No targets of a transfer.
+        Db2 | Access | Snowflake | Spanner | Teradata | Informix | Databricks | SapHana | Redis
+        | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb | Lance | LanceDb
+        | Kusto | BigQuery => Rollback::Nothing,
+    }
 }
 
 pub fn qualified_target(plan: &TransferPlan, table: &TransferTable) -> String {
@@ -815,22 +878,23 @@ pub fn statements_for(
                 if plan.tables.first() == Some(table) {
                     warnings.push(sqlly_core::DisplayMessage::new(
                         "services.transfer.warnings.mysql_delete",
-                        "The old rows are deleted in one transaction with the copy, so they come back if it fails. AUTO_INCREMENT goes on counting. SQLly uses TRUNCATE, which cannot be undone, if the table has delete triggers, a foreign key to itself without CASCADE or an engine without transactions, or if your login may not see every foreign key.",
+                        "The old rows are deleted in one transaction with the copy, so they come back if it fails or is stopped. AUTO_INCREMENT goes on counting. SQLly uses TRUNCATE, which cannot be undone, if the table has delete triggers, a foreign key to itself without CASCADE or an engine without transactions, or if your login may not see every foreign key.",
                     ));
                 }
             } else if plan.target.supports_operation(SqlOperation::TruncateTable) {
                 pre.push(format!("TRUNCATE TABLE {q}"));
-                if matches!(
-                    plan.target.connection_kind(),
-                    ConnectionKind::OracleNet | ConnectionKind::ClickHouseHttp
-                ) {
-                    warnings.push(truncate_not_undone(&table.name));
-                }
             } else {
                 pre.push(format!("DELETE FROM {q}"));
             }
         }
         TransferMode::Append | TransferMode::UpsertOnPrimaryKey => {}
+    }
+    let rollback = rollback_of(plan.target, plan.mode, &pre);
+    if plan.mode == TransferMode::TruncateThenInsert && rollback != Rollback::Whole {
+        warnings.push(truncate_not_undone(&table.name));
+    }
+    if rollback == Rollback::Nothing {
+        warnings.push(no_rollback(&table.name));
     }
 
     let has_identity = table.columns.iter().any(|c| c.is_identity);
@@ -1283,6 +1347,57 @@ mod tests {
         let stmts = statements_for(&truncate, &truncate.tables[0]).unwrap();
         // `dbo` is where the source keeps it; here the chosen database counts.
         assert_eq!(stmts.pre, vec!["TRUNCATE TABLE `items`".to_string()]);
+    }
+
+    /// What is said before the start and what Stop does have one source.
+    #[test]
+    fn the_plan_says_what_a_rollback_does_not_bring_back() {
+        use DatabaseType::{
+            ClickHouse, CockroachDb, MariaDb, MySql, Oracle, Postgres, SqlServer, YugabyteDb,
+        };
+        use TransferMode::{Append, CreateTable, TruncateThenInsert, UpsertOnPrimaryKey};
+        for (target, mode, expected) in [
+            (Postgres, TruncateThenInsert, Rollback::Whole),
+            (SqlServer, TruncateThenInsert, Rollback::Whole),
+            (CockroachDb, TruncateThenInsert, Rollback::Nothing),
+            (CockroachDb, CreateTable, Rollback::Nothing),
+            (CockroachDb, Append, Rollback::Whole),
+            (CockroachDb, UpsertOnPrimaryKey, Rollback::Whole),
+            (YugabyteDb, TruncateThenInsert, Rollback::Nothing),
+            (YugabyteDb, CreateTable, Rollback::Nothing),
+            (YugabyteDb, Append, Rollback::Whole),
+            (SqlServer, CreateTable, Rollback::Whole),
+            (MySql, TruncateThenInsert, Rollback::Whole),
+            (MariaDb, CreateTable, Rollback::NewRows),
+            (MySql, Append, Rollback::Whole),
+            (Oracle, TruncateThenInsert, Rollback::NewRows),
+            (Oracle, CreateTable, Rollback::NewRows),
+            (Oracle, Append, Rollback::Whole),
+            (Oracle, UpsertOnPrimaryKey, Rollback::Whole),
+            (ClickHouse, TruncateThenInsert, Rollback::Nothing),
+            (ClickHouse, CreateTable, Rollback::Nothing),
+            (ClickHouse, Append, Rollback::Nothing),
+        ] {
+            let plan = TransferPlan {
+                source: DatabaseType::Sqlite,
+                target,
+                target_schema: None,
+                mode,
+                casing: NameCasing::AsIs,
+                tables: vec![sample_table()],
+            };
+            let stmts = statements_for(&plan, &plan.tables[0]).unwrap();
+            let case = format!("{target:?}, {mode:?}: {:?}", stmts.warnings);
+            assert_eq!(rollback_of(target, mode, &stmts.pre), expected, "{case}");
+            let says = |text: &str| stmts.warnings.iter().any(|w| w.contains(text));
+            let emptied = mode == TruncateThenInsert && expected != Rollback::Whole;
+            assert_eq!(says("emptied with TRUNCATE"), emptied, "{case}");
+            let stays = expected == Rollback::Nothing;
+            assert_eq!(says("can't count on a rollback"), stays, "{case}");
+        }
+        let truncate = ["TRUNCATE TABLE `items`".to_string()];
+        let mysql = rollback_of(MySql, TruncateThenInsert, &truncate);
+        assert_eq!(mysql, Rollback::NewRows);
     }
 
     #[test]

@@ -139,7 +139,7 @@ impl QuestionState {
         );
         let adhoc_provider = cx.new(|cx| {
             SelectState::new(
-                embedder_labels(),
+                crate::localization::select_labels(window, cx, embedder_labels),
                 Some(gpui_component::IndexPath::default()),
                 window,
                 cx,
@@ -506,6 +506,27 @@ impl LanceTableView {
             }
         }
         cx.notify();
+    }
+
+    /// Rebuilds the saved profile names after a language switch ("No saved
+    /// profile" is translated), keeping the chosen one.
+    pub(super) fn relocalize_saved_profiles(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let labels = saved_profile_labels(&self.question.saved_profiles);
+        let row = self
+            .question
+            .saved_profile_select
+            .read(cx)
+            .selected_index(cx);
+        self.question.syncing_profile_controls = true;
+        self.question.saved_profile_select.update(cx, |select, cx| {
+            select.set_items(labels, window, cx);
+            select.set_selected_index(row, window, cx);
+        });
+        self.question.syncing_profile_controls = false;
     }
 
     fn delete_embedding_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {

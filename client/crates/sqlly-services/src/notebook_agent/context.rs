@@ -52,6 +52,9 @@ pub struct NotebookContext {
     /// Columns of each output that the masking rules hide, from
     /// [`columns_masked_by_rules`].
     pub masked: BTreeMap<String, BTreeSet<usize>>,
+    /// Cells whose results the table lists keep from a model. Those results
+    /// are not in `outputs`.
+    pub held_back: BTreeSet<String>,
     pub runtime: BTreeMap<String, CellRuntime>,
     pub trust: TrustDecision,
     /// Facts per connection slot ([`CURRENT_CONNECTION`] is the tab's).
@@ -59,7 +62,23 @@ pub struct NotebookContext {
     pub ai_cell: String,
 }
 
+/// What stands for the error of a cell that is held back: an error can quote
+/// a value.
+const ERROR_HELD_BACK: &str = "not shown because of the table list in Settings > AI > MCP";
+
 impl NotebookContext {
+    /// Leave out what cells `ids` returned, and what their errors say.
+    pub fn hold_back(&mut self, ids: BTreeSet<String>) {
+        for id in &ids {
+            self.outputs.remove(id);
+            self.masked.remove(id);
+            if let Some(error) = self.runtime.get_mut(id).and_then(|own| own.error.as_mut()) {
+                *error = ERROR_HELD_BACK.to_string();
+            }
+        }
+        self.held_back = ids;
+    }
+
     /// The slot a cell (or the agent, with `None`) runs on.
     pub fn slot_of(&self, cell: Option<&str>) -> String {
         cell.and_then(|id| self.doc.cell(id))
@@ -162,6 +181,9 @@ pub fn outline(ctx: &NotebookContext) -> String {
                 "result: {} rows, run {}",
                 output.row_count, output.run_id
             ));
+        }
+        if ctx.held_back.contains(&cell.id) {
+            parts.push("result: not shared with AI (table list)".into());
         }
         let head = first_line(&mask_secrets(&cell.source).0, OUTLINE_SOURCE_CHARS);
         if !head.is_empty() {
@@ -353,7 +375,7 @@ fn spec_strings(
 }
 
 /// `{{cell}}` as one quoted name, so that the statement around it parses.
-fn quoted_references(source: &str) -> String {
+pub fn quoted_references(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     let mut rest = source;
     while let Some(start) = rest.find("{{") {
@@ -643,6 +665,10 @@ pub enum Exclusion {
         cell: String,
         column: String,
     },
+    /// What a cell returned, because of the table lists.
+    HeldBackResult {
+        cell: String,
+    },
     /// Connection credentials and secret-shaped text are never sent.
     Credentials,
 }
@@ -679,6 +705,9 @@ pub fn exclusions(ctx: &NotebookContext) -> Vec<Exclusion> {
         out.push(Exclusion::SensitiveParameter {
             name: p.name.clone(),
         });
+    }
+    for cell in &ctx.held_back {
+        out.push(Exclusion::HeldBackResult { cell: cell.clone() });
     }
     for (cell, output) in &ctx.outputs {
         for i in hidden_columns(ctx, cell) {
@@ -755,6 +784,7 @@ mod tests {
             ),
         );
         NotebookContext {
+            held_back: Default::default(),
             masked: Default::default(),
             trust: TrustDecision::untrusted(&doc),
             doc,
@@ -783,6 +813,33 @@ mod tests {
             column: "password_hash".into()
         }));
         assert!(sensitive_present(&ctx));
+    }
+
+    #[test]
+    fn a_result_that_is_held_back_leaves_no_value_behind() {
+        let mut ctx = ctx();
+        let failed = CellRuntime {
+            error: Some("Conversion failed for value 'a@example.com'".into()),
+            ..Default::default()
+        };
+        ctx.runtime.insert("c_sql".into(), failed);
+        ctx.masked.insert("c_sql".into(), [1].into());
+        ctx.hold_back(["c_sql".to_string()].into());
+
+        assert!(output_summary(&ctx, "c_sql", 5).is_none());
+        assert!(ctx.masked.is_empty());
+        let text = outline(&ctx) + &read_cell(&ctx, "c_sql");
+        assert!(!text.contains("a@example.com"), "{text}");
+        assert!(text.contains("not shared with AI"), "{text}");
+        let excluded = exclusions(&ctx);
+        assert!(excluded.contains(&Exclusion::HeldBackResult {
+            cell: "c_sql".into()
+        }));
+        assert!(
+            !excluded
+                .iter()
+                .any(|e| matches!(e, Exclusion::SensitiveColumn { .. }))
+        );
     }
 
     #[test]
@@ -877,6 +934,7 @@ mod tests {
         assert!(!masked.contains_key("c"));
 
         let ctx = NotebookContext {
+            held_back: Default::default(),
             doc,
             outputs,
             masked,

@@ -198,6 +198,10 @@ pub const TIPS: &[Tip] = &[
         body: "The Security Simulator answers whether a login, user, or role can reach an object, and traces each answer back to the grants and role memberships behind it. Try a grant or revoke as a what-if before you script it. Open it from the command palette or a database's right-click menu under Tools.",
     },
     Tip {
+        title: "Ready for the access audit",
+        body: "Access Review reads who can reach what across your servers, shows what changed since last time, and records who approved it. Open it from the command palette or a server’s right-click menu under Tools.",
+    },
+    Tip {
         title: "Edit many lines at once",
         body: "Hold Alt (Option on a Mac) and drag, or press Shift+Alt+Up/Down, to select the same columns across several lines — each line gets its own caret, so typing, deleting, and pasting apply to all of them.",
     },
@@ -319,6 +323,7 @@ const TIP_TITLE_KEYS: &[&str] = &[
     "help.tip_of_the_day.tips.result_lock_title",
     "help.tip_of_the_day.tips.split_editor_title",
     "help.tip_of_the_day.tips.security_simulator_title",
+    "help.tip_of_the_day.tips.access_review_title",
     "help.tip_of_the_day.tips.multicursor_title",
     "help.tip_of_the_day.tips.pivot_drill_title",
     "help.tip_of_the_day.tips.production_title",
@@ -370,6 +375,7 @@ const TIP_BODY_KEYS: &[&str] = &[
     "help.tip_of_the_day.tips.result_lock_body",
     "help.tip_of_the_day.tips.split_editor_body",
     "help.tip_of_the_day.tips.security_simulator_body",
+    "help.tip_of_the_day.tips.access_review_body",
     "help.tip_of_the_day.tips.multicursor_body",
     "help.tip_of_the_day.tips.pivot_drill_body",
     "help.tip_of_the_day.tips.production_body",

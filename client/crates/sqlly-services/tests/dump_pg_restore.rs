@@ -545,7 +545,8 @@ async fn dump(opts: &DumpOptions) -> (String, DumpReport) {
     )
     .await
     .unwrap();
-    let text = std::fs::read_to_string(&output).unwrap();
+    let saved_to = report.saved_to.as_ref().expect("a file");
+    let text = std::fs::read_to_string(saved_to).unwrap();
     let redacted = text
         .lines()
         .map(|line| {

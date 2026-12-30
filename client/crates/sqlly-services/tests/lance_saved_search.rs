@@ -17,6 +17,8 @@ fn config() -> SavedSearchConfig {
         filter: Some("region = 'US'".into()),
         filter_stage: Some(SavedFilterStage::PreFilter),
         rrf_rank_constant: None,
+        linear_vector_weight: None,
+        reranker: None,
     }
 }
 

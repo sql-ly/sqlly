@@ -2,6 +2,12 @@ use super::*;
 use crate::security_simulator::{SecuritySimulatorEvent, SecuritySimulatorView};
 use crate::tool_dialog::ToolDialogContext;
 
+/// What a simulator reads: the saved connection, and the server, login, database and tunnel it had
+/// when the simulator was opened. Editing the connection does not change an open simulator.
+fn simulator_scope(profile: &ConnectionProfile) -> (uuid::Uuid, String) {
+    (profile.id.0, profile.session_identity())
+}
+
 impl AppView {
     pub(super) fn handle_security_simulator(
         &mut self,
@@ -51,11 +57,12 @@ impl AppView {
     ) {
         let profile = profile_override.or_else(|| self.active_profile.clone());
 
-        // Reuse an existing Security Simulator tab when open on the same connection scope.
+        // Reuse an open simulator only on the same server and database: it keeps reading those.
+        let scope = profile.as_ref().map(simulator_scope);
         if let Some(existing_idx) = self.tabs.iter().position(|t| {
-            t.security_simulator.is_some()
-                && t.connection_target.as_ref().map(|ct| ct.profile_id)
-                    == profile.as_ref().map(|p| p.id.0)
+            t.security_simulator
+                .as_ref()
+                .is_some_and(|sim| sim.read(cx).profile().map(simulator_scope) == scope)
         }) {
             self.active_tab = existing_idx;
             if let Some(sql) = initial_sql

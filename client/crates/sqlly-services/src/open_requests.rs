@@ -148,6 +148,51 @@ pub fn instance_is_alive_in(
         .is_some_and(|age| age <= max_age)
 }
 
+/// A running app touches its marker every two seconds, but may be held up. One
+/// that is older than this was left by an app that has ended.
+pub const INSTANCE_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(9);
+
+/// Whether another app is running, and not only one that has just ended: waits
+/// until its marker is touched again or too old. `cleared` is when the folder
+/// with the marker was last deleted; a running app needs a moment to write a
+/// new one.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn instance_keeps_running(cleared: std::time::SystemTime) -> bool {
+    let moment = std::time::Duration::from_secs(5);
+    let now = std::time::SystemTime::now();
+    instance_keeps_running_in(
+        &open_requests_dir(),
+        (cleared + moment).min(now + moment),
+        INSTANCE_MAX_AGE,
+        std::time::Duration::from_millis(250),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn instance_keeps_running_in(
+    dir: &std::path::Path,
+    not_before: std::time::SystemTime,
+    max_age: std::time::Duration,
+    pause: std::time::Duration,
+) -> bool {
+    let touched = || {
+        std::fs::metadata(dir.join("instance.lock"))
+            .and_then(|found| found.modified())
+            .ok()
+    };
+    let first = touched();
+    loop {
+        let now = std::time::SystemTime::now();
+        if now >= not_before && !instance_is_alive_in(dir, now, max_age) {
+            return false;
+        }
+        std::thread::sleep(pause);
+        if touched().is_some_and(|now| Some(now) != first) {
+            return true;
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(unix)]
 fn tighten_owner_only_file(path: &std::path::Path) {
@@ -231,6 +276,50 @@ mod tests {
         let taken = take_requests_in(dir.path(), Utc::now()).unwrap();
         assert_eq!(taken.len(), 1);
         assert_eq!(taken[0].raw, "sqlly://open?connection=fresh");
+    }
+
+    const PAUSE: StdDuration = StdDuration::from_millis(5);
+
+    fn touch_soon(dir: &std::path::Path) -> thread::JoinHandle<()> {
+        let dir = dir.to_path_buf();
+        thread::spawn(move || {
+            thread::sleep(StdDuration::from_millis(100));
+            touch_instance_marker_in(&dir).unwrap();
+        })
+    }
+
+    #[test]
+    fn an_instance_that_has_just_ended_does_not_keep_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let max_age = StdDuration::from_millis(300);
+        let now = std::time::SystemTime::now();
+        let runs = || instance_keeps_running_in(dir.path(), now, max_age, PAUSE);
+        assert!(!runs());
+        touch_instance_marker_in(dir.path()).unwrap();
+        assert!(!runs());
+    }
+
+    #[test]
+    fn an_instance_that_touches_its_marker_again_keeps_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = std::time::SystemTime::now();
+        let minute = StdDuration::from_secs(60);
+
+        // Its marker went with the folder, and it has not written a new one yet.
+        let running = touch_soon(dir.path());
+        assert!(instance_keeps_running_in(
+            dir.path(),
+            now + minute,
+            minute,
+            PAUSE
+        ));
+        running.join().unwrap();
+
+        let earlier = filetime::FileTime::from_system_time(now - StdDuration::from_secs(2));
+        filetime::set_file_mtime(dir.path().join("instance.lock"), earlier).unwrap();
+        let running = touch_soon(dir.path());
+        assert!(instance_keeps_running_in(dir.path(), now, minute, PAUSE));
+        running.join().unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

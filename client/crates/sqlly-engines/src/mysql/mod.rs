@@ -50,6 +50,8 @@ pub struct MySqlClient {
     closed: std::sync::atomic::AtomicBool,
     /// Where this session was dialed, for a cancel.
     dial: crate::ssh::DialPoint,
+    /// Whether a new session commits every statement at once.
+    autocommit_at_first: bool,
 }
 
 impl MySqlClient {
@@ -243,13 +245,17 @@ async fn open_with(profile: &ConnectionProfile, found_rows: bool) -> StudioResul
         Ok(Ok(Err(error))) => return Err(connect_error::explain(error, Some(&attempt))),
         Ok(Ok(Ok(conn))) => conn,
     };
-    let client = MySqlClient {
+    let mut client = MySqlClient {
         conn: tokio::sync::Mutex::new(conn),
         left_profile_database: std::sync::atomic::AtomicBool::new(false),
         closed: std::sync::atomic::AtomicBool::new(false),
         dial,
+        autocommit_at_first: true,
     };
     apply_startup_sql(&client, profile).await?;
+    client.autocommit_at_first = session_status(&client)
+        .await
+        .is_none_or(|status| status.autocommit);
     Ok(client)
 }
 
@@ -380,21 +386,25 @@ async fn run_batch(
     // `query_iter` returns once the server answers the batch's first
     // statement, so a server error here (permission denied, syntax, a
     // constraint) is an answer and stays a query error. Only a connection
-    // that was already gone is reported in the form pooled callers retry on.
+    // that broke before that is reported as lost. The server may have run the
+    // batch all the same, so pooled callers repeat only a certain read.
+    // The clock starts here, but nothing is published before the answer: a
+    // pooled caller retries a lost read only if no event was sent.
+    let started = std::time::Instant::now();
     let mut result = conn.query_iter(sql).await.map_err(|error| {
         if is_connection_breaking_error(&error) {
             client
                 .closed
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        if lost_before_answer(&error) {
+        if connection_broke(&error) {
             crate::driver::connection_lost(error)
         } else {
             to_query_error(error)
         }
     })?;
 
-    let mut streamer = QueryStreamer::begin(events, rows_tx)?;
+    let mut streamer = QueryStreamer::begin_at(events, rows_tx, started)?;
     // A failure mid-batch must not skip the confirmation below: in
     // `USE other; SELECT * FROM missing` the USE has already moved the session
     // by the time the SELECT fails.
@@ -463,7 +473,11 @@ async fn stream_result_sets(
                 .closed
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        to_query_error(error)
+        if connection_broke(&error) {
+            crate::driver::connection_lost_after_sending(error)
+        } else {
+            to_query_error(error)
+        }
     };
     let flush_timer = tokio::time::sleep(crate::driver::ROW_FLUSH_INTERVAL);
     tokio::pin!(flush_timer);
@@ -655,15 +669,66 @@ pub async fn warning_codes(client: &MySqlClient) -> StudioResult<Vec<u32>> {
     Ok(rows.into_iter().map(|(_, code, _)| code).collect())
 }
 
+/// Whether the server still answers on this session. Sets `ROW_COUNT()` to 0
+/// (`my_ok` in the server) and changes nothing else.
+pub async fn ping(client: &MySqlClient) -> StudioResult<()> {
+    client
+        .conn
+        .lock()
+        .await
+        .ping()
+        .await
+        .map_err(to_query_error)
+}
+
 /// Whether the server has a transaction open on this session, from the status
 /// flags every MySQL-protocol server sends with its answers.
 pub async fn in_transaction(client: &MySqlClient) -> StudioResult<bool> {
+    Ok(ask_session_status(client).await?.in_transaction)
+}
+
+/// The part of the status flags that concerns transactions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionStatus {
+    pub in_transaction: bool,
+    pub autocommit: bool,
+}
+
+fn session_status_of(conn: &mysql_async::Conn) -> Option<SessionStatus> {
+    use mysql_async::consts::StatusFlags;
+    let flags = conn.last_ok_packet()?.status_flags();
+    Some(SessionStatus {
+        in_transaction: flags.contains(StatusFlags::SERVER_STATUS_IN_TRANS),
+        autocommit: flags.contains(StatusFlags::SERVER_STATUS_AUTOCOMMIT),
+    })
+}
+
+/// What the server said with its last answer, without asking anything. `None`
+/// after an error, whose answer carries no flags.
+pub async fn session_status(client: &MySqlClient) -> Option<SessionStatus> {
+    let conn = client.conn.lock().await;
+    session_status_of(&conn)
+}
+
+/// Whether the session has a transaction open, or no longer commits every
+/// statement at once as it did when it was new. `None` after an error.
+pub async fn holds_uncommitted_work(client: &MySqlClient) -> Option<bool> {
+    let status = session_status(client).await?;
+    Some(status.in_transaction || (client.autocommit_at_first && !status.autocommit))
+}
+
+/// Whether the session committed every statement at once when it was new.
+pub fn autocommits_by_default(client: &MySqlClient) -> bool {
+    client.autocommit_at_first
+}
+
+/// Asks with `COM_PING`, which unlike a statement leaves `SHOW WARNINGS` of
+/// the previous one alone.
+pub async fn ask_session_status(client: &MySqlClient) -> StudioResult<SessionStatus> {
     let mut conn = client.conn.lock().await;
-    conn.query_drop("DO 0").await.map_err(to_query_error)?;
-    Ok(conn.last_ok_packet().is_some_and(|ok| {
-        ok.status_flags()
-            .contains(mysql_async::consts::StatusFlags::SERVER_STATUS_IN_TRANS)
-    }))
+    conn.ping().await.map_err(to_query_error)?;
+    session_status_of(&conn)
+        .ok_or_else(|| StudioError::Connection("the server did not report its status".into()))
 }
 
 /// Parameterized non-query; returns affected rows. No safety policy.
@@ -960,13 +1025,12 @@ fn is_connection_breaking_error(error: &mysql_async::Error) -> bool {
     }
 }
 
-/// Whether a failure of a run's first request means the connection was
-/// already gone, with no statement of the run started: a socket or TLS
-/// failure, a connection the driver knows is closed, or the server's own
-/// "you were disconnected" packet. Any other server error is a real answer
-/// to the statement, and the packet-order and decoding errors could follow a
-/// statement the server ran.
-fn lost_before_answer(error: &mysql_async::Error) -> bool {
+/// Whether a request ended with the connection and not with an answer: a socket or TLS failure, a connection the driver knows is closed,
+/// or the server's own "you were disconnected" packet. That does not tell
+/// whether the server ran the statement: a connection can be cut, or its
+/// session killed, while the statement runs. Any other server error is an
+/// answer to the statement.
+fn connection_broke(error: &mysql_async::Error) -> bool {
     match error {
         mysql_async::Error::Io(_) => true,
         mysql_async::Error::Driver(mysql_async::DriverError::ConnectionClosed) => true,
@@ -1365,18 +1429,18 @@ mod tests {
         };
         let reset =
             mysql_async::Error::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
-        assert!(lost_before_answer(&reset));
-        assert!(lost_before_answer(&mysql_async::Error::Driver(
+        assert!(connection_broke(&reset));
+        assert!(connection_broke(&mysql_async::Error::Driver(
             mysql_async::DriverError::ConnectionClosed
         )));
-        assert!(lost_before_answer(&server(ER_CLIENT_INTERACTION_TIMEOUT)));
-        assert!(lost_before_answer(&server(ER_CONNECTION_KILLED)));
+        assert!(connection_broke(&server(ER_CLIENT_INTERACTION_TIMEOUT)));
+        assert!(connection_broke(&server(ER_CONNECTION_KILLED)));
         // The server answered: access denied, a syntax error, a duplicate
         // key, a deadlock. Rerunning these could repeat side effects.
         for code in [1142, 1227, 1064, 1062, 1213] {
-            assert!(!lost_before_answer(&server(code)), "{code}");
+            assert!(!connection_broke(&server(code)), "{code}");
         }
-        assert!(!lost_before_answer(&mysql_async::Error::Driver(
+        assert!(!connection_broke(&mysql_async::Error::Driver(
             mysql_async::DriverError::PacketOutOfOrder
         )));
     }

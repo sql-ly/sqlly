@@ -88,9 +88,9 @@ fn join_ids(active: &StatementPlans) -> (i32, i32, i32) {
 
 #[test]
 fn ai_explain_prompt_digests_findings_and_operators() {
-    assert!(ai_explain_prompt_for(&[], &Default::default()).is_none());
+    assert!(ai_explain_prompt_for(&[], &Default::default(), None).is_none());
     let plans = vec![join_statement()];
-    let prompt = ai_explain_prompt_for(&plans, &Default::default()).expect("has statements");
+    let prompt = ai_explain_prompt_for(&plans, &Default::default(), None).expect("has statements");
     assert!(prompt.contains("Explain this SQL execution plan"));
     assert!(prompt.contains("Findings:"), "{prompt}");
     assert!(prompt.contains("orders"));
@@ -767,7 +767,7 @@ fn the_finding_count_waits_for_a_background_analysis(cx: &mut gpui::TestAppConte
         assert!(view.is_analysing());
         assert_eq!(view.finding_count(), 0, "no stale count while analysing");
         assert!(
-            view.ai_explain_prompt(&Default::default()).is_none(),
+            view.ai_explain_prompt(&Default::default(), None).is_none(),
             "no stale digest"
         );
     });
@@ -953,7 +953,7 @@ fn the_ai_digest_leaves_parameter_and_masked_values_out() {
         }],
         exclude: vec![],
     };
-    let prompt = ai_explain_prompt_for(&[plans], &masking).expect("a digest");
+    let prompt = ai_explain_prompt_for(&[plans], &masking, None).expect("a digest");
     assert!(!prompt.contains("@x.org"), "{prompt}");
     assert!(!prompt.contains("(7)"), "{prompt}");
     assert!(prompt.contains("1,007 rows"), "{prompt}");

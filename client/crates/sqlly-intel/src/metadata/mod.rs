@@ -2,6 +2,7 @@
 pub mod bigquery_dialect;
 pub mod cache;
 pub mod catalog;
+pub mod column_properties;
 pub mod comments;
 pub mod database_ddl;
 pub mod databricks_dialect;
@@ -588,7 +589,7 @@ pub fn sql_for(query: &MetadataQuery) -> String {
                 "sys.columns"
             };
             format!(
-                "SELECT c.name, t.name AS type_name, c.max_length, c.precision, c.scale, c.is_nullable, c.is_identity, c.is_computed FROM {column_source} c JOIN sys.types t ON c.user_type_id = t.user_type_id WHERE c.object_id = OBJECT_ID(N'{}') ORDER BY c.column_id",
+                "SELECT c.name, COALESCE(t.name, TYPE_NAME(c.system_type_id)) AS type_name, c.max_length, c.precision, c.scale, c.is_nullable, c.is_identity, c.is_computed, c.collation_name, CASE WHEN t.user_type_id IS NULL THEN 1 ELSE 0 END AS type_hidden, CASE WHEN c.xml_collection_id <> 0 THEN 1 ELSE 0 END AS has_xml_schema FROM {column_source} c LEFT JOIN sys.types t ON c.user_type_id = t.user_type_id WHERE c.object_id = OBJECT_ID(N'{}') ORDER BY c.column_id",
                 escape_literal(&format!("{schema}.{object}"))
             )
         }
@@ -611,7 +612,7 @@ pub fn sql_for(query: &MetadataQuery) -> String {
                 .to_string()
         }
         MetadataQuery::ProcedureParameters { schema, object } => format!(
-            "SELECT p.name, TYPE_NAME(p.user_type_id) AS type_name, p.max_length, p.precision, p.scale, p.is_output, p.has_default_value FROM sys.parameters p WHERE p.object_id = OBJECT_ID(N'{}') ORDER BY p.parameter_id",
+            "SELECT p.name, COALESCE(TYPE_NAME(p.user_type_id), TYPE_NAME(p.system_type_id)) AS type_name, p.max_length, p.precision, p.scale, p.is_output, p.has_default_value FROM sys.parameters p WHERE p.object_id = OBJECT_ID(N'{}') ORDER BY p.parameter_id",
             escape_literal(&format!("{schema}.{object}"))
         ),
         MetadataQuery::Indexes { schema, table } => format!(
@@ -671,7 +672,7 @@ pub fn sql_for(query: &MetadataQuery) -> String {
                 })
                 .unwrap_or_default();
             format!(
-                "SELECT SCHEMA_NAME(s.schema_id) AS schema_name, s.name, TYPE_NAME(s.user_type_id) AS data_type, s.start_value, s.increment, s.current_value FROM sys.sequences s WHERE 1 = 1{schema_filter} ORDER BY schema_name, s.name"
+                "SELECT SCHEMA_NAME(s.schema_id) AS schema_name, s.name, COALESCE(TYPE_NAME(s.user_type_id), TYPE_NAME(s.system_type_id)) AS data_type, s.start_value, s.increment, s.current_value FROM sys.sequences s WHERE 1 = 1{schema_filter} ORDER BY schema_name, s.name"
             )
         }
         MetadataQuery::Synonyms { schema } => {
@@ -749,7 +750,7 @@ pub fn sql_for(query: &MetadataQuery) -> String {
             table,
             column,
         } => format!(
-            "SELECT SCHEMA_NAME(o.schema_id) AS schema_name, o.name AS table_name, c.name, c.column_id AS ordinal, ty.name AS data_type, c.max_length, c.precision, c.scale, c.is_nullable, dc.definition AS default_definition, c.is_identity, c.is_computed, c.collation_name FROM sys.columns c JOIN sys.objects o ON o.object_id = c.object_id JOIN sys.types ty ON ty.user_type_id = c.user_type_id LEFT JOIN sys.default_constraints dc ON dc.object_id = c.default_object_id WHERE c.object_id = OBJECT_ID(N'{}') AND c.name = N'{}'",
+            "SELECT SCHEMA_NAME(o.schema_id) AS schema_name, o.name AS table_name, c.name, c.column_id AS ordinal, COALESCE(ty.name, TYPE_NAME(c.system_type_id)) AS data_type, c.max_length, c.precision, c.scale, c.is_nullable, dc.definition AS default_definition, c.is_identity, c.is_computed, c.collation_name FROM sys.columns c JOIN sys.objects o ON o.object_id = c.object_id LEFT JOIN sys.types ty ON ty.user_type_id = c.user_type_id LEFT JOIN sys.default_constraints dc ON dc.object_id = c.default_object_id WHERE c.object_id = OBJECT_ID(N'{}') AND c.name = N'{}'",
             escape_literal(&format!("{schema}.{table}")),
             escape_literal(column)
         ),
@@ -975,7 +976,7 @@ fn programmable_property_sections(schema: &str, object_name: &str) -> Vec<Object
             "Parameters",
             "Input/output parameters and SQL Server type metadata.",
             format!(
-                "SELECT p.name, TYPE_NAME(p.user_type_id) AS type_name, p.max_length, p.precision, p.scale, p.is_output, p.has_default_value FROM sys.parameters p WHERE p.object_id = OBJECT_ID(N'{object}') ORDER BY p.parameter_id"
+                "SELECT p.name, COALESCE(TYPE_NAME(p.user_type_id), TYPE_NAME(p.system_type_id)) AS type_name, p.max_length, p.precision, p.scale, p.is_output, p.has_default_value FROM sys.parameters p WHERE p.object_id = OBJECT_ID(N'{object}') ORDER BY p.parameter_id"
             ),
         ),
         section(
@@ -1294,6 +1295,39 @@ mod tests {
                 "columns for {schema} should read sys.all_columns"
             );
         }
+    }
+
+    /// A login without rights on an alias type does not find it in
+    /// `sys.types`. Its columns are there all the same.
+    #[test]
+    fn a_column_of_a_type_that_is_not_listed_stays() {
+        for query in [
+            MetadataQuery::Columns {
+                schema: "dbo".to_string(),
+                object: "Orders".to_string(),
+            },
+            MetadataQuery::ColumnGeneral {
+                schema: "dbo".to_string(),
+                table: "Orders".to_string(),
+                column: "Phone".to_string(),
+            },
+        ] {
+            let sql = sql_for(&query);
+            assert!(sql.contains(" LEFT JOIN sys.types "), "{sql}");
+            assert!(sql.contains(".name, TYPE_NAME(c.system_type_id))"), "{sql}");
+        }
+        // The ninth cell means "identity always" to the reader of Databricks
+        // columns, so the flag must not stand there.
+        let columns = sql_for(&MetadataQuery::Columns {
+            schema: "dbo".to_string(),
+            object: "Orders".to_string(),
+        });
+        assert!(
+            columns.contains(
+                "c.is_computed, c.collation_name, CASE WHEN t.user_type_id IS NULL THEN 1 ELSE 0 END AS type_hidden, CASE WHEN c.xml_collection_id <> 0 THEN 1 ELSE 0 END AS has_xml_schema FROM"
+            ),
+            "{columns}"
+        );
     }
 
     #[test]

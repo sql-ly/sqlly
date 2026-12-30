@@ -1010,9 +1010,10 @@ impl DeployCartDialog {
                         cancel,
                         &mut |_| {},
                     )
-                    .await
-                    .map_err(|e| e.message())?;
-                    export_result(order_warnings, report, &output)
+                    .await;
+                    // Claimed above; still empty unless the export is whole.
+                    let _ = std::fs::remove_dir(&output);
+                    export_result(order_warnings, report.map_err(|e| e.message())?, &output)
                 }
                 .await;
                 let _ = tx.send(result);
@@ -1101,24 +1102,24 @@ impl DeferredExportSummary {
     }
 }
 
-/// What a file export reports for `report`. Files with missing rows are not a
-/// result.
+/// What a file export reports for `report`. Files with missing rows or
+/// definitions are not a result.
 fn export_result(
     order_warnings: Vec<sqlly_core::DisplayMessage>,
     report: sqlly_services::DumpReport,
     output: &Path,
 ) -> Result<DeferredExportSummary, sqlly_core::DisplayMessage> {
-    let path = output.display().to_string();
     if report.cancelled {
-        return Err(crate::localization::deferred(
-            "explorer.deploy_cart.export_cancelled_partial",
-            &[("path", &path)],
+        return Err(crate::localization::deferred_text(
+            "explorer.deploy_cart.export_cancelled",
         ));
     }
-    if !report.incomplete.is_empty() {
+    let path = report.saved_to.as_deref().unwrap_or(output);
+    let path = path.display().to_string();
+    if !report.is_complete() {
         return Err(crate::localization::deferred(
             "explorer.deploy_cart.export_incomplete",
-            &[("tables", &report.incomplete.join(", ")), ("path", &path)],
+            &[("objects", &report.gaps().join(", ")), ("path", &path)],
         ));
     }
     let mut warnings = order_warnings;
@@ -1196,19 +1197,10 @@ async fn generate_group_sql(
     Ok(sql)
 }
 
-/// Deletes the staged data file however the job ends.
-struct TempFileGuard(PathBuf);
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-/// Run the flagged tables' data-only dump into a private temp file (0600 in
-/// a 0700 directory on Unix, exclusively created) and read it back. A
-/// watcher stops the dump as soon as the file passes `cap` bytes or the user
-/// cancels; the file is deleted when this returns, whatever the outcome.
+/// Run the flagged tables' data-only dump into a private temp folder (0700 on
+/// Unix) and read it back. The dump stops soon after it passes `cap` bytes or
+/// the user cancels; the folder is deleted when this returns, whatever the
+/// outcome.
 async fn dump_data_capped(
     services: &sqlly_services::Services,
     group: &ResolvedGroup,
@@ -1216,55 +1208,35 @@ async fn dump_data_capped(
     cancel: &Arc<AtomicBool>,
     cap: u64,
 ) -> Result<String, String> {
-    let (file, path) =
-        fs_safe::private_temp_file("deploy-cart", "deploy-data", ".sql").map_err(|e| {
+    let folder = fs_safe::private_temp_dir("deploy-cart")
+        .and_then(tempfile::tempdir_in)
+        .map_err(|e| {
             crate::localization::format(
                 "explorer.deploy_cart.temp_file_failed",
                 &[("error", &e.to_string())],
             )
         })?;
-    drop(file);
-    let _cleanup = TempFileGuard(path.clone());
+    let path = folder.path().join("data.sql");
 
     let dump_cancel = Arc::new(AtomicBool::new(false));
-    let over_cap = Arc::new(AtomicBool::new(false));
-    let done = Arc::new(AtomicBool::new(false));
-    let watcher = {
-        let (path, cancel, dump_cancel, over_cap, done) = (
-            path.clone(),
-            cancel.clone(),
-            dump_cancel.clone(),
-            over_cap.clone(),
-            done.clone(),
-        );
-        std::thread::spawn(move || {
-            while !done.load(Ordering::Relaxed) {
-                if cancel.load(Ordering::Relaxed) {
-                    dump_cancel.store(true, Ordering::Relaxed);
-                    return;
-                }
-                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                if size > cap {
-                    over_cap.store(true, Ordering::Relaxed);
-                    dump_cancel.store(true, Ordering::Relaxed);
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        })
-    };
+    let over_cap = AtomicBool::new(false);
     let result = sqlly_services::run_database_dump(
         services,
         &group.profile,
         &group.database,
         &path,
         opts,
-        dump_cancel,
-        &mut |_| {},
+        dump_cancel.clone(),
+        &mut |progress| {
+            if progress.bytes_written > cap {
+                over_cap.store(true, Ordering::Relaxed);
+            }
+            if over_cap.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
+                dump_cancel.store(true, Ordering::Relaxed);
+            }
+        },
     )
     .await;
-    done.store(true, Ordering::Relaxed);
-    let _ = watcher.join();
     let report = result.map_err(|e| crate::localization::message(e.message()))?;
     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     if over_cap.load(Ordering::Relaxed) || size > cap {
@@ -1587,10 +1559,12 @@ mod tests {
     fn files_and_scripts_with_missing_rows_are_refused() {
         let mut report = sqlly_services::DumpReport {
             files: Vec::new(),
+            saved_to: None,
             rows_written: 1,
             bytes_written: 0,
             warnings: vec![sqlly_core::DisplayMessage::raw("first\nDROP TABLE t;")],
             incomplete: Vec::new(),
+            missing_definitions: Vec::new(),
             elapsed_ms: 0,
             cancelled: false,
         };
@@ -1606,6 +1580,11 @@ mod tests {
         assert!(refused.contains("dbo.orders"), "{refused}");
         let refused = data_notes(&report).unwrap_err();
         assert!(refused.contains("dbo.orders"), "{refused}");
+        report.incomplete.clear();
+        report.missing_definitions = vec!["dbo.totals".into()];
+        let refused = export_result(Vec::new(), report.clone(), output).err();
+        let refused = crate::localization::message(refused.expect("refused"));
+        assert!(refused.contains("dbo.totals"), "{refused}");
     }
 
     #[test]

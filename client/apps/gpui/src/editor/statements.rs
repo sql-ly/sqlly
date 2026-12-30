@@ -16,6 +16,36 @@ pub struct StatementSpan {
     pub end: usize,
 }
 
+/// `spans` with, after each, the data changes it holds in parentheses
+/// (`WITH a AS (INSERT …)`), for helpers that go by a statement's first word.
+/// Each comes with the statement it is part of.
+pub(super) fn with_nested_changes(
+    sql: &str,
+    dialect: Dialect,
+    spans: Vec<StatementSpan>,
+) -> Vec<(StatementSpan, StatementSpan)> {
+    let mut nested = sqlly_lang::sqllex::nested_changes(sql, dialect)
+        .into_iter()
+        .peekable();
+    let mut out = Vec::new();
+    for span in spans {
+        out.push((span, span));
+        while let Some(change) = nested.next_if(|change| change.start < span.end) {
+            if change.start > span.start {
+                let end = change.end.min(span.end);
+                out.push((
+                    StatementSpan {
+                        start: change.start,
+                        end,
+                    },
+                    span,
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// All statements in `sql`, in order, skipping spans that are blank or
 /// comment-only. Walks `statement_span_at_for` from 0, jumping to `end` each time;
 /// terminates because `end > cursor` for non-empty text, and falls back to

@@ -9,7 +9,7 @@ use sqlly_core::{
     BigQuerySettings, CellValue, ConnectionProfile, ServerStatistics, WarehouseSettings,
 };
 use sqlly_intel::query::safety::{classify_select_only_for, is_single_statement_for};
-use sqlly_lang::sqlmodel::DatabaseType;
+use sqlly_lang::sqlmodel::{ConnectionKind, DatabaseType};
 use sqlly_services::mcp::host::{
     QueryEstimate, estimate_from_bigquery_dry_run, parse_snowflake_explain_json,
     snowflake_explain_json_sql,
@@ -566,7 +566,7 @@ pub fn apply_policy_gate(
     // Judged as the connection's engine reads the SQL.
     let class = classify_select_only_for(profile.database_type, sql);
     if !class.select_only {
-        super::connections::ensure_direct_writes(profile)?;
+        super::connections::ensure_direct_writes(store, profile)?;
     }
     if !allow_writes && !class.select_only {
         let reason = class
@@ -585,6 +585,13 @@ pub fn apply_policy_gate(
                     .into(),
             ),
         ));
+    }
+    super::connections::carry_select_only(store, profile);
+    // ClickHouse refuses even a plain read under the rule: no transactions.
+    let read_on_clickhouse = class.select_only
+        && profile.database_type.connection_kind() == ConnectionKind::ClickHouseHttp;
+    if allow_writes && !read_on_clickhouse {
+        super::connections::carry_rollback(store, profile);
     }
     if !allow_writes {
         profile.block_all_but_select = true;
@@ -933,6 +940,54 @@ mod tests {
         let store = store_with(dev_profile());
         let mut profile = dev_profile();
         apply_policy_gate(&store, &mut profile, "delete from t", true).unwrap();
+    }
+
+    /// The rule goes on the copy that runs, and no engine refuses a read
+    /// because of it.
+    #[test]
+    fn an_inherited_rollback_goes_on_the_copy_that_writes() {
+        use sqlly_intel::query::safety::apply_connection_policy_for;
+        for (engine, read) in [
+            (DatabaseType::SqlServer, "select 1"),
+            (DatabaseType::Postgres, "select 1"),
+            (DatabaseType::MySql, "select 1"),
+            (DatabaseType::Sqlite, "select 1"),
+            (DatabaseType::LibSql, "select 1"),
+            (DatabaseType::DuckDb, "select 1"),
+            (DatabaseType::Oracle, "select 1 from dual"),
+            (DatabaseType::Redshift, "select 1"),
+            (DatabaseType::Snowflake, "select 1"),
+            (DatabaseType::BigQuery, "select 1"),
+            (DatabaseType::Databricks, "select 1"),
+            (DatabaseType::Kusto, "Events | take 1"),
+            (DatabaseType::Redis, "GET k"),
+            (DatabaseType::ClickHouse, "select 1"),
+        ] {
+            let mut saved = dev_profile();
+            saved.database_type = engine;
+            saved.project = Some("Billing".into());
+            let mut store = store_with(saved.clone());
+            for rule in [true, false] {
+                store.projects = vec![crate::agent::connections::GroupRow {
+                    name: "Billing".into(),
+                    safety: serde_json::json!({ "use_outer_transaction_rollback_scope": rule }),
+                }];
+                for (sql, writes) in [(read, false), ("insert into t values (1)", true)] {
+                    let mut profile = saved.clone();
+                    apply_policy_gate(&store, &mut profile, sql, true).unwrap();
+                    assert_eq!(
+                        profile.auto_wrap_rollback,
+                        rule && (writes || engine != DatabaseType::ClickHouse),
+                        "{engine:?} {sql}"
+                    );
+                    if !writes {
+                        apply_connection_policy_for(&profile, sql)
+                            .unwrap_or_else(|error| panic!("{engine:?}: {error}"));
+                    }
+                    assert!(!store.profiles[0].auto_wrap_rollback);
+                }
+            }
+        }
     }
 
     fn column(name: &str) -> sqlly_core::ResultColumn {

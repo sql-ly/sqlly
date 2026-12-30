@@ -6,7 +6,7 @@
 //! connection host; the agent loop itself refuses everything else again.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 #[cfg(not(target_arch = "wasm32"))]
@@ -66,6 +66,24 @@ pub(crate) fn notebook_model(
         Ok(provider) => NotebookModel::Ready(Arc::new(provider)),
         Err(_) => unavailable(text("notebook.ai.host.reason_invalid")),
     }
+}
+
+/// What a run of an AI cell needs, before anything of it goes to the model.
+#[cfg(not(target_arch = "wasm32"))]
+struct NotebookAiStart {
+    provider: sqlly_ai::catalog::DynLlmProvider,
+    provider_id: String,
+    inputs: crate::notebook::ai::AiRunInputs,
+    facts: BTreeMap<String, sqlly_services::notebook_security::ConnectionFacts>,
+    hosts: BTreeMap<String, Arc<dyn sqlly_ai::catalog::AgentToolHost>>,
+    /// The recorded runs that Explain changes compares.
+    runs: Option<(
+        sqlly_services::notebook_agent::explain::RecordedRun,
+        Option<sqlly_services::notebook_agent::explain::RecordedRun>,
+    )>,
+    /// Run and cell of the results that the table lists keep from the model.
+    /// The notebook as it is has no run.
+    held_back: BTreeSet<(String, String)>,
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -155,11 +173,15 @@ impl AppView {
             else {
                 continue;
             };
+            // Its cells don't run either, see `NotebookView::slot_profile`.
+            if crate::notebook::view::names_another_file(slot).is_some() {
+                continue;
+            }
             if let Ok(mut profile) = self.notebook_cell_profile(tab_idx, &target(Some(id)), cx) {
-                if slot.database.is_some() {
-                    profile.database = slot.database.clone();
+                let database = slot.database.clone();
+                if super::deep_links::use_database_from_outside(&mut profile, database).is_ok() {
+                    out.push((slot.id.clone(), profile));
                 }
-                out.push((slot.id.clone(), profile));
             }
         }
         if let Ok(profile) = self.notebook_cell_profile(tab_idx, &target(None), cx) {
@@ -171,6 +193,8 @@ impl AppView {
         out
     }
 
+    /// Get everything together that a run reads, and find the results that the
+    /// table lists keep from it. That can take a question to the database.
     #[cfg(not(target_arch = "wasm32"))]
     fn start_notebook_ai(
         &mut self,
@@ -181,18 +205,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         use sqlly_ai::catalog::AgentToolHost;
-        use sqlly_services::notebook::cells::ai::AgentMode;
-        use sqlly_services::notebook_agent::log::{
-            ActionLog, ConsentStore, LogEvent, LogPrivacy, decision, run_entries,
-        };
-        use sqlly_services::notebook_agent::{
-            NotebookAgentEvent, NotebookToolHost, Pricing, context, explain, model_location,
-            preview, review, run_notebook_agent, system_clock,
-        };
-        use sqlly_services::notebook_security::authorize::{
-            AiShare, AuthContext, Consents, DataPolicy, Decision, ModelLocation, NotebookAction,
-        };
-        use sqlly_services::notebook_security::{ConnectionFacts, authorize};
+        use sqlly_services::mcp::table_access::{ResultCheck, TableAccess};
+        use sqlly_services::notebook::cells::ai::{AgentMode, AiCellSpec};
+        use sqlly_services::notebook_security::ConnectionFacts;
 
         if nb.read(cx).is_ai_running(&cell_id) {
             return;
@@ -222,12 +237,20 @@ impl AppView {
         };
         let provider_id = provider.provider_id().to_string();
         nb.update(cx, |nb, _| nb.set_ai_provider(Some(provider_id.clone())));
-        let Some(mut inputs) = nb.read(cx).ai_run_inputs(&cell_id, cx) else {
+        let Some(inputs) = nb.read(cx).ai_run_inputs(&cell_id, cx) else {
             return;
         };
+        let doc = &inputs.doc;
+        let own = doc.cell(&cell_id);
+        let own = own.and_then(|cell| doc.connection(doc.effective_connection_ref(cell)?));
+        if let Some(refusal) = own.and_then(crate::notebook::view::names_another_file) {
+            nb.update(cx, |nb, cx| nb.ai_refused(&cell_id, refusal, cx));
+            return;
+        }
 
         let mut facts = nb.read(cx).ai_connection_facts();
         let mut hosts: BTreeMap<String, Arc<dyn AgentToolHost>> = BTreeMap::new();
+        let policy = crate::mcp_settings::saved_policy();
         for (slot, profile) in self.notebook_ai_profiles(tab_idx, &inputs.doc, cx) {
             let profile_id = facts
                 .get(&slot)
@@ -237,6 +260,7 @@ impl AppView {
                 profile_id: profile_id.clone(),
                 engine: Some(profile.database_type),
                 environment: profile.environment,
+                ai_may_read_files: profile.ai_may_read_files,
                 ..ConnectionFacts::default()
             };
             facts.insert(slot.clone(), fact);
@@ -248,26 +272,124 @@ impl AppView {
             let services = self.services_for_profile(&profile);
             hosts.insert(
                 slot,
-                Arc::new(sqlly_services::ServicesToolHost::new(
-                    ConnectionStore::global().with_current_masking(profile),
-                    <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load(),
-                    services.metadata.clone(),
-                    services.queries.clone(),
-                )),
+                Arc::new(
+                    sqlly_services::ServicesToolHost::new(
+                        ConnectionStore::global().with_current_masking(profile),
+                        <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load(),
+                        services.metadata.clone(),
+                        services.queries.clone(),
+                    )
+                    .with_table_lists(TableAccess::new(&services, policy.clone())),
+                ),
             );
         }
-        let ctx = inputs.context(facts.clone());
+        let compare = (inputs.request.mode == AgentMode::ExplainChanges)
+            .then(|| inputs.doc.cell(&cell_id))
+            .flatten()
+            .and_then(|cell| AiCellSpec::of(cell).compare);
+        let runs = compare.and_then(|c| nb.update(cx, |nb, cx| nb.ai_compare_runs(&c, cx)));
+        // Of the notebook as it is, and of each recorded run.
+        let mut origins: BTreeMap<(String, String), _> = BTreeMap::new();
+        let mut add = |run: &str, of: crate::notebook::ai::Origins| {
+            let of = of.into_iter();
+            origins.extend(of.map(|(cell, origin)| ((run.to_string(), cell), origin)));
+        };
+        add("", inputs.origins.clone());
+        if let Some((before, after)) = &runs {
+            for run in std::iter::once(before).chain(after) {
+                add(
+                    &run.run_id,
+                    nb.update(cx, |nb, _| nb.ai_run_origins(&run.run_id)),
+                );
+            }
+        }
+        let check = ResultCheck::new(&policy, origins.values(), |id| {
+            let profile = ConnectionStore::global().get(id)?;
+            let services = self.services_for_profile(&profile);
+            Some((profile, services))
+        });
+        let start = NotebookAiStart {
+            provider,
+            provider_id,
+            inputs,
+            facts,
+            hosts,
+            runs,
+            held_back: BTreeSet::new(),
+        };
+        let Some(check) = check else {
+            self.run_checked_notebook_ai(nb, cell_id, consented, start, cx);
+            return;
+        };
+        let cancel = crate::notebook::ai::new_cancel();
+        let budget = start.inputs.request.budget.clone();
+        nb.update(cx, |nb, cx| {
+            nb.ai_checking(&cell_id, cancel.clone(), budget, cx)
+        });
+        let all: BTreeSet<_> = origins.keys().cloned().collect();
+        let task = crate::tokio_handle().spawn(async move { check.held_back(&origins).await });
+        cx.spawn(async move |this, cx| {
+            // Without an answer, no result may go to the model.
+            let held_back = task.await.unwrap_or(all);
+            this.update(cx, |this, cx| {
+                nb.update(cx, |nb, cx| nb.ai_checked(&cell_id, cx));
+                if !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    let start = NotebookAiStart { held_back, ..start };
+                    this.run_checked_notebook_ai(nb, cell_id, consented, start, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn run_checked_notebook_ai(
+        &mut self,
+        nb: Entity<NotebookView>,
+        cell_id: String,
+        consented: bool,
+        start: NotebookAiStart,
+        cx: &mut Context<Self>,
+    ) {
+        use sqlly_services::notebook::cells::ai::AgentMode;
+        use sqlly_services::notebook_agent::log::{
+            ActionLog, ConsentStore, LogEvent, LogPrivacy, decision, run_entries,
+        };
+        use sqlly_services::notebook_agent::{
+            NotebookAgentEvent, NotebookToolHost, Pricing, context, explain, model_location,
+            preview, review, run_notebook_agent, system_clock,
+        };
+        use sqlly_services::notebook_security::authorize;
+        use sqlly_services::notebook_security::authorize::{
+            AiShare, AuthContext, Consents, DataPolicy, Decision, ModelLocation, NotebookAction,
+        };
+        let NotebookAiStart {
+            provider,
+            provider_id,
+            mut inputs,
+            facts,
+            hosts,
+            mut runs,
+            held_back,
+        } = start;
+        let of_run = |run: &str| -> BTreeSet<String> {
+            let of = held_back.iter().filter(|(own, _)| own == run);
+            of.map(|(_, cell)| cell.clone()).collect()
+        };
+        if let Some((before, after)) = &mut runs {
+            for run in std::iter::once(before).chain(after) {
+                run.held_back = of_run(&run.run_id);
+            }
+        }
+        let ctx = inputs.context(facts.clone(), of_run(""));
+        let without = ctx.held_back.clone();
         match inputs.request.mode {
             AgentMode::Review => {
                 let targets: Vec<String> = inputs.request.target.iter().cloned().collect();
                 inputs.request.deterministic = review::review(&ctx, &targets);
             }
             AgentMode::ExplainChanges => {
-                let compare = inputs
-                    .doc
-                    .cell(&cell_id)
-                    .and_then(|c| sqlly_services::notebook::cells::ai::AiCellSpec::of(c).compare);
-                let runs = compare.and_then(|c| nb.update(cx, |nb, cx| nb.ai_compare_runs(&c, cx)));
                 inputs.request.deterministic = match runs {
                     Some((before, after)) => explain::explain_runs(&ctx, &before, after.as_ref()),
                     None => {
@@ -356,7 +478,8 @@ impl AppView {
         let cancel = crate::notebook::ai::new_cancel();
         let request = inputs.request.clone();
         nb.update(cx, |nb, cx| {
-            nb.ai_started(&cell_id, cancel.clone(), request.budget.clone(), cx)
+            nb.ai_started(&cell_id, cancel.clone(), request.budget.clone(), cx);
+            nb.ai_held_back(&cell_id, &without, cx);
         });
         enum Message {
             Progress(NotebookAgentEvent),
@@ -672,6 +795,122 @@ mod tests {
             detail.as_deref(),
             Some(sqlly_services::notebook_agent::INSTRUCTIONS_ECHOED_DETAIL)
         );
+        TEST_NOTEBOOK_MODEL.with(|m| *m.borrow_mut() = None);
+        crate::notebook::autosave::set_test_root(None);
+    }
+
+    /// The model would get rows of another file than the cell names.
+    #[gpui::test]
+    fn an_ai_cell_does_not_run_on_another_file_than_it_names(cx: &mut gpui::TestAppContext) {
+        use sqlly_services::notebook::ConnectionRef;
+
+        let autosave = tempfile::tempdir().unwrap();
+        crate::notebook::autosave::set_test_root(Some(autosave.path().to_path_buf()));
+        let (provider, calls) = echo("ollama:llama3");
+        TEST_NOTEBOOK_MODEL.with(|m| *m.borrow_mut() = Some(provider));
+        let (app, cx) = open_app(cx);
+        let mut profile = ConnectionStore::create_sql_login(
+            "Shop",
+            "/data/shop.db",
+            0,
+            None,
+            "",
+            "",
+            true,
+            false,
+        );
+        profile.database_type = sqlly_core::DatabaseType::Sqlite;
+        let id = profile.id.0.to_string();
+        ConnectionStore::global().add(profile);
+        let mut doc = ai_notebook();
+        doc.connection_refs.push(ConnectionRef {
+            id: "shop".into(),
+            profile_id: Some(id),
+            label: "Shop".into(),
+            database: Some("/data/other.db".into()),
+            extra: Default::default(),
+        });
+        let nb = app.update(cx, |app, cx| {
+            let tab = app.new_notebook_tab(doc, None, cx);
+            app.tabs[tab].notebook.clone().unwrap()
+        });
+        cx.run_until_parked();
+        nb.update(cx, |nb, cx| nb.ai_request_run("ask", false, cx));
+        cx.run_until_parked();
+        let (_, notice, result) = nb.read_with(cx, |nb, _| nb.ai_state_for_test("ask"));
+        let notice = notice.expect("the cell says why");
+        assert!(notice.contains("/data/other.db"), "{notice}");
+        assert!(result.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "nothing was sent");
+        TEST_NOTEBOOK_MODEL.with(|m| *m.borrow_mut() = None);
+        crate::notebook::autosave::set_test_root(None);
+    }
+
+    /// With a table list, the app checks the earlier results before the model
+    /// gets anything, and the cell names those that it left out.
+    #[gpui::test]
+    fn a_table_list_holds_back_earlier_results(cx: &mut gpui::TestAppContext) {
+        use sqlly_services::mcp::table_policy::TablePolicy;
+        use sqlly_services::notebook::{Cell, CellKind, ExecutionPolicy};
+        use sqlly_services::query::QueryEvent;
+
+        let autosave = tempfile::tempdir().unwrap();
+        crate::notebook::autosave::set_test_root(Some(autosave.path().to_path_buf()));
+        let (provider, calls) = echo("ollama:llama3");
+        TEST_NOTEBOOK_MODEL.with(|m| *m.borrow_mut() = Some(provider));
+        let (app, cx) = open_app(cx);
+        let mut doc = ai_notebook();
+        let mut sql = Cell::new("c_pay", CellKind::Sql, ExecutionPolicy::default());
+        sql.name = Some("pay_list".into());
+        sql.source = "SELECT * FROM hr.salaries".into();
+        doc.cells.insert(0, sql);
+        let nb = app.update(cx, |app, cx| {
+            let tab = app.new_notebook_tab(doc, None, cx);
+            app.tabs[tab].notebook.clone().unwrap()
+        });
+        let results = cx.update(|_, cx| cx.new(crate::results::ResultsView::new));
+        nb.update(cx, |nb, cx| nb.attach_results("c_pay", results.clone(), cx));
+        results.update(cx, |view, cx| {
+            let columns = vec![sqlly_core::ResultColumn {
+                name: "pay".into(),
+                data_type: "int".into(),
+                nullable: false,
+            }];
+            let rows = vec![vec![sqlly_core::CellValue::I64(424_242)]];
+            view.handle_event(QueryEvent::Started, cx);
+            view.handle_event(QueryEvent::ResultSet { index: 0, columns }, cx);
+            view.handle_event(QueryEvent::Rows { index: 0, rows }, cx);
+            view.handle_event(QueryEvent::Completed { elapsed_ms: 3 }, cx);
+        });
+        cx.run_until_parked();
+
+        let ask = |deny: &[&str], cx: &mut gpui::VisualTestContext| {
+            let list = deny.iter().map(|rule| rule.to_string()).collect();
+            crate::mcp_settings::TEST_POLICY.with_borrow_mut(|own| {
+                own.global_table_policy = TablePolicy {
+                    deny: list,
+                    ..TablePolicy::default()
+                };
+            });
+            let before = calls.load(Ordering::SeqCst);
+            nb.update(cx, |nb, cx| nb.ai_request_run("ask", false, cx));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while std::time::Instant::now() < deadline {
+                cx.run_until_parked();
+                let running = nb.read_with(cx, |nb, _| nb.is_ai_running("ask"));
+                if !running && calls.load(Ordering::SeqCst) > before {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(calls.load(Ordering::SeqCst) > before, "the model was asked");
+            nb.read_with(cx, |nb, _| nb.ai_state_for_test("ask").1)
+        };
+        assert_eq!(ask(&[], cx), None, "nothing changes without a list");
+        let note = ask(&["hr.salaries"], cx).expect("a note");
+        assert!(note.contains("pay_list"), "{note}");
+        assert_eq!(ask(&[], cx), None, "a change counts at once");
+
         TEST_NOTEBOOK_MODEL.with(|m| *m.borrow_mut() = None);
         crate::notebook::autosave::set_test_root(None);
     }

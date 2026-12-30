@@ -103,6 +103,8 @@ pub struct ConnectionFacts {
     pub allow_local_materialize: bool,
     /// The production guard's timed write unlock is active.
     pub writes_unlocked: bool,
+    /// The connection lets AI read files on this computer.
+    pub ai_may_read_files: bool,
 }
 
 impl ConnectionFacts {
@@ -801,6 +803,7 @@ mod tests {
             environment: env,
             allow_local_materialize: true,
             writes_unlocked: false,
+            ai_may_read_files: false,
         }
     }
 

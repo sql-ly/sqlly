@@ -20,12 +20,86 @@ pub fn redact_adapter_path(
     adapter: &sqlly_lance::LanceAdapter,
     error: impl std::fmt::Display,
 ) -> String {
-    let message = error.to_string();
-    let path = adapter.info().path.to_string_lossy();
-    if path.is_empty() {
-        message
-    } else {
-        message.replace(path.as_ref(), "<local-lance-dataset>")
+    redact_path(&error.to_string(), &adapter.info().path.to_string_lossy())
+}
+
+/// `message` without `path`, also as object stores and `file:` URLs write it:
+/// without the leading slash or Windows' `\\?\`, with `/` for `\`, with
+/// doubled backslashes, or percent-encoded.
+fn redact_path(message: &str, path: &str) -> String {
+    let path = path.trim_end_matches(['/', '\\']);
+    let plain = match path.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(path).to_owned(),
+    };
+    let bare = plain.trim_start_matches(['/', '\\']);
+    if bare.is_empty() {
+        return message.to_owned();
+    }
+    let mut forms = vec![path.to_owned(), plain.clone()];
+    // A single folder name is too common a word to replace everywhere.
+    if bare.contains(['/', '\\']) {
+        let slashes = bare.replace('\\', "/");
+        forms.extend([
+            path.replace('\\', r"\\"),
+            plain.replace('\\', r"\\"),
+            percent_encoded(&slashes),
+            bare.to_owned(),
+            slashes,
+        ]);
+    }
+    // The longest first, so that none leaves the start of another behind.
+    forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
+    forms.iter().fold(message.to_owned(), |message, form| {
+        message.replace(form.as_str(), "<local-lance-dataset>")
+    })
+}
+
+/// `path` as the path of a URL.
+fn percent_encoded(path: &str) -> String {
+    path.bytes().fold(String::new(), |mut out, byte| {
+        if byte.is_ascii_graphic() && !b"\"#%<>?`{}".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+        out
+    })
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::redact_path;
+
+    #[test]
+    fn every_spelling_of_a_local_path_is_hidden() {
+        for (path, message) in [
+            ("/Users/ann b/db", "Open /Users/ann b/db/t.lance"),
+            ("/Users/ann b/db/", "Not found: Users/ann b/db/t.lance"),
+            ("/Users/ann b/db", "Not found: Users/ann%20b/db/t.lance"),
+            (
+                r"C:\Users\ann b\db",
+                "Not found: C:/Users/ann%20b/db/t.lance",
+            ),
+            ("/Users/annë/db", "Open file:///Users/ann%C3%AB/db/t.lance"),
+            (
+                r"\\?\C:\Users\ann b\db",
+                "Not found: C:/Users/ann b/db/t.lance",
+            ),
+            (r"\\?\C:\Users\ann\db", r"Open C:\Users\ann\db/t.lance"),
+            (r"\\?\C:\Users\ann\db", r"Open C:\\Users\\ann\\db/t.lance"),
+            (r"\\?\UNC\srv\ann\db", r"Open \\srv\ann\db/t.lance"),
+        ] {
+            let shown = redact_path(message, path);
+            assert!(!shown.contains("ann"), "{shown}");
+            assert!(shown.ends_with("<local-lance-dataset>/t.lance"), "{shown}");
+        }
+        assert_eq!(
+            redact_path("the db is locked", "db"),
+            "the <local-lance-dataset> is locked"
+        );
+        assert_eq!(redact_path("read data", "/data"), "read data");
+        assert_eq!(redact_path("nothing", ""), "nothing");
     }
 }
 

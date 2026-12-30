@@ -22,6 +22,9 @@ pub enum ConnectionManagementNodeKind {
     /// Top-level section for Azure Data Explorer (Kusto) connections, kept
     /// apart from the SQL servers because Kusto is not a SQL engine.
     KustoRoot,
+    /// Top-level section for connections that open a file or folder instead
+    /// of a server: SQLite, DuckDB, Lance and LanceDB.
+    FileDatabasesRoot,
     Client,
     Project,
     Environment,
@@ -198,11 +201,19 @@ impl ConnectionManagementTree {
                 .cmp(&sql_sort_key(&b.profile, &b.display_name))
         });
         let mut kusto_root: Option<ConnectionManagementNodeId> = None;
+        let mut files_root: Option<ConnectionManagementNodeId> = None;
 
         for registered in servers {
             let profile = &registered.profile;
             let is_kusto = profile.database_type == DatabaseType::Kusto;
-            // Kusto connections get their own section, created on first use;
+            let is_file = matches!(
+                profile.database_type,
+                DatabaseType::Sqlite
+                    | DatabaseType::DuckDb
+                    | DatabaseType::Lance
+                    | DatabaseType::LanceDb
+            );
+            // Kusto and file connections get their own sections, created on first use;
             // their group keys carry a prefix so an "Unassigned Client" under
             // Kusto never merges with the one under SQL Servers.
             let (parent_root, key_prefix) = if is_kusto {
@@ -218,6 +229,19 @@ impl ConnectionManagementTree {
                     })
                     .clone();
                 (id, "kusto-")
+            } else if is_file {
+                let id = files_root
+                    .get_or_insert_with(|| {
+                        let id = ConnectionManagementNodeId("files-root".to_string());
+                        tree.nodes.push(ConnectionManagementNode::section(
+                            id.clone(),
+                            "SQLite, DuckDB and Lance",
+                            ConnectionManagementNodeKind::FileDatabasesRoot,
+                        ));
+                        id
+                    })
+                    .clone();
+                (id, "files-")
             } else {
                 (root_id.clone(), "")
             };
@@ -267,8 +291,11 @@ impl ConnectionManagementTree {
                 ConnectionManagementNodeKind::SqlServer,
             );
             // A Kusto cluster and a cloud warehouse have no `master`; a profile
-            // without a default database files under its host instead.
-            let default_database = if is_kusto || profile.database_type.is_cloud_warehouse() {
+            // without a default database files under its host instead. A file
+            // connection files under its file or folder name.
+            let default_database = if is_file {
+                last_path_segment(&profile.server)
+            } else if is_kusto || profile.database_type.is_cloud_warehouse() {
                 profile.server.as_str()
             } else {
                 "master"
@@ -276,7 +303,8 @@ impl ConnectionManagementTree {
             let database_label = profile
                 .database
                 .as_deref()
-                .filter(|d| !d.trim().is_empty())
+                // File connections store an engine name such as `main` here.
+                .filter(|d| !is_file && !d.trim().is_empty())
                 .unwrap_or(default_database)
                 .to_string();
             let database_id = tree.group_node(
@@ -630,6 +658,16 @@ fn server_display_name(display_name: &str, host: &str) -> String {
     }
 }
 
+/// The file or folder name a path or storage address ends in, or all of it
+/// when it has none.
+fn last_path_segment(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|segment| !segment.is_empty())
+        .unwrap_or(path)
+}
+
 fn sql_sort_key(
     profile: &ConnectionProfile,
     display_name: &str,
@@ -788,6 +826,59 @@ mod tests {
                 .count(),
             2,
             "each section keeps its own Unassigned Client node"
+        );
+    }
+
+    // Regression: Lance and SQLite connections were filed under "SQL Servers"
+    // with an invented `master` database, so they looked missing.
+    #[test]
+    fn file_connections_sit_under_their_own_section_and_file_name() {
+        let mut store = RegisteredServerStore::new();
+        for (name, engine, location) in [
+            ("vectors", DatabaseType::LanceDb, "/data/lance/studio/"),
+            ("bucket", DatabaseType::LanceDb, "s3://demo/lance-demo"),
+            ("table", DatabaseType::Lance, "C:\\data\\items.lance"),
+            ("notes", DatabaseType::Sqlite, "/data/notes.db"),
+            ("facts", DatabaseType::DuckDb, "/data/facts.duckdb"),
+            ("sql", DatabaseType::SqlServer, "localhost"),
+        ] {
+            let mut saved = profile(name, location, "", ConnectionEnvironment::Local);
+            saved.database_type = engine;
+            // What the connection editor stores for a file; the SQL Server
+            // profile has no default database.
+            saved.database = (engine != DatabaseType::SqlServer).then(|| "main".to_string());
+            store
+                .add_server(RegisteredServer::new(name, saved))
+                .unwrap();
+        }
+        let tree = ConnectionManagementTree::from_registered_servers(&store);
+        let place = |label: &str| {
+            let mut node = tree
+                .nodes
+                .iter()
+                .find(|n| n.kind == ConnectionManagementNodeKind::SavedProfile && n.label == label)
+                .unwrap();
+            let mut database = String::new();
+            while let Some(parent) = &node.parent {
+                node = tree.nodes.iter().find(|n| &n.id == parent).unwrap();
+                if node.kind == ConnectionManagementNodeKind::SqlDatabase {
+                    database.clone_from(&node.label);
+                }
+            }
+            (node.kind, database)
+        };
+        let files = ConnectionManagementNodeKind::FileDatabasesRoot;
+        assert_eq!(place("vectors"), (files, "studio".to_string()));
+        assert_eq!(place("bucket"), (files, "lance-demo".to_string()));
+        assert_eq!(place("table"), (files, "items.lance".to_string()));
+        assert_eq!(place("notes"), (files, "notes.db".to_string()));
+        assert_eq!(place("facts"), (files, "facts.duckdb".to_string()));
+        assert_eq!(
+            place("sql"),
+            (
+                ConnectionManagementNodeKind::SqlServersRoot,
+                "master".to_string()
+            )
         );
     }
 

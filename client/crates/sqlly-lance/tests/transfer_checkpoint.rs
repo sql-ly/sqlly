@@ -573,3 +573,61 @@ async fn parquet_chunked_import_resume_skips_committed_row_groups() {
     ids.sort_unstable();
     assert_eq!(ids, (1..=12).collect::<Vec<_>>());
 }
+
+/// Regression: once vector columns were recognized, an import started before
+/// that no longer matched its own review and could not be resumed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_started_with_text_vectors_resumes_with_the_text_review() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut csv = String::from("id,vector\n");
+    for id in 1..=10 {
+        csv.push_str(&format!("{id},\"[0.5, {id}]\"\n"));
+    }
+    std::fs::write(root.join("source.csv"), csv).unwrap();
+    let review = |vectors: bool| {
+        let inspection = inspect_import(
+            root,
+            "source.csv",
+            TransferFormat::Csv,
+            ImportInspectionOptions::default(),
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .unwrap();
+        let schema = if vectors {
+            inspection
+                .schema_with_vectors(&CancellationToken::new())
+                .unwrap()
+        } else {
+            inspection.suggested_schema.clone()
+        };
+        let mapping = inspection.identity_mapping();
+        inspection
+            .review(ImportReview {
+                table: "imported".to_owned(),
+                schema,
+                mapping,
+                rejection_policy: RejectionPolicy::QuarantineRows,
+            })
+            .unwrap()
+    };
+    for vectors in [false, true] {
+        let first = cancelled_after_first_checkpoint(&review(vectors)).await;
+        assert!(review_matches_run(&review(vectors), &first.run_id).unwrap());
+        assert!(!review_matches_run(&review(!vectors), &first.run_id).unwrap());
+        let resumed = resume_chunked_import(
+            &review(vectors),
+            &first.run_id,
+            options(),
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(resumed.status, ChunkedImportStatus::Published);
+        assert_eq!(resumed.accepted_rows, 10);
+        assert_eq!(resumed.rejected_rows, 0);
+        std::fs::remove_dir_all(root.join("imported.lance")).unwrap();
+    }
+}

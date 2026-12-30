@@ -365,9 +365,9 @@ impl SecurityAdapter for PostgresSecurityAdapter {
         let pg16_plus = snap.engine_version.major.is_some_and(|m| m >= 16);
         snap.config.membership_inherit_per_grant = pg16_plus;
         let mem_sql = if pg16_plus {
-            "SELECT r.rolname AS role_name, m.rolname AS member_name, am.admin_option, am.inherit_option, am.set_option FROM pg_catalog.pg_auth_members am JOIN pg_catalog.pg_roles r ON r.oid = am.roleid JOIN pg_catalog.pg_roles m ON m.oid = am.member"
+            "SELECT r.rolname AS role_name, m.rolname AS member_name, am.admin_option, am.inherit_option, am.set_option, pg_catalog.pg_get_userbyid(am.grantor) FROM pg_catalog.pg_auth_members am JOIN pg_catalog.pg_roles r ON r.oid = am.roleid JOIN pg_catalog.pg_roles m ON m.oid = am.member"
         } else {
-            "SELECT r.rolname AS role_name, m.rolname AS member_name, am.admin_option, m.rolinherit AS inherit_option, true AS set_option FROM pg_catalog.pg_auth_members am JOIN pg_catalog.pg_roles r ON r.oid = am.roleid JOIN pg_catalog.pg_roles m ON m.oid = am.member"
+            "SELECT r.rolname AS role_name, m.rolname AS member_name, am.admin_option, m.rolinherit AS inherit_option, true AS set_option, pg_catalog.pg_get_userbyid(am.grantor) FROM pg_catalog.pg_auth_members am JOIN pg_catalog.pg_roles r ON r.oid = am.roleid JOIN pg_catalog.pg_roles m ON m.oid = am.member"
         };
         match run_discovery_query(executor, profile, mem_sql, cancel).await {
             Ok(rs) => {
@@ -379,6 +379,7 @@ impl SecurityAdapter for PostgresSecurityAdapter {
                     let inherit_opt = cell_bool_flag(row, 3);
                     let set_opt = cell_bool_flag(row, 4);
                     snap.memberships.push(Membership {
+                        grantor: cell_str(row, 5).map(NativeId::new),
                         member: NativeId::new(member),
                         role: NativeId::new(role),
                         options: MembershipOptions {
@@ -412,17 +413,30 @@ impl SecurityAdapter for PostgresSecurityAdapter {
 
         // The database owner is an implicit member of pg_database_owner (PG 14+), which
         // owns the public schema on PG 15+.
-        if let Ok(rs) = run_discovery_query(
+        // Applied at the end: a later successful read marks its category complete.
+        let mut unread: Vec<(EvidenceCategory, &str, String)> = Vec::new();
+        let owner = run_discovery_query(
             executor,
             profile,
             "SELECT pg_catalog.pg_get_userbyid(datdba) FROM pg_catalog.pg_database WHERE datname = current_database()",
             cancel,
         )
-        .await
+        .await;
+        if let Err(e) = &owner {
+            unread.push((
+                EvidenceCategory::RoleMemberships,
+                "pg_catalog.pg_database",
+                e.clone(),
+            ));
+        }
+        if let Ok(rs) = owner
             && let Some(owner) = rs.rows.first().and_then(|r| cell_str(r, 0))
-            && snap.principal(&NativeId::new("pg_database_owner")).is_some()
+            && snap
+                .principal(&NativeId::new("pg_database_owner"))
+                .is_some()
         {
             snap.memberships.push(Membership {
+                grantor: None,
                 member: NativeId::new(owner),
                 role: NativeId::new("pg_database_owner"),
                 options: MembershipOptions {
@@ -442,14 +456,21 @@ impl SecurityAdapter for PostgresSecurityAdapter {
 
         // Schemas (including empty ones) with their owners.
         let mut seen_schemas = BTreeSet::new();
-        if let Ok(rs) = run_discovery_query(
+        let schemas = run_discovery_query(
             executor,
             profile,
             "SELECT n.nspname, pg_catalog.pg_get_userbyid(n.nspowner), n.nspacl IS NULL FROM pg_catalog.pg_namespace n WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname NOT LIKE 'pg_temp_%' AND n.nspname NOT LIKE 'pg_toast_temp_%'",
             cancel,
         )
-        .await
-        {
+        .await;
+        if let Err(e) = &schemas {
+            unread.push((
+                EvidenceCategory::Ownership,
+                "pg_catalog.pg_namespace",
+                e.clone(),
+            ));
+        }
+        if let Ok(rs) = schemas {
             for row in &rs.rows {
                 let Some(nsp) = cell_str(row, 0) else {
                     continue;
@@ -643,9 +664,7 @@ impl SecurityAdapter for PostgresSecurityAdapter {
                     });
                 }
             }
-            Err(e) => snap
-                .partial_errors
-                .push(format!("Routine discovery failed: {e}")),
+            Err(e) => unread.push((EvidenceCategory::Ownership, "pg_catalog.pg_proc", e)),
         }
 
         // Exploded schema + relation ACLs (`aclexplode`).
@@ -696,7 +715,7 @@ impl SecurityAdapter for PostgresSecurityAdapter {
         }
 
         // Column ACLs (`pg_attribute.attacl`).
-        let col_acl_sql = "SELECT n.nspname || '.' || c.relname, a.attname, CASE x.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(x.grantee) END, x.privilege_type, x.is_grantable FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) x WHERE a.attnum > 0 AND NOT a.attisdropped AND a.attacl IS NOT NULL AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')";
+        let col_acl_sql = "SELECT n.nspname || '.' || c.relname, a.attname, CASE x.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(x.grantee) END, x.privilege_type, x.is_grantable, pg_catalog.pg_get_userbyid(x.grantor) FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) x WHERE a.attnum > 0 AND NOT a.attisdropped AND a.attacl IS NOT NULL AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')";
         let col_acl = run_discovery_query(executor, profile, col_acl_sql, cancel).await;
         if let Err(e) = &col_acl {
             snap.partial_errors
@@ -720,7 +739,7 @@ impl SecurityAdapter for PostgresSecurityAdapter {
                         action: NativeAction::new(priv_type),
                         columns: vec![col],
                         effect: Effect::Allow,
-                        grantor: None,
+                        grantor: cell_str(row, 5).map(NativeId::new),
                         delegable: cell_bool_flag(row, 4),
                         is_default_acl: false,
                         is_future_grant: false,
@@ -798,6 +817,10 @@ impl SecurityAdapter for PostgresSecurityAdapter {
                     EvidenceCompleteness::Partial { reason: e },
                 );
             }
+        }
+
+        for (category, source, error) in unread {
+            snap.note_unread(category, source, &error);
         }
 
         snap
@@ -2111,6 +2134,7 @@ mod tests {
 
     fn member(snap: &mut SecuritySnapshot, member: &str, role: &str, inherit: bool, set: bool) {
         snap.memberships.push(Membership {
+            grantor: None,
             member: NativeId::new(member),
             role: NativeId::new(role),
             options: MembershipOptions {

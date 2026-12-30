@@ -3,7 +3,9 @@
 //! Pure, UI-free. Formats `SqlValidationResult` / `SqlValidationIssue` for
 //! display. Depends on the existing `sqlly-catalog::validation` types.
 
-use sqlly_ai::catalog::validation::{SqlIssueSeverity, SqlValidationIssue, SqlValidationResult};
+use sqlly_ai::catalog::validation::{
+    SqlIssueCode, SqlIssueSeverity, SqlValidationIssue, SqlValidationResult,
+};
 
 #[allow(dead_code)]
 /// Sorts issues by severity rank descending (error=3, requireConfirmation=2,
@@ -50,6 +52,16 @@ pub fn is_cautionary(result: &SqlValidationResult) -> bool {
     !result.is_valid || result.requires_confirmation
 }
 
+/// The finding's text for people, in the app's language where it has one.
+pub fn message(issue: &SqlValidationIssue) -> String {
+    match issue.code {
+        SqlIssueCode::ChangeInsideStatement => {
+            crate::localization::text("query.sql_validation.change_inside_statement")
+        }
+        _ => issue.message.clone(),
+    }
+}
+
 /// "N issue(s)" / "N problem(s)" style phrase.
 pub fn issue_count_phrase(count: usize) -> String {
     let key = if count == 1 {
@@ -86,7 +98,6 @@ pub fn summary(result: &SqlValidationResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlly_ai::catalog::validation::{SqlIssueCode, SqlValidationIssue, SqlValidationResult};
 
     fn issue(severity: SqlIssueSeverity, msg: &str) -> SqlValidationIssue {
         SqlValidationIssue {
@@ -97,6 +108,17 @@ mod tests {
             object_keys: Vec::new(),
             span: None,
         }
+    }
+
+    #[test]
+    fn a_change_in_parentheses_has_a_text_of_its_own() {
+        let mut change = issue(SqlIssueSeverity::Error, "raw");
+        assert_eq!(message(&change), "raw");
+        change.code = SqlIssueCode::ChangeInsideStatement;
+        assert_eq!(
+            message(&change),
+            "A part in parentheses changes data. Write that change as a statement of its own."
+        );
     }
 
     #[test]

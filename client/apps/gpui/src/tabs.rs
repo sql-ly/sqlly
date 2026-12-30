@@ -828,14 +828,75 @@ pub enum TransactionMode {
 
 /// Per-tab manual transaction UI state (the pinned client lives in services).
 pub struct ManualTxTabState {
+    /// The transaction's name in the services, never used for another one.
+    pub session: String,
+    /// See [`sqlly_services::query::ManualTxNotes::renewals`]; those the user
+    /// knows of.
+    pub renewals: u32,
+    /// [`sqlly_services::query::ManualTxNotes::doubts`] the user knows of.
+    pub doubts: u32,
+    /// What ran last was a COMMIT or ROLLBACK the user typed.
+    pub ended_by_user: bool,
+    /// Lost in a run that may have committed it.
+    pub maybe_saved: bool,
+    /// See [`sqlly_services::query::ManualTxNotes::uncounted`].
+    pub uncounted: bool,
+    /// Quitting asks for as long as something is pending.
+    pub quit_guard: Option<crate::quit_question::Guard>,
     #[allow(dead_code)]
     pub begun_at: Instant,
     pub last_activity: Instant,
     pub statements: u32,
     pub lost: bool,
+    /// The status bar has shown that it is lost.
+    pub loss_shown: bool,
+    /// A run was held back because of it.
+    pub loss_told: bool,
+    /// The connection it was begun on. The tab may have moved to another
+    /// database or connection since.
+    pub profile: Box<sqlly_core::ConnectionProfile>,
+    /// [`sqlly_core::ConnectionProfile::session_identity`] at that time.
+    pub begun_on: String,
+    /// The tunnel was edited since: it is still on the server from before.
+    pub on_earlier_server: bool,
+    /// The tab points at another database or connection by now.
+    pub elsewhere: bool,
 }
 
 impl ManualTxTabState {
+    pub fn new(profile: sqlly_core::ConnectionProfile, session: String) -> Self {
+        let now = Instant::now();
+        Self {
+            session,
+            renewals: 0,
+            doubts: 0,
+            ended_by_user: false,
+            maybe_saved: false,
+            uncounted: false,
+            quit_guard: None,
+            begun_at: now,
+            last_activity: now,
+            statements: 0,
+            lost: false,
+            loss_shown: false,
+            loss_told: false,
+            begun_on: profile.session_identity(),
+            profile: Box::new(profile),
+            on_earlier_server: false,
+            elsewhere: false,
+        }
+    }
+
+    /// Where it is open, for the user.
+    pub fn place(&self) -> String {
+        match self.profile.database.as_deref() {
+            Some(database) if !database.is_empty() => {
+                format!("{} / {database}", self.profile.name)
+            }
+            _ => self.profile.name.clone(),
+        }
+    }
+
     pub fn dirty(&self) -> bool {
         self.statements > 0 && !self.lost
     }
@@ -846,6 +907,46 @@ impl ManualTxTabState {
 pub struct ActiveMultiRun {
     pub task_ids: std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>,
     pub services: Vec<sqlly_services::Services>,
+}
+
+/// A run between its start and its query id. `stop` is set when it is stopped
+/// or replaced in that time, and it is cancelled as soon as it has an id.
+pub struct StartingRun {
+    pub results: gpui::EntityId,
+    pub run: u64,
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl StartingRun {
+    pub fn stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// A run whose transaction is still beginning on the server: nothing was sent
+/// yet, and nothing is once `stop` is set.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct BeginningRun {
+    pub results: Entity<ResultsView>,
+    pub profile_id: uuid::Uuid,
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// See [`crate::app`]'s `held_run`: nothing was sent yet, and nothing is once
+/// `stop` is set.
+pub struct WaitingRun {
+    pub results: Entity<ResultsView>,
+    pub profile_id: uuid::Uuid,
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub later: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Gone with the statement when it is sent or given up.
+    pub held: std::sync::Weak<()>,
+}
+
+impl WaitingRun {
+    pub fn waits(&self) -> bool {
+        self.held.strong_count() > 0 && !self.stop.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 pub struct QueryTab {
@@ -864,6 +965,12 @@ pub struct QueryTab {
     /// until the user explicitly connects. Merely focusing a restored tab
     /// must never initiate network activity.
     pub restored_connection_inert: bool,
+    /// SQLly picked such a target, not the person: Run does not connect it.
+    pub connection_unchosen: bool,
+    /// The latest connection asked for in this tab, by its number.
+    pub asked_connection: u64,
+    /// The latest one that was more than opening something on a connection.
+    pub changed_connection: u64,
     /// Portable result snapshots are inspection-only: they never execute SQL
     /// or acquire a live connection, even when another tab is connected.
     pub snapshot_only: bool,
@@ -886,6 +993,9 @@ pub struct QueryTab {
     pub security_simulator: Option<Entity<crate::security_simulator::SecuritySimulatorView>>,
     /// Session-only Fabric Studio workbench tab.
     pub fabric_studio: Option<Entity<crate::fabric_studio::FabricStudioView>>,
+    /// Session-only Access Review tab.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub access_review: Option<Entity<crate::access_review::AccessReviewView>>,
     /// Session-only Report Servers workbench tab.
     #[cfg(not(target_arch = "wasm32"))]
     pub report_servers: Option<Entity<crate::report_servers::ReportServersView>>,
@@ -915,6 +1025,11 @@ pub struct QueryTab {
     /// Width of the DDL side panel in logical pixels.
     pub ddl_panel_width: f32,
     pub active_query_id: Option<String>,
+    /// Runs that were started and have no query id yet.
+    pub starting_runs: Vec<StartingRun>,
+    pub waiting_runs: Vec<WaitingRun>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub beginning_run: Option<BeginningRun>,
     /// When set, a multi-target fan-out is draining; cancel uses every task id.
     pub active_multi_run: Option<ActiveMultiRun>,
     /// Last connections chosen in the Run on… dialog for this tab.
@@ -985,6 +1100,10 @@ pub struct QueryTab {
     pub sqlcmd_run: Option<crate::sqlcmd_mode::SqlcmdRun>,
     /// Open manual transaction bookkeeping; `None` until the first run in Manual mode.
     pub manual_tx: Option<ManualTxTabState>,
+    /// BEGIN, COMMIT or ROLLBACK is on its way for this tab.
+    pub manual_tx_changing: bool,
+    /// Which end is on its way, and since when.
+    pub manual_tx_ending: Option<(sqlly_services::query::TransactionEnd, Instant)>,
     /// The version currently loaded in the editor via a history restore (the
     /// timeline cursor for prev/next stepping).
     pub history_cursor: Option<String>,
@@ -1035,6 +1154,61 @@ pub struct QueryTab {
 }
 
 impl QueryTab {
+    /// From the moment a run is started: its query id comes a little later,
+    /// over a relay after a round trip.
+    pub(crate) fn query_running(&self) -> bool {
+        let shown = self.results.entity_id();
+        self.active_query_id.is_some()
+            || self
+                .starting_runs
+                .iter()
+                .any(|start| start.results == shown)
+    }
+
+    /// Whether Run is Cancel now.
+    pub(crate) fn can_cancel(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let beginning = self.beginning_run.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let beginning = false;
+        let waiting = self.waiting_runs.iter().any(WaitingRun::waits);
+        waiting || beginning || self.active_query_id.is_some()
+    }
+
+    /// Whether there was one to stop.
+    pub(crate) fn stop_waiting_runs(&mut self, which: impl Fn(&WaitingRun) -> bool) -> bool {
+        let mut stopped = false;
+        self.waiting_runs.retain(|run| {
+            let stops = which(run);
+            if stops {
+                stopped |= run.waits();
+                run.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            !stops
+        });
+        stopped
+    }
+
+    pub(crate) fn set_transaction_mode(&mut self, mode: TransactionMode, cx: &mut gpui::App) {
+        self.transaction_mode = mode;
+        if let Some(notebook) = &self.notebook {
+            // One transaction, so one cell after the other.
+            let one_by_one = mode == TransactionMode::Manual;
+            notebook.update(cx, |nb, _| nb.set_one_by_one(one_by_one));
+        }
+    }
+
+    /// Whether the server has not answered this tab's COMMIT yet.
+    pub(crate) fn is_committing(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let committing = self
+            .manual_tx_ending
+            .is_some_and(|(end, _)| end == sqlly_services::query::TransactionEnd::Commit);
+        #[cfg(target_arch = "wasm32")]
+        let committing = false;
+        committing
+    }
+
     pub fn new(
         id: String,
         name: String,
@@ -1049,6 +1223,9 @@ impl QueryTab {
             file_path: None,
             connection_target: None,
             restored_connection_inert: false,
+            connection_unchosen: false,
+            asked_connection: 0,
+            changed_connection: 0,
             snapshot_only: false,
             editor,
             results,
@@ -1059,6 +1236,8 @@ impl QueryTab {
             lance_view: None,
             security_simulator: None,
             fabric_studio: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            access_review: None,
             #[cfg(not(target_arch = "wasm32"))]
             report_servers: None,
             sql_to_kql: None,
@@ -1071,6 +1250,10 @@ impl QueryTab {
             ddl_panel: None,
             ddl_panel_width: 380.0,
             active_query_id: None,
+            starting_runs: Vec::new(),
+            waiting_runs: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            beginning_run: None,
             active_multi_run: None,
             last_multi_target_ids: Vec::new(),
             auto_refresh_secs: None,
@@ -1104,6 +1287,8 @@ impl QueryTab {
             sqlcmd_mode: false,
             sqlcmd_run: None,
             manual_tx: None,
+            manual_tx_changing: false,
+            manual_tx_ending: None,
             history_cursor: None,
             pending_run_version_id: None,
             proc_mode: crate::procedure_mode::ProcedureModeState::default(),
@@ -1202,6 +1387,14 @@ impl QueryTab {
         false
     }
 
+    /// The Access Review tab's view; it reads local files and the keychain, so native only.
+    pub fn access_review_view(&self) -> Option<gpui::AnyView> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.access_review.clone().map(gpui::AnyView::from);
+        #[cfg(target_arch = "wasm32")]
+        None
+    }
+
     /// The Report Servers workbench, which only native builds have.
     pub fn is_report_servers(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
@@ -1222,7 +1415,9 @@ impl QueryTab {
             .map(gpui::AnyView::from)
             .or_else(|| self.fabric_studio.clone().map(gpui::AnyView::from));
         #[cfg(not(target_arch = "wasm32"))]
-        let view = view.or_else(|| self.report_servers.clone().map(gpui::AnyView::from));
+        let view = view
+            .or_else(|| self.report_servers.clone().map(gpui::AnyView::from))
+            .or_else(|| self.access_review_view());
         view
     }
 
@@ -1235,10 +1430,21 @@ impl QueryTab {
         self.ddl_view.is_some()
             || self.security_simulator.is_some()
             || self.fabric_studio.is_some()
+            || self.access_review_view().is_some()
             || self.is_report_servers()
             || self.sql_to_kql.is_some()
             || self.is_extent_xray()
             || self.is_diagram()
+    }
+
+    /// Such a tab has no connection of its own and must not be labelled with the focused one: the
+    /// SQL to KQL translator never connects, and an access review reads the servers picked in it.
+    pub fn is_unbound_tool(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.access_review.is_some() {
+            return true;
+        }
+        self.sql_to_kql.is_some()
     }
 
     pub fn is_notebook(&self) -> bool {

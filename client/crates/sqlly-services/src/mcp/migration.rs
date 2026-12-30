@@ -16,10 +16,12 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 use sqlly_core::DatabaseType;
+use sqlly_intel::metadata::column_properties::LostProperty;
 
+use crate::alter::script::tds::{is_character_type, is_collation_name};
 use crate::mcp::diff::{
     ColumnDiff, ColumnSnapshot, SchemaDiffReport, SchemaSnapshot, TableSchemaDiff,
-    TableSnapshotInfo,
+    TableSnapshotInfo, only_match,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -181,27 +183,18 @@ fn bare_table_name(table: &str) -> &str {
 }
 
 fn lookup_table<'a>(snapshot: &'a SchemaSnapshot, table: &str) -> Option<&'a TableSnapshotInfo> {
-    if let Some(info) = snapshot.tables.get(table) {
-        return Some(info);
-    }
-    let needle = table.to_ascii_lowercase();
-    snapshot
-        .tables
-        .iter()
-        .find(|(k, _)| k.to_ascii_lowercase() == needle)
-        .map(|(_, v)| v)
+    only_match(&snapshot.tables, table, |(name, _)| name.as_str()).map(|(_, info)| info)
 }
 
+/// The column that a comparison wrote as its name and type. Both can hold
+/// spaces.
 fn lookup_column<'a>(table: &'a TableSnapshotInfo, col_spec: &str) -> Option<&'a ColumnSnapshot> {
-    let col_name = col_spec
-        .split_whitespace()
-        .next()
-        .unwrap_or(col_spec)
-        .trim();
-    table
-        .columns
-        .iter()
-        .find(|c| c.name.eq_ignore_ascii_case(col_name))
+    table.columns.iter().find(|c| {
+        let data_type = col_spec
+            .strip_prefix(c.name.as_str())
+            .and_then(|rest| rest.strip_prefix(' '));
+        data_type == Some(c.data_type.as_str())
+    })
 }
 
 fn parse_column_fallback(col_spec: &str) -> ColumnSnapshot {
@@ -211,11 +204,13 @@ fn parse_column_fallback(col_spec: &str) -> ColumnSnapshot {
             name: name.trim().to_string(),
             data_type: ty.trim().to_string(),
             nullable: true,
+            server: None,
         },
         None => ColumnSnapshot {
             name: trimmed.to_string(),
             data_type: "TEXT".to_string(),
             nullable: true,
+            server: None,
         },
     }
 }
@@ -429,11 +424,139 @@ fn render_drop_column(db_type: DatabaseType, table_name: &str, col_name: &str) -
     format!("ALTER TABLE {qtable} DROP COLUMN {qcol};")
 }
 
+/// The type `ALTER COLUMN` has to name on SQL Server so that the column keeps
+/// what the comparison does not show, or why it cannot be written. `current`
+/// is the column in the database the script runs on. The answer is the same
+/// for the way there and back, so nothing is undone that was never done.
+fn sql_server_type(
+    change: &ColumnDiff,
+    current: Option<&ColumnSnapshot>,
+    left: Option<&ColumnSnapshot>,
+    right: Option<&ColumnSnapshot>,
+) -> Result<String, &'static str> {
+    const UNREAD: &str = "it could not be read whether the column is masked or sparse, and ALTER COLUMN removes both unless they are repeated";
+    let read = |side: Option<&ColumnSnapshot>| {
+        side.and_then(|column| column.server.clone())
+            .filter(|server| server.lost() != Some(LostProperty::Unknown))
+            .ok_or(UNREAD)
+    };
+    let current = read(current)?;
+    let (left, right) = (read(left)?, read(right)?);
+    match current.lost() {
+        Some(LostProperty::Masked) => {
+            return Err(
+                "the column is masked, and ALTER COLUMN removes the mask unless MASKED WITH is repeated",
+            );
+        }
+        Some(LostProperty::Sparse) => {
+            return Err(
+                "the column is sparse, and ALTER COLUMN removes that unless SPARSE is repeated",
+            );
+        }
+        Some(LostProperty::Unknown) => return Err(UNREAD),
+        None => {}
+    }
+    if left.type_hidden || right.type_hidden {
+        return Err(
+            "the login cannot see the column's own type, and the built-in type would replace it",
+        );
+    }
+    if left.has_xml_schema || right.has_xml_schema {
+        return Err(
+            "the column is bound to an XML schema collection, which the statement would have to name",
+        );
+    }
+    if let Some(alias) = right.alias_type {
+        return Ok(alias);
+    }
+    match current.collation {
+        Some(own) if is_character_type(&change.right_type) => {
+            if !is_collation_name(&own) {
+                return Err("the column's collation could not be read, and it would be lost");
+            }
+            Ok(format!("{} COLLATE {own}", change.right_type))
+        }
+        _ => Ok(change.right_type.clone()),
+    }
+}
+
+/// What a column written from its type alone does not take over from the
+/// target, for SQL Server.
+fn not_taken_over(
+    dialect: MigrationDialect,
+    table_name: &str,
+    col: &ColumnSnapshot,
+) -> Option<String> {
+    if dialect != MigrationDialect::SqlServer {
+        return None;
+    }
+    let what = match col.server.as_ref()?.lost()? {
+        LostProperty::Masked => "is masked in the target; this script does not add the mask",
+        LostProperty::Sparse => "is sparse in the target; this script leaves that out",
+        LostProperty::Unknown => {
+            "may be masked or sparse in the target; that could not be read, and this script names neither"
+        }
+    };
+    Some(format!("Column `{table_name}.{}` {what}.", col.name))
+}
+
+/// Add a warning to the script itself as well: whoever runs it may not see
+/// the list.
+/// The names of tables and columns of which it is not known which one is
+/// which. No key or index that uses one is created or dropped.
+struct Ambiguous<'a>(&'a SchemaDiffReport);
+
+impl Ambiguous<'_> {
+    fn table(&self, name: &str) -> bool {
+        let keys = &self.0.ambiguous_table_keys;
+        keys.iter().any(|key| names_table(name, key))
+    }
+
+    fn columns(&self, table: &str, columns: &[String]) -> bool {
+        let of_table = |tc: &&TableSchemaDiff| names_table(table, &tc.table);
+        self.0.table_changes.iter().filter(of_table).any(|tc| {
+            columns.iter().any(|column| {
+                // An index can have a direction behind the name.
+                let column = column.trim().to_ascii_lowercase();
+                let name = column.split_whitespace().next().unwrap_or_default();
+                let keys = &tc.ambiguous_column_keys;
+                keys.contains(&column) || keys.contains(name)
+            })
+        })
+    }
+
+    fn foreign_key(&self, table: &str, fk: &ParsedFk) -> bool {
+        self.columns(table, &fk.from_columns)
+            || self.table(&fk.to_table)
+            || self.columns(&fk.to_table, &fk.to_columns)
+    }
+}
+
+/// Whether `name`, with or without its schema, can mean the table `full`.
+fn names_table(name: &str, full: &str) -> bool {
+    let name = name.trim();
+    name.eq_ignore_ascii_case(full)
+        || !name.contains('.') && name.eq_ignore_ascii_case(bare_table_name(full))
+}
+
+fn left_for_its_names(what: &str, table: &str) -> String {
+    format!(
+        "Not changed by this script: {what} on `{table}`, because it uses a table or a column whose name differs from another one only in case."
+    )
+}
+
+fn warn_in_script(warning: String, blocks: &mut Vec<String>, warnings: &mut Vec<String>) {
+    let line = crate::script_set::comment_safe(&warning);
+    blocks.push(format!("-- WARNING: {line}"));
+    warnings.push(warning);
+}
+
 fn render_alter_column(
     db_type: DatabaseType,
     dialect: MigrationDialect,
     table_name: &str,
     change: &ColumnDiff,
+    data_type: &str,
     warnings: &mut Vec<String>,
 ) -> Vec<String> {
     let qtable = quote_table(db_type, table_name);
@@ -467,13 +590,18 @@ fn render_alter_column(
             }
             stmts
         }
-        MigrationDialect::MySql => vec![format!(
-            "ALTER TABLE {qtable} MODIFY COLUMN {qcol} {} {null_kw};",
-            change.right_type
-        )],
+        MigrationDialect::MySql => {
+            warnings.push(format!(
+                "MODIFY COLUMN replaces the whole definition of `{table_name}.{}`. The script names only the type and NULL; add the default, comment, character set, collation and other attributes the column has before you run it.",
+                change.column
+            ));
+            vec![format!(
+                "ALTER TABLE {qtable} MODIFY COLUMN {qcol} {} {null_kw};",
+                change.right_type
+            )]
+        }
         MigrationDialect::SqlServer => vec![format!(
-            "ALTER TABLE {qtable} ALTER COLUMN {qcol} {} {null_kw};",
-            change.right_type
+            "ALTER TABLE {qtable} ALTER COLUMN {qcol} {data_type} {null_kw};"
         )],
         MigrationDialect::Oracle => vec![format!(
             "ALTER TABLE {qtable} MODIFY ({qcol} {} {null_kw});",
@@ -586,10 +714,12 @@ struct GeneratedPass {
     warnings: Vec<String>,
 }
 
+/// `current` is the database the script runs on, for the way back as well.
 fn generate_single_pass(
     diff: &SchemaDiffReport,
     left: &SchemaSnapshot,
     right: &SchemaSnapshot,
+    current: &SchemaSnapshot,
     db_type: DatabaseType,
     include_drops: bool,
     wrap_in_transaction: bool,
@@ -604,6 +734,8 @@ fn generate_single_pass(
         blocks.push(stmt);
     };
 
+    let ambiguous = Ambiguous(diff);
+
     // 1. Drop removed foreign keys on modified tables first (avoids blocking column/table drops).
     for tc in &diff.table_changes {
         for fk_raw in &tc.fks_only_left {
@@ -614,6 +746,12 @@ fn generate_single_pass(
                 ));
                 continue;
             };
+            if ambiguous.foreign_key(&tc.table, &fk) {
+                let what = format!("foreign key `{}`", fk.constraint_name);
+                let warning = left_for_its_names(&what, &tc.table);
+                warn_in_script(warning, &mut blocks, &mut warnings);
+                continue;
+            }
             if dialect == MigrationDialect::Sqlite {
                 warnings.push(format!(
                     "SQLite does not support ALTER TABLE DROP CONSTRAINT for `{}` on `{}`; manual table recreation is required.",
@@ -656,6 +794,11 @@ fn generate_single_pass(
             ));
             continue;
         };
+        for col in &info.columns {
+            if let Some(warning) = not_taken_over(dialect, tbl, col) {
+                warn_in_script(warning, &mut blocks, &mut warnings);
+            }
+        }
         push_stmt(
             render_create_table(db_type, dialect, tbl, info, inline_sqlite_fks),
             &mut blocks,
@@ -685,8 +828,28 @@ fn generate_single_pass(
         }
     }
 
+    if dialect == MigrationDialect::SqlServer {
+        for reason in &diff.unread_reasons {
+            warn_in_script(reason.clone(), &mut blocks, &mut warnings);
+        }
+    }
+
+    for names in &diff.ambiguous_tables {
+        let warning = format!(
+            "Not changed by this script: these tables, because their names differ only in case: {names}."
+        );
+        warn_in_script(warning, &mut blocks, &mut warnings);
+    }
+
     // 3. ALTER TABLE for modified tables.
     for tc in &diff.table_changes {
+        for names in &tc.ambiguous_columns {
+            let warning = format!(
+                "Not changed by this script: in `{}`, these columns, because their names differ only in case: {names}.",
+                tc.table
+            );
+            warn_in_script(warning, &mut blocks, &mut warnings);
+        }
         let left_info = lookup_table(left, &tc.table);
         let right_info = lookup_table(right, &tc.table);
 
@@ -695,15 +858,55 @@ fn generate_single_pass(
             let col = right_info
                 .and_then(|ti| lookup_column(ti, col_spec).cloned())
                 .unwrap_or_else(|| parse_column_fallback(col_spec));
+            if let Some(warning) = not_taken_over(dialect, &tc.table, &col) {
+                warn_in_script(warning, &mut blocks, &mut warnings);
+            }
             push_stmt(
                 render_add_column(db_type, dialect, &tc.table, &col),
                 &mut blocks,
             );
         }
 
+        for note in &tc.column_notes {
+            let warning = format!("Not changed by this script: in `{}`, {note}.", tc.table);
+            warn_in_script(warning, &mut blocks, &mut warnings);
+        }
+
         // 3b. ALTER COLUMN
         for ch in &tc.column_changes {
-            let stmts = render_alter_column(db_type, dialect, &tc.table, ch, &mut warnings);
+            let mut data_type = ch.right_type.clone();
+            if dialect == MigrationDialect::SqlServer {
+                let now = lookup_table(current, &tc.table).and_then(|ti| ti.column(&ch.column));
+                let before = left_info.and_then(|ti| ti.column(&ch.column));
+                let target = right_info.and_then(|ti| ti.column(&ch.column));
+                match sql_server_type(ch, now, before, target) {
+                    Ok(known) => data_type = known,
+                    Err(reason) => {
+                        let warning = format!(
+                            "Column `{}.{}` is not changed ({} {} -> {} {}): {reason}. Write this statement by hand.",
+                            tc.table,
+                            ch.column,
+                            ch.left_type,
+                            if ch.left_nullable { "NULL" } else { "NOT NULL" },
+                            ch.right_type,
+                            if ch.right_nullable {
+                                "NULL"
+                            } else {
+                                "NOT NULL"
+                            },
+                        );
+                        warn_in_script(warning, &mut blocks, &mut warnings);
+                        continue;
+                    }
+                }
+                if let Some(warning) =
+                    target.and_then(|col| not_taken_over(dialect, &tc.table, col))
+                {
+                    warn_in_script(warning, &mut blocks, &mut warnings);
+                }
+            }
+            let stmts =
+                render_alter_column(db_type, dialect, &tc.table, ch, &data_type, &mut warnings);
             if stmts.is_empty() && dialect == MigrationDialect::Sqlite {
                 blocks.push(format!(
                     "-- WARNING (SQLite): cannot ALTER COLUMN `{}.{}` ({} -> {}); recreate table manually",
@@ -718,7 +921,11 @@ fn generate_single_pass(
 
         // 3c. Primary key changes
         if let Some((old_pk, new_pk)) = &tc.primary_key_changed {
-            if dialect == MigrationDialect::Sqlite || dialect == MigrationDialect::ClickHouse {
+            if ambiguous.columns(&tc.table, old_pk) || ambiguous.columns(&tc.table, new_pk) {
+                let warning = left_for_its_names("the primary key", &tc.table);
+                warn_in_script(warning, &mut blocks, &mut warnings);
+            } else if dialect == MigrationDialect::Sqlite || dialect == MigrationDialect::ClickHouse
+            {
                 warnings.push(format!(
                     "{} does not support altering the primary key on `{}` ({:?} -> {:?}) in place.",
                     db_type.display_name(),
@@ -772,7 +979,12 @@ fn generate_single_pass(
 
         // 3d. Indexes dropped / changed / added
         for idx_spec in &tc.indexes_only_left {
-            let (idx_name, _) = parse_index_spec(idx_spec);
+            let (idx_name, cols) = parse_index_spec(idx_spec);
+            if ambiguous.columns(&tc.table, &cols) {
+                let warning = left_for_its_names(&format!("index `{idx_name}`"), &tc.table);
+                warn_in_script(warning, &mut blocks, &mut warnings);
+                continue;
+            }
             let stmt = render_drop_index(db_type, dialect, &tc.table, &idx_name);
             if include_drops {
                 push_stmt(stmt, &mut blocks);
@@ -785,7 +997,12 @@ fn generate_single_pass(
             }
         }
 
-        for (idx_name, _old_cols, new_cols) in &tc.index_changes {
+        for (idx_name, old_cols, new_cols) in &tc.index_changes {
+            if ambiguous.columns(&tc.table, old_cols) || ambiguous.columns(&tc.table, new_cols) {
+                let warning = left_for_its_names(&format!("index `{idx_name}`"), &tc.table);
+                warn_in_script(warning, &mut blocks, &mut warnings);
+                continue;
+            }
             let drop_stmt = render_drop_index(db_type, dialect, &tc.table, idx_name);
             if include_drops {
                 push_stmt(drop_stmt, &mut blocks);
@@ -815,6 +1032,11 @@ fn generate_single_pass(
                 })
                 .filter(|v| !v.is_empty())
                 .unwrap_or(parsed_cols);
+            if ambiguous.columns(&tc.table, &cols) {
+                let warning = left_for_its_names(&format!("index `{idx_name}`"), &tc.table);
+                warn_in_script(warning, &mut blocks, &mut warnings);
+                continue;
+            }
             if !cols.is_empty() {
                 push_stmt(
                     render_create_index(db_type, &tc.table, &idx_name, &cols),
@@ -855,6 +1077,12 @@ fn generate_single_pass(
 
     // 4. Emit ADD CONSTRAINT FOREIGN KEY after all tables and columns exist.
     for (tbl, fk) in deferred_fks {
+        if ambiguous.foreign_key(&tbl, &fk) {
+            let what = format!("foreign key `{}`", fk.constraint_name);
+            let warning = left_for_its_names(&what, &tbl);
+            warn_in_script(warning, &mut blocks, &mut warnings);
+            continue;
+        }
         match dialect {
             MigrationDialect::Sqlite => {
                 warnings.push(format!(
@@ -1000,6 +1228,10 @@ fn invert_diff_for_rollback(diff: &SchemaDiffReport, up_included_drops: bool) ->
             } else {
                 Vec::new()
             },
+            // The way there changes none of it.
+            column_notes: Vec::new(),
+            ambiguous_columns: tc.ambiguous_columns.clone(),
+            ambiguous_column_keys: tc.ambiguous_column_keys.clone(),
         };
         if !inverted.is_empty() {
             table_changes.push(inverted);
@@ -1013,6 +1245,10 @@ fn invert_diff_for_rollback(diff: &SchemaDiffReport, up_included_drops: bool) ->
         tables_only_right,
         table_changes,
         identical_tables: diff.identical_tables,
+        unread_tables: diff.unread_tables,
+        unread_reasons: diff.unread_reasons.clone(),
+        ambiguous_tables: diff.ambiguous_tables.clone(),
+        ambiguous_table_keys: diff.ambiguous_table_keys.clone(),
     }
 }
 
@@ -1036,6 +1272,7 @@ pub fn generate_migration_sql(
         diff,
         left,
         right,
+        left,
         db_type,
         opts.include_drops,
         opts.wrap_in_transaction,
@@ -1043,7 +1280,15 @@ pub fn generate_migration_sql(
 
     let down_sql = if opts.include_rollback {
         let inv = invert_diff_for_rollback(diff, opts.include_drops);
-        let down = generate_single_pass(&inv, right, left, db_type, true, opts.wrap_in_transaction);
+        let down = generate_single_pass(
+            &inv,
+            right,
+            left,
+            left,
+            db_type,
+            true,
+            opts.wrap_in_transaction,
+        );
         Some(down.sql)
     } else {
         None
@@ -1097,12 +1342,350 @@ pub fn format_migration_markdown(script: &MigrationScript) -> String {
 mod tests {
     use super::*;
     use crate::mcp::diff::compute_schema_diff;
+    use sqlly_intel::metadata::column_properties::ColumnProperties;
+
+    fn known(masked: bool, sparse: bool) -> ColumnProperties {
+        ColumnProperties {
+            masked: Some(masked),
+            sparse: Some(sparse),
+            ..ColumnProperties::default()
+        }
+    }
+
+    /// The scripts there and back for `phone varchar(20) NULL` that becomes
+    /// `varchar(40) NOT NULL`.
+    fn phone_changed(
+        left: Option<ColumnProperties>,
+        right: Option<ColumnProperties>,
+    ) -> MigrationScript {
+        let side = |label: &str, ty: &str, nullable: bool, server| {
+            let mut phone = col("phone", ty, nullable);
+            phone.server = server;
+            let info = TableSnapshotInfo {
+                columns: vec![col("id", "int", false), phone],
+                ..TableSnapshotInfo::default()
+            };
+            snap(label, vec![("dbo.people", info)])
+        };
+        let left = side("now", "varchar(20)", true, left);
+        let right = side("target", "varchar(40)", false, right);
+        let diff = compute_schema_diff(&left, &right);
+        let opts = MigrationOptions::default();
+        generate_migration_sql(&diff, &left, &right, DatabaseType::SqlServer, &opts)
+    }
+
+    const ALTER_PHONE: &str = "ALTER TABLE [dbo].[people] ALTER COLUMN [phone]";
+
+    #[test]
+    fn a_column_that_would_lose_something_is_not_altered_there_or_back() {
+        let plain = || Some(known(false, false));
+        let hidden = ColumnProperties {
+            type_hidden: true,
+            ..known(false, false)
+        };
+        let xml = ColumnProperties {
+            has_xml_schema: true,
+            ..known(false, false)
+        };
+        for (left, right, reason) in [
+            (Some(known(true, false)), plain(), "is masked"),
+            (Some(known(false, true)), plain(), "is sparse"),
+            (
+                Some(ColumnProperties::default()),
+                plain(),
+                "could not be read",
+            ),
+            (None, plain(), "could not be read"),
+            (
+                plain(),
+                Some(ColumnProperties::default()),
+                "could not be read",
+            ),
+            (plain(), None, "could not be read"),
+            (Some(hidden.clone()), plain(), "cannot see"),
+            (plain(), Some(hidden), "cannot see"),
+            (Some(xml.clone()), plain(), "XML schema"),
+            (plain(), Some(xml), "XML schema"),
+        ] {
+            let script = phone_changed(left, right);
+            let down = script.down_sql.unwrap();
+            for sql in [&script.up_sql, &down] {
+                assert!(!sql.contains(ALTER_PHONE), "{reason}: {sql}");
+                assert!(sql.contains("-- WARNING: Column `dbo.people.phone` is not changed"));
+                assert!(sql.contains(reason), "{reason}: {sql}");
+            }
+            assert_eq!(script.statements_count, 0);
+            assert!(script.warnings.iter().any(|w| w.contains(reason)));
+        }
+    }
+
+    #[test]
+    fn each_of_two_columns_that_differ_in_case_has_its_own_properties() {
+        let side = |ty: &str, columns: [(&str, bool); 2]| {
+            let columns = columns.map(|(name, masked)| {
+                let mut column = col(name, ty, true);
+                column.server = Some(known(masked, false));
+                column
+            });
+            let info = TableSnapshotInfo {
+                columns: columns.to_vec(),
+                ..TableSnapshotInfo::default()
+            };
+            snap(ty, vec![("dbo.people", info)])
+        };
+        for columns in [
+            [("Phone", true), ("phone", false)],
+            [("phone", false), ("Phone", true)],
+        ] {
+            let (left, right) = (side("int", columns), side("bigint", columns));
+            let diff = compute_schema_diff(&left, &right);
+            let opts = MigrationOptions::default();
+            let script =
+                generate_migration_sql(&diff, &left, &right, DatabaseType::SqlServer, &opts);
+            for sql in [&script.up_sql, script.down_sql.as_ref().unwrap()] {
+                assert!(sql.contains("ALTER COLUMN [phone]"), "{sql}");
+                assert!(!sql.contains("ALTER COLUMN [Phone]"), "{sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_dropped_where_only_the_case_tells_names_apart() {
+        let table = |columns: &[&str]| TableSnapshotInfo {
+            columns: columns.iter().map(|name| col(name, "int", true)).collect(),
+            ..TableSnapshotInfo::default()
+        };
+        let left = snap(
+            "now",
+            vec![
+                ("dbo.people", table(&["Phone", "phone", "old"])),
+                ("dbo.Orders", table(&["id"])),
+                ("dbo.orders", table(&["id"])),
+            ],
+        );
+        let right = snap(
+            "target",
+            vec![
+                ("dbo.people", table(&["PHONE"])),
+                ("dbo.ORDERS", table(&["id"])),
+            ],
+        );
+        let diff = compute_schema_diff(&left, &right);
+        let opts = MigrationOptions {
+            include_drops: true,
+            include_rollback: true,
+            wrap_in_transaction: false,
+        };
+        let script = generate_migration_sql(&diff, &left, &right, DatabaseType::SqlServer, &opts);
+        assert!(script.up_sql.contains("DROP COLUMN [old];"));
+        for sql in [&script.up_sql, script.down_sql.as_ref().unwrap()] {
+            assert!(!sql.contains("DROP TABLE"), "{sql}");
+            assert!(!sql.contains("CREATE TABLE"), "{sql}");
+            assert!(!sql.to_lowercase().contains("[phone]"), "{sql}");
+        }
+        for names in [
+            "left `Phone`, `phone`; right `PHONE`",
+            "left `dbo.Orders`, `dbo.orders`; right `dbo.ORDERS`",
+        ] {
+            assert!(script.up_sql.contains(names), "{}", script.up_sql);
+            assert!(script.down_sql.as_ref().unwrap().contains(names));
+            assert!(script.warnings.iter().any(|w| w.contains(names)));
+        }
+    }
+
+    /// The database that is changed may not tell the two apart.
+    #[test]
+    fn a_twin_that_only_the_target_has_is_neither_created_nor_dropped() {
+        let table = |columns: &[&str]| TableSnapshotInfo {
+            columns: columns.iter().map(|name| col(name, "int", true)).collect(),
+            ..TableSnapshotInfo::default()
+        };
+        let left = snap(
+            "now",
+            vec![
+                ("dbo.People", table(&["id"])),
+                ("dbo.Orders", table(&["Phone"])),
+            ],
+        );
+        let right = snap(
+            "target",
+            vec![
+                ("dbo.People", table(&["id"])),
+                ("dbo.people", table(&["id"])),
+                ("dbo.Orders", table(&["Phone", "phone"])),
+            ],
+        );
+        let diff = compute_schema_diff(&left, &right);
+        for include_drops in [false, true] {
+            let opts = MigrationOptions {
+                include_drops,
+                include_rollback: true,
+                wrap_in_transaction: false,
+            };
+            let script =
+                generate_migration_sql(&diff, &left, &right, DatabaseType::SqlServer, &opts);
+            for sql in [&script.up_sql, script.down_sql.as_ref().unwrap()] {
+                for word in ["CREATE", "ADD", "DROP", "ALTER"] {
+                    assert!(!sql.contains(word), "{sql}");
+                }
+                assert!(sql.contains("left `dbo.People`; right `dbo.People`, `dbo.people`"));
+                assert!(sql.contains("left `Phone`; right `Phone`, `phone`"));
+            }
+        }
+        // Neither is a key or an index that uses one of them.
+        let with = |columns: &[&str], pk: &str, index: (&str, &str), fk: &str| {
+            let mut info = table(columns);
+            info.primary_key = vec![pk.to_string()];
+            info.indexes = BTreeMap::from([(index.0.to_string(), vec![index.1.to_string()])]);
+            info.foreign_keys = BTreeSet::from([fk.to_string()]);
+            info
+        };
+        let left = snap(
+            "now",
+            vec![
+                ("dbo.People", table(&["id"])),
+                (
+                    "dbo.Orders",
+                    with(
+                        &["id", "Phone"],
+                        "id",
+                        ("ix_a", "Phone"),
+                        "fk_a(Phone -> dbo.Lines.id)",
+                    ),
+                ),
+                ("dbo.Lines", table(&["id"])),
+            ],
+        );
+        let mut lines = table(&["id"]);
+        lines.foreign_keys = BTreeSet::from(["fk_c(id -> dbo.people.id)".to_string()]);
+        let right = snap(
+            "target",
+            vec![
+                ("dbo.People", table(&["id"])),
+                ("dbo.people", table(&["id"])),
+                (
+                    "dbo.Orders",
+                    with(
+                        &["id", "Phone", "phone"],
+                        "phone",
+                        ("ix_b", "phone"),
+                        "fk_b(phone -> dbo.Lines.id)",
+                    ),
+                ),
+                ("dbo.Lines", lines),
+            ],
+        );
+        let diff = compute_schema_diff(&left, &right);
+        let opts = MigrationOptions {
+            include_drops: true,
+            include_rollback: true,
+            wrap_in_transaction: false,
+        };
+        let script = generate_migration_sql(&diff, &left, &right, DatabaseType::SqlServer, &opts);
+        for sql in [&script.up_sql, script.down_sql.as_ref().unwrap()] {
+            for word in ["CREATE", "ADD", "DROP", "ALTER"] {
+                assert!(!sql.contains(word), "{sql}");
+            }
+            for named in [
+                "the primary key",
+                "`ix_a`",
+                "`ix_b`",
+                "`fk_a`",
+                "`fk_b`",
+                "`fk_c`",
+            ] {
+                assert!(sql.contains(named), "{named}: {sql}");
+            }
+        }
+        assert_eq!(script.statements_count, 0);
+
+        // Twins on the left prove that it tells them apart.
+        let diff = compute_schema_diff(&right, &left);
+        assert!(diff.ambiguous_table_keys.is_empty());
+        assert_eq!(diff.tables_only_left, vec!["dbo.people"]);
+        assert!(diff.ambiguous_tables.is_empty());
+    }
+
+    #[test]
+    fn a_name_with_a_space_and_a_type_with_a_comma_are_kept() {
+        let info = TableSnapshotInfo {
+            columns: vec![
+                col("Full", "int", true),
+                col("Full Name", "decimal(10,2)", false),
+            ],
+            ..TableSnapshotInfo::default()
+        };
+        let left = snap("now", vec![("dbo.people", TableSnapshotInfo::default())]);
+        let right = snap("target", vec![("dbo.people", info)]);
+        let diff = compute_schema_diff(&left, &right);
+        let opts = MigrationOptions::default();
+        let script = generate_migration_sql(&diff, &left, &right, DatabaseType::SqlServer, &opts);
+        let added = "ADD [Full Name] decimal(10,2) NOT NULL;";
+        assert!(script.up_sql.contains(added), "{}", script.up_sql);
+        assert!(script.up_sql.contains("ADD [Full] int NULL;"));
+        let down = script.down_sql.unwrap();
+        assert!(down.contains("DROP COLUMN [Full Name];"), "{down}");
+        assert!(down.contains("DROP COLUMN [Full];"), "{down}");
+    }
+
+    #[test]
+    fn an_altered_column_keeps_its_collation_and_names_an_alias_type() {
+        let plain = phone_changed(Some(known(false, false)), Some(known(false, false)));
+        assert!(plain.warnings.is_empty(), "{:?}", plain.warnings);
+        let expected = format!("{ALTER_PHONE} varchar(40) NOT NULL;");
+        assert!(plain.up_sql.contains(&expected), "{}", plain.up_sql);
+
+        let own = ColumnProperties {
+            collation: Some("Latin1_General_BIN2".into()),
+            ..known(false, false)
+        };
+        let script = phone_changed(Some(own.clone()), Some(known(false, false)));
+        let expected = format!("{ALTER_PHONE} varchar(40) COLLATE Latin1_General_BIN2 NOT NULL;");
+        assert!(script.up_sql.contains(&expected), "{}", script.up_sql);
+        let down = script.down_sql.unwrap();
+        let expected = format!("{ALTER_PHONE} varchar(20) COLLATE Latin1_General_BIN2 NULL;");
+        assert!(down.contains(&expected), "{down}");
+
+        // An alias type brings its own collation and takes no COLLATE.
+        let alias = ColumnProperties {
+            alias_type: Some("[hr].[PhoneNo]".into()),
+            ..known(false, false)
+        };
+        let script = phone_changed(Some(own), Some(alias));
+        let expected = format!("{ALTER_PHONE} [hr].[PhoneNo] NOT NULL;");
+        assert!(script.up_sql.contains(&expected), "{}", script.up_sql);
+    }
+
+    #[test]
+    fn a_mask_only_the_target_has_is_named() {
+        let script = phone_changed(Some(known(false, false)), Some(known(true, false)));
+        assert!(script.up_sql.contains(ALTER_PHONE), "{}", script.up_sql);
+        assert!(script.up_sql.contains("does not add the mask"));
+
+        let mut phone = col("phone", "varchar(20)", true);
+        phone.server = Some(known(true, false));
+        let info = TableSnapshotInfo {
+            columns: vec![phone],
+            ..TableSnapshotInfo::default()
+        };
+        let left = snap("now", vec![]);
+        let right = snap("target", vec![("dbo.people", info)]);
+        let diff = compute_schema_diff(&left, &right);
+        let opts = MigrationOptions::default();
+        let new = generate_migration_sql(&diff, &left, &right, DatabaseType::SqlServer, &opts);
+        assert!(new.up_sql.contains("CREATE TABLE [dbo].[people]"));
+        assert!(new.up_sql.contains("does not add the mask"));
+        // Other engines have no such property.
+        let pg = generate_migration_sql(&diff, &left, &right, DatabaseType::Postgres, &opts);
+        assert!(pg.warnings.is_empty(), "{:?}", pg.warnings);
+    }
 
     fn col(name: &str, ty: &str, nullable: bool) -> ColumnSnapshot {
         ColumnSnapshot {
             name: name.to_string(),
             data_type: ty.to_string(),
             nullable,
+            server: Some(known(false, false)),
         }
     }
 
@@ -1113,6 +1696,7 @@ mod tests {
                 .into_iter()
                 .map(|(k, v)| (k.to_string(), v))
                 .collect(),
+            unread: None,
         }
     }
 
@@ -1427,6 +2011,8 @@ mod tests {
                 .up_sql
                 .contains("MODIFY COLUMN `price` DECIMAL(10,2) NOT NULL;")
         );
+        let whole = |w: &String| w.contains("replaces the whole definition of `dbo.items.price`");
+        assert!(mysql.warnings.iter().any(whole), "{:?}", mysql.warnings);
         assert!(
             mysql
                 .up_sql

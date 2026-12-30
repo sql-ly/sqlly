@@ -104,7 +104,7 @@ async fn run_inner(args: RestoreArgs) -> Result<Value, CliError> {
     profile = apply_database_override(profile, Some(args.database.clone()))?;
     let database = effective_database(&profile)?;
 
-    super::connections::ensure_direct_writes(&profile)?;
+    super::connections::ensure_direct_writes(&store, &profile)?;
     if is_production(&store, &profile) {
         return Err(CliError::policy(
             "restores are refused on production connections from the CLI",

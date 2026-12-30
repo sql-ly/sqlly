@@ -57,6 +57,9 @@ fn metric_note(choice: &MetricChoice) -> String {
         MetricNote::ExactAll => {
             crate::localization::text("lance.search.playground.metric_exact_all")
         }
+        MetricNote::BinaryColumn => {
+            crate::localization::text("lance.search.playground.metric_binary_column")
+        }
         MetricNote::IndexesUnknown => {
             crate::localization::text("lance.search.playground.metric_indexes_unknown")
         }
@@ -119,7 +122,7 @@ impl SearchPlaygroundPanel {
             fields.push(field(
                 "lance.search.distance_metric_label",
                 Select::new(&self.metric_select)
-                    .w(px(Theme::scaled(120.0)))
+                    .w(px(Theme::scaled(200.0)))
                     .into_any_element(),
             ));
         }
@@ -196,6 +199,12 @@ impl SearchPlaygroundPanel {
                     "lance.search.hybrid.reranker_endpoint_label",
                     Input::new(&self.reranker_endpoint_input)
                         .w(px(Theme::scaled(220.0)))
+                        .into_any_element(),
+                ));
+                fields.push(field(
+                    "lance.search.hybrid.reranker_top_n_label",
+                    Input::new(&self.reranker_top_n_input)
+                        .w(px(Theme::scaled(84.0)))
                         .into_any_element(),
                 ));
                 fields.push(field(

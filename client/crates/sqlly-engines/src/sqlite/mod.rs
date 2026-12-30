@@ -432,22 +432,14 @@ impl SqlTransport for SqliteTransport {
         &self,
         profile: &ConnectionProfile,
     ) -> StudioResult<Vec<DatabaseSummary>> {
-        let client = open_client(profile).await?;
-        let sets = query_rows_on_client(&client, "PRAGMA database_list", &[]).await?;
-        let mut out = Vec::new();
-        for set in sets {
-            for row in set.rows {
-                // PRAGMA database_list: seq, name, file.
-                if let Some(CellValue::String(name)) = row.get(1) {
-                    out.push(DatabaseSummary {
-                        name: name.clone(),
-                        state: "ONLINE".to_string(),
-                        compatibility_level: None,
-                    });
-                }
-            }
-        }
-        Ok(out)
+        open_client(profile).await?;
+        // An attached file is not listed: the catalog reads only `main`, so
+        // its entry would show, and export, main's tables under its name.
+        Ok(vec![DatabaseSummary {
+            name: "main".to_string(),
+            state: "ONLINE".to_string(),
+            compatibility_level: None,
+        }])
     }
 
     async fn execute_query(
@@ -1206,8 +1198,11 @@ mod tests {
         let profile = memory_profile();
         let transport = SqliteTransport;
         transport.test_connection(&profile).await.unwrap();
+        let mut profile = profile;
+        profile.startup_sql = Some("ATTACH ':memory:' AS archive".into());
         let dbs = transport.list_databases(&profile).await.unwrap();
-        assert_eq!(dbs[0].name, "main");
+        let names: Vec<_> = dbs.iter().map(|db| db.name.as_str()).collect();
+        assert_eq!(names, ["main"]);
     }
 
     #[tokio::test]

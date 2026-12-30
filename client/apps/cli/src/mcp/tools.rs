@@ -367,7 +367,7 @@ pub struct ImpactAnalysisRequest {
 pub struct SimulateWriteRequest {
     pub connection: String,
     pub database: Option<String>,
-    /// DML statement (INSERT, UPDATE, DELETE, MERGE) to dry-run inside a rolled-back transaction.
+    /// Exactly one plain INSERT, UPDATE, DELETE or MERGE. It is run and rolled back.
     pub sql: String,
 }
 

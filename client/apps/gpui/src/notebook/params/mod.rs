@@ -1200,17 +1200,8 @@ impl NotebookView {
         };
         match slot {
             Some(slot) => {
-                let unresolved = || {
-                    crate::localization::format(
-                        "notebook.shell.remap.unresolved_run",
-                        &[("connection_name", slot.label.as_str())],
-                    )
-                };
-                let profile = slot.profile_id.as_deref().ok_or_else(unresolved)?;
-                if !self.is_resolved(profile) {
-                    return Err(unresolved());
-                }
-                let uuid = uuid::Uuid::parse_str(profile).map_err(|_| unresolved())?;
+                let uuid = self.slot_profile(slot)?;
+                let profile = slot.profile_id.as_deref().unwrap_or_default();
                 let key = format!("{profile}:{}", slot.database.as_deref().unwrap_or_default());
                 Ok((target(Some(uuid)), key))
             }

@@ -21,9 +21,15 @@ pub(crate) struct PendingMutationReview {
     /// When set, confirming this review re-enters execute for a notebook cell
     /// rather than the tab's hidden editor/results pair.
     pub(crate) notebook_cell: Option<String>,
+    /// Asks about a change that an agent proposed, which runs only with its
+    /// approval.
+    pub(crate) agents: bool,
     /// The connection and read-only mode that notebook cell runs under, so
     /// the confirmed run lands on the same target.
     pub(crate) notebook_target: Option<crate::notebook::connection::CellRunTarget>,
+    /// The connection and database the review was shown for: a confirmed run
+    /// goes there or nowhere. `None` where they are named another way.
+    pub(crate) run_on: Option<super::own_connection::AskedFor>,
     /// Confirming starts this tab's PL/SQL debugger instead of a run.
     pub(crate) debugger: bool,
     /// When set, confirming runs on these connection ids instead of the active profile.
@@ -96,6 +102,8 @@ pub(crate) struct PendingStagedSave {
     pub(crate) ai_review_required: bool,
     pub(crate) ai_explanation: Option<String>,
     pub(crate) ai_generation: u64,
+    /// The connection and database the edited rows came from.
+    pub(crate) run_on: super::own_connection::AskedFor,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,6 +113,8 @@ pub(crate) enum TransactionCloseReason {
     /// path disconnects the server the action was invoked on — not whichever
     /// connection happens to be focused by the time the user confirms.
     Disconnect(uuid::Uuid),
+    /// Settings of this profile are to be saved that need a new connection.
+    SaveConnection(uuid::Uuid),
     SwitchToAuto,
 }
 

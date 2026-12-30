@@ -34,10 +34,11 @@ use sqlparser::tokenizer::{Token, Tokenizer};
 
 use super::{
     Lexeme, MaskingRules, Reading, brackets_differ, could_apply, exemption_matches, has_table_rule,
-    identifiers, lexemes, lexemes_as, mentions_masked_column, pattern_matches, regex_inner,
-    rule_matches, should_mask, should_mask_result, with_regex,
+    identifiers, lexemes, lexemes_as, mentions_masked_column, names_in_sql, pattern_matches,
+    regex_inner, rule_matches, should_mask, should_mask_result, with_regex,
 };
 use sqlly_core::{ConnectionKind, DatabaseType, MaskRule, MaskingOverrides, RuleScope};
+use sqlly_intel::query::safety::{FileReads, duckdb_file_reads, duckdb_may_be_file};
 
 /// What [`columns_for_ai`] found out about a statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +91,19 @@ pub fn columns_for_ai_from(
     sql: &str,
     columns: &[String],
 ) -> Traced {
-    trace(engine, rules, overrides, sql, columns, false)
+    trace(engine, rules, overrides, sql, columns, For::Ai, &[])
+}
+
+/// [`columns_for_ai_from`] for what a person sees, who may read the files that
+/// their own query names: `sales.csv` is a table like any other.
+pub fn columns_for_people_from(
+    engine: Option<DatabaseType>,
+    rules: &MaskingRules,
+    overrides: &MaskingOverrides,
+    sql: &str,
+    columns: &[String],
+) -> Traced {
+    trace(engine, rules, overrides, sql, columns, For::People, &[])
 }
 
 /// [`columns_for_ai`] where `columns` are not in the order of the select list
@@ -102,7 +115,24 @@ pub fn columns_for_ai_by_name(
     sql: &str,
     columns: &[String],
 ) -> Traced {
-    trace(Some(engine), rules, overrides, sql, columns, true)
+    trace(
+        Some(engine),
+        rules,
+        overrides,
+        sql,
+        columns,
+        For::AiByName,
+        &[],
+    )
+}
+
+/// Who sees the result that is traced.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    Ai,
+    /// See [`columns_for_ai_by_name`].
+    AiByName,
+    People,
 }
 
 /// How `engine` itself reads a statement, or `None` when no dialect is its own.
@@ -199,6 +229,16 @@ fn names_before_kusto(name: &str) -> Option<Vec<&str>> {
     }
 }
 
+/// `words` and what each may have been called before. `None` as in
+/// [`names_before_kusto`].
+fn with_names_before_kusto(words: &[String]) -> Option<Vec<String>> {
+    let mut all = words.to_vec();
+    for word in words {
+        all.extend(names_before_kusto(word)?.into_iter().map(str::to_string));
+    }
+    Some(all)
+}
+
 /// [`trace`] on a Kusto connection. `None` unless every part of `sql` is one
 /// that is known here to be harmless: the service reads much that no list of
 /// refused forms would be complete for.
@@ -216,14 +256,71 @@ fn trace_kusto(
     if kusto.has_index || kusto.names_tables_in_strings() {
         words.extend(kusto.strings.iter().cloned());
     }
-    let mut before = Vec::new();
-    for word in &words {
-        before.extend(names_before_kusto(word)?.into_iter().map(str::to_string));
-    }
-    if mentions_masked_column(rules, overrides, &[&words[..], &before].concat()) {
+    words.extend(kusto.fields_cut_out());
+    if mentions_masked_column(rules, overrides, &with_names_before_kusto(&words)?) {
         return None;
     }
     Some(masked_by_name(rules, overrides, columns, &words))
+}
+
+/// What a KQL query names.
+pub struct KqlNames {
+    /// Every name and every string, since both can be a table.
+    pub names: Vec<String>,
+    /// A cluster, workspace or the like, or a database other than its own.
+    pub elsewhere: Option<String>,
+}
+
+/// What a KQL query on `database` names. `None` when it may read a table that
+/// it does not name.
+pub fn names_in_kql(sql: &str, database: Option<&str>) -> Option<KqlNames> {
+    // `arg_max(at, *)` names no table, so the `*` is no reason to refuse.
+    let no_star = |token: &Lexeme| match token {
+        Lexeme::Mark('*') => Lexeme::Mark(','),
+        other => other.clone(),
+    };
+    let kusto = Kusto::plain_text(sql).filter(|own| {
+        let tokens: Vec<Lexeme> = own.tokens.iter().map(no_star).collect();
+        Kusto::calls_kusto_only(&tokens) && !own.reads_tables_by_pattern()
+    })?;
+    let places = places_named(sql)?;
+    let elsewhere = places.into_iter().find_map(|(function, name)| {
+        let of_tables = "table external_table materialized_view stored_query_result";
+        let own = in_list(of_tables, &function)
+            || function == "database"
+                && database.is_some_and(|own| own.eq_ignore_ascii_case(&name));
+        (!own).then_some(name)
+    });
+    Some(KqlNames {
+        names: [kusto.names, kusto.strings].concat(),
+        elsewhere,
+    })
+}
+
+/// The names that text which may be KQL has in quotes: `['users']` or
+/// `table('users')`. Empty for other text.
+/// `is_kql`: it ran on Kusto; `None` when that is not known.
+pub(super) fn quoted_kql_names(is_kql: Option<bool>, sql: &str) -> Vec<String> {
+    let calls = || {
+        let lower = sql.to_lowercase();
+        let opens = ["table(", "table (", "materialized_view("];
+        opens.iter().any(|own| lower.contains(own))
+    };
+    if sql.len() > MAX_BYTES || !sql.contains(['\'', '"', '`', '~']) || is_kql == Some(false) {
+        return Vec::new();
+    }
+    let surely = is_kql == Some(true) || sql.trim_start().starts_with('[') || calls();
+    if !surely && !may_be_kql(sql) {
+        return Vec::new();
+    }
+    let Some(kusto) = Kusto::read(sql, surely) else {
+        return Vec::new();
+    };
+    if kusto.names_tables_in_strings() {
+        [kusto.names, kusto.strings].concat()
+    } else {
+        kusto.names
+    }
 }
 
 /// The functions that take the name of a table, or of where one is.
@@ -234,19 +331,36 @@ const TAKES_A_PLACE: &str = "\
 /// Whether each of those is given its name as one plain string. A name that is
 /// worked out can be any.
 fn names_places_plainly(sql: &str) -> bool {
+    places_named(sql).is_some()
+}
+
+/// Each of those that `sql` calls, in lower case, and the name it is given.
+/// `None` when one is not one plain string.
+fn places_named(sql: &str) -> Option<Vec<(String, String)>> {
     use sqlly_lang::kql::lexer::{TokenKind, lex};
     let sql = &*sqlly_lang::kql::directives::normalize(sql);
     let tokens = lex(sql).into_iter().filter(|token| !token.kind.is_trivia());
     let tokens: Vec<_> = tokens.collect();
     let kind = |at: usize| tokens.get(at).map(|token| token.kind);
-    tokens.iter().enumerate().all(|(at, token)| {
-        let takes_one = token.kind == TokenKind::Ident
-            && kind(at + 1) == Some(TokenKind::LParen)
-            && in_list(TAKES_A_PLACE, &token.text(sql).to_ascii_lowercase());
-        !takes_one
-            || kind(at + 2) == Some(TokenKind::String)
-                && matches!(kind(at + 3), Some(TokenKind::RParen | TokenKind::Comma))
-    })
+    let mut places = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        let function = token.text(sql).to_ascii_lowercase();
+        if token.kind != TokenKind::Ident
+            || kind(at + 1) != Some(TokenKind::LParen)
+            || !in_list(TAKES_A_PLACE, &function)
+        {
+            continue;
+        }
+        let name = tokens.get(at + 2)?;
+        if name.kind != TokenKind::String
+            || !matches!(kind(at + 3), Some(TokenKind::RParen | TokenKind::Comma))
+        {
+            return None;
+        }
+        let name = name.text(sql).trim_matches(['\'', '"']);
+        places.push((function, name.to_string()));
+    }
+    Some(places)
 }
 
 /// Whether `sql`, as SQLLY sends it, is KQL without anything unusual.
@@ -257,6 +371,9 @@ fn is_plain_kql(sql: &str) -> bool {
 /// Whether `sql` may be KQL. That has every column of its tables until it
 /// picks some, so what it names does not tell what it reads.
 pub(super) fn may_be_kql(sql: &str) -> bool {
+    if !sql.contains('|') {
+        return false;
+    }
     let tokens = lexemes(sql);
     let pipe = |at: usize| tokens.get(at) == Some(&Lexeme::Mark('|'));
     // `a || b` is SQL.
@@ -305,8 +422,10 @@ fn trace(
     overrides: &MaskingOverrides,
     sql: &str,
     columns: &[String],
-    by_name: bool,
+    shown_to: For,
+    cells: &[String],
 ) -> Traced {
+    let by_name = shown_to == For::AiByName;
     if columns.is_empty() {
         // Nothing to hold back, as after a refused or failed statement.
         return Traced {
@@ -335,6 +454,13 @@ fn trace(
     if sql.len() > MAX_BYTES || has_a_disputed_line_end(sql) {
         return untraced;
     }
+    // An engine that is not known may be DuckDB.
+    let mut files = if engine.is_none_or(is_duckdb) && shown_to != For::People {
+        duckdb_file_reads(sql)
+    } else {
+        FileReads::default()
+    };
+    files.names.retain(|name| !is_a_cell(cells, name));
     if engine.is_some_and(DatabaseType::is_kql) {
         return trace_kusto(rules, overrides, sql, columns).unwrap_or(untraced);
     }
@@ -374,7 +500,8 @@ fn trace(
         let other = |tokens: &[Lexeme]| {
             starts_like_sql(tokens) || about_the_server && !describes_the_server(tokens)
         };
-        if nests || readings.iter().any(|own| other(own)) {
+        // `SUMMARIZE 'a.csv'`
+        if files.any() || nests || readings.iter().any(|own| other(own)) {
             return untraced;
         }
         if engine.is_none() && tokens.contains(&Lexeme::Mark('|')) && !is_plain_kql(sql) {
@@ -386,6 +513,9 @@ fn trace(
             .flatten();
         let table_rule = has_table_rule(rules, overrides);
         let mentions = |words: &[String]| mentions_masked_column(rules, overrides, words);
+        // It may have run on Kusto, so as much counts as in [`trace_kusto`].
+        let mentions_in_kql =
+            |words: &[String]| with_names_before_kusto(words).is_none_or(|all| mentions(&all));
         let named_there = match &kusto {
             // `union *` reads tables it does not name.
             Some(kusto) if table_rule && kusto.reads_unnamed_tables(sql) => true,
@@ -394,9 +524,10 @@ fn trace(
                 let mut all = quoted(sql);
                 all.extend(words.iter().chain(&kusto.names).cloned());
                 all.extend(kusto.strings.iter().cloned());
-                mentions(&all)
+                all.extend(kusto.fields_cut_out());
+                mentions_in_kql(&all)
             }
-            Some(kusto) => mentions(&kusto.names),
+            Some(kusto) => mentions_in_kql(&[kusto.names.clone(), kusto.fields_cut_out()].concat()),
             // The pattern of a LIKE only picks rows.
             None if about_the_server => mentions(&words) || mentions(&quoted(&no_patterns(sql))),
             None => mentions(&[quoted(sql), words.clone()].concat()),
@@ -457,13 +588,23 @@ fn trace(
             rules,
             overrides,
             by_name,
+            engine,
+            hides_files: shown_to != For::People,
+            cells,
+            splits_names: dialect.is::<BigQueryDialect>() && read_by_its_engine(),
             tables: Vec::new(),
             visited: HashSet::new(),
+            sources: HashSet::new(),
             certain: true,
             steps: 0,
             depth: 0,
         };
-        let hidden = tracer.statements(&statements, columns);
+        let mut hidden = tracer.statements(&statements, columns);
+        // It reads a file where the tracer saw none.
+        let met = |name: &Vec<String>| tracer.sources.contains(&whole_name(name));
+        if !files.names.iter().all(met) || files.otherwise && tracer.certain {
+            hidden = tracer.give_up(vec![true; columns.len()]);
+        }
         let hidden: Vec<bool> = hidden.iter().zip(&named).map(|(a, b)| *a || *b).collect();
         let missed = visit_relations(&statements, |name| {
             if tracer.visited.contains(&std::ptr::from_ref(name)) {
@@ -530,6 +671,10 @@ pub fn what_it_reads(
             Some(own) if !own.reads_unnamed_tables(sql) => Reads::Rows,
             _ => Reads::Unknown,
         };
+    }
+    // No rule names what is in a file.
+    if is_duckdb(engine) && duckdb_file_reads(sql).any() {
+        return Reads::Unknown;
     }
     // Parsing one of these, or freeing its tree, could use up the stack.
     let Some(all_tokens) = tokens_of_every_reading(sql) else {
@@ -710,7 +855,7 @@ pub fn settings_columns(
             .iter()
             .all(|own| words.iter().any(|word| word.eq_ignore_ascii_case(own)));
         let all = if statement {
-            let traced = columns_for_ai(rules, overrides, text, columns);
+            let traced = trace(None, rules, overrides, text, columns, For::Ai, tables);
             traced.hidden.contains(&true)
         } else {
             let whole = std::slice::from_ref(text);
@@ -721,14 +866,14 @@ pub fn settings_columns(
             return vec![true; columns.len()];
         }
     }
-    let tables: Vec<String> = tables
+    let names: Vec<String> = tables
         .iter()
         .map(|table| format!("\"{}\"", table.replace('"', "")))
         .collect();
     let value = ["value".to_string()];
     for expression in expressions {
-        let sql = format!("SELECT ({expression}) AS value FROM {}", tables.join(", "));
-        if columns_for_ai(rules, overrides, &sql, &value).hidden[0] {
+        let sql = format!("SELECT ({expression}) AS value FROM {}", names.join(", "));
+        if trace(None, rules, overrides, &sql, &value, For::Ai, tables).hidden[0] {
             return vec![true; columns.len()];
         }
     }
@@ -842,12 +987,17 @@ impl Kusto {
     /// A query for a Kusto connection. `None` unless each part of it is one
     /// that is known here.
     fn plain(sql: &str) -> Option<Self> {
+        Self::plain_text(sql).filter(|own| Self::calls_kusto_only(&own.tokens))
+    }
+
+    /// As [`Self::plain`], whatever it calls.
+    fn plain_text(sql: &str) -> Option<Self> {
         if sql.len() > MAX_BYTES || !is_plain_kql(sql) {
             return None;
         }
         let sent = sqlly_lang::kql::directives::normalize(sql);
         let own = Self::read(&sent, true)?;
-        (own.tokens.len() <= MAX_TOKENS && own.calls_kusto_only()).then_some(own)
+        (own.tokens.len() <= MAX_TOKENS).then_some(own)
     }
 
     /// `None` when `sql` is something else. `surely`: it ran on Kusto.
@@ -942,7 +1092,7 @@ impl Kusto {
         if !surely && (!piped || is_redis(&tokens)) {
             return None;
         }
-        names.extend(identifiers(&code));
+        names.extend(names_in_sql(&code));
         Some(Self {
             tokens,
             names,
@@ -954,34 +1104,53 @@ impl Kusto {
     /// Whether it may read tables that it does not name in full: `union us*`,
     /// `table('us*')`, or a `search` through all of them.
     fn reads_unnamed_tables(&self, sql: &str) -> bool {
-        let mut union = false;
-        let mut depth = 0_usize;
+        self.reads_tables_by_pattern() || self.names_tables_in_strings() && sql.contains('*')
+    }
+
+    /// As [`Self::reads_unnamed_tables`], for what is refused and not hidden:
+    /// a `*` that cannot stand for tables, as in `arg_max(at, *)`, is fine.
+    fn reads_tables_by_pattern(&self) -> bool {
+        let after_dot =
+            |pair: &[Lexeme]| pair[0] == Lexeme::Mark('.') && pair[1] == Lexeme::Mark('*');
+        let quoted = || {
+            self.names
+                .iter()
+                .chain(&self.strings)
+                .any(|own| own.contains('*'))
+        };
+        let takes_names =
+            || self.names_tables_in_strings() || self.tokens.iter().any(|own| own.is("union"));
+        self.searches_tables() || self.tokens.windows(2).any(after_dot) || takes_names() && quoted()
+    }
+
+    /// Whether it has a `search`, or a `union` with a `*` in it.
+    fn searches_tables(&self) -> bool {
+        // For each open bracket, and outside of them, whether a `union` lists
+        // its tables there. That list ends at a `|` on its own level.
+        let mut unions = vec![false];
         let mut before: Option<&Lexeme> = None;
         for token in &self.tokens {
             let starts = matches!(before, None | Some(Lexeme::Mark(';' | '(' | '=' | '{')));
-            if token.is("search") && starts || union && *token == Lexeme::Mark('*') {
+            if token.is("search") && starts || unions.contains(&true) && *token == Lexeme::Mark('*')
+            {
                 return true;
             }
+            let own = unions.len() - 1;
             match token {
-                Lexeme::Mark('(') => depth += 1,
-                Lexeme::Mark(')') => depth = depth.saturating_sub(1),
-                Lexeme::Mark(';') => union = false,
-                Lexeme::Mark('|') if depth == 0 => union = false,
+                Lexeme::Mark('(' | '{' | '[') => unions.push(false),
+                Lexeme::Mark(')' | '}' | ']') if own > 0 => unions.truncate(own),
+                Lexeme::Mark(';' | '|') => unions[own] = false,
+                token if token.is("union") => unions[own] = true,
                 _ => {}
-            }
-            if token.is("union") {
-                union = true;
-                // Its own tables end at a `|` that is not in a bracket of it.
-                depth = 0;
             }
             before = Some(token);
         }
-        self.names_tables_in_strings() && sql.contains('*')
+        false
     }
 
     /// Whether every function it calls is one of Kusto. Another could be
     /// stored in the database, and return anything.
-    fn calls_kusto_only(&self) -> bool {
+    fn calls_kusto_only(tokens: &[Lexeme]) -> bool {
         const FUNCTIONS: &str = "\
             abs acos asin atan atan2 avg boolean case date base64_decode_tostring base64_encode_tostring ceiling \
             coalesce cos count countif dayofweek exp floor gettype hash hash_md5 hash_sha256 ltrim \
@@ -990,7 +1159,7 @@ impl Kusto {
             stdevif strcat_array strcat_delim substring sum tan translate trim trim_end trim_start \
             typeof url_decode url_encode variance zip";
         // Case matters: `Count()` is another function than `count()`.
-        calls_are_in(&self.tokens, |name| {
+        calls_are_in(tokens, |name| {
             in_list(KQL_WORDS, name) || in_list(FUNCTIONS, name)
         })
     }
@@ -998,10 +1167,37 @@ impl Kusto {
     /// Whether it calls a function that takes the name of a table, or of
     /// where one is, as a string.
     fn names_tables_in_strings(&self) -> bool {
+        self.calls_one_of(TAKES_A_PLACE)
+    }
+
+    fn calls_one_of(&self, names: &str) -> bool {
         self.tokens.windows(2).any(|pair| {
             matches!(pair, [Lexeme::Name(name, false), Lexeme::Mark('(')]
-                if in_list(TAKES_A_PLACE, &name.to_ascii_lowercase()))
+                if in_list(names, &name.to_ascii_lowercase()))
         })
+    }
+
+    /// Whether it cuts a part out of a text, which may have fields.
+    fn takes_text_apart(&self) -> bool {
+        // `mv-expand` makes rows of a list.
+        let parses = |pair: &[Lexeme]| {
+            pair[0] == Lexeme::Mark('|') && (pair[1].is("parse") || pair[1].is("mv"))
+        };
+        self.calls_one_of("extract extract_all split replace replace_string replace_regex trim trim_start trim_end strcat")
+            || self.calls_one_of("substring") && self.calls_one_of("indexof")
+            || self.tokens.windows(2).any(parses)
+    }
+
+    /// Every word of its strings, since a text function can name the field it
+    /// reads.
+    fn fields_cut_out(&self) -> Vec<String> {
+        if !self.takes_text_apart() {
+            return Vec::new();
+        }
+        let words = self.strings.iter();
+        let words = words.flat_map(|own| own.split(|c: char| !c.is_alphanumeric() && c != '_'));
+        let words = words.filter(|word| !word.is_empty());
+        words.map(str::to_string).collect()
     }
 }
 
@@ -1370,14 +1566,37 @@ struct Tracer<'a> {
     overrides: &'a MaskingOverrides,
     /// The result columns are matched by name alone.
     by_name: bool,
+    engine: Option<DatabaseType>,
+    /// Nothing that may come from a file is shown.
+    hides_files: bool,
+    /// Cells of a notebook that the statement reads by name.
+    cells: &'a [String],
+    /// This dialect makes two parts of `"a.b"`, and that of the engine, which
+    /// is asked as well, does not.
+    splits_names: bool,
     tables: Vec<(Option<String>, String)>,
     /// Where the statement names each table or common table expression that
     /// was looked at.
     visited: HashSet<*const ObjectName>,
+    /// The names in place of a table, as [`whole_name`] writes them.
+    sources: HashSet<String>,
     /// Everything read was understood.
     certain: bool,
     steps: usize,
     depth: usize,
+}
+
+pub(super) fn is_duckdb(engine: DatabaseType) -> bool {
+    engine.connection_kind() == ConnectionKind::DuckDbFile
+}
+
+fn is_a_cell(cells: &[String], name: &[String]) -> bool {
+    let name = whole_name(name);
+    cells.iter().any(|cell| cell.to_lowercase() == name)
+}
+
+fn whole_name(parts: &[String]) -> String {
+    parts.join(".").to_lowercase()
 }
 
 fn unfollowed() -> Vec<Col> {
@@ -1892,6 +2111,7 @@ impl Tracer<'_> {
                 if last.is_empty() || last.starts_with(['#', '@']) {
                     return self.unknown_source(alias.as_ref(), env);
                 }
+                self.sources.insert(whole_name(&full));
                 let cte = env.ctes.iter().rev().find(|(cte, _)| same(cte, &last));
                 let rel = match cte {
                     Some((_, rel)) if full.len() == 1 => (**rel).clone(),
@@ -1899,6 +2119,12 @@ impl Tracer<'_> {
                         && env.ctes.iter().any(|(cte, _)| alike(cte, &last)) =>
                     {
                         self.give_up(Rel::Made(false))
+                    }
+                    _ if self.may_be_file(name, &full)
+                        && !(self.splits_names
+                            && env.ctes.iter().any(|(cte, _)| same(cte, &full.join(".")))) =>
+                    {
+                        return self.unknown_source(alias.as_ref(), env);
                     }
                     _ => {
                         let schema = full.len().checked_sub(2).map(|at| full[at].clone());
@@ -1986,6 +2212,20 @@ impl Tracer<'_> {
         let shown = self.names(path, env);
         // The metadata of its table does not tell what is in it.
         self.give_up(shown)
+    }
+
+    /// Whether `name` may be a file that is read in place of a table. Nothing
+    /// tells which columns that has, as with `read_csv(…)`.
+    fn may_be_file(&self, name: &ObjectName, parts: &[String]) -> bool {
+        let is_text = name.0.iter().any(|part| {
+            let own = part.as_ident();
+            own.is_some_and(|own| own.quote_style == Some('\''))
+        });
+        match self.engine {
+            _ if !self.hides_files => false,
+            Some(engine) if !is_duckdb(engine) => false,
+            _ => duckdb_may_be_file(parts, is_text) && (is_text || !is_a_cell(self.cells, parts)),
+        }
     }
 
     fn unknown_source(&mut self, alias: Option<&TableAlias>, env: &mut Env) {

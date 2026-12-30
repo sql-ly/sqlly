@@ -23,29 +23,17 @@ impl StoreFile {
     /// Carry "require an approved request" from each client, project and
     /// environment onto the loaded copies of its connections, so every
     /// command refuses writes there. The file is only ever read.
+    ///
+    /// "SELECT only" is not carried here: the driver would refuse what SQLLY
+    /// itself reads with, such as `SHOW CREATE VIEW` for a dump. Commands
+    /// that write or run someone's SQL ask [`ensure_direct_writes`] or
+    /// [`carry_select_only`].
     fn inherit_approved_changes(&mut self) {
-        let on = |safety: &serde_json::Value| {
-            safety
-                .get("require_approved_changes")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false)
-        };
-        let named = |rows: &[GroupRow], name: Option<&str>| {
-            name.map(str::trim)
-                .filter(|name| !name.is_empty())
-                .is_some_and(|name| {
-                    rows.iter()
-                        .any(|row| row.name.eq_ignore_ascii_case(name) && on(&row.safety))
-                })
-        };
-        for profile in &mut self.profiles {
-            profile.require_approved_changes |= named(&self.clients, profile.client.as_deref())
-                || named(&self.projects, profile.project.as_deref())
-                || profile
-                    .environment
-                    .find_entity(&self.environments, |row| &row.name)
-                    .is_some_and(|row| on(&row.safety));
+        let mut profiles = std::mem::take(&mut self.profiles);
+        for profile in &mut profiles {
+            profile.require_approved_changes = inherited_approved_changes(self, profile);
         }
+        self.profiles = profiles;
     }
 }
 
@@ -67,9 +55,23 @@ pub struct EnvironmentRow {
     pub safety: serde_json::Value,
 }
 
-/// Refuse a command that writes without an approved change request to a
-/// connection that needs one.
-pub fn ensure_direct_writes(profile: &ConnectionProfile) -> Result<(), CliError> {
+/// Why nothing is written to a connection whose group allows SELECT only.
+pub const INHERITED_SELECT_ONLY: &str =
+    "this connection allows SELECT only: its client, project or environment has that rule";
+
+/// Refuse a command that writes to a connection that inherits "SELECT only",
+/// or that needs an approved change request. The connection's own "SELECT
+/// only" is refused where the write would happen.
+pub fn ensure_direct_writes(
+    store: &StoreFile,
+    profile: &ConnectionProfile,
+) -> Result<(), CliError> {
+    if inherits_select_only(store, profile) {
+        return Err(CliError::policy(
+            format!("refused: {INHERITED_SELECT_ONLY}"),
+            Some("change the rule in the app, or use another connection".into()),
+        ));
+    }
     if profile.require_approved_changes {
         return Err(CliError::policy(
             format!(
@@ -275,6 +277,28 @@ pub fn inherited_approved_changes(store: &StoreFile, profile: &ConnectionProfile
     profile.require_approved_changes || inherits(store, profile, "require_approved_changes")
 }
 
+/// Whether a group the connection belongs to allows SELECT only.
+pub fn inherits_select_only(store: &StoreFile, profile: &ConnectionProfile) -> bool {
+    inherits(store, profile, "only_allow_select")
+}
+
+/// Puts an inherited "SELECT only" on the copy of a connection that runs
+/// someone's SQL, so the driver refuses what writes.
+pub fn carry_select_only(store: &StoreFile, profile: &mut ConnectionProfile) {
+    profile.block_all_but_select |= inherits_select_only(store, profile);
+}
+
+/// Puts "always roll back", own or inherited, on the copy of a connection
+/// that runs someone's SQL, and names the rule on stderr.
+pub fn carry_rollback(store: &StoreFile, profile: &mut ConnectionProfile) {
+    if inherited_rollback(store, profile) {
+        eprintln!(
+            "note: this connection has the rule \"always roll back\", set on it or on its client, project or environment"
+        );
+        profile.auto_wrap_rollback = true;
+    }
+}
+
 fn inherits(store: &StoreFile, profile: &ConnectionProfile, rule: &str) -> bool {
     let flag = |safety: &serde_json::Value| {
         safety
@@ -453,41 +477,48 @@ mod tests {
     }
 
     #[test]
-    fn groups_pass_the_approved_request_rule_to_their_connections() {
-        let on = |name: &str| EnvironmentRow {
-            id: uuid::Uuid::new_v4(),
-            name: name.into(),
-            safety: serde_json::json!({ "require_approved_changes": true }),
-        };
-        let group = |name: &str| GroupRow {
-            name: name.into(),
-            safety: on(name).safety,
-        };
-        let mut in_client = sample_profile("client", ConnectionEnvironment::Dev);
-        in_client.client = Some("ACME".into());
-        let mut in_project = sample_profile("project", ConnectionEnvironment::Dev);
-        in_project.project = Some("Billing".into());
-        let mut store = StoreFile {
-            version: 1,
-            profiles: vec![
-                in_client,
-                in_project,
-                sample_profile("staging", ConnectionEnvironment::Staging),
-                sample_profile("free", ConnectionEnvironment::Dev),
-            ],
-            environments: vec![on("Staging")],
-            clients: vec![group("Acme")],
-            projects: vec![group("Billing")],
-            tunnel_profiles: Vec::new(),
-        };
-        store.inherit_approved_changes();
-        let flags: Vec<bool> = store
-            .profiles
-            .iter()
-            .map(|p| p.require_approved_changes)
-            .collect();
-        assert_eq!(flags, [true, true, true, false]);
-        assert!(store.profiles.iter().all(|p| !p.block_all_but_select));
+    fn groups_pass_their_write_rules_to_their_connections() {
+        for rule in ["require_approved_changes", "only_allow_select"] {
+            let safety = serde_json::json!({ rule: true });
+            let group = |name: &str| GroupRow {
+                name: name.into(),
+                safety: safety.clone(),
+            };
+            let mut in_client = sample_profile("client", ConnectionEnvironment::Dev);
+            in_client.client = Some("ACME".into());
+            let mut in_project = sample_profile("project", ConnectionEnvironment::Dev);
+            in_project.project = Some("Billing".into());
+            let mut store = StoreFile {
+                version: 1,
+                profiles: vec![
+                    in_client,
+                    in_project,
+                    sample_profile("staging", ConnectionEnvironment::Staging),
+                    sample_profile("free", ConnectionEnvironment::Dev),
+                ],
+                environments: vec![EnvironmentRow {
+                    id: uuid::Uuid::new_v4(),
+                    name: "Staging".into(),
+                    safety: safety.clone(),
+                }],
+                clients: vec![group("Acme")],
+                projects: vec![group("Billing")],
+                tunnel_profiles: Vec::new(),
+            };
+            store.inherit_approved_changes();
+            let select_only = rule == "only_allow_select";
+            for (profile, inherits) in store.profiles.iter().zip([true, true, true, false]) {
+                let name = &profile.name;
+                // SQLLY's own reads get the connection without the flag.
+                assert!(!profile.block_all_but_select, "{rule} {name}");
+                let mut run = profile.clone();
+                carry_select_only(&store, &mut run);
+                assert_eq!(run.block_all_but_select, inherits && select_only);
+                assert_eq!(profile.require_approved_changes, inherits && !select_only);
+                let refused = ensure_direct_writes(&store, profile).is_err();
+                assert_eq!(refused, inherits, "{rule} {name}");
+            }
+        }
     }
 
     #[test]

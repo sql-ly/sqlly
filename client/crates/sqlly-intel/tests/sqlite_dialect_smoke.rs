@@ -302,3 +302,27 @@ fn pragma_named_temp_tables_do_not_hijack_metadata_queries() {
         );
     }
 }
+
+/// The table list reads the connection's own file, so the schema list must not
+/// name a file that is only attached: its tables would never be found.
+#[test]
+fn an_attached_file_is_not_a_schema_without_tables() {
+    let conn = seeded_db();
+    conn.execute_batch(
+        "ATTACH ':memory:' AS archive; CREATE TABLE archive.old_users (id INTEGER);
+         CREATE TEMP TABLE scratch (id INTEGER);",
+    )
+    .unwrap();
+    let names = |query: &MetadataQuery| -> Vec<String> {
+        let sql = sql_for_dialect(query, MetadataDialect::Sqlite).unwrap();
+        let mut statement = conn.prepare(&sql).unwrap();
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>("name"))
+            .unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    assert_eq!(names(&MetadataQuery::Schemas), ["main"]);
+    let tables = names(&MetadataQuery::Tables { schema: None });
+    assert!(tables.contains(&"users".to_string()), "{tables:?}");
+    assert!(!tables.contains(&"old_users".to_string()), "{tables:?}");
+}

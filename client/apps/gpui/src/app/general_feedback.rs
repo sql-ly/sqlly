@@ -123,6 +123,8 @@ impl AppView {
                 "ddl-viewer"
             } else if tab.security_simulator.is_some() {
                 "security-simulator"
+            } else if tab.access_review_view().is_some() {
+                "access-review"
             } else if tab.is_report_servers() {
                 "report-servers"
             } else if tab.fabric_studio.is_some() {

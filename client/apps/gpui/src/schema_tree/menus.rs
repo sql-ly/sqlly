@@ -409,6 +409,8 @@ pub enum ExplorerTool {
     SqlAgent,
     Security,
     SecuritySimulator,
+    #[cfg(not(target_arch = "wasm32"))]
+    AccessReview,
     ConnectionHealth,
     BackupRestore,
     ActivityMonitor,
@@ -452,6 +454,8 @@ impl ExplorerTool {
             Self::SqlAgent => "explorer.menus.tool_sql_agent",
             Self::Security => "explorer.menus.tool_security",
             Self::SecuritySimulator => "explorer.menus.tool_security_simulator",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::AccessReview => "explorer.menus.tool_access_review",
             Self::ConnectionHealth => "explorer.menus.tool_connection_health",
             Self::BackupRestore => "explorer.menus.tool_backup_restore",
             Self::ActivityMonitor => "explorer.menus.tool_activity_monitor",
@@ -492,6 +496,8 @@ pub const SERVER_TOOLS: &[ExplorerTool] = &[
     ExplorerTool::SqlAgent,
     ExplorerTool::Security,
     ExplorerTool::SecuritySimulator,
+    #[cfg(not(target_arch = "wasm32"))]
+    ExplorerTool::AccessReview,
     ExplorerTool::ConnectionHealth,
     // Server-scoped Disk Usage lists every database; the database-node entry
     // (in `DATABASE_TOOLS`) scopes to a single database.
@@ -506,6 +512,8 @@ pub const SQL_SERVER_TOOLS: &[ExplorerTool] = &[
     ExplorerTool::SqlAgent,
     ExplorerTool::Security,
     ExplorerTool::SecuritySimulator,
+    #[cfg(not(target_arch = "wasm32"))]
+    ExplorerTool::AccessReview,
     ExplorerTool::ConnectionHealth,
     ExplorerTool::DiskUsage,
     ExplorerTool::CentralManagementServers,
@@ -540,6 +548,8 @@ fn is_sql_server(availability: &MenuAvailability) -> bool {
 pub const DATABASE_TOOLS: &[ExplorerTool] = &[
     ExplorerTool::Security,
     ExplorerTool::SecuritySimulator,
+    #[cfg(not(target_arch = "wasm32"))]
+    ExplorerTool::AccessReview,
     ExplorerTool::BackupRestore,
     ExplorerTool::ActivityMonitor,
     ExplorerTool::Designers,
@@ -2035,6 +2045,8 @@ pub(crate) fn database_menu_entries(
         M::Separator,
         tool(T::Security),
         tool(T::SecuritySimulator),
+        #[cfg(not(target_arch = "wasm32"))]
+        tool(T::AccessReview),
         tool(T::TenantScoping),
         M::Separator,
         maintenance_submenu(MaintenanceScope::Database, availability),

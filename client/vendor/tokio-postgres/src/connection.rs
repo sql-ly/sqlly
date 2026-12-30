@@ -54,6 +54,8 @@ pub struct Connection<S, T> {
     pending_responses: VecDeque<BackendMessage>,
     responses: VecDeque<Response>,
     state: State,
+    /// SQLLY patch: shared with the client.
+    status: std::sync::Arc<crate::client::SessionStatus>,
 }
 
 impl<S, T> Connection<S, T>
@@ -66,6 +68,7 @@ where
         pending_responses: VecDeque<BackendMessage>,
         parameters: HashMap<String, String>,
         receiver: mpsc::UnboundedReceiver<Request>,
+        status: std::sync::Arc<crate::client::SessionStatus>,
     ) -> Connection<S, T> {
         Connection {
             stream,
@@ -75,6 +78,7 @@ where
             pending_responses,
             responses: VecDeque::new(),
             state: State::Active,
+            status,
         }
     }
 
@@ -108,7 +112,7 @@ where
                 }
             };
 
-            let (mut messages, request_complete) = match message {
+            let (mut messages, request_complete, transaction_status) = match message {
                 BackendMessage::Async(Message::NoticeResponse(body)) => {
                     let error = DbError::parse(&mut body.fields()).map_err(Error::parse)?;
                     return Ok(Some(AsyncMessage::Notice(error)));
@@ -132,7 +136,8 @@ where
                 BackendMessage::Normal {
                     messages,
                     request_complete,
-                } => (messages, request_complete),
+                    transaction_status,
+                } => (messages, request_complete, transaction_status),
             };
 
             let mut response = match self.responses.pop_front() {
@@ -145,6 +150,10 @@ where
 
             match response.sender.poll_ready(cx) {
                 Poll::Ready(Ok(())) => {
+                    // SQLLY patch: known before the caller reads the answer.
+                    if request_complete {
+                        self.status.complete(transaction_status);
+                    }
                     let _ = response.sender.start_send(messages);
                     if !request_complete {
                         self.responses.push_front(response);
@@ -154,6 +163,9 @@ where
                     // we need to keep paging through the rest of the messages even if the receiver's hung up
                     if !request_complete {
                         self.responses.push_front(response);
+                    } else {
+                        // SQLLY patch
+                        self.status.complete(transaction_status);
                     }
                 }
                 Poll::Pending => {
@@ -161,6 +173,7 @@ where
                     self.pending_responses.push_back(BackendMessage::Normal {
                         messages,
                         request_complete,
+                        transaction_status,
                     });
                     trace!("poll_read: waiting on sender");
                     return Ok(None);

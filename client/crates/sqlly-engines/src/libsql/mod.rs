@@ -613,28 +613,14 @@ impl SqlTransport for LibSqlTransport {
         profile: &ConnectionProfile,
     ) -> StudioResult<Vec<DatabaseSummary>> {
         let client = open_client(profile).await?;
-        let set =
-            query_rows_on_client(&client, "SELECT name FROM main.pragma_database_list").await?;
-        let mut databases: Vec<DatabaseSummary> = set
-            .rows
-            .into_iter()
-            .filter_map(|row| match row.first() {
-                Some(CellValue::String(name)) => Some(DatabaseSummary {
-                    name: name.clone(),
-                    state: "ONLINE".to_string(),
-                    compatibility_level: None,
-                }),
-                _ => None,
-            })
-            .collect();
-        if databases.is_empty() {
-            databases.push(DatabaseSummary {
-                name: "main".to_string(),
-                state: "ONLINE".to_string(),
-                compatibility_level: None,
-            });
-        }
-        Ok(databases)
+        // Asks the server something, so that one out of reach is an error. An
+        // attached database is not listed: the catalog reads only `main`.
+        query_rows_on_client(&client, "SELECT 1").await?;
+        Ok(vec![DatabaseSummary {
+            name: "main".to_string(),
+            state: "ONLINE".to_string(),
+            compatibility_level: None,
+        }])
     }
 
     async fn execute_query(

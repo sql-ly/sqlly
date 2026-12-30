@@ -18,6 +18,7 @@ mod checkpoint;
 mod checksum;
 mod code;
 mod convert;
+mod csv_nested;
 mod export;
 mod import;
 mod io;
@@ -33,7 +34,7 @@ pub use checkpoint::{
     ChunkedImportOptions, ChunkedImportReport, ChunkedImportStatus, DEFAULT_CHECKPOINT_ROWS,
     IMPORT_STAGING_DIRECTORY, MAX_CHUNKED_IMPORT_ROWS, PartialImport, RecoveryAction, RunState,
     discard_partial_import, list_partial_imports, publish_partial_import, resume_chunked_import,
-    start_chunked_import,
+    review_matches_run, start_chunked_import,
 };
 pub use checksum::RowChecksum;
 pub use code::{

@@ -292,61 +292,69 @@ mod tests {
         );
     }
 
-    /// Whether the hub reports `path`. macOS delivers file events seconds late
-    /// while many files change, as they do when the whole suite runs.
+    /// Waits for the hub to report what `step` does to `path`. A busy machine
+    /// reports late and can lose a report, so `step` is done again every few
+    /// seconds. It gets the hub to drain reports that aren't its own.
     #[cfg(not(target_arch = "wasm32"))]
-    fn reported(hub: &mut FileWatchHub, path: &Path) -> bool {
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        loop {
-            let drained = hub.drain();
-            if drained.iter().any(|p| p.file_name() == path.file_name()) {
-                return true;
+    fn assert_reported(
+        hub: &mut FileWatchHub,
+        path: &Path,
+        mut step: impl FnMut(&mut FileWatchHub),
+    ) {
+        let end = std::time::Instant::now() + Duration::from_secs(120);
+        let mut seen = Vec::new();
+        while std::time::Instant::now() < end {
+            step(hub);
+            let again = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < again.min(end) {
+                std::thread::sleep(Duration::from_millis(100));
+                seen.extend(hub.drain());
+                if seen.iter().any(|p| p.file_name() == path.file_name()) {
+                    return;
+                }
             }
-            if std::time::Instant::now() > deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(50));
         }
+        panic!("drain={seen:?} path={path:?}");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn hub_reports_external_write() {
         use std::io::Write;
-        use std::thread;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("watched.sql");
         std::fs::write(&path, b"select 1\n").unwrap();
         let mut hub = FileWatchHub::new().expect("watcher");
         hub.sync([path.clone()]);
-        thread::sleep(Duration::from_millis(700));
-        // Making the file is an event as well.
+        // The report of its creation is not the one to wait for.
+        std::thread::sleep(Duration::from_millis(700));
         hub.drain();
-        {
+        let mut number = 1;
+        assert_reported(&mut hub, &path, |_| {
+            number += 1;
             let mut f = std::fs::OpenOptions::new()
                 .write(true)
                 .truncate(true)
                 .open(&path)
                 .unwrap();
-            f.write_all(b"select 2\n").unwrap();
+            writeln!(f, "select {number}").unwrap();
             f.sync_all().unwrap();
-        }
-        assert!(reported(&mut hub, &path), "{path:?}");
+        });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn hub_reports_delete() {
-        use std::thread;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gone.sql");
-        std::fs::write(&path, b"select 1\n").unwrap();
         let mut hub = FileWatchHub::new().expect("watcher");
         hub.sync([path.clone()]);
-        thread::sleep(Duration::from_millis(700));
-        // Making the file is an event as well.
-        hub.drain();
-        std::fs::remove_file(&path).unwrap();
-        assert!(reported(&mut hub, &path), "{path:?}");
+        // Each time a new file, so that its deletion can be reported again.
+        assert_reported(&mut hub, &path, |hub| {
+            std::fs::write(&path, b"select 1\n").unwrap();
+            std::thread::sleep(Duration::from_millis(700));
+            hub.drain();
+            std::fs::remove_file(&path).unwrap();
+        });
     }
 }

@@ -72,8 +72,21 @@ fn catalog_error(e: impl std::fmt::Display) -> StudioError {
 
 /// What DuckDB and DuckPGQ look like on this connection.
 pub async fn probe(client: &DuckDbClient) -> StudioResult<DuckPgqProbe> {
-    let sets = run_queries(client, &DuckPgqGraph.probe_queries()).await?;
-    session::parse_probe(&as_results(&sets)).map_err(catalog_error)
+    Ok(probe_and_list(client).await?.0)
+}
+
+/// The probe, and whether DuckDB could list its extensions for it.
+async fn probe_and_list(client: &DuckDbClient) -> StudioResult<(DuckPgqProbe, bool)> {
+    let (sets, listed) = match run_queries(client, &DuckPgqGraph.probe_queries()).await {
+        Ok(sets) => (sets, true),
+        Err(error) => {
+            tracing::debug!(%error, "duckdb did not list its extensions");
+            let query = session::probe_query_without_list();
+            (run_queries(client, &[query]).await?, false)
+        }
+    };
+    let probe = session::parse_probe(&as_results(&sets)).map_err(catalog_error)?;
+    Ok((probe, listed))
 }
 
 /// The graph profile for this connection (feeds
@@ -151,8 +164,8 @@ async fn prepare_script_with(
     if !usage.any() {
         return Ok(PreparedScript::default());
     }
-    let probe = match probe(client).await {
-        Ok(p) => p,
+    let (probe, listed) = match probe_and_list(client).await {
+        Ok(found) => found,
         // Never block a script because the probe failed.
         Err(error) => {
             tracing::debug!(%error, "duckpgq probe failed");
@@ -169,7 +182,8 @@ async fn prepare_script_with(
         }
     }
     let prepared = PreparedScript {
-        hint: plan.hint,
+        // Not known to be missing: DuckDB's own message has to do.
+        hint: plan.hint.filter(|_| listed),
         issues: if usage.uses_graph_syntax {
             check::check_statement(sql)
         } else {
@@ -326,7 +340,7 @@ mod tests {
     //! duckpgq `7e300af593`), so the catalog, expand, stats, gap-guard and
     //! row-id lookup SQL all run on the real engine without a download.
 
-    use super::super::{MEMORY_DATABASE, open_client};
+    use super::super::{MEMORY_DATABASE, open_client, open_client_as};
     use super::*;
     use serde_json::json;
     use sqlly_core::{ConnectionProfile, SecretProvider, SecretRef};
@@ -353,6 +367,11 @@ mod tests {
         ('social','lives','LivesIn',false,'Person',['id'],['person_id'],'City',['id'],['city_id'],NULL,NULL,'','','','','','',['city_id','person_id'],['city_id','person_id'],'memory','main',true);";
 
     async fn client_with_graph() -> (tempfile::TempDir, DuckDbClient) {
+        let (dir, _, client) = graph_file().await;
+        (dir, client)
+    }
+
+    async fn graph_file() -> (tempfile::TempDir, ConnectionProfile, DuckDbClient) {
         let dir = tempfile::tempdir().unwrap();
         let mut p = ConnectionProfile::sql_login(
             "duckdb",
@@ -373,7 +392,49 @@ mod tests {
         execute_batch_on_client(&client, CATALOG_ROWS)
             .await
             .unwrap();
-        (dir, client)
+        (dir, p, client)
+    }
+
+    /// With files closed, DuckDB fails to list its extensions once the user's
+    /// folder for them exists. The check of long paths must still be made.
+    #[tokio::test]
+    async fn an_unreadable_extension_folder_does_not_switch_the_guard_off() {
+        let (dir, mut p, client) = graph_file().await;
+        execute_batch_on_client(
+            &client,
+            "DELETE FROM Person WHERE id = 2; INSERT INTO Person VALUES (2,'Bob',40);",
+        )
+        .await
+        .unwrap();
+        let place = "SELECT library_version || '/' || (SELECT platform FROM pragma_platform()) \
+                     FROM pragma_version()";
+        let sets = query_rows_on_client(&client, place, &[]).await.unwrap();
+        let sqlly_core::CellValue::String(place) = &sets[0].rows[0][0] else {
+            panic!("no version");
+        };
+        std::fs::create_dir_all(dir.path().join("ext").join(place)).unwrap();
+        drop(client);
+        p.startup_sql = Some(format!(
+            "SET extension_directory = '{}'",
+            dir.path().join("ext").display()
+        ));
+        let client = open_client_as(&p, true).await.unwrap();
+        let list = "SELECT count(*) FROM duckdb_extensions()";
+        let listed = query_rows_on_client(&client, list, &[]).await;
+        assert!(listed.is_err(), "the folder could be read");
+
+        let found = probe(&client).await.unwrap();
+        assert!(found.has_graph_catalog && !found.loaded, "{found:?}");
+        assert_eq!(load_graphs(&client).await.unwrap().len(), 1);
+        let long = "FROM GRAPH_TABLE (social MATCH p = ANY SHORTEST (a:Person WHERE a.id = 1)-[k:Knows]->{1,3}(b:Person) COLUMNS (b.id))";
+        match prepare_script_with(&client, long, true).await {
+            Err(StudioError::QueryExecutionMessage(m)) => assert_eq!(m.key(), Some(RowidGap::KEY)),
+            other => panic!("expected the gap refusal, got {other:?}"),
+        }
+        let short =
+            "FROM GRAPH_TABLE (social MATCH (a:Person)-[k:Knows]->(b:Person) COLUMNS (b.id))";
+        let prepared = prepare_script_with(&client, short, true).await.unwrap();
+        assert!(prepared.hint.is_none());
     }
 
     #[tokio::test]

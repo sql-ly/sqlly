@@ -1450,12 +1450,14 @@ impl ResultGridMenuProvider {
             let results = self.results.clone();
             let slot = self.slot_index;
             let column = clicked.column_index;
+            let run = results.upgrade().map(|rv| rv.read(cx).run_generation());
+            let run = run.unwrap_or_default();
             std::rc::Rc::new(move |bytes: Vec<u8>, cx: &mut App| {
                 let _ = results.update(cx, |rv, cx| {
-                    rv.request_cell_action(
+                    rv.request_cell_action_of(
+                        run,
                         slot,
-                        row,
-                        column,
+                        (row, column),
                         crate::cell_actions::CellAction::SetBytes(bytes),
                         cx,
                     );
@@ -3758,15 +3760,17 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                     let slot = self.slot_index;
                     let source_row_index = backing_row(clicked.source_row_index);
                     let column_index = clicked.column_index;
+                    let run = results.upgrade().map(|rv| rv.read(cx).run_generation());
+                    let run = run.unwrap_or_default();
                     cx.spawn(async move |cx| {
                         if let Ok(Ok(Some(paths))) = rx.await
                             && let Some(path) = paths.into_iter().next()
                         {
                             let _ = results.update(cx, |rv, cx| {
-                                rv.request_cell_action(
+                                rv.request_cell_action_of(
+                                    run,
                                     slot,
-                                    source_row_index,
-                                    column_index,
+                                    (source_row_index, column_index),
                                     crate::cell_actions::CellAction::LoadFromFile(path),
                                     cx,
                                 );

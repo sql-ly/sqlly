@@ -56,13 +56,13 @@ impl GraphCatalog for SqlServerGraph {
             CatalogQuery::new(
                 COLUMNS_QUERY_ID,
                 "SELECT s.name AS schema_name, t.name AS table_name, t.is_node, t.is_edge, \
-                 c.name AS column_name, c.column_id, ty.name AS type_name, \
+                 c.name AS column_name, c.column_id, COALESCE(ty.name, TYPE_NAME(c.system_type_id)) AS type_name, \
                  CAST(CASE WHEN c.graph_type IS NULL THEN 0 ELSE 1 END AS bit) AS is_graph_column, \
                  CAST(CASE WHEN ic.column_id IS NULL THEN 0 ELSE 1 END AS bit) AS is_pk \
                  FROM sys.tables t \
                  JOIN sys.schemas s ON s.schema_id = t.schema_id \
                  JOIN sys.columns c ON c.object_id = t.object_id \
-                 JOIN sys.types ty ON ty.user_type_id = c.user_type_id \
+                 LEFT JOIN sys.types ty ON ty.user_type_id = c.user_type_id \
                  LEFT JOIN sys.indexes i ON i.object_id = t.object_id AND i.is_primary_key = 1 \
                  LEFT JOIN sys.index_columns ic ON ic.object_id = t.object_id AND ic.index_id = i.index_id AND ic.column_id = c.column_id \
                  WHERE t.is_node = 1 OR t.is_edge = 1 \

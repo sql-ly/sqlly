@@ -8,10 +8,13 @@
 //! can check the bytes on the wire, not just that a call returned.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rsa::pkcs8::{EncodePublicKey, LineEnding};
 use rsa::{Oaep, PrivateKey};
-use sqlly_core::{CellValue, ConnectionProfile, DatabaseType, SecretProvider, SecretRef};
+use sqlly_core::{
+    CellValue, ConnectionProfile, DatabaseType, EventBus, EventPayload, SecretProvider, SecretRef,
+};
 use sqlly_engines::driver::SqlTransport;
 use sqlly_engines::mysql::{MySqlTransport, execute_on_client, open_client};
 use sqlly_testkit::conformance::run_streaming;
@@ -374,6 +377,16 @@ async fn answer_query(wire: &mut Wire, sql: &str, config: ServerConfig) -> std::
             .result_set(&["v"], &[vec![Some("%maria%".to_string())]])
             .await;
     }
+    if sql == SLOW_UPDATE || sql == SLOW_SCRIPT {
+        // Every statement takes its time before the server answers it.
+        if sql == SLOW_SCRIPT {
+            tokio::time::sleep(SLOW).await;
+            wire.write(&[0x00, 0x01, 0x00, 0x0a, 0x00, 0x00, 0x00])
+                .await?;
+        }
+        tokio::time::sleep(SLOW).await;
+        return wire.ok().await;
+    }
     if lower == "select 42 as answer" {
         return wire
             .result_set(&["answer"], &[vec![Some("42".to_string())]])
@@ -382,6 +395,11 @@ async fn answer_query(wire: &mut Wire, sql: &str, config: ServerConfig) -> std::
     wire.error(1064, "42000", "You have an error in your SQL syntax")
         .await
 }
+
+/// How long the server works on each statement of the two slow texts.
+const SLOW: Duration = Duration::from_millis(400);
+const SLOW_UPDATE: &str = "UPDATE notes SET note = 'x' WHERE SLEEP(1) = 0";
+const SLOW_SCRIPT: &str = "UPDATE notes SET note = 'x'; UPDATE notes SET note = 'y'";
 
 /// A script whose second statement reads a session variable the first sets.
 const MULTI_STATEMENT_SCRIPT: &str = "SET @v = '%maria%'; SELECT @v AS v";
@@ -632,4 +650,57 @@ async fn multi_statement_script_runs_in_one_session_so_set_variables_carry_over(
         vec![MULTI_STATEMENT_SCRIPT],
         "the script must reach the server whole, not split per statement"
     );
+}
+
+/// Runs `sql` against a fresh stand-in server. Returns the elapsed time the
+/// run reported, the time it really took, and how many events it sent.
+async fn timed_run(sql: &str) -> (Option<Duration>, Duration, usize) {
+    let server = FakeServer::start(ServerConfig {
+        capabilities: SERVER_8_0_22_CAPS,
+        hide_information_schema: false,
+        server_version: "8.0.22",
+    })
+    .await;
+    let profile = server.profile();
+    let client = open_client(&profile).await.expect("open");
+    let bus = EventBus::new(64);
+    let mut events = bus.subscribe();
+    let before = Instant::now();
+    let _ = execute_on_client(&client, &profile, sql, &bus, None).await;
+    let real = before.elapsed();
+    let (mut reported, mut sent) = (None, 0);
+    while let Ok(event) = events.try_recv() {
+        sent += 1;
+        if let EventPayload::QueryCompleted { elapsed_ms, .. } = event.payload {
+            assert!(reported.is_none(), "a run completes once");
+            reported = Some(Duration::from_millis(
+                u64::try_from(elapsed_ms).expect("short run"),
+            ));
+        }
+    }
+    (reported, real, sent)
+}
+
+#[tokio::test]
+async fn elapsed_time_includes_the_wait_for_the_first_answer() {
+    let (reported, real, _) = timed_run(SLOW_UPDATE).await;
+    let reported = reported.expect("completed");
+    assert!(reported >= SLOW, "{reported:?} is shorter than the UPDATE");
+    assert!(reported <= real, "{reported:?} is more than {real:?}");
+}
+
+#[tokio::test]
+async fn elapsed_time_of_a_script_counts_every_statement_once() {
+    let (reported, real, _) = timed_run(SLOW_SCRIPT).await;
+    let reported = reported.expect("completed");
+    assert!(reported >= SLOW * 2, "{reported:?} misses a statement");
+    assert!(reported <= real, "{reported:?} is more than {real:?}");
+}
+
+/// Pooled callers rerun a batch on a fresh connection only if the failed run
+/// sent no event, so the earlier clock must not announce the run earlier.
+#[tokio::test]
+async fn a_batch_the_server_refuses_sends_no_event() {
+    let (reported, _, sent) = timed_run("NOT SQL").await;
+    assert_eq!((reported, sent), (None, 0));
 }

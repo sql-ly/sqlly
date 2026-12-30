@@ -1382,6 +1382,14 @@ mod tests {
     use super::*;
     use sqlly_core::{DatabaseType, EventPayload};
 
+    /// The table lists for AI agents tell a missing right by its code.
+    #[test]
+    fn a_missing_right_comes_as_a_sign_in_error_with_its_code() {
+        let body = "Code: 497. DB::Exception: a: Not enough privileges. (ACCESS_DENIED)";
+        let error = response_error(403, body);
+        assert!(matches!(&error, StudioError::Authentication(text) if text == body));
+    }
+
     #[test]
     fn params_skip_placeholders_inside_backslash_escaped_identifiers_comments_and_heredocs() {
         let sql = "SELECT \"a\\\"?\", `b\\`?`, $tag$? and 'unclosed?$tag$, #! ? comment\n\

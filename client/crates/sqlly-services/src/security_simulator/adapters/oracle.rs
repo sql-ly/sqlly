@@ -12,12 +12,13 @@ use super::{
     resource_name_parts, run_discovery_query, session_roles, split_qualified_parts,
 };
 use crate::security_simulator::core::{
-    AccessRequest, CapabilityId, CapabilitySet, CapabilityStatus, CatalogProvenance, DataOutcome,
-    Decision, Effect, EngineVersion, Evidence, EvidenceCategory, EvidenceCompleteness,
-    ExecutionSecurityMode, Grant, GrantPath, MaskKind, MaskingRule, Membership, MembershipOptions,
-    NativeAction, NativeId, Outcome, PolicyCommand, PolicyModality, PolicyRule, PrerequisiteStatus,
-    Principal, PrincipalAttributes, PrincipalKind, RejectedPath, Resource, ResourceAttributes,
-    ResourceKind, SecuritySnapshot, SessionContext, SimText, VerificationLevel,
+    AccessRequest, CapabilityId, CapabilitySet, CapabilityStatus, CatalogProvenance,
+    CompletenessGap, DataOutcome, Decision, Effect, EngineVersion, Evidence, EvidenceCategory,
+    EvidenceCompleteness, ExecutionSecurityMode, Grant, GrantPath, MaskKind, MaskingRule,
+    Membership, MembershipOptions, NativeAction, NativeId, Outcome, PolicyCommand, PolicyModality,
+    PolicyRule, PrerequisiteStatus, Principal, PrincipalAttributes, PrincipalKind, RejectedPath,
+    Resource, ResourceAttributes, ResourceKind, SecuritySnapshot, SessionContext, SimText,
+    VerificationLevel,
 };
 use crate::security_simulator::scenarios::HypotheticalChange;
 
@@ -550,6 +551,13 @@ async fn first_ok(
     (None, errors)
 }
 
+/// The errors as one text, saying the same thing once.
+fn distinct(errors: &[String]) -> String {
+    let mut seen: Vec<&str> = errors.iter().map(String::as_str).collect();
+    seen.dedup();
+    seen.join("; ")
+}
+
 fn yes(row: &[sqlly_core::CellValue], idx: usize) -> bool {
     cell_str(row, idx).is_some_and(|s| {
         let s = s.trim();
@@ -588,7 +596,12 @@ impl Discovery<'_> {
     }
 
     fn mark(&mut self, category: EvidenceCategory, fallback_used: bool, errors: &[String]) {
+        self.snap.gaps.remove(&category);
         let status = if fallback_used {
+            let error = distinct(errors);
+            self.snap
+                .gaps
+                .insert(category, CompletenessGap::OwnLoginOnly { error });
             EvidenceCompleteness::Partial {
                 reason: format!(
                     "DBA_ dictionary views unavailable ({}); used the session's USER_/ALL_/ROLE_ views, which only cover this login.",
@@ -603,6 +616,14 @@ impl Discovery<'_> {
 
     fn fail(&mut self, category: EvidenceCategory, label: &str, errors: Vec<String>) {
         let reason = format!("{label} unavailable: {}", errors.join("; "));
+        let error = distinct(&errors);
+        self.snap.gaps.insert(
+            category,
+            CompletenessGap::Unread {
+                source: label.to_string(),
+                error,
+            },
+        );
         self.snap.partial_errors.push(reason.clone());
         self.snap
             .completeness
@@ -653,7 +674,7 @@ impl Discovery<'_> {
                     EvidenceCompleteness::Complete,
                 );
             }
-            Err(e) => self.fail(EvidenceCategory::SessionContext, "Session context", vec![e]),
+            Err(e) => self.fail(EvidenceCategory::SessionContext, "SYS_CONTEXT", vec![e]),
         }
     }
 
@@ -796,6 +817,7 @@ impl Discovery<'_> {
                 if default_role { "YES" } else { "NO" }
             );
             self.snap.memberships.push(Membership {
+                grantor: None,
                 member: NativeId::new(member),
                 role: NativeId::new(role),
                 options,
@@ -867,6 +889,10 @@ impl Discovery<'_> {
                     "Schema privileges (DBA_SCHEMA_PRIVS) unavailable: {}",
                     errors.join("; ")
                 ));
+                self.snap.gaps.insert(
+                    EvidenceCategory::ServerPermissions,
+                    CompletenessGap::SchemaPrivilegesUnread,
+                );
                 self.snap.completeness.insert(
                     EvidenceCategory::ServerPermissions,
                     EvidenceCompleteness::Partial {
@@ -959,11 +985,11 @@ impl Discovery<'_> {
 
     async fn column_privileges(&mut self) {
         let dba_sql = format!(
-            "SELECT GRANTEE, OWNER, TABLE_NAME, COLUMN_NAME, PRIVILEGE, GRANTABLE FROM DBA_COL_PRIVS WHERE 1 = 1{}",
+            "SELECT GRANTEE, OWNER, TABLE_NAME, COLUMN_NAME, PRIVILEGE, GRANTABLE, GRANTOR FROM DBA_COL_PRIVS WHERE 1 = 1{}",
             self.owner_filter("OWNER", "DBA_USERS")
         );
         let fallback_sql = format!(
-            "SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, PRIVILEGE, GRANTABLE FROM ALL_COL_PRIVS WHERE 1 = 1{} UNION ALL SELECT ROLE, OWNER, TABLE_NAME, COLUMN_NAME, PRIVILEGE, GRANTABLE FROM ROLE_TAB_PRIVS WHERE COLUMN_NAME IS NOT NULL{}",
+            "SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, PRIVILEGE, GRANTABLE, GRANTOR FROM ALL_COL_PRIVS WHERE 1 = 1{} UNION ALL SELECT ROLE, OWNER, TABLE_NAME, COLUMN_NAME, PRIVILEGE, GRANTABLE, NULL FROM ROLE_TAB_PRIVS WHERE COLUMN_NAME IS NOT NULL{}",
             self.owner_filter("TABLE_SCHEMA", "ALL_USERS"),
             self.owner_filter("OWNER", "ALL_USERS")
         );
@@ -992,7 +1018,7 @@ impl Discovery<'_> {
                 action: NativeAction::new(privilege),
                 columns: vec![column],
                 effect: Effect::Allow,
-                grantor: None,
+                grantor: cell_str(row, 6).map(NativeId::new),
                 delegable: yes(row, 5),
                 is_default_acl: false,
                 is_future_grant: false,
@@ -1178,6 +1204,10 @@ impl Discovery<'_> {
             self.snap.partial_errors.push(format!(
                 "Object discovery stopped at {limit} objects; ownership of further objects is unknown."
             ));
+            self.snap.gaps.insert(
+                EvidenceCategory::Ownership,
+                CompletenessGap::ObjectLimit { limit },
+            );
             self.snap.completeness.insert(
                 EvidenceCategory::Ownership,
                 EvidenceCompleteness::Partial {
@@ -1301,17 +1331,30 @@ impl Discovery<'_> {
 
     /// SYSDBA / SYSOPER etc. only apply to `AS SYSDBA` connections; recorded as evidence.
     async fn administrative_privileges(&mut self) {
-        let sql = "SELECT USERNAME, SYSDBA, SYSOPER FROM V$PWFILE_USERS";
-        let (rs, _) = self.query(&[sql]).await;
+        const ALL: [&str; 6] = ["SYSDBA", "SYSOPER", "SYSASM", "SYSBACKUP", "SYSDG", "SYSKM"];
+        let full =
+            "SELECT USERNAME, SYSDBA, SYSOPER, SYSASM, SYSBACKUP, SYSDG, SYSKM FROM V$PWFILE_USERS";
+        // Before 12c the view has only the first two or three of these columns.
+        let basic = "SELECT USERNAME, SYSDBA, SYSOPER FROM V$PWFILE_USERS";
+        let (rs, errors) = self.query(&[full, basic]).await;
+        let read = rs.as_ref().map(|(idx, _)| *idx);
+        if read != Some(0) {
+            self.snap.note_unread(
+                EvidenceCategory::ServerPermissions,
+                "V$PWFILE_USERS",
+                &distinct(&errors),
+            );
+        }
         let Some((_, rs)) = rs else {
             return;
         };
+        let sql = if read == Some(0) { full } else { basic };
         for row in &rs.rows {
             let Some(user) = cell_str(row, 0) else {
                 continue;
             };
-            for (idx, privilege) in [(1, "SYSDBA"), (2, "SYSOPER")] {
-                if cell_str(row, idx).is_some_and(|v| v.eq_ignore_ascii_case("TRUE")) {
+            for (n, privilege) in ALL.into_iter().enumerate() {
+                if cell_str(row, n + 1).is_some_and(|v| v.eq_ignore_ascii_case("TRUE")) {
                     self.snap.grants.push(Grant {
                         subject: NativeId::new(&user),
                         resource: NativeId::new(SYSTEM_RESOURCE),
@@ -1323,7 +1366,7 @@ impl Discovery<'_> {
                         is_default_acl: false,
                         is_future_grant: false,
                         host_scope: None,
-                        condition: Some("AS SYSDBA/SYSOPER connections only".to_string()),
+                        condition: Some(format!("AS {privilege} connections only")),
                         provenance: self.provenance("V$PWFILE_USERS", sql, None),
                     });
                 }
@@ -1496,6 +1539,7 @@ const SYSTEM_PRIVILEGE_VERBS: &[&str] = &[
     "RESUMABLE",
     "SELECT",
     "SET",
+    "SYSASM",
     "SYSBACKUP",
     "SYSDBA",
     "SYSDG",
@@ -1739,6 +1783,13 @@ fn resolve_resource(snapshot: &SecuritySnapshot, id: &NativeId) -> NativeId {
 /// lower case that is a valid unquoted identifier is folded; anything else
 /// (mixed case, special characters) is taken as the exact stored name.
 fn oracle_fold(name: &str) -> String {
+    // Written in double quotes, a name is exact. No Oracle name can contain one.
+    if let Some(exact) = name
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    {
+        return exact.to_string();
+    }
     let mut chars = name.chars();
     let valid_unquoted = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '#'))
@@ -2441,6 +2492,7 @@ mod tests {
 
     fn member(s: &mut SecuritySnapshot, m: &str, r: &str, default_active: bool) {
         s.memberships.push(Membership {
+            grantor: None,
             member: NativeId::new(m),
             role: NativeId::new(r),
             options: MembershipOptions {

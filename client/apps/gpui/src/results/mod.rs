@@ -77,8 +77,10 @@ mod notebook_masks;
 mod redis_ttl;
 mod render;
 mod result_settings;
+mod script_use;
 mod spill;
 mod spill_drill;
+pub(crate) mod staging;
 mod warehouse_stats;
 pub(crate) mod warehouse_stats_pane;
 pub(crate) use clickhouse_telemetry::format_compact_bytes;
@@ -200,6 +202,7 @@ impl AutoSizeTrack {
 /// Which columns are masked, by name, and what that was worked out from.
 struct MaskMemo {
     sql: Option<String>,
+    engine: Option<sqlly_lang::sqlmodel::DatabaseType>,
     words: Option<Vec<String>>,
     rules: crate::masking_rules::MaskingRules,
     overrides: sqlly_core::MaskingOverrides,
@@ -2562,8 +2565,13 @@ impl ResultsView {
             crate::cell_detail_panel::CellDetailEvent::OpenAsDialog => {
                 self.open_cell_detail_dialog(cx);
             }
-            crate::cell_detail_panel::CellDetailEvent::StageEdit { slot, focus, edit } => {
-                self.stage_cell_detail_edit(*slot, *focus, edit.clone(), cx);
+            crate::cell_detail_panel::CellDetailEvent::StageEdit {
+                run,
+                slot,
+                focus,
+                edit,
+            } => {
+                self.stage_cell_detail_edit(*run, *slot, *focus, edit.clone(), cx);
             }
             crate::cell_detail_panel::CellDetailEvent::InsertText(text) => {
                 cx.emit(ResultsViewEvent::InsertIntoEditor(text.clone()));
@@ -2826,8 +2834,10 @@ impl ResultsView {
             },
         );
         let engine = self.results_engine();
+        let run = self.run_generation;
         panel.update(cx, |p, cx| {
             p.set_engine(engine);
+            p.set_run(run);
             p.set_detail(slot, detail, Some(focus), cx);
             p.set_edit_gate(slot, focus, gate, cx);
         });
@@ -2924,6 +2934,7 @@ impl ResultsView {
     /// when the panel is pinned, not necessarily the grid's focus.
     fn stage_cell_detail_edit(
         &mut self,
+        run: u64,
         slot: usize,
         focus: crate::cell_detail_model::FocusedCell,
         edit: crate::cell_detail_model::PanelEdit,
@@ -2940,7 +2951,7 @@ impl ResultsView {
             crate::cell_detail_model::PanelEdit::Null => crate::cell_actions::CellAction::SetNull,
         };
         let grid_column = focus.column + self.marker_offset(slot);
-        self.request_cell_action(slot, source_row, grid_column, action, cx);
+        self.request_cell_action_of(run, slot, (source_row, grid_column), action, cx);
     }
 
     pub fn apply_hydrated_cell_value(
@@ -4529,8 +4540,9 @@ impl ResultsView {
     /// Plan (AI)" command.
     pub fn ai_plan_explain_prompt(&self, cx: &App) -> Option<crate::ai_history_prompt::AiPrompt> {
         let view = self.execution_plan_view.as_ref()?;
-        let masking = self.plan_source.clone().unwrap_or_default().masking();
-        view.read(cx).ai_explain_prompt(&masking)
+        let source = self.plan_source.clone().unwrap_or_default();
+        view.read(cx)
+            .ai_explain_prompt(&source.masking(), source.only_engine())
     }
 
     /// The statement that the plan is of, when it was captured here.
@@ -5768,6 +5780,30 @@ impl ResultsView {
         self.note_masking();
     }
 
+    /// The connection and database of the current run's rows. Of an earlier
+    /// run, or one read from a file, only [`Self::result_connections`] is kept.
+    pub(crate) fn rows_came_from(&self) -> Option<&sqlly_core::ConnectionProfile> {
+        let profile = self.fk_label_profile.as_ref()?;
+        let known = self.result_connections();
+        let current = known.is_empty() || known.contains(&profile.id.0);
+        let earlier = self.viewing_run.is_some() || self.historical_banner.is_some();
+        (!earlier && current).then_some(profile)
+    }
+
+    /// The run went to another database, or its database has a new name.
+    pub(crate) fn note_rows_database(&mut self, database: String) {
+        if let Some(profile) = self.fk_label_profile.as_mut() {
+            profile.database = Some(database);
+        }
+    }
+
+    pub(crate) fn rename_staged_database(
+        &mut self,
+        new_name: impl Fn(&sqlly_core::ConnectionProfile) -> Option<String>,
+    ) {
+        self.pending.rename_database(new_name);
+    }
+
     /// The connections these results came from; empty when unknown.
     pub fn result_connections(&self) -> Vec<uuid::Uuid> {
         self.masking_sources.iter().map(|(id, _)| *id).collect()
@@ -5986,7 +6022,8 @@ impl ResultsView {
         let overrides = source.masking();
         let sql = source.sql();
         let table = sql.and_then(crate::column_layout::single_table_target);
-        let words = sql.map(sqlly_services::masking::identifiers);
+        let words =
+            sql.map(|sql| sqlly_services::masking::identifiers_on(source.only_engine(), sql));
         let masked: Vec<bool> = columns
             .iter()
             .map(|column| {
@@ -6072,10 +6109,12 @@ impl ResultsView {
                 && memo.overrides == overrides
                 && memo.table == table
                 && memo.sql == self.query_sql
+                && memo.engine == self.only_engine()
         });
         let memo = memo.insert(current.unwrap_or_else(|| MaskMemo {
             words: self.query_words(),
             sql: self.query_sql.clone(),
+            engine: self.only_engine(),
             rules,
             overrides,
             table,
@@ -6101,7 +6140,8 @@ impl ResultsView {
     /// The names in the statement that ran, if it is known.
     fn query_words(&self) -> Option<Vec<String>> {
         let sql = self.query_sql.as_deref()?;
-        Some(sqlly_services::masking::identifiers(sql))
+        let engine = self.only_engine();
+        Some(sqlly_services::masking::identifiers_on(engine, sql))
     }
 
     fn query_table_name(&self) -> Option<String> {
@@ -7295,9 +7335,13 @@ impl ResultsView {
         &mut self,
         slot: usize,
         session: sqlly_services::row_editing::RowEditSession,
+        run: u64,
         op: crate::row_editor::StagedRowOp,
         cx: &mut Context<Self>,
     ) {
+        let Some(session) = self.may_stage(session, run, cx) else {
+            return;
+        };
         if !self.pending.is_empty() && self.pending_slot != Some(slot) {
             let (e, i, d) = self.pending.counts();
             let n = e + i + d;
@@ -7334,6 +7378,7 @@ impl ResultsView {
         &mut self,
         slot: usize,
         session: sqlly_services::row_editing::RowEditSession,
+        run: u64,
         mapped: crate::paste_rows::MappedRows,
         overwrite_targets: Vec<(
             crate::pending_changes::RowKey,
@@ -7342,6 +7387,9 @@ impl ResultsView {
         )>,
         cx: &mut Context<Self>,
     ) {
+        let Some(session) = self.may_stage(session, run, cx) else {
+            return;
+        };
         if !self.pending.is_empty() && self.pending_slot != Some(slot) {
             let (e, i, d) = self.pending.counts();
             let n = e + i + d;
@@ -7408,12 +7456,14 @@ impl ResultsView {
         &mut self,
         slot: usize,
         session: sqlly_services::row_editing::RowEditSession,
+        run: u64,
         rows: Vec<Vec<(String, CellValue)>>,
         cx: &mut Context<Self>,
     ) {
         self.apply_paste(
             slot,
             session,
+            run,
             crate::paste_rows::MappedRows {
                 rows,
                 errors: Vec::new(),
@@ -7446,6 +7496,10 @@ impl ResultsView {
     /// a relay bridge that cannot commit a batch (`row_edit.apply_batch`).
     /// With no services recorded for a relay profile, stay conservative.
     pub(crate) fn staged_save_blocked(&self) -> bool {
+        // Where they are saved is asked and checked when they are.
+        if self.why_not_together(None).is_some() {
+            return false;
+        }
         self.fk_label_profile.as_ref().is_some_and(|profile| {
             match self.fk_label_services.as_ref() {
                 Some(services) => crate::cell_actions::staged_save_blocked(profile, services),
@@ -7487,9 +7541,13 @@ impl ResultsView {
         &mut self,
         slot: usize,
         session: sqlly_services::row_editing::RowEditSession,
+        run: u64,
         rows: Vec<Vec<CellValue>>,
         cx: &mut Context<Self>,
     ) {
+        let Some(session) = self.may_stage(session, run, cx) else {
+            return;
+        };
         if !self.pending.is_empty() && self.pending_slot != Some(slot) {
             let (e, i, d) = self.pending.counts();
             let n = e + i + d;
@@ -7844,6 +7902,13 @@ impl ResultsView {
         !self.pending.is_empty()
     }
 
+    #[cfg(test)]
+    pub(crate) fn pending_for_test(&mut self) -> &mut crate::pending_changes::PendingHistory {
+        let place = self.rows_came_from().cloned();
+        self.pending.begin_in(place.as_ref());
+        &mut self.pending
+    }
+
     pub fn discard_staged(&mut self, cx: &mut Context<Self>) {
         let slot = self.pending_slot;
         self.pending.clear();
@@ -7876,11 +7941,10 @@ impl ResultsView {
         if self.pending.is_empty() || self.staged_save_blocked() {
             return;
         }
-        let batch = self.pending.to_batch(self.source_db_type());
-        let preview_sql =
-            sqlly_services::row_editing::render_preview_script(self.source_db_type(), &batch);
-        let rollback_sql =
-            sqlly_services::row_editing::render_rollback_script(self.source_db_type(), &batch);
+        let db = self.staged_db_type();
+        let batch = self.pending.to_batch(db);
+        let preview_sql = sqlly_services::row_editing::render_preview_script(db, &batch);
+        let rollback_sql = sqlly_services::row_editing::render_rollback_script(db, &batch);
         cx.emit(ResultsViewEvent::SaveStagedRequested {
             batch,
             rollback_sql,
@@ -7891,7 +7955,7 @@ impl ResultsView {
     fn schedule_preview_sql_refresh(&mut self, cx: &mut Context<Self>) {
         self.preview_sql_generation = self.preview_sql_generation.wrapping_add(1);
         let generation = self.preview_sql_generation;
-        let db = self.source_db_type();
+        let db = self.staged_db_type();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(500))
@@ -11905,8 +11969,8 @@ impl ResultsView {
         if self.pending.is_empty() {
             return String::new();
         }
-        let batch = self.pending.to_batch(self.source_db_type());
-        sqlly_services::row_editing::render_copy_script(self.source_db_type(), &batch)
+        let db = self.staged_db_type();
+        sqlly_services::row_editing::render_copy_script(db, &self.pending.to_batch(db))
     }
 
     /// Record a spill-export truncation in Messages and a gpui-component toast.
@@ -13697,6 +13761,7 @@ impl ResultsView {
                 }
             }
         }
+        self.note_use_before_rows();
         self.retain_history_before_new_run(cx);
         // Supersede any prior run: its still-draining pump must not land
         // events in this run's view (see `handle_event_for_run`). The prior
@@ -14047,6 +14112,11 @@ impl ResultsView {
             self.response_finished_ms = Some(start.elapsed().as_millis() as u64);
         }
         self.completed_at = Some(Instant::now());
+    }
+
+    /// What the run still brings is not for the tab any more.
+    pub(crate) fn supersede_run(&mut self) {
+        self.run_generation += 1;
     }
 
     /// The stamp of the current query run, for tagging forwarded events.
@@ -15011,9 +15081,9 @@ impl ResultsView {
         }
         // A session is already open for this slot: stage immediately.
         if self.pending_slot == Some(slot)
-            && let Some(session) = self.pending.current().session.clone()
+            && let Some((session, run)) = self.session_of_this_run()
         {
-            self.apply_staged_replace(slot, session, rows, local, needle, replacement, cx);
+            self.apply_staged_replace(slot, session, run, rows, local, needle, replacement, cx);
             self.push_replace_coverage(coverage, cx);
             return;
         }
@@ -15066,6 +15136,7 @@ impl ResultsView {
                         this.apply_staged_replace(
                             slot,
                             *session,
+                            run_generation,
                             rows,
                             local,
                             needle,
@@ -15119,12 +15190,16 @@ impl ResultsView {
         &mut self,
         slot: usize,
         session: sqlly_services::row_editing::RowEditSession,
+        run: u64,
         rows: Vec<Vec<CellValue>>,
         matched: Vec<(usize, usize)>,
         needle: String,
         replacement: String,
         cx: &mut Context<Self>,
     ) {
+        let Some(session) = self.may_stage(session, run, cx) else {
+            return;
+        };
         if !self.pending.is_empty() && self.pending_slot != Some(slot) {
             let (e, i, d) = self.pending.counts();
             let n = e + i + d;
@@ -15433,14 +15508,16 @@ impl ResultsView {
             cx.notify();
             return;
         }
-        let Some(session) = self.pending.current().session.clone() else {
+        let Some((session, run)) = self.session_of_this_run() else {
+            // It is another run's, whose table or columns may be others.
+            self.request_stage_delete_many(slot, indices, cx);
             return;
         };
         let rows: Vec<Vec<CellValue>> = indices
             .into_iter()
             .filter_map(|index| self.source_row_for_slot(slot, index, cx))
             .collect();
-        self.apply_staged_deletes(slot, session, rows, cx);
+        self.apply_staged_deletes(slot, session, run, rows, cx);
     }
 
     /// Create the messages text field on first use. Read-only is declared on

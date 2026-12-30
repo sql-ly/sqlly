@@ -38,6 +38,38 @@ use uuid::Uuid;
 use crate::connection::ConnectionStore;
 use crate::theme::Theme;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    /// The policy that tests put in place of this machine's own.
+    pub(crate) static TEST_POLICY: std::cell::RefCell<McpPolicy> =
+        std::cell::RefCell::new(McpPolicy::default());
+}
+
+/// What is saved on this page, for the parts of the app that let a model read
+/// from a database: they follow the same table lists.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn saved_policy() -> std::sync::Arc<dyn sqlly_services::mcp::host::PolicySource> {
+    #[cfg(test)]
+    {
+        struct Fixed(McpPolicy);
+        impl sqlly_services::mcp::host::PolicySource for Fixed {
+            fn load(&self) -> McpPolicy {
+                self.0.clone()
+            }
+        }
+        std::sync::Arc::new(Fixed(TEST_POLICY.with_borrow(Clone::clone)))
+    }
+    #[cfg(not(test))]
+    std::sync::Arc::new(sqlly_services::mcp::host::FilePolicy)
+}
+
+/// Says that the settings file of this page cannot be read, and what follows.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn unreadable_text() -> String {
+    let file = policy::policy_path().display().to_string();
+    crate::localization::format("ai.table_lists.unreadable", &[("file", file)])
+}
+
 const MCP_ENV_SERVICE: &str = crate::distribution::keychain_service!("SQLLY.mcp-env");
 const MCP_AUTH_SERVICE: &str = crate::distribution::keychain_service!("SQLLY.mcp-auth");
 
@@ -1990,6 +2022,12 @@ impl McpSettingsView {
 pub struct McpSettingsView {
     policy: McpPolicy,
     policy_status: Option<String>,
+    /// What the file said when the page last read or wrote it.
+    #[cfg(not(target_arch = "wasm32"))]
+    policy_read: McpPolicy,
+    /// The file has changed since, so the page saves nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    policy_changed: bool,
     cli_path_input: Entity<InputState>,
     snippet_input: Entity<TextareaState>,
     policy_max_rows_input: Entity<InputState>,
@@ -2271,8 +2309,12 @@ impl McpSettingsView {
         let allow_private_network_mcp = load_allow_private_network_mcp();
         let tests = vec![TestState::Idle; servers.len()];
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            policy_read: policy.clone(),
             policy,
             policy_status: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            policy_changed: false,
             cli_path_input,
             snippet_input,
             policy_max_rows_input,
@@ -2474,15 +2516,35 @@ impl McpSettingsView {
 
     fn persist_policy(&mut self, cx: &mut Context<Self>) {
         self.policy = self.policy.clone().clamped();
+        // What is on the page then are defaults, not what the file says.
+        // Saving them would drop its lists.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.policy.unreadable().is_none() {
+            // The file may have changed since the page was opened.
+            let now = policy::load_policy().global_table_policy.unreadable;
+            self.policy.global_table_policy.unreadable = now;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.policy.unreadable().is_some() {
+            self.policy_status = Some(unreadable_text());
+            cx.notify();
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            match policy::save_policy(&self.policy) {
-                Ok(()) => {
+            let path = policy::policy_path();
+            match policy::save_policy_changes(&path, &self.policy_read, &self.policy) {
+                Ok(saved) => {
+                    self.policy_read = saved;
                     self.policy_status = Some(
                         crate::localization::text("settings.mcp.static.policy_saved").to_string(),
                     )
                 }
-                Err(error) => self.policy_status = Some(error),
+                Err(policy::SaveError::Changed) => {
+                    self.policy_changed = true;
+                    self.policy_status = Some(crate::localization::text("ai.table_lists.changed"));
+                }
+                Err(policy::SaveError::Failed(error)) => self.policy_status = Some(error),
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -2637,6 +2699,151 @@ impl McpSettingsView {
             }
             _ => {}
         }
+    }
+
+    /// Read the page again, after the user repaired the file or after
+    /// `start_over` put it aside.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_again(&mut self, start_over: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let put_aside = start_over
+            .then(|| policy::set_aside_unreadable(&policy::policy_path()))
+            .transpose();
+        *self = Self::new(window, cx);
+        self.policy_status = match put_aside {
+            Ok(Some(aside)) => Some(crate::localization::format(
+                "ai.table_lists.set_aside",
+                &[("file", aside.display().to_string())],
+            )),
+            Ok(None) => None,
+            Err(error) => Some(error),
+        };
+        cx.notify();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn render_unreadable(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = Theme::scaled;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(s(6.0)))
+            .child(
+                div()
+                    .text_size(px(Theme::font_size_ratio(0.87)))
+                    .text_color(Theme::warning())
+                    .whitespace_normal()
+                    .child(if self.policy_changed {
+                        crate::localization::text("ai.table_lists.changed")
+                    } else {
+                        unreadable_text()
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(s(6.0)))
+                    .child(
+                        Button::new("mcp-settings-read-again")
+                            .small()
+                            .label(crate::localization::text("ai.table_lists.read_again"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.read_again(false, window, cx);
+                            })),
+                    )
+                    .children((!self.policy_changed).then(|| {
+                        Button::new("mcp-settings-start-over")
+                            .small()
+                            .label(crate::localization::text("ai.table_lists.start_over"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.read_again(true, window, cx);
+                            }))
+                    })),
+            )
+    }
+
+    /// The lists of allowed and denied tables. Apart from the MCP server,
+    /// because SQLLY's own agent mode and notebooks follow them, too.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn render_table_lists(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let s = Theme::scaled;
+        // No other app can connect to the Mac App Store edition.
+        let scope = if crate::distribution::can_launch_user_programs() {
+            "settings.mcp_settings.child.table_rules_scope"
+        } else {
+            "settings.mcp_settings.child.table_rules_scope_app_store"
+        };
+        let unreadable = self.policy.unreadable().is_some() || self.policy_changed;
+        let unreadable = unreadable.then(|| self.render_unreadable(cx));
+        // The status line of the section above, which that edition lacks.
+        let status = (!crate::distribution::can_launch_user_programs())
+            .then(|| self.policy_status.clone())
+            .flatten();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(s(6.0)))
+            .child(
+                div()
+                    .text_size(px(Theme::font_size_ratio(0.95)))
+                    .text_color(Theme::text())
+                    .child(crate::localization::text(
+                        "settings.mcp_settings.child.table_access_rules",
+                    )),
+            )
+            .children(unreadable)
+            .children(status.map(|status| {
+                div()
+                    .text_size(px(Theme::font_size_ratio(0.82)))
+                    .text_color(Theme::warning())
+                    .whitespace_normal()
+                    .child(status)
+            }))
+            .child(
+                div()
+                    .text_size(px(Theme::font_size_ratio(0.8)))
+                    .text_color(Theme::text_dim())
+                    .whitespace_normal()
+                    .child(crate::localization::text(scope)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(s(1.0)))
+                    .child(
+                        div()
+                            .text_size(px(Theme::font_size_ratio(0.8)))
+                            .text_color(Theme::text_dim())
+                            .child(crate::localization::text(
+                                "settings.mcp_settings.child.table_allow_patterns",
+                            )),
+                    )
+                    .child(Input::new(&self.table_allow_input)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(s(1.0)))
+                    .child(
+                        div()
+                            .text_size(px(Theme::font_size_ratio(0.8)))
+                            .text_color(Theme::text_dim())
+                            .child(crate::localization::text(
+                                "settings.mcp_settings.child.table_deny_patterns",
+                            )),
+                    )
+                    .child(Input::new(&self.table_deny_input)),
+            )
+            .child(
+                div()
+                    .text_size(px(Theme::font_size_ratio(0.8)))
+                    .text_color(Theme::text_dim())
+                    .child(crate::localization::text(
+                        "settings.mcp_settings.child.table_rules_hint",
+                    )),
+            )
     }
 
     fn render_sqly_mcp_server_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -3029,50 +3236,6 @@ impl McpSettingsView {
                                 .child(Input::new(&self.pii_sensitive_columns_input)),
                         )
                 })
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(s(6.0)))
-                        .child(
-                            div()
-                                .text_size(px(Theme::font_size_ratio(0.87)))
-                                .text_color(Theme::text_dim())
-                                .child(crate::localization::text(
-                                    "settings.mcp_settings.child.table_access_rules",
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(s(1.0)))
-                                .child(
-                                    div()
-                                        .text_size(px(Theme::font_size_ratio(0.8)))
-                                        .text_color(Theme::text_dim())
-                                        .child(crate::localization::text(
-                                            "settings.mcp_settings.child.table_allow_patterns",
-                                        )),
-                                )
-                                .child(Input::new(&self.table_allow_input)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(s(1.0)))
-                                .child(
-                                    div()
-                                        .text_size(px(Theme::font_size_ratio(0.8)))
-                                        .text_color(Theme::text_dim())
-                                        .child(crate::localization::text(
-                                            "settings.mcp_settings.child.table_deny_patterns",
-                                        )),
-                                )
-                                .child(Input::new(&self.table_deny_input)),
-                        ),
-                )
                 .child(
                     div()
                         .flex()
@@ -4361,12 +4524,17 @@ impl Render for McpSettingsView {
                 }),
         );
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let table_lists = Some(self.render_table_lists(cx));
+        #[cfg(target_arch = "wasm32")]
+        let table_lists = None::<AnyElement>;
         div()
             .flex()
             .flex_col()
             .gap(px(s(8.0)))
             .font(Theme::ui_font())
             .child(self.render_sqly_mcp_server_section(cx))
+            .children(table_lists)
             .child(
                 div()
                     .text_size(px(Theme::font_size_ratio(0.84)))

@@ -167,12 +167,14 @@ pub fn demo_sqlserver_snapshot() -> SecuritySnapshot {
 
     snap.memberships = vec![
         Membership {
+            grantor: None,
             member: NativeId::new("alice"),
             role: NativeId::new("PayrollReaders"),
             options: MembershipOptions::default(),
             provenance: None,
         },
         Membership {
+            grantor: None,
             member: NativeId::new("PayrollAuditors"),
             role: NativeId::new("PayrollReaders"),
             options: MembershipOptions::default(),
@@ -478,6 +480,7 @@ pub fn demo_postgres_snapshot() -> SecuritySnapshot {
 
     snap.memberships = vec![
         Membership {
+            grantor: None,
             member: NativeId::new("api_worker"),
             role: NativeId::new("tenant_reader"),
             options: MembershipOptions {
@@ -489,6 +492,7 @@ pub fn demo_postgres_snapshot() -> SecuritySnapshot {
             provenance: None,
         },
         Membership {
+            grantor: None,
             member: NativeId::new("api_worker"),
             role: NativeId::new("breakglass_admin"),
             options: MembershipOptions {

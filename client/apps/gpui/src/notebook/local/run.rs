@@ -499,6 +499,8 @@ impl NotebookView {
                 allow_local_materialize: choice
                     .is_some_and(|c| self.local.prefs.allows_materialize(&c.profile_id)),
                 writes_unlocked: false,
+                // Only asked about what an AI proposes.
+                ai_may_read_files: false,
             };
         let mut out = std::collections::BTreeMap::new();
         out.insert(

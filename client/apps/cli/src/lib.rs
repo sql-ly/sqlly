@@ -27,8 +27,13 @@ pub struct ServeArgs {
 }
 
 /// Serves MCP over HTTP when an address is given, otherwise over stdio.
+///
+/// Refuses while "Clear all data" is not finished: every request is written to
+/// the log in the folder that the app is about to delete.
 pub async fn serve_mcp(args: ServeArgs) -> anyhow::Result<()> {
+    sqlly_services::pending_reset::may_save().map_err(anyhow::Error::msg)?;
     mcp::install_tunnel_resolver();
+    sqlly_engines::duckdb::serve_only_ai();
     match args.http {
         Some(addr) => {
             mcp::run_http(

@@ -177,6 +177,7 @@ fn request_builds_one_exact_lane_plus_every_ann_lane() {
     let mut form = form();
     form.lanes.push(AnnLaneDraft {
         id: "ann_fast".into(),
+        name: String::new(),
         nprobes: " 4 ".into(),
         refine_factor: "2".into(),
         ef: "64".into(),
@@ -225,6 +226,57 @@ fn request_rejects_historical_checkouts_same_column_and_bad_lanes() {
     assert_eq!(
         form.request("items", None, &schema()).err(),
         Some(IndexLabValidation::LaneIdDuplicate("ann_current".into()))
+    );
+}
+
+/// A named lane runs and reports under its name, a blank name keeps the
+/// built-in one, and no two lanes (the exact one included) share a name.
+#[test]
+fn lanes_run_under_their_own_names() {
+    let mut form = form();
+    assert!(form.add_lane());
+    form.lanes[0].name = "  ".into();
+    form.lanes[1].name = " Nightly rebuild ".into();
+    let request = form.request("items", None, &schema()).unwrap();
+    assert_eq!(request.configurations[1].id, "ann_current");
+    assert_eq!(request.configurations[2].id, "Nightly rebuild");
+
+    form.lanes[0].name = "Nightly rebuild".into();
+    assert_eq!(
+        form.request("items", None, &schema()).err(),
+        Some(IndexLabValidation::LaneIdDuplicate(
+            "Nightly rebuild".into()
+        ))
+    );
+    form.lanes[0].name = "nightly REBUILD".into();
+    assert_eq!(
+        form.request("items", None, &schema()).err(),
+        Some(IndexLabValidation::LaneIdDuplicate(
+            "Nightly rebuild".into()
+        ))
+    );
+    // The exact lane's displayed name is taken as well.
+    let exact = crate::lance::index_lab::text::configuration_label("exact");
+    form.lanes[0].name = exact.clone();
+    assert_eq!(
+        form.request("items", None, &schema()).err(),
+        Some(IndexLabValidation::LaneIdDuplicate(exact))
+    );
+    for reserved in ["exact", "ann_nprobes_8", "v1/fast"] {
+        form.lanes[0].name = reserved.into();
+        assert_eq!(
+            form.request("items", None, &schema()).err(),
+            Some(IndexLabValidation::LaneNameReserved(reserved.into()))
+        );
+    }
+    form.lanes[0].name = "Fast".into();
+    form.lanes[0].nprobes = "0".into();
+    assert_eq!(
+        form.request("items", None, &schema()).err(),
+        Some(IndexLabValidation::LaneParameter {
+            lane: "Fast".into(),
+            parameter: AnnLaneParameter::Nprobes
+        })
     );
 }
 

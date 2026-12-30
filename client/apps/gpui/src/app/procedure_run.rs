@@ -131,6 +131,10 @@ impl AppView {
         results_entity: Entity<ResultsView>,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(tab_id) = self.tabs.get(tab_idx).map(|tab| tab.id.clone()) {
+            self.agent_write_run_starts(&tab_id);
+        }
         // Seal a Run version at dispatch (same policy as plain queries).
         #[cfg(not(target_arch = "wasm32"))]
         {

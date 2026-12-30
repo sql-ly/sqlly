@@ -120,6 +120,32 @@ mod tests {
         assert!(doc.cells[0].execution_policy.read_only);
     }
 
+    /// Neither splitting a query into cells nor pasting it takes a change out
+    /// of its `WITH`.
+    #[test]
+    fn a_statement_with_a_change_inside_is_one_cell() {
+        for statement in [
+            "WITH a AS (UPDATE t SET x = 1 RETURNING id) UPDATE t SET x = 2 WHERE id = 1;",
+            "WITH a AS (DELETE FROM t RETURNING *) SELECT count(*) FROM a;",
+        ] {
+            let sql = format!("SELECT 1;\n{statement}");
+            let bare = |s: &str| s.trim().trim_end_matches(';').to_string();
+            let doc = notebook_from_query(&sql, None, true, DatabaseType::Postgres);
+            let cells: Vec<String> = doc.cells.iter().map(|c| bare(&c.source)).collect();
+            assert_eq!(cells, ["SELECT 1".to_string(), bare(statement)]);
+            assert!(!doc.cells[1].execution_policy.read_only, "it writes");
+
+            let pasted = crate::notebook::editing::clipboard::fragment_from_clipboard(
+                &gpui::ClipboardItem::new_string(sql.clone()),
+                DatabaseType::Postgres,
+                &Default::default(),
+            )
+            .unwrap();
+            let cells: Vec<String> = pasted.cells.iter().map(|c| bare(&c.source)).collect();
+            assert_eq!(cells, ["SELECT 1".to_string(), bare(statement)]);
+        }
+    }
+
     #[test]
     fn split_on_semicolons_and_go_and_mark_writes() {
         let sql = "SELECT 1;\nUPDATE t SET a = 1;\nGO\nSELECT 2";

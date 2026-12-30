@@ -158,6 +158,11 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         use crate::execution_plan_view::PlanKind;
+        use sqlly_services::plans::PlanDialect;
+
+        if self.keeps_plan_from_other_connection(self.active_tab, cx) {
+            return;
+        }
 
         let Some(profile) = self.active_profile.clone() else {
             self.set_status(
@@ -213,6 +218,15 @@ impl AppView {
         }
         let sql = sql_body.to_string();
         let opts = self.effective_explain_options(&profile, kind);
+        // Without `ANALYZE` the server only estimates, so the pane says so.
+        let kind = match plan_dialect {
+            PlanDialect::Postgres | PlanDialect::MySql | PlanDialect::MariaDb
+                if !opts.executes_statement(plan_dialect, true) =>
+            {
+                PlanKind::Estimated
+            }
+            _ => kind,
+        };
         let explain_body = sqlly_services::plans::explain_sql_with_options(
             plan_dialect,
             &opts,
@@ -273,6 +287,9 @@ impl AppView {
             sqlly_services::plans::ExplainPreset::Actual => self.explain_active_query(cx),
             sqlly_services::plans::ExplainPreset::Estimated => self.explain_estimated_query(cx),
             sqlly_services::plans::ExplainPreset::Profile => {
+                if self.keeps_plan_from_other_connection(self.active_tab, cx) {
+                    return;
+                }
                 let Some(profile) = self.active_profile.clone() else {
                     self.set_status(
                         StatusLevel::Info,
@@ -373,9 +390,10 @@ impl AppView {
     }
 
     fn capture_plan_sql(&mut self, request: PlanCaptureRequest, cx: &mut Context<Self>) {
+        use super::execute::{NotSent, RunGateDecision};
         use crate::execution_plan_view::PlanKind;
         let PlanCaptureRequest {
-            profile,
+            mut profile,
             results,
             kind,
             plan_dialect,
@@ -385,13 +403,56 @@ impl AppView {
             result_label,
         } = request;
         let kind_is_actual = kind == PlanKind::Actual;
+        let runs = opts.executes_statement(plan_dialect, kind_is_actual);
+        let executes = runs
+            && !sqlly_intel::query::safety::classify_select_only_for(profile.database_type, &sql)
+                .select_only;
+        // The plan is captured on a connection of its own.
+        if executes
+            && let Some(reason) =
+                self.outside_transaction_reason(Some(&results), "shell.transactions.plan_outside")
+        {
+            self.set_status(StatusLevel::Error, reason);
+            cx.notify();
+            return;
+        }
+        if runs {
+            // Its own connection, so what holds for a run holds here too.
+            let tab = self.tabs.iter().position(|tab| tab.results == results);
+            match self.profile_to_send(tab, profile, &sql, cx) {
+                Ok(checked) => profile = checked,
+                Err(refused) => {
+                    let reason = match refused {
+                        NotSent::Gate(RunGateDecision::BlockTenant { message }) => message,
+                        NotSent::Gate(RunGateDecision::BlockedPendingReview) => {
+                            crate::localization::text("shell.execute.review_pending")
+                        }
+                        NotSent::OnlyReads => {
+                            crate::localization::text("shell.execute.actual_plan_only_reads")
+                        }
+                        NotSent::Gate(_) => {
+                            crate::localization::text("shell.execute.actual_plan_runs_statement")
+                        }
+                    };
+                    self.set_status(StatusLevel::Error, reason);
+                    cx.notify();
+                    return;
+                }
+            }
+            // A connection that only reads takes a query, but not the `SET`
+            // that SQLly adds around it to get the plan.
+            let passes = |sql: &str| {
+                sqlly_intel::query::safety::apply_connection_policy_for(&profile, sql).is_ok()
+            };
+            if passes(&sql) && !passes(&plan_sql) {
+                profile.block_all_but_select = false;
+            }
+        }
         results.update(cx, |results, cx| {
             results.set_plan_connection(&profile);
             results.begin_execution_plan_capture(kind, cx);
         });
         self.show_results();
-        let executes = opts.executes_statement(plan_dialect, kind_is_actual)
-            && !sqlly_intel::query::safety::classify_select_only(&sql).select_only;
         let capturing = crate::localization::format(
             if executes {
                 "shell.plans.capturing_executes"
@@ -576,22 +637,23 @@ impl AppView {
         profile: &sqlly_core::ConnectionProfile,
         kind: crate::execution_plan_view::PlanKind,
     ) -> sqlly_services::plans::ExplainOptions {
-        use crate::execution_plan_view::PlanKind;
         let id = profile.id.0.to_string();
-        let dialect = sqlly_services::plan_dialect(profile.database_type);
-        let mut opts = self
-            .pending
-            .explain_prefs
-            .options_for(&id)
-            .unwrap_or_else(|| match kind {
-                PlanKind::Actual => sqlly_services::plans::ExplainOptions::actual_defaults(),
-                PlanKind::Estimated => sqlly_services::plans::ExplainOptions::estimated_defaults(),
-            });
-        if let Some(dialect) = dialect {
-            let version = self.pending.server_versions.get(&id).copied().flatten();
-            opts = opts.clamped(dialect, version);
+        let kind_is_actual = kind == crate::execution_plan_view::PlanKind::Actual;
+        let opts = self.saved_explain_options(&id).for_kind(kind_is_actual);
+        match sqlly_services::plan_dialect(profile.database_type) {
+            Some(dialect) => {
+                let version = self.pending.server_versions.get(&id).copied().flatten();
+                opts.clamped(dialect, version)
+            }
+            None => opts,
         }
-        opts
+    }
+
+    /// What is chosen for actual plans on a connection. It is saved as chosen;
+    /// [`Self::effective_explain_options`] fits it to the server and the kind.
+    fn saved_explain_options(&self, id: &str) -> sqlly_services::plans::ExplainOptions {
+        let saved = self.pending.explain_prefs.options_for(id);
+        saved.unwrap_or_else(sqlly_services::plans::ExplainOptions::actual_defaults)
     }
 
     pub(crate) fn set_explain_flag(&mut self, key: &str, value: bool, cx: &mut Context<Self>) {
@@ -599,9 +661,7 @@ impl AppView {
             return;
         };
         let id = profile.id.0.to_string();
-        let dialect = sqlly_services::plan_dialect(profile.database_type);
-        let mut opts =
-            self.effective_explain_options(&profile, crate::execution_plan_view::PlanKind::Actual);
+        let mut opts = self.saved_explain_options(&id);
         match key {
             "analyze" => {
                 opts.pg.analyze = value;
@@ -621,10 +681,6 @@ impl AppView {
             "ch_projections" => opts.clickhouse.projections = value,
             _ => {}
         }
-        if let Some(dialect) = dialect {
-            let version = self.pending.server_versions.get(&id).copied().flatten();
-            opts = opts.clamped(dialect, version);
-        }
         self.pending.explain_prefs.set_options(&id, opts);
         self.pending.explain_prefs.save();
         cx.notify();
@@ -639,8 +695,7 @@ impl AppView {
             return;
         };
         let id = profile.id.0.to_string();
-        let mut opts = self
-            .effective_explain_options(&profile, crate::execution_plan_view::PlanKind::Estimated);
+        let mut opts = self.saved_explain_options(&id);
         opts.clickhouse.mode = mode;
         opts.clickhouse.estimate = mode == sqlly_services::plans::ClickHouseExplainMode::Estimate;
         self.pending.explain_prefs.set_options(&id, opts);

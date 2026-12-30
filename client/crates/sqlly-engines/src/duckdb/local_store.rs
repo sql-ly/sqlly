@@ -1128,10 +1128,11 @@ fn apply_workspace_policy(
          SET autoload_known_extensions = false; \
          SET allow_community_extensions = false;",
     )?;
-    let mut best_effort = vec![format!(
-        "SET temp_directory = {}",
-        quote_literal(&path_text(temp))
-    )];
+    let mut best_effort = vec![
+        format!("SET temp_directory = {}", quote_literal(&path_text(temp))),
+        // A stored time without an offset means the same on every computer.
+        "SET GLOBAL TimeZone = 'UTC'".to_string(),
+    ];
     if let Some(bytes) = quota.memory_limit_bytes {
         best_effort.push(format!("SET memory_limit = '{bytes}B'"));
     }

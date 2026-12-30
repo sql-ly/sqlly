@@ -1756,3 +1756,491 @@ fn media_folder_scan_bounds_unrecognized_entries() {
             .any(|warning| warning.code == "media_scan_limit")
     );
 }
+
+fn vector_and_tags_schema() -> SchemaRef {
+    let number = Arc::new(Field::new("item", DataType::Float32, true));
+    let tag = Arc::new(Field::new("item", DataType::Utf8, true));
+    Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int32, false),
+        Field::new("vector", DataType::FixedSizeList(number, 2), true),
+        Field::new("tags", DataType::List(tag), true),
+    ]))
+}
+
+fn inspect_csv(root: &Path, file: &str) -> ImportInspection {
+    inspect_import(
+        root,
+        file,
+        TransferFormat::Csv,
+        ImportInspectionOptions::default(),
+        &CancellationToken::new(),
+        |_| {},
+    )
+    .unwrap()
+}
+
+fn appended(planned: &PlannedImport) -> RecordBatch {
+    let MutationIntent::Append { batches, .. } = planned.mutation_intent().unwrap() else {
+        panic!("expected append")
+    };
+    arrow::compute::concat_batches(&batches[0].schema(), batches).unwrap()
+}
+
+/// Regression: a table with a vector column could be exported to CSV but the
+/// file could not be imported again, because CSV holds the vector as text.
+#[tokio::test]
+async fn csv_vectors_and_lists_survive_export_and_import_exactly() {
+    let temp = tempfile::tempdir().unwrap();
+    let schema = vector_and_tags_schema();
+    let DataType::FixedSizeList(item, _) = schema.field(1).data_type() else {
+        unreachable!()
+    };
+    let vectors = FixedSizeListArray::try_new(
+        item.clone(),
+        2,
+        Arc::new(Float32Array::from(vec![
+            0.1,
+            -1.0e-7,
+            0.0,
+            0.0,
+            f32::MAX,
+            f32::MIN_POSITIVE,
+        ])),
+        Some(vec![true, false, true].into()),
+    )
+    .unwrap();
+    let mut tags =
+        arrow_array::builder::ListBuilder::new(arrow_array::builder::StringBuilder::new());
+    tags.values().append_value("a, \"b\"");
+    tags.values().append_value("世界");
+    tags.append(true);
+    tags.append(true);
+    tags.append(false);
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int32Array::from(vec![1, 2, 3])),
+            Arc::new(vectors) as ArrayRef,
+            Arc::new(tags.finish()),
+        ],
+    )
+    .unwrap();
+    export_batches(
+        temp.path(),
+        "items.csv",
+        TransferFormat::Csv,
+        schema.clone(),
+        futures::stream::iter(vec![Ok(batch.clone())]),
+        ExportOptions::default(),
+        &CancellationToken::new(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    // One row per batch, so row numbers are covered as well.
+    for batch_rows in [1, 1_000] {
+        let planned = plan_import(
+            &review(
+                inspect_csv(temp.path(), "items.csv"),
+                schema.clone(),
+                RejectionPolicy::RejectImport,
+            ),
+            ImportOptions {
+                batch_rows,
+                ..ImportOptions::default()
+            },
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            planned.report.status,
+            ImportStatus::Ready,
+            "{:?}",
+            planned.report
+        );
+        assert_eq!(appended(&planned), batch);
+    }
+}
+
+#[test]
+fn unreadable_csv_vectors_are_rejected_by_row_with_the_reason() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("items.csv"),
+        "id,vector,tags\n\
+         1,\"[0.5, 1]\",\"[\"\"x\"\"]\"\n\
+         2,\"[0.5]\",\n\
+         3,oops,\n\
+         4,\"[1e40, 0]\",\n\
+         5,\"[1, NaN]\",\n\
+         6,\"[1, 2]\",\"[1}\"\n\
+         7,\"[1, 2]\",\"{\"\"a\"\":1}\"\n\
+         8,,\n",
+    )
+    .unwrap();
+    let schema = vector_and_tags_schema();
+    let plan = |policy| {
+        plan_import(
+            &review(
+                inspect_csv(temp.path(), "items.csv"),
+                schema.clone(),
+                policy,
+            ),
+            ImportOptions {
+                batch_rows: 3,
+                ..ImportOptions::default()
+            },
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .unwrap()
+    };
+    let planned = plan(RejectionPolicy::QuarantineRows);
+    assert_eq!(planned.report.status, ImportStatus::ReadyWithRejections);
+    let rejected = planned
+        .report
+        .rejections
+        .iter()
+        .map(|rejection| (rejection.row, rejection.column.as_deref(), rejection.reason))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rejected,
+        vec![
+            (2, Some("vector"), RejectionReason::VectorDimension),
+            (3, Some("vector"), RejectionReason::InvalidValue),
+            (4, Some("vector"), RejectionReason::NonFiniteVector),
+            (5, Some("vector"), RejectionReason::NonFiniteVector),
+            (6, Some("tags"), RejectionReason::InvalidValue),
+            (7, Some("tags"), RejectionReason::InvalidValue),
+        ]
+    );
+    let accepted = appended(&planned);
+    assert_eq!(accepted.num_rows(), 2);
+    assert!(accepted.column(1).is_null(1), "an empty cell is null");
+
+    let refused = plan(RejectionPolicy::RejectImport);
+    assert_eq!(refused.report.status, ImportStatus::Rejected);
+    assert!(refused.mutation_intent().is_none());
+}
+
+/// A new table made from a CSV gets a searchable vector column, but only when
+/// every cell in the file is a number array of one length.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn csv_vector_columns_are_recognized_and_imported_in_chunks() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("new.csv"),
+        "id,vector,mixed,single,note\n\
+         1,\"[0.5, 1]\",\"[1, 2]\",[1],hello\n\
+         2,,\"[1, 2, 3]\",[2],\"[draft]\"\n\
+         3,\"[2, 3]\",,[3],\n",
+    )
+    .unwrap();
+    let inspection = inspect_csv(temp.path(), "new.csv");
+    let schema = inspection
+        .schema_with_vectors(&CancellationToken::new())
+        .unwrap();
+    let kinds = schema
+        .fields()
+        .iter()
+        .map(|field| matches!(field.data_type(), DataType::FixedSizeList(_, 2)))
+        .collect::<Vec<_>>();
+    assert_eq!(kinds, vec![false, true, false, false, false]);
+    assert_eq!(
+        inspection.source_schema.field(1).data_type(),
+        &DataType::Utf8
+    );
+
+    let report = start_chunked_import(
+        &review(inspection, schema, RejectionPolicy::RejectImport),
+        ChunkedImportOptions {
+            batch_rows: 2,
+            checkpoint_rows: 2,
+            ..Default::default()
+        },
+        &CancellationToken::new(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.status, ChunkedImportStatus::Published, "{report:#?}");
+    assert_eq!(report.accepted_rows, 3);
+    let adapter = LanceAdapter::open_raw(report.dataset.unwrap())
+        .await
+        .unwrap();
+    let rows = scan(&adapter).await;
+    assert!(matches!(
+        rows[0]
+            .schema()
+            .field_with_name("vector")
+            .unwrap()
+            .data_type(),
+        DataType::FixedSizeList(_, 2)
+    ));
+    assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 3);
+}
+
+/// Anything a vector column cannot hold unchanged stays text, even when it
+/// first appears after the inspected sample.
+#[test]
+fn csv_columns_stay_text_unless_every_cell_fits_a_vector() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut csv = String::from("late_text,late_length,ids,precise,short\n");
+    for row in 0..600 {
+        let late_text = if row == 500 { "n/a" } else { "\"[0.5, 1.5]\"" };
+        let late_length = if row == 599 {
+            "\"[0.5, 1.5, 2.5]\""
+        } else {
+            "\"[0.5, 1.5]\""
+        };
+        csv.push_str(&format!(
+            "{late_text},{late_length},\"[16777217, 5]\",\"[0.12345678901, 1.0]\",\"[0.1, -2e-3]\"\n"
+        ));
+    }
+    fs::write(temp.path().join("wide.csv"), csv).unwrap();
+    let schema = inspect_csv(temp.path(), "wide.csv")
+        .schema_with_vectors(&CancellationToken::new())
+        .unwrap();
+    let vector = |number| DataType::FixedSizeList(Arc::new(Field::new("item", number, true)), 2);
+    let kinds = schema
+        .fields()
+        .iter()
+        .map(|field| field.data_type().clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        vec![
+            DataType::Utf8,
+            DataType::Utf8,
+            DataType::Utf8,
+            vector(DataType::Float64),
+            vector(DataType::Float32),
+        ]
+    );
+}
+
+#[test]
+fn csv_structs_and_lists_reject_unknown_keys_and_numbers_out_of_range() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("items.csv"),
+        "meta,scores\n\
+         \"{\"\"rank\"\":1,\"\"category\"\":\"\"a\"\"}\",\"[1.5]\"\n\
+         \"{\"\"rank\"\":1,\"\"catgory\"\":\"\"a\"\"}\",\"[1.5]\"\n\
+         \"{\"\"rank\"\":2}\",\"[1e40]\"\n",
+    )
+    .unwrap();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new(
+            "meta",
+            DataType::Struct(
+                vec![
+                    Field::new("category", DataType::Utf8, true),
+                    Field::new("rank", DataType::Int32, true),
+                ]
+                .into(),
+            ),
+            true,
+        ),
+        Field::new(
+            "scores",
+            DataType::List(Arc::new(Field::new("item", DataType::Float32, true))),
+            true,
+        ),
+    ]));
+    let planned = plan_import(
+        &review(
+            inspect_csv(temp.path(), "items.csv"),
+            schema,
+            RejectionPolicy::QuarantineRows,
+        ),
+        ImportOptions::default(),
+        &CancellationToken::new(),
+        |_| {},
+    )
+    .unwrap();
+    let rejected = planned
+        .report
+        .rejections
+        .iter()
+        .map(|rejection| (rejection.row, rejection.column.as_deref()))
+        .collect::<Vec<_>>();
+    assert_eq!(rejected, vec![(2, Some("meta")), (3, Some("scores"))]);
+    assert_eq!(appended(&planned).num_rows(), 1);
+}
+
+/// Regression: the JSON reader cut `[1.9]` to 1 for whole numbers and dropped
+/// decimals without a word, so the stored value differed from the file.
+#[test]
+fn csv_numbers_a_type_cannot_hold_exactly_are_rejected() {
+    let list = |item: DataType| DataType::List(Arc::new(Field::new("item", item, true)));
+    let whole = list(DataType::Int64);
+    let price = list(DataType::Decimal128(10, 2));
+    let day = list(DataType::Date32);
+    let pair = DataType::Struct(vec![Field::new("a", DataType::Int64, true)].into());
+    for (cell, kind, is_accepted) in [
+        ("[1, -2, 9007199254740993]", &whole, true),
+        ("[5.0, 1e3, null, 0.0]", &whole, true),
+        ("[1.9]", &whole, false),
+        ("[1e-1]", &whole, false),
+        (r#"["1.9"]"#, &whole, false),
+        ("[9007199254740993.0]", &whole, false),
+        ("[1.99, 2, 1.500]", &price, true),
+        ("[1.999]", &price, false),
+        ("[1.5]", &day, false),
+        (r#"["2024-01-05"]"#, &day, true),
+        (r#"{"a": 1}"#, &pair, true),
+        (r#"{"a": 1.5}"#, &pair, false),
+        (r#"{"a": 1, "a": 2}"#, &pair, false),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let quoted = cell.replace('"', "\"\"");
+        fs::write(
+            temp.path().join("items.csv"),
+            format!("id,cell\n1,\"{quoted}\"\n"),
+        )
+        .unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, true),
+            Field::new("cell", kind.clone(), true),
+        ]));
+        let planned = plan_import(
+            &review(
+                inspect_csv(temp.path(), "items.csv"),
+                schema,
+                RejectionPolicy::QuarantineRows,
+            ),
+            ImportOptions::default(),
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            planned.report.rejections.is_empty(),
+            is_accepted,
+            "{cell} as {kind}: {:?}",
+            planned.report.rejections
+        );
+    }
+}
+
+/// Regression: a column that is empty in the inspected rows was imported as
+/// all null, although the file has values for it further down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn csv_columns_that_start_empty_keep_their_later_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut csv = String::from("id,note,vector,gap,empty\n");
+    for row in 0..600 {
+        csv.push_str(&match row {
+            590 => format!("{row},late,\"[0.5, 1.5]\",\"[0.5, null]\",\n"),
+            _ => format!("{row},,,,\n"),
+        });
+    }
+    fs::write(temp.path().join("late.csv"), csv).unwrap();
+    let inspection = inspect_csv(temp.path(), "late.csv");
+    let schema = inspection
+        .schema_with_vectors(&CancellationToken::new())
+        .unwrap();
+    assert_eq!(schema.field(1).data_type(), &DataType::Utf8);
+    assert!(matches!(
+        schema.field(2).data_type(),
+        DataType::FixedSizeList(_, 2)
+    ));
+    assert_eq!(
+        schema.field(3).data_type(),
+        &DataType::Utf8,
+        "a vector with a gap stays text"
+    );
+    assert_eq!(schema.field(4).data_type(), &DataType::Null);
+
+    let report = start_chunked_import(
+        &review(inspection, schema, RejectionPolicy::RejectImport),
+        ChunkedImportOptions::default(),
+        &CancellationToken::new(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.status, ChunkedImportStatus::Published, "{report:#?}");
+    let adapter = LanceAdapter::open_raw(report.dataset.unwrap())
+        .await
+        .unwrap();
+    let rows = scan(&adapter).await;
+    for column in ["note", "vector", "gap"] {
+        let values: usize = rows
+            .iter()
+            .map(|batch| {
+                let column = batch.column_by_name(column).unwrap();
+                column.len() - column.null_count()
+            })
+            .sum();
+        assert_eq!(values, 1, "{column}");
+    }
+}
+
+/// Regression: NaN was exported as null, and came back as a missing number.
+#[tokio::test]
+async fn csv_vectors_with_nan_are_refused_on_import_not_changed() {
+    let temp = tempfile::tempdir().unwrap();
+    let item = Arc::new(Field::new("item", DataType::Float32, true));
+    let schema = Arc::new(Schema::new(vec![Field::new(
+        "vector",
+        DataType::FixedSizeList(item.clone(), 2),
+        true,
+    )]));
+    let vectors = FixedSizeListArray::new(
+        item,
+        2,
+        Arc::new(Float32Array::from(vec![
+            0.1,
+            f32::NAN,
+            f32::NEG_INFINITY,
+            1.0,
+            0.1,
+            2.0,
+        ])),
+        None,
+    );
+    let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(vectors)]).unwrap();
+    export_batches(
+        temp.path(),
+        "items.csv",
+        TransferFormat::Csv,
+        schema.clone(),
+        futures::stream::iter(vec![Ok(batch)]),
+        ExportOptions::default(),
+        &CancellationToken::new(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let text = fs::read_to_string(temp.path().join("items.csv")).unwrap();
+    assert!(text.contains("[0.1,NaN]"), "{text}");
+    assert!(text.contains("[-Infinity,1]"), "{text}");
+    let planned = plan_import(
+        &review(
+            inspect_csv(temp.path(), "items.csv"),
+            schema,
+            RejectionPolicy::QuarantineRows,
+        ),
+        ImportOptions::default(),
+        &CancellationToken::new(),
+        |_| {},
+    )
+    .unwrap();
+    let rejected = planned
+        .report
+        .rejections
+        .iter()
+        .map(|rejection| (rejection.row, rejection.reason))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rejected,
+        vec![
+            (1, RejectionReason::NonFiniteVector),
+            (2, RejectionReason::NonFiniteVector),
+        ]
+    );
+}

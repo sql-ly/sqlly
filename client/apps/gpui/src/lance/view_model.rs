@@ -1,9 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use sqlly_lance::{
-    CancellationToken, DataType, DistanceMetric, FieldRef, FusionStrategy, RerankerConfig,
-    RerankerProvider, SchemaMetadata, SearchMode, SearchRequest, VectorColumnDescriptor,
-    VectorColumnKind,
+    CancellationToken, DataType, DistanceMetric, FieldRef, FusionStrategy, SchemaMetadata,
+    SearchMode, SearchRequest, VectorColumnDescriptor, VectorColumnKind,
 };
 
 use super::model::{LanceSection, VectorInputError, parse_query_vector, parse_top_k};
@@ -362,14 +361,14 @@ impl RerankerKind {
         }
     }
 
-    pub fn provider(self) -> Option<RerankerProvider> {
-        match self {
-            Self::None => None,
-            Self::Cohere => Some(RerankerProvider::Cohere),
-            Self::Jina => Some(RerankerProvider::Jina),
-            Self::Bge => Some(RerankerProvider::Bge),
-            Self::CrossEncoder => Some(RerankerProvider::CrossEncoder),
-        }
+    /// `(endpoint, model)` after switching to this reranker: always its own.
+    /// Whatever was there, typed or not, belongs to the provider before it,
+    /// and would get this provider's key.
+    pub fn target_after_switch(self) -> (String, String) {
+        (
+            self.default_endpoint().to_owned(),
+            self.default_model().to_owned(),
+        )
     }
 
     pub fn provider_name(self) -> Option<&'static str> {
@@ -403,121 +402,12 @@ impl RerankerKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HybridFormConfig {
-    pub fusion_kind: HybridFusionKind,
-    pub rrf_k: String,
-    pub vector_weight: String,
-    pub reranker_kind: RerankerKind,
-    pub reranker_endpoint: String,
-    pub reranker_model: String,
-    pub reranker_top_n: String,
-    pub reranker_api_key: String,
-}
-
-impl Default for HybridFormConfig {
-    fn default() -> Self {
-        Self {
-            fusion_kind: HybridFusionKind::Rrf,
-            rrf_k: sqlly_lance::search_modes::DEFAULT_RRF_RANK_CONSTANT.to_string(),
-            vector_weight: "0.5".to_string(),
-            reranker_kind: RerankerKind::None,
-            reranker_endpoint: String::new(),
-            reranker_model: String::new(),
-            reranker_top_n: String::new(),
-            reranker_api_key: String::new(),
-        }
-    }
-}
-
-impl HybridFormConfig {
-    pub fn fusion_strategy(&self) -> Result<FusionStrategy, SearchValidationError> {
-        match self.fusion_kind {
-            HybridFusionKind::Rrf => {
-                let raw = self.rrf_k.trim();
-                let k = if raw.is_empty() {
-                    sqlly_lance::search_modes::DEFAULT_RRF_RANK_CONSTANT as f32
-                } else {
-                    raw.parse::<f32>().map_err(|_| {
-                        SearchValidationError::TuningParam(
-                            "RRF k must be a positive number".to_string(),
-                        )
-                    })?
-                };
-                if !k.is_finite() || k <= 0.0 {
-                    return Err(SearchValidationError::TuningParam(
-                        "RRF k must be greater than zero".to_string(),
-                    ));
-                }
-                Ok(FusionStrategy::Rrf { k })
-            }
-            HybridFusionKind::Linear => {
-                let raw = self.vector_weight.trim();
-                let vector_weight = raw.parse::<f32>().map_err(|_| {
-                    SearchValidationError::TuningParam(
-                        "Vector weight must be a number between 0.0 and 1.0".to_string(),
-                    )
-                })?;
-                if !vector_weight.is_finite() || !(0.0..=1.0).contains(&vector_weight) {
-                    return Err(SearchValidationError::TuningParam(
-                        "Vector weight must be between 0.0 and 1.0".to_string(),
-                    ));
-                }
-                Ok(FusionStrategy::Linear { vector_weight })
-            }
-        }
-    }
-
-    pub fn reranker_config(&self) -> Result<RerankerConfig, SearchValidationError> {
-        let Some(provider) = self.reranker_kind.provider() else {
-            return Ok(RerankerConfig::None);
-        };
-        let endpoint = self.reranker_endpoint.trim().to_owned();
-        if endpoint.is_empty() {
-            return Err(SearchValidationError::TuningParam(
-                "Reranker endpoint must not be empty".to_string(),
-            ));
-        }
-        let model = self.reranker_model.trim().to_owned();
-        if model.is_empty() {
-            return Err(SearchValidationError::TuningParam(
-                "Reranker model must not be empty".to_string(),
-            ));
-        }
-        let top_n = if self.reranker_top_n.trim().is_empty() {
-            None
-        } else {
-            let value = self.reranker_top_n.trim().parse::<usize>().map_err(|_| {
-                SearchValidationError::TuningParam(
-                    "Reranker top-N must be a positive integer".to_string(),
-                )
-            })?;
-            if value == 0 {
-                return Err(SearchValidationError::TuningParam(
-                    "Reranker top-N must be greater than zero".to_string(),
-                ));
-            }
-            Some(value)
-        };
-        let api_key = (!self.reranker_api_key.trim().is_empty())
-            .then(|| self.reranker_api_key.trim().to_owned());
-        Ok(RerankerConfig::Http {
-            provider,
-            endpoint,
-            model,
-            api_key,
-            top_n,
-        })
-    }
-
-    /// True when the user enabled Linear fusion, a non-default RRF k, or a reranker.
-    pub fn uses_custom_hybrid(&self) -> bool {
-        self.fusion_kind == HybridFusionKind::Linear
-            || self.reranker_kind != RerankerKind::None
-            || (!self.rrf_k.trim().is_empty()
-                && self.rrf_k.trim()
-                    != sqlly_lance::search_modes::DEFAULT_RRF_RANK_CONSTANT.to_string())
-    }
+/// The hybrid half of a "Copy code" search: how the two result lists fuse
+/// and the optional reranker, taken from the playground's draft.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HybridCodegen {
+    pub fusion: FusionStrategy,
+    pub reranker: Option<sqlly_retrieval::RerankerMetadata>,
 }
 
 /// Compact badge text describing a vector column's element type and dimensions.
@@ -729,7 +619,6 @@ pub struct SearchFormModel {
     pub distance_min: String,
     pub distance_max: String,
     pub fast_search: bool,
-    pub hybrid: HybridFormConfig,
 }
 
 impl Default for SearchFormModel {
@@ -751,7 +640,6 @@ impl Default for SearchFormModel {
             distance_min: String::new(),
             distance_max: String::new(),
             fast_search: false,
-            hybrid: HybridFormConfig::default(),
         }
     }
 }
@@ -823,6 +711,12 @@ impl SearchFormModel {
             return false;
         }
         self.last_auto_metric_column = self.vector_column.clone();
+        self.require_hamming_for_binary()
+    }
+
+    /// Moves a binary column's metric to Hamming, the only one the engine
+    /// accepts for it. Returns `true` if `self.metric` changed.
+    pub fn require_hamming_for_binary(&mut self) -> bool {
         if self
             .selected_descriptor()
             .is_some_and(|descriptor| descriptor.kind == VectorColumnKind::Binary)
@@ -914,7 +808,7 @@ impl SearchFormModel {
         mode: crate::lance::search_playground::PlaygroundMode,
         full_text_query: Option<&str>,
         fts_column: Option<&str>,
-        rrf_k: Option<u32>,
+        hybrid: Option<HybridCodegen>,
     ) -> Result<
         (
             sqlly_retrieval::SearchConfig,
@@ -1008,6 +902,12 @@ impl SearchFormModel {
                 } else if let Some(ref bytes) = request.binary_vector {
                     bytes.iter().map(|&b| f64::from(b)).collect()
                 } else if let Some(ref matrix) = request.multi_vector {
+                    if matrix.len() > 1 {
+                        return Err(SearchValidationError::TuningParam(
+                            "Copied code can search with one vector only. This query has several."
+                                .to_string(),
+                        ));
+                    }
                     matrix
                         .first()
                         .map(|row| row.iter().map(|&v| f64::from(v)).collect())
@@ -1023,9 +923,11 @@ impl SearchFormModel {
                         ));
                     }
                     let fts = fts_column.map(|c| vec![c.to_string()]).unwrap_or_default();
-                    let rank_constant = match self.hybrid.fusion_strategy()? {
-                        FusionStrategy::Rrf { k } => (k.round() as u32).max(1),
-                        FusionStrategy::Linear { .. } => rrf_k.unwrap_or(60).max(1),
+                    let rank_constant = match hybrid.as_ref().map(|hybrid| hybrid.fusion) {
+                        Some(FusionStrategy::Rrf { k }) => (k.round() as u32).max(1),
+                        Some(FusionStrategy::Linear { .. }) | None => {
+                            sqlly_lance::search_modes::DEFAULT_RRF_RANK_CONSTANT
+                        }
                     };
                     (
                         RetrievalMode::Hybrid,
@@ -1062,8 +964,10 @@ impl SearchFormModel {
         config.index_params = index_params;
         config.fts_fields = fts_fields;
         config.fusion = fusion;
-        if mode == crate::lance::search_playground::PlaygroundMode::Hybrid {
-            match self.hybrid.fusion_strategy()? {
+        if mode == crate::lance::search_playground::PlaygroundMode::Hybrid
+            && let Some(hybrid) = hybrid
+        {
+            match hybrid.fusion {
                 FusionStrategy::Rrf { .. } => {
                     config.fusion_strategy = Some(sqlly_retrieval::HybridFusionStrategy::Rrf);
                 }
@@ -1072,21 +976,7 @@ impl SearchFormModel {
                     config.linear_weight = Some(vector_weight);
                 }
             }
-            if let RerankerConfig::Http {
-                endpoint,
-                model,
-                top_n,
-                ..
-            } = self.hybrid.reranker_config()?
-                && let Some(provider_name) = self.hybrid.reranker_kind.provider_name()
-            {
-                config.reranker_metadata = Some(sqlly_retrieval::RerankerMetadata {
-                    provider: provider_name.to_owned(),
-                    model,
-                    endpoint: Some(endpoint),
-                    top_n,
-                });
-            }
+            config.reranker_metadata = hybrid.reranker;
         }
         if let Some((expr, prefilter)) = &self.filter
             && !expr.trim().is_empty()
@@ -1504,37 +1394,98 @@ mod tests {
     }
 
     #[test]
-    fn hybrid_form_config_validates_fusion_and_reranker() {
-        let mut cfg = HybridFormConfig::default();
-        assert_eq!(
-            cfg.fusion_strategy().unwrap(),
-            FusionStrategy::Rrf { k: 60.0 }
-        );
-        assert_eq!(cfg.reranker_config().unwrap(), RerankerConfig::None);
+    fn switching_reranker_loads_the_new_providers_address_and_model() {
+        for kind in RerankerKind::ALL {
+            assert_eq!(
+                kind.target_after_switch(),
+                (
+                    kind.default_endpoint().to_owned(),
+                    kind.default_model().to_owned()
+                )
+            );
+        }
+    }
 
-        cfg.fusion_kind = HybridFusionKind::Linear;
-        cfg.vector_weight = "0.7".into();
-        assert_eq!(
-            cfg.fusion_strategy().unwrap(),
-            FusionStrategy::Linear { vector_weight: 0.7 }
-        );
-        cfg.vector_weight = "1.5".into();
-        assert!(cfg.fusion_strategy().is_err());
+    #[test]
+    fn code_for_a_query_of_several_vectors_is_refused() {
+        let mut form = SearchFormModel::default();
+        form.set_descriptors(vec![VectorColumnDescriptor {
+            path: "colbert".into(),
+            kind: VectorColumnKind::MultiVector,
+            dimensions: 2,
+            bit_dimensions: None,
+            element_type: DataType::Float32,
+            is_large_list: false,
+            nullable: false,
+            metadata: HashMap::new(),
+        }]);
+        form.vector_column = Some("colbert".into());
+        form.vector_json = "[[0.1, 0.2], [0.3, 0.4]]".into();
+        let code = |form: &SearchFormModel| {
+            form.build_codegen_inputs(
+                "c",
+                "docs",
+                1,
+                crate::lance::search_playground::PlaygroundMode::Vector,
+                None,
+                None,
+                None,
+            )
+            .map(|_| ())
+        };
+        assert!(matches!(
+            code(&form),
+            Err(SearchValidationError::TuningParam(_))
+        ));
+        form.vector_json = "[[0.1, 0.2]]".into();
+        assert_eq!(code(&form), Ok(()));
+    }
 
-        cfg.reranker_kind = RerankerKind::Cohere;
-        cfg.reranker_endpoint = "https://api.cohere.com/v2/rerank".into();
-        cfg.reranker_model = "rerank-v3.5".into();
-        cfg.reranker_top_n = "5".into();
-        cfg.reranker_api_key = "secret".into();
+    #[test]
+    fn copied_hybrid_code_uses_the_given_fusion_and_reranker() {
+        use crate::lance::search_playground::PlaygroundMode;
+        let form = SearchFormModel {
+            vector_column: Some("embedding".into()),
+            vector_json: "[1.0, 0.0]".into(),
+            ..SearchFormModel::default()
+        };
+        let reranker = sqlly_retrieval::RerankerMetadata {
+            provider: "jina".into(),
+            model: "m".into(),
+            endpoint: Some("https://api.jina.ai/v1/rerank".into()),
+            top_n: Some(5),
+        };
+        let config = |hybrid| {
+            form.build_codegen_inputs(
+                "c",
+                "docs",
+                3,
+                PlaygroundMode::Hybrid,
+                Some("coffee"),
+                Some("body"),
+                Some(hybrid),
+            )
+            .unwrap()
+            .0
+        };
+        let linear = config(HybridCodegen {
+            fusion: FusionStrategy::Linear { vector_weight: 0.7 },
+            reranker: Some(reranker.clone()),
+        });
         assert_eq!(
-            cfg.reranker_config().unwrap(),
-            RerankerConfig::Http {
-                provider: RerankerProvider::Cohere,
-                endpoint: "https://api.cohere.com/v2/rerank".into(),
-                model: "rerank-v3.5".into(),
-                api_key: Some("secret".into()),
-                top_n: Some(5),
-            }
+            linear.fusion_strategy,
+            Some(sqlly_retrieval::HybridFusionStrategy::Linear)
         );
+        assert_eq!(linear.linear_weight, Some(0.7));
+        assert_eq!(linear.reranker_metadata, Some(reranker));
+        let rrf = config(HybridCodegen {
+            fusion: FusionStrategy::Rrf { k: 25.0 },
+            reranker: None,
+        });
+        assert_eq!(
+            rrf.fusion,
+            Some(sqlly_retrieval::FusionConfig::ReciprocalRankFusion { rank_constant: 25 })
+        );
+        assert_eq!(rrf.reranker_metadata, None);
     }
 }

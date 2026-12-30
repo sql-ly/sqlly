@@ -13,6 +13,22 @@ use super::*;
 use crate::connection::ConnectionStore;
 use crate::deep_link_sheet::{DeepLinkSheet, DeepLinkSheetEvent, DeepLinkSheetModel};
 
+/// Take over the database that a link, a file or an agent's stored request
+/// names. A connection to a file stays on that file. The error is for the
+/// person at the screen.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn use_database_from_outside(
+    profile: &mut ConnectionProfile,
+    database: Option<String>,
+) -> Result<(), String> {
+    if let Some(database) = database.filter(|name| !name.trim().is_empty()) {
+        let chosen = sqlly_services::mcp::agent_database::chosen(profile, &database)
+            .map_err(|_| crate::localization::text("shell.deep_links.other_file"))?;
+        profile.database = Some(chosen);
+    }
+    Ok(())
+}
+
 static PENDING_OPEN_URLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 pub(crate) fn queue_open_url(url: String) {
@@ -206,10 +222,12 @@ impl AppView {
                 let Some(mut profile) = self.find_connection_by_name(&connection) else {
                     return;
                 };
-                if let Some(database) = database {
-                    profile.database = Some(database);
+                if let Err(error) = use_database_from_outside(&mut profile, database) {
+                    self.report_deep_link_open_failed(error, cx);
+                    return;
                 }
-                self.connect_profile_then(profile.clone(), cx, move |app, cx| {
+                let this_tab = super::connection::ConnectionFor::ThisTab;
+                self.connect_profile_for(this_tab, profile.clone(), cx, move |app, cx| {
                     if let Some(table) = table {
                         let (schema, name) = split_table_ref(&table);
                         app.sidebar.update(cx, |sidebar, cx| {
@@ -226,8 +244,9 @@ impl AppView {
                 let Some(mut profile) = self.find_connection_by_name(&connection) else {
                     return;
                 };
-                if let Some(database) = database {
-                    profile.database = Some(database);
+                if let Err(error) = use_database_from_outside(&mut profile, database) {
+                    self.report_deep_link_open_failed(error, cx);
+                    return;
                 }
                 let needs_connect = self.active_profile.as_ref().map(|p| p.id) != Some(profile.id);
                 let run = move |app: &mut Self, cx: &mut Context<Self>| {
@@ -305,8 +324,9 @@ impl AppView {
             sqlly_core::connect_url::find_matching_profile(&parsed, &profiles).cloned()
         };
         if let Some(mut profile) = saved {
-            if let Some(database) = parsed.database.clone().filter(|d| !d.is_empty()) {
-                profile.database = Some(database);
+            if let Err(error) = use_database_from_outside(&mut profile, parsed.database.clone()) {
+                self.report_deep_link_open_failed(error, cx);
+                return;
             }
             self.connect_profile(profile, cx);
             return;
@@ -400,6 +420,30 @@ fn saved_file_profile(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_does_not_open_another_file() {
+        let secret = sqlly_core::SecretRef {
+            provider: sqlly_core::SecretProvider::InMemory,
+            key: "k".into(),
+        };
+        let mut own = ConnectionProfile::sql_login("shop", "", "", secret);
+        own.database_type = DatabaseType::Sqlite;
+        own.database = Some("/data/shop.db".into());
+        for other in ["/data/other.db", r"\\host\share\x.db"] {
+            let mut profile = own.clone();
+            assert!(use_database_from_outside(&mut profile, Some(other.into())).is_err());
+            assert_eq!(profile.database, own.database, "{other}");
+        }
+        for same in [None, Some("/data/shop.db"), Some("main"), Some(" ")] {
+            let mut profile = own.clone();
+            use_database_from_outside(&mut profile, same.map(String::from)).unwrap();
+            assert_eq!(profile.database, own.database, "{same:?}");
+        }
+        own.database_type = DatabaseType::Postgres;
+        use_database_from_outside(&mut own, Some("reports".into())).unwrap();
+        assert_eq!(own.database.as_deref(), Some("reports"));
+    }
 
     // Regression (Beekeeper #4214, https://github.com/beekeeper-studio/beekeeper-studio/issues/4214):
     // a cold start from a double-clicked SQLite file keeps the file as a

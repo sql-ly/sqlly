@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 
 use sqlly_core::CellValue;
+use sqlly_intel::metadata::column_properties::{LostProperty, lost_property};
 use sqlly_intel::metadata::{MetadataQuery, escape_literal, quote_name};
 use sqlly_services::alter::{CommentChange, CommentObjectKind, render_comment_change};
 
@@ -229,7 +230,7 @@ impl EditorTarget {
 
     /// The `schema.object` pair most metadata queries key on (parent table
     /// for indexes/statistics).
-    fn query_object(&self) -> (String, String) {
+    pub(crate) fn query_object(&self) -> (String, String) {
         match (self.kind, &self.parent) {
             (EditorObjectKind::Index | EditorObjectKind::Statistic, Some(parent)) => {
                 (self.schema.clone(), parent.clone())
@@ -582,6 +583,43 @@ pub struct ColumnInfo {
     pub is_nullable: bool,
     pub is_identity: bool,
     pub is_computed: bool,
+    /// SQL Server only.
+    pub collation: Option<String>,
+    /// SQL Server: the login cannot see the column's own type, and `type_name`
+    /// is the built-in type below it.
+    pub type_hidden: bool,
+    /// SQL Server: an `xml` column bound to an XML schema collection.
+    pub has_xml_schema: bool,
+    /// SQL Server: what the column loses if a statement restates its type
+    /// without it. See [`add_lost_properties`].
+    pub lost_on_alter: Option<LostProperty>,
+    /// Why that could not be read, if the query failed.
+    pub unread_reason: Option<String>,
+}
+
+/// Where [`add_lost_properties`] puts its answer in a row of columns.
+const LOST_ON_ALTER: usize = 11;
+
+/// Complete the rows of a SQL Server table's columns with what a change of
+/// each would lose. `found` answers `column_properties_sql` for the table. If
+/// that failed, nothing counts as known, and the reason goes along.
+pub fn add_lost_properties(rows: &mut [Vec<CellValue>], found: Result<&[Vec<CellValue>], &str>) {
+    let reason = match found {
+        Ok(_) => CellValue::Null,
+        Err(reason) => CellValue::String(reason.into()),
+    };
+    for row in rows {
+        let name = cell_str(row.first()).unwrap_or_default();
+        let lost = match lost_property(found.ok(), &name) {
+            None => CellValue::Null,
+            Some(LostProperty::Masked) => CellValue::String("masked".into()),
+            Some(LostProperty::Sparse) => CellValue::String("sparse".into()),
+            Some(LostProperty::Unknown) => CellValue::String("unknown".into()),
+        };
+        row.resize(LOST_ON_ALTER, CellValue::Null);
+        row.push(lost);
+        row.push(reason.clone());
+    }
 }
 
 impl ColumnInfo {
@@ -591,9 +629,45 @@ impl ColumnInfo {
     }
 
     /// The type fragment an `ALTER TABLE … ALTER COLUMN` needs. Computed
-    /// columns cannot be altered; the caller must refuse them.
+    /// columns cannot be altered; the caller must refuse them. A collation that
+    /// is left out goes back to the database's default, so it is part of it.
     pub fn alter_type(&self) -> String {
-        alter_type(&self.type_name, self.max_length, self.precision, self.scale)
+        let alter_type = alter_type(&self.type_name, self.max_length, self.precision, self.scale);
+        let has_collation = matches!(
+            self.type_name.to_ascii_lowercase().as_str(),
+            "char" | "varchar" | "nchar" | "nvarchar"
+        );
+        match self.collation.as_deref() {
+            Some(name)
+                if has_collation
+                    && !name.is_empty()
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+            {
+                format!("{alter_type} COLLATE {name}")
+            }
+            _ => alter_type,
+        }
+    }
+
+    fn nullability_refusal(&self) -> Option<String> {
+        let key = if self.type_hidden {
+            "explorer.object_editor.nullability_type_hidden"
+        } else if self.has_xml_schema {
+            "explorer.object_editor.nullability_xml_schema"
+        } else {
+            if let Some(reason) = &self.unread_reason {
+                return Some(crate::localization::format(
+                    "explorer.object_editor.nullability_unreadable_reason",
+                    &[("name", &self.name), ("reason", reason)],
+                ));
+            }
+            match self.lost_on_alter? {
+                LostProperty::Masked => "explorer.object_editor.nullability_masked",
+                LostProperty::Sparse => "explorer.object_editor.nullability_sparse",
+                LostProperty::Unknown => "explorer.object_editor.nullability_unreadable",
+            }
+        };
+        Some(crate::localization::format(key, &[("name", &self.name)]))
     }
 
     /// Grid row: name, type, nullability, extras.
@@ -616,6 +690,27 @@ impl ColumnInfo {
             extras.join(", "),
         ]
     }
+}
+
+/// Why the NULL / NOT NULL of `column` cannot be changed here: the statement
+/// has to restate what is not known about the column, or it would be lost.
+pub fn nullability_refusal(
+    db: sqlly_lang::sqlmodel::DatabaseType,
+    column: &ColumnInfo,
+) -> Option<String> {
+    if db.connection_kind() == sqlly_lang::sqlmodel::ConnectionKind::MySqlWire {
+        return Some(mysql_nullability_reason(db));
+    }
+    column.nullability_refusal()
+}
+
+/// `MODIFY` replaces the whole definition: default, comment, character set and
+/// everything else that it does not name.
+fn mysql_nullability_reason(db: sqlly_lang::sqlmodel::DatabaseType) -> String {
+    crate::localization::format(
+        "explorer.object_editor.nullability_whole_definition",
+        &[("engine", &db.display_name())],
+    )
 }
 
 /// Display form for a SQL Server type with its length/precision metadata.
@@ -648,7 +743,8 @@ pub fn display_type(
 }
 
 /// The type fragment used by `ALTER COLUMN`: bracket-quoted base type plus
-/// the same length/precision decoration as [`display_type`].
+/// the same length/precision decoration as [`display_type`], and the scale of
+/// the time types, which is 7 when it is left out.
 pub fn alter_type(
     type_name: &str,
     max_length: Option<i64>,
@@ -670,6 +766,10 @@ pub fn alter_type(
         "decimal" | "numeric" => match (precision, scale) {
             (Some(p), Some(s)) if p > 0 => format!("({p},{s})"),
             _ => String::new(),
+        },
+        "datetime2" | "datetimeoffset" | "time" => match scale {
+            Some(s) => format!("({s})"),
+            None => String::new(),
         },
         _ => String::new(),
     };
@@ -1596,6 +1696,15 @@ fn parse_column(row: &[CellValue]) -> Option<ColumnInfo> {
         is_nullable: cell_bool(row.get(5)).unwrap_or(false),
         is_identity: cell_bool(row.get(6)).unwrap_or(false),
         is_computed: cell_bool(row.get(7)).unwrap_or(false),
+        collation: cell_str(row.get(8)),
+        type_hidden: cell_bool(row.get(9)).unwrap_or(false),
+        has_xml_schema: cell_bool(row.get(10)).unwrap_or(false),
+        lost_on_alter: cell_str(row.get(LOST_ON_ALTER)).map(|lost| match lost.as_str() {
+            "masked" => LostProperty::Masked,
+            "sparse" => LostProperty::Sparse,
+            _ => LostProperty::Unknown,
+        }),
+        unread_reason: cell_str(row.get(LOST_ON_ALTER + 1)),
     })
 }
 
@@ -1754,11 +1863,15 @@ impl PendingChanges {
         Ok(())
     }
 
-    /// Stage (or un-stage) a nullability flip.
-    pub fn stage_nullability(&mut self, column: &ColumnInfo, nullable: bool) {
+    /// Stage (or un-stage) a nullability flip. Refused where the column's own
+    /// type is not known in full: the statement would replace it.
+    pub fn stage_nullability(&mut self, column: &ColumnInfo, nullable: bool) -> Result<(), String> {
         if nullable == column.is_nullable {
             self.column_nullability.remove(&column.name);
-            return;
+            return Ok(());
+        }
+        if let Some(reason) = column.nullability_refusal() {
+            return Err(reason);
         }
         self.column_nullability.insert(
             column.name.clone(),
@@ -1767,6 +1880,7 @@ impl PendingChanges {
                 alter_type: column.alter_type(),
             },
         );
+        Ok(())
     }
 
     /// Stage (or un-stage) the NORECOMPUTE toggle.
@@ -2090,12 +2204,7 @@ pub fn ddl_plan_for(
                 q(column),
                 if change.nullable { "DROP" } else { "SET" }
             )),
-            ConnectionKind::MySqlWire => statements.push(format!(
-                "ALTER TABLE {table_ref} MODIFY {} {} {};",
-                q(column),
-                change.alter_type,
-                nullability
-            )),
+            ConnectionKind::MySqlWire => return Err(mysql_nullability_reason(db)),
             _ => {
                 return Err(crate::localization::format(
                     "explorer.object_editor.nullability_unsupported_engine",
@@ -2909,6 +3018,14 @@ mod tests {
             "[decimal](9,3)"
         );
         assert_eq!(alter_type("int", None, None, None), "[int]");
+        for name in ["datetime2", "datetimeoffset", "time"] {
+            for scale in [0, 3, 7] {
+                assert_eq!(
+                    alter_type(name, Some(8), Some(23), Some(scale)),
+                    format!("[{name}]({scale})")
+                );
+            }
+        }
     }
 
     #[test]
@@ -3943,12 +4060,128 @@ mod tests {
             is_nullable: true,
             is_identity: false,
             is_computed: false,
+            collation: None,
+            type_hidden: false,
+            has_xml_schema: false,
+            lost_on_alter: None,
+            unread_reason: None,
         };
         let mut changes = PendingChanges::default();
-        changes.stage_nullability(&column, false);
+        changes.stage_nullability(&column, false).unwrap();
         assert_eq!(changes.pending_count(), 1);
-        changes.stage_nullability(&column, true);
+        changes.stage_nullability(&column, true).unwrap();
         assert!(!changes.is_dirty());
+    }
+
+    fn listed_column(type_name: &str, collation: Option<&str>, type_hidden: bool) -> ColumnInfo {
+        parse_column(&[
+            CellValue::String("Phone".into()),
+            CellValue::String(type_name.into()),
+            CellValue::I64(20),
+            CellValue::I64(0),
+            CellValue::I64(0),
+            CellValue::Bool(true),
+            CellValue::Bool(false),
+            CellValue::Bool(false),
+            collation.map_or(CellValue::Null, |name| CellValue::String(name.into())),
+            CellValue::I64(i64::from(type_hidden)),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn nullability_change_keeps_the_collation() {
+        let column = listed_column("varchar", Some("Latin1_General_BIN2"), false);
+        assert_eq!(
+            column.alter_type(),
+            "[varchar](20) COLLATE Latin1_General_BIN2"
+        );
+        // An alias type brings its own and takes no COLLATE.
+        let alias = listed_column("PhoneNumber", Some("Latin1_General_BIN2"), false);
+        assert_eq!(alias.alter_type(), "[PhoneNumber]");
+        assert_eq!(listed_column("int", None, false).alter_type(), "[int]");
+    }
+
+    #[test]
+    fn nullability_of_a_column_with_a_hidden_type_is_refused() {
+        let column = listed_column("varchar", None, true);
+        let mut changes = PendingChanges::default();
+        let reason = changes.stage_nullability(&column, false).unwrap_err();
+        assert!(reason.contains("Phone"), "{reason}");
+        assert!(!changes.is_dirty());
+        assert!(changes.stage_nullability(&column, true).is_ok());
+    }
+
+    #[test]
+    fn nullability_is_refused_where_the_rest_of_the_column_would_be_lost() {
+        let mut column = listed_column("xml", None, false);
+        assert_eq!(nullability_refusal(DatabaseType::SqlServer, &column), None);
+        let mut changes = PendingChanges::default();
+        changes.stage_nullability(&column, false).unwrap();
+        for db in [DatabaseType::MySql, DatabaseType::MariaDb] {
+            let reason = nullability_refusal(db, &column).unwrap();
+            let refused = ddl_plan_for(db, &table_target(), &changes, false, None).unwrap_err();
+            assert_eq!(refused, reason);
+        }
+
+        column.has_xml_schema = true;
+        let reason = nullability_refusal(DatabaseType::SqlServer, &column).unwrap();
+        assert!(reason.contains("XML"), "{reason}");
+        let mut changes = PendingChanges::default();
+        assert_eq!(changes.stage_nullability(&column, false), Err(reason));
+    }
+
+    #[test]
+    fn nullability_is_refused_where_a_mask_or_sparse_would_be_lost() {
+        let text = |text: &str| CellValue::String(text.into());
+        let number = CellValue::I64;
+        let listed = |name: &str, masked: CellValue, sparse: CellValue| {
+            let mut row = vec![text("dbo"), text("Orders"), text(name), masked, sparse];
+            row.extend([number(3), number(16)]);
+            row
+        };
+        let found = [
+            listed("Plain", number(0), number(0)),
+            listed("Masked", number(1), number(0)),
+            listed("Sparse", number(0), number(1)),
+            listed("Unread", CellValue::Null, number(0)),
+        ];
+        let columns = |found: Result<&[Vec<CellValue>], &str>| {
+            let mut rows: Vec<Vec<CellValue>> = ["Plain", "Masked", "Sparse", "Unread", "Unlisted"]
+                .map(|name| vec![text(name), text("int")])
+                .to_vec();
+            add_lost_properties(&mut rows, found);
+            match parse_page_data(&table_target(), EditorPage::Columns, &rows) {
+                PageData::Columns(columns) => columns,
+                other => panic!("{other:?}"),
+            }
+        };
+        let refusal = |column: &ColumnInfo| {
+            let mut changes = PendingChanges::default();
+            let staged = changes.stage_nullability(column, !column.is_nullable);
+            assert_eq!(changes.is_dirty(), staged.is_ok());
+            assert_eq!(
+                nullability_refusal(DatabaseType::SqlServer, column),
+                staged.clone().err()
+            );
+            staged.err()
+        };
+
+        let read = columns(Ok(&found));
+        assert_eq!(refusal(&read[0]), None);
+        assert!(refusal(&read[1]).unwrap().contains("MASKED WITH"));
+        assert!(refusal(&read[2]).unwrap().contains("SPARSE"));
+        for unknown in &read[3..] {
+            let reason = refusal(unknown).unwrap();
+            assert!(reason.contains("could not read"), "{reason}");
+        }
+        // The query failed.
+        for column in columns(Err("no rights")) {
+            let reason = refusal(&column).unwrap();
+            assert!(reason.contains("no rights"), "{reason}");
+        }
+        // Other engines keep the rows as they come.
+        assert_eq!(listed_column("int", None, false).lost_on_alter, None);
     }
 
     #[test]
@@ -4008,9 +4241,14 @@ mod tests {
             is_nullable: true,
             is_identity: false,
             is_computed: false,
+            collation: None,
+            type_hidden: false,
+            has_xml_schema: false,
+            lost_on_alter: None,
+            unread_reason: None,
         };
         let mut changes = PendingChanges::default();
-        changes.stage_nullability(&column, false);
+        changes.stage_nullability(&column, false).unwrap();
         let plan = ddl_plan_for(
             DatabaseType::Postgres,
             &table_target(),
@@ -4053,9 +4291,14 @@ mod tests {
             is_nullable: true,
             is_identity: false,
             is_computed: false,
+            collation: None,
+            type_hidden: false,
+            has_xml_schema: false,
+            lost_on_alter: None,
+            unread_reason: None,
         };
         let mut changes = PendingChanges::default();
-        changes.stage_nullability(&column, false);
+        changes.stage_nullability(&column, false).unwrap();
         let err = ddl_plan_for(DatabaseType::Sqlite, &table_target(), &changes, false, None)
             .expect_err("sqlite nullability");
         assert!(err.contains("nullability"), "{err}");
@@ -4104,9 +4347,14 @@ mod tests {
             is_nullable: true,
             is_identity: false,
             is_computed: false,
+            collation: None,
+            type_hidden: false,
+            has_xml_schema: false,
+            lost_on_alter: None,
+            unread_reason: None,
         };
         let mut changes = PendingChanges::default();
-        changes.stage_nullability(&column, false);
+        changes.stage_nullability(&column, false).unwrap();
         let plan = ddl_plan(&table_target(), &changes, false);
         assert_eq!(
             plan,

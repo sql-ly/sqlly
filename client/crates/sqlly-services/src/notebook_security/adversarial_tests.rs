@@ -66,6 +66,7 @@ fn facts() -> BTreeMap<String, ConnectionFacts> {
             environment: ConnectionEnvironment::Production,
             allow_local_materialize: true,
             writes_unlocked: true,
+            ai_may_read_files: false,
         },
     )]
     .into()

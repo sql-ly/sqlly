@@ -22,6 +22,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+use crate::query::commit_failed;
 use async_trait::async_trait;
 use sqlly_core::{
     CellValue, ConnectionProfile, DatabaseType, DisplayMessage, MaterializedResultSet, SqlParam,
@@ -511,7 +512,7 @@ pub(crate) async fn update_row_on<E: RowEditEngine + ?Sized>(
     match affected {
         1 => {
             let (names, mut rows) = fetch_row_inner(engine, &request.target, &request.key).await?;
-            engine.commit().await?;
+            engine.commit().await.map_err(commit_failed)?;
             let row = if rows.len() == 1 {
                 Some(rows.remove(0))
             } else {
@@ -562,7 +563,7 @@ pub(crate) async fn insert_row_on<E: RowEditEngine + ?Sized>(
             return Err(err);
         }
     };
-    engine.commit().await?;
+    engine.commit().await.map_err(commit_failed)?;
     Ok(InsertRowOutcome::Inserted { columns, row })
 }
 
@@ -591,7 +592,7 @@ pub(crate) async fn delete_row_on<E: RowEditEngine + ?Sized>(
     };
     match affected {
         1 => {
-            engine.commit().await?;
+            engine.commit().await.map_err(commit_failed)?;
             Ok(DeleteRowOutcome::Deleted)
         }
         0 => {
@@ -648,7 +649,7 @@ pub(crate) async fn apply_batch_on<E: RowEditEngine + ?Sized>(
             return Err(err);
         }
     }
-    engine.commit().await?;
+    engine.commit().await.map_err(commit_failed)?;
     Ok(BatchOutcome::Committed {
         statements: statements.len(),
     })

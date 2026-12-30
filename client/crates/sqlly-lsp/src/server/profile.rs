@@ -133,6 +133,7 @@ pub(super) fn build_profile(params: ConnectionParams) -> Result<ConnectionProfil
         auto_wrap_rollback: false,
         block_all_but_select: false,
         require_approved_changes: false,
+        ai_may_read_files: false,
         confirm_data_changes: false,
         allow_unbounded_mutations: true,
         confirm_redis_flush_commands: true,

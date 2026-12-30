@@ -4164,6 +4164,55 @@ fn as_user(profile: &ConnectionProfile, name: &str) -> ConnectionProfile {
     profile
 }
 
+/// A login without rights on an alias type is not shown the type. The column
+/// is in the copy all the same, with its mask.
+async fn sql_server_hides_types(source: ConnectionProfile, [to, _]: [ConnectionProfile; 2]) {
+    run_all(
+        &source,
+        &[
+            "CREATE TYPE PhoneNumber FROM varchar(20)",
+            "CREATE TABLE people (id int PRIMARY KEY, name nvarchar(20), phone PhoneNumber NULL, mobile PhoneNumber NULL)",
+            "INSERT INTO people VALUES (1, 'Ada', '+41 00 111', '+41 00 222')",
+            "CREATE USER reader WITHOUT LOGIN",
+            "ALTER ROLE db_datareader ADD MEMBER reader",
+        ],
+    )
+    .await;
+    let reader = as_user(&source, "reader");
+    let mut db = Session::open(&reader).await.expect("reader");
+    let listed = "SELECT name FROM sys.types WHERE name = 'PhoneNumber'";
+    assert!(texts(&mut db, listed).await.is_empty(), "the type is shown");
+    drop(db);
+
+    let mut plan = reviewed(&reader).await;
+    let columns = &mut plan.tables.get_mut("dbo.people").expect("people").columns;
+    for name in ["phone", "mobile"] {
+        assert!(columns.contains_key(name), "{name} is not in the plan");
+    }
+    let phone = columns.remove("phone").expect("phone");
+    let mut request = request_of(reader, plan.clone(), &to);
+    says(
+        &run(&request).await.expect_err("nobody decided on it"),
+        "problems.unplanned_column",
+        &["phone"],
+    );
+    let columns = &mut plan.tables.get_mut("dbo.people").expect("people").columns;
+    columns.insert("phone".into(), phone);
+    columns.insert("mobile".into(), ColumnRule::new(MaskKind::Null));
+    request.plan = plan;
+    let outcome = run(&request).await.expect("copy");
+    assert_eq!(outcome.rows, 1);
+    let mut copy = Session::open(&to).await.expect("copy");
+    let kept = "SELECT CONCAT(phone, '|', COALESCE(mobile, 'none')) FROM people";
+    assert_eq!(texts(&mut copy, kept).await, ["+41 00 111|none"]);
+}
+
+#[tokio::test]
+#[ignore = "needs SQLLY_MASKED_COPY_MSSQL"]
+async fn sql_server_columns_of_a_hidden_type_are_copied() {
+    on_new_databases(MSSQL, "types", sql_server_hides_types).await;
+}
+
 /// A table with two rows in the source, and two users who may only read it.
 async fn people_and_readers(source: &ConnectionProfile, targets: &[ConnectionProfile]) {
     for profile in targets.iter().chain([source]) {

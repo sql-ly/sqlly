@@ -14,6 +14,7 @@ mod fs_atomic;
 mod ingest_cmd;
 pub mod intellisense_cmd;
 mod lance_cmd;
+mod reset_guard;
 mod retrieval_project_cmd;
 mod retrieval_qrels_cmd;
 mod ssrs_cmd;
@@ -30,7 +31,7 @@ use agent::schema::SchemaKindFilter;
     name = "sqlly",
     about = "SQLLY command line — run SQL, inspect schemas, and export LLM-ready context against saved connections",
     version,
-    after_help = "Exit codes: 0 ok, 1 error, 2 usage, 3 policy refused, 4 suite gate/assertion failed, 5 project invalid, 130 cancelled. Pass --json for a machine-readable envelope on stdout."
+    after_help = "Exit codes: 0 ok, 1 error, 2 usage, 3 policy refused, 4 suite gate, assertion or access change failed, 5 project invalid or access review incomplete, 130 cancelled. Pass --json for a machine-readable envelope on stdout."
 )]
 struct Cli {
     /// Force the JSON envelope on stdout for every command.
@@ -365,6 +366,11 @@ enum Commands {
     SecuritySim {
         #[command(subcommand)]
         action: agent::security_sim::SecuritySimAction,
+    },
+    /// Collect who can access what, compare it with last time, record decisions and write audit evidence.
+    AccessReview {
+        #[command(subcommand)]
+        action: Box<agent::access_review::AccessReviewAction>,
     },
     /// Show what would come over from Azure Data Studio, and what would not. Reads only.
     MigrateAds(agent::ads_migration::MigrateAdsArgs),
@@ -1083,7 +1089,22 @@ async fn main() -> std::process::ExitCode {
     agent::connections::install_tunnel_resolver();
     let cli = Cli::parse();
 
+    if let Err(refused) = reset_guard::check(&cli.command, &sqlly_services::pending_reset::marker())
+    {
+        let code = agent::emit(cli.json, None, Err(refused));
+        return std::process::ExitCode::from(code as u8);
+    }
+
+    let mut unstopped = sqlly_services::query::unstopped_statements();
     if let Some(code) = dispatch_agent(&cli).await {
+        sqlly_services::query::cancels_answered().await;
+        while let Ok(run) = unstopped.try_recv() {
+            eprintln!(
+                "Warning: cancelled here, but \"{}\" did not confirm it. The server may still \
+                 finish the statement. Check the data before you run it again.",
+                run.connection
+            );
+        }
         return std::process::ExitCode::from(code as u8);
     }
 
@@ -2269,7 +2290,7 @@ mod tests {
 
     /// Parse on the stack size the program's main thread has (see `build.rs`).
     /// In debug builds the command tree needs about all of a test thread's 2 MB.
-    fn parse_like_main(argv: &[impl ToString]) -> Result<Cli, clap::Error> {
+    pub(crate) fn parse_like_main(argv: &[impl ToString]) -> Result<Cli, clap::Error> {
         let argv: Vec<String> = argv.iter().map(ToString::to_string).collect();
         std::thread::Builder::new()
             .stack_size(8 * 1024 * 1024)

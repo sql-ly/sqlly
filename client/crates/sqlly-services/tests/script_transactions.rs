@@ -387,6 +387,7 @@ struct Server {
     pins: bool,
     state: ScriptTransactionState,
     lost_after: Option<&'static str>,
+    let_go: bool,
     close: fn(Option<bool>) -> StudioResult<bool>,
     ran: Mutex<Vec<String>>,
     lost: std::sync::atomic::AtomicBool,
@@ -398,6 +399,7 @@ impl Default for Server {
             pins: true,
             state: ScriptTransactionState::Open,
             lost_after: None,
+            let_go: false,
             close: |_| Ok(false),
             ran: Mutex::default(),
             lost: false.into(),
@@ -443,6 +445,10 @@ impl QueryExecutor for Server {
 
     fn script_session_lost(&self, _profile: &ConnectionProfile, _session: &str) -> bool {
         self.lost.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn script_session_let_go(&self, _profile: &ConnectionProfile, _session: &str) -> bool {
+        self.let_go
     }
 
     async fn script_transaction_state(
@@ -502,6 +508,39 @@ impl Server {
 
     fn ran(&self) -> Vec<String> {
         self.ran.lock().unwrap().clone()
+    }
+}
+
+/// In the middle of the script and at its last statement.
+#[tokio::test]
+async fn a_script_stopped_at_its_time_limit_says_so_and_runs_nothing_more() {
+    for sql in [
+        "SELECT 1 /*GONE*/; SELECT 2;",
+        "SELECT 1; SELECT 2 /*GONE*/;",
+    ] {
+        for let_go in [true, false] {
+            let server = Server {
+                lost_after: Some("/*GONE*/"),
+                let_go,
+                ..Server::default()
+            };
+            let outcome = server.run_plain(DatabaseType::Postgres, sql).await;
+            let told: Vec<String> = outcome.notices.iter().map(ToString::to_string).collect();
+            let of = |text: &str| told.iter().filter(|told| told.contains(text)).count();
+            assert_eq!(
+                of("may have been carried out"),
+                usize::from(let_go),
+                "{told:?}"
+            );
+            assert_eq!(
+                of("connection to the server was lost"),
+                usize::from(!let_go),
+                "{told:?}"
+            );
+            let ran = server.ran();
+            let last = ran.iter().rfind(|sql| sql.starts_with("SELECT"));
+            assert!(last.is_some_and(|sql| sql.contains("/*GONE*/")), "{ran:?}");
+        }
     }
 }
 

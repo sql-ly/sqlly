@@ -103,6 +103,7 @@ impl Credit {
             "Rust" => "about.purposes.rust",
             "SQLite" => "about.purposes.sqlite",
             "DuckDB" => "about.purposes.duckdb_platform",
+            "Unicode data" => "about.purposes.unicode_data",
             "ODPI-C" => "about.purposes.odpi_c",
             "Hugeicons" => "about.purposes.hugeicons",
             "GPUI" => "about.purposes.gpui",
@@ -424,6 +425,13 @@ pub static GROUPS: &[Group] = &[
                 license: "MIT",
                 url: "https://duckdb.org",
                 purpose: "Embedded analytical database engine bundled via the duckdb crate.",
+            },
+            Credit {
+                name: "Unicode data",
+                version: "CLDR 48, UCD 17",
+                license: "Unicode-3.0",
+                url: "https://www.unicode.org",
+                purpose: "Sorting rules and time zones that are built into DuckDB.",
             },
             Credit {
                 name: "ODPI-C",
@@ -900,6 +908,7 @@ mod tests {
             assert!(names.contains(&driver), "missing credit for {driver}");
         }
         assert!(names.contains(&"DuckDB"));
+        assert!(names.contains(&"Unicode data"));
         assert!(names.contains(&"lance"));
         assert!(names.contains(&"lancedb"));
         assert!(names.contains(&"datafusion"));

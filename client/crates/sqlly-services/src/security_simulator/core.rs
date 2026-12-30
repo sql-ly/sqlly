@@ -533,6 +533,9 @@ pub struct Membership {
     pub member: NativeId,
     pub role: NativeId,
     pub options: MembershipOptions,
+    /// Who granted it, on engines that keep one grant for each grantor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grantor: Option<NativeId>,
     pub provenance: Option<CatalogProvenance>,
 }
 
@@ -762,6 +765,35 @@ impl EvidenceCompleteness {
     pub fn is_complete(&self) -> bool {
         matches!(self, Self::Complete)
     }
+}
+
+/// Why a category is incomplete, in a form callers can translate. Set beside the English
+/// [`EvidenceCompleteness`] reason when an adapter words that reason itself; absent when the
+/// reason is the server's own error text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompletenessGap {
+    NoViewDefinition,
+    NoViewAnyDefinition,
+    Unread {
+        source: String,
+        error: String,
+    },
+    PartlyVisible {
+        source: String,
+        error: String,
+    },
+    UnexpectedShape {
+        source: String,
+    },
+    PartialRevokesUnread,
+    /// Oracle fell back to the views that show only the session's own rights.
+    OwnLoginOnly {
+        error: String,
+    },
+    SchemaPrivilegesUnread,
+    ObjectLimit {
+        limit: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1138,6 +1170,8 @@ pub struct SecuritySnapshot {
     pub masks: Vec<MaskingRule>,
     pub identity_mappings: Vec<IdentityMapping>,
     pub completeness: BTreeMap<EvidenceCategory, EvidenceCompleteness>,
+    #[serde(skip)]
+    pub gaps: BTreeMap<EvidenceCategory, CompletenessGap>,
     pub partial_errors: Vec<String>,
     pub is_hypothetical_overlay: bool,
 }
@@ -1168,6 +1202,7 @@ impl SecuritySnapshot {
             masks: Vec::new(),
             identity_mappings: Vec::new(),
             completeness: BTreeMap::new(),
+            gaps: BTreeMap::new(),
             partial_errors: Vec::new(),
             is_hypothetical_overlay: false,
         }
@@ -1207,6 +1242,28 @@ impl SecuritySnapshot {
         !self.partial_errors.is_empty()
             || self.completeness.is_empty()
             || self.completeness.values().any(|c| !c.is_complete())
+    }
+
+    /// Records a supporting read that failed. The category becomes partial, unless something worse
+    /// or earlier is already recorded for it.
+    pub fn note_unread(&mut self, category: EvidenceCategory, source: &str, error: &str) {
+        let reason = format!("{source} could not be read: {error}");
+        self.partial_errors.push(reason.clone());
+        if self
+            .completeness
+            .get(&category)
+            .is_none_or(EvidenceCompleteness::is_complete)
+        {
+            self.gaps.insert(
+                category,
+                CompletenessGap::Unread {
+                    source: source.to_string(),
+                    error: error.to_string(),
+                },
+            );
+            self.completeness
+                .insert(category, EvidenceCompleteness::Partial { reason });
+        }
     }
 
     pub fn category_complete(&self, category: EvidenceCategory) -> bool {

@@ -6,7 +6,7 @@ use sqlly_core::MaskingOverrides;
 use super::plan::TableName;
 use super::report::{NotRun, Shown, TableReport, Totals};
 use super::structure::{Finding, FindingKind};
-use crate::masking::{MASKED, MaskingRules, mask_error_values, table_column_is_masked};
+use crate::masking::{MASKED, MaskingRules, mask_error_values_for_people, table_column_is_masked};
 
 /// Stands for a total that differs from the hidden one on the source.
 const MASKED_OTHER: &str = "[masked, not the same]";
@@ -126,12 +126,9 @@ fn mask_error_values_always(names: &str, message: &str) -> String {
         patterns: Vec::new(),
     };
     // `*` reads every column, so a masked one too.
-    mask_error_values(
-        &on,
-        &MaskingOverrides::default(),
-        &format!("SELECT * FROM {names}"),
-        message,
-    )
+    let own = MaskingOverrides::default();
+    let sql = format!("SELECT * FROM {names}");
+    mask_error_values_for_people(None, &on, &own, &sql, &sql, message)
 }
 
 #[cfg(test)]

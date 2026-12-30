@@ -4,6 +4,9 @@ use super::*;
 /// scans, and the column-layout store's corrupt-file handling.
 mod grid_columns;
 
+/// Masks after a run on several engines.
+mod engine_masks;
+
 /// The toolbar's Graph control opening the graph beside the grid.
 mod graph_panel;
 
@@ -6529,6 +6532,7 @@ fn staged_delete_tints_the_source_row(cx: &mut gpui::TestAppContext) {
         view.apply_staged_op(
             0,
             session,
+            view.run_generation(),
             crate::row_editor::StagedRowOp::Delete {
                 key: crate::pending_changes::RowKey::new(vec![CellValue::I64(1)]),
                 original_row: vec![CellValue::I64(1), CellValue::String("Alice".into())],
@@ -6686,6 +6690,7 @@ fn apply_paste_stages_rows_and_reports_cell_errors(cx: &mut gpui::TestAppContext
         view.apply_paste(
             0,
             session,
+            view.run_generation(),
             crate::paste_rows::MappedRows {
                 rows: vec![
                     vec![("name".to_string(), CellValue::String("one".into()))],
@@ -6733,6 +6738,7 @@ fn filled_paste_stages_one_update_per_selected_row(cx: &mut gpui::TestAppContext
         view.apply_paste(
             0,
             items_paste_session(),
+            view.run_generation(),
             crate::paste_rows::MappedRows {
                 rows: Vec::new(),
                 errors: Vec::new(),
@@ -6804,6 +6810,7 @@ fn marker_column_added_when_pending_nonempty_and_removed_when_cleared(
         view.apply_staged_op(
             0,
             session,
+            view.run_generation(),
             crate::row_editor::StagedRowOp::Insert {
                 values: vec![(
                     "id".to_string(),
@@ -8412,6 +8419,32 @@ fn a_table_rule_masks_the_grid_copy_and_export_after_an_array(cx: &mut gpui::Tes
     }
 }
 
+/// Only the engine tells that this query names a table, also once it is known
+/// after the first look at the masks.
+#[gpui::test]
+fn a_table_rule_masks_the_grid_of_a_quoted_kusto_table(cx: &mut gpui::TestAppContext) {
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    view.update(cx, |view, cx| {
+        pin_default_masking(view);
+        view.masking_rules = Some(crate::masking_rules::MaskingRules {
+            enabled: true,
+            patterns: vec![sqlly_core::MaskRule {
+                pattern: "orders.*".into(),
+                scope: sqlly_core::RuleScope::TableDotColumn,
+            }],
+        });
+        view.set_query_sql("database('d').['orders']", cx);
+        ref_code_result(view, cx);
+        assert!(!view.masked_columns(0).contains(&0));
+        view.set_source_db_type(sqlly_core::DatabaseType::Kusto);
+        assert!(view.masked_columns(0).contains(&0));
+        let source = view.run_source();
+        let columns = view.result_sets[0].columns.clone();
+        assert!(view.mask_flags(&source, &columns, &[])[0]);
+    });
+}
+
 #[gpui::test]
 fn qualified_column_override_applies_by_source_table(cx: &mut gpui::TestAppContext) {
     ensure_components_initialized(cx);
@@ -8870,6 +8903,35 @@ fn an_ordinary_earlier_run_still_gets_suggestions(cx: &mut gpui::TestAppContext)
         let id = view.retained_runs[0].id;
         view.switch_to_run(Some(id), cx);
         assert!(view.columns_read_from_masked(0).is_empty());
+    });
+}
+
+/// No rule names what is in a file that DuckDB reads in place of a table.
+#[gpui::test]
+fn nothing_of_a_file_is_sampled_for_ai(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, _profile) = store_with_one_connection(&dir);
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    view.update(cx, |view, cx| {
+        view.set_source_db_type(sqlly_core::DatabaseType::DuckDb);
+        ref_code_result(view, cx);
+        for (sql, hidden) in [
+            ("SELECT ref_code FROM '/data/x.csv'", 1),
+            ("SELECT ref_code FROM \"x.csv\"", 1),
+            ("SELECT ref_code FROM t", 0),
+        ] {
+            view.set_query_sql(sql, cx);
+            view.set_source_db_type(sqlly_core::DatabaseType::DuckDb);
+            assert_eq!(view.never_sampled_columns(0).len(), hidden, "{sql}");
+            // A run over several engines, one of them DuckDB.
+            let engines = [
+                sqlly_core::DatabaseType::Postgres,
+                sqlly_core::DatabaseType::DuckDb,
+            ];
+            view.set_source_db_types(engines);
+            assert_eq!(view.never_sampled_columns(0).len(), hidden, "{sql}");
+        }
     });
 }
 
@@ -10391,6 +10453,7 @@ fn copy_preview_sql_puts_the_script_on_the_clipboard(cx: &mut gpui::TestAppConte
         view.apply_staged_op(
             0,
             session,
+            view.run_generation(),
             crate::row_editor::StagedRowOp::Update {
                 key: crate::pending_changes::RowKey::new(vec![CellValue::I64(3)]),
                 original_row: vec![CellValue::I64(3), CellValue::String("Bob".into())],
@@ -10432,6 +10495,7 @@ fn stage_manual_name_edit(
         view.apply_staged_op(
             0,
             session,
+            view.run_generation(),
             crate::row_editor::StagedRowOp::Update {
                 key: crate::pending_changes::RowKey::new(vec![CellValue::I64(id)]),
                 original_row: vec![CellValue::I64(id), CellValue::String(original.into())],
@@ -10485,6 +10549,7 @@ fn grid_find_replace_keeps_a_staged_expression(cx: &mut gpui::TestAppContext) {
         view.apply_staged_replace(
             0,
             session,
+            view.run_generation(),
             vec![vec![CellValue::I64(1), CellValue::String("Alice".into())]],
             vec![(0, 1)],
             "Alice".to_string(),
@@ -10513,6 +10578,7 @@ fn grid_find_replace_skips_rows_staged_for_deletion(cx: &mut gpui::TestAppContex
         view.apply_staged_replace(
             0,
             session,
+            view.run_generation(),
             vec![vec![CellValue::I64(3), CellValue::String("Bob".into())]],
             vec![(0, 1)],
             "Bob".to_string(),
@@ -10545,6 +10611,7 @@ fn grid_find_replace_never_writes_an_aliased_expression_column(cx: &mut gpui::Te
         view.apply_staged_replace(
             0,
             session,
+            view.run_generation(),
             vec![vec![CellValue::I64(1), CellValue::String("Ali".into())]],
             vec![(0, 1)],
             "Ali".to_string(),
@@ -10785,6 +10852,7 @@ fn grid_find_replace_composes_with_an_earlier_staged_edit(cx: &mut gpui::TestApp
         view.apply_staged_op(
             0,
             session.clone(),
+            view.run_generation(),
             crate::row_editor::StagedRowOp::Update {
                 key: crate::pending_changes::RowKey::new(vec![CellValue::I64(3)]),
                 original_row: vec![CellValue::I64(3), CellValue::String("Bob".into())],
@@ -10802,6 +10870,7 @@ fn grid_find_replace_composes_with_an_earlier_staged_edit(cx: &mut gpui::TestApp
         view.apply_staged_replace(
             0,
             session,
+            view.run_generation(),
             vec![vec![CellValue::I64(3), CellValue::String("Bob".into())]],
             vec![(0, 1)],
             "bby".to_string(),
@@ -10828,6 +10897,7 @@ fn grid_find_replace_stages_matches_through_the_open_session(cx: &mut gpui::Test
         view.apply_staged_op(
             0,
             session,
+            view.run_generation(),
             crate::row_editor::StagedRowOp::Update {
                 key: crate::pending_changes::RowKey::new(vec![CellValue::I64(3)]),
                 original_row: vec![CellValue::I64(3), CellValue::String("Bob".into())],
@@ -10883,6 +10953,7 @@ fn grid_find_replace_skips_matches_that_no_longer_contain_the_needle(
         view.apply_staged_replace(
             0,
             session,
+            view.run_generation(),
             vec![vec![CellValue::I64(1), CellValue::String("Alice".into())]],
             vec![(0, 1)],
             "zzz".to_string(),
@@ -10932,6 +11003,7 @@ fn transform_staged_values_rewrites_staged_strings(cx: &mut gpui::TestAppContext
         view.apply_staged_op(
             0,
             session,
+            view.run_generation(),
             crate::row_editor::StagedRowOp::Update {
                 key: crate::pending_changes::RowKey::new(vec![CellValue::I64(1)]),
                 original_row: vec![CellValue::I64(1), CellValue::String("Alice".into())],
@@ -10968,6 +11040,7 @@ fn transform_staged_values_reports_when_nothing_changes(cx: &mut gpui::TestAppCo
         view.apply_staged_op(
             0,
             session,
+            view.run_generation(),
             crate::row_editor::StagedRowOp::Update {
                 key: crate::pending_changes::RowKey::new(vec![CellValue::I64(1)]),
                 original_row: vec![CellValue::I64(1), CellValue::String("Alice".into())],
@@ -11773,6 +11846,7 @@ fn cell_detail_shows_a_staged_inserted_row(cx: &mut gpui::TestAppContext) {
         view.apply_staged_op(
             0,
             replace_test_session(),
+            view.run_generation(),
             crate::row_editor::StagedRowOp::Insert {
                 values: vec![(
                     "name".to_string(),
@@ -11959,6 +12033,7 @@ fn stage_like_the_host(
         view.apply_staged_op(
             0,
             session,
+            view.run_generation(),
             crate::row_editor::StagedRowOp::Update {
                 key,
                 original_row: row,
@@ -12203,6 +12278,50 @@ fn pinned_cell_detail_edits_the_pinned_cell(cx: &mut gpui::TestAppContext) {
         Some(CellValue::String("Pinned".into())),
         "the pinned panel shows its staged value"
     );
+}
+
+/// The value is the same, but the row there is another one by now.
+#[gpui::test]
+fn a_draft_in_the_pinned_cell_belongs_to_its_run(cx: &mut gpui::TestAppContext) {
+    let (view, panel, cx) = editable_cell_detail(cx, 0, 1);
+    panel.update(cx, |p, cx| p.toggle_pin_for_test(cx));
+    let seen = capture_cell_actions(&view, cx);
+    begin_panel_edit(&panel, cx, "Pinned");
+    view.update(cx, |view, cx| {
+        view.start_query(cx);
+        view.handle_event(two_column_result_set(), cx);
+        view.handle_event(named_rows(&[(7, "Alice"), (8, "Bob")]), cx);
+        view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+    });
+    cx.run_until_parked();
+    panel.update(cx, |p, cx| p.apply_edit(cx));
+    cx.run_until_parked();
+    assert!(seen.borrow().is_empty(), "row 7 is not row 1");
+    let text = crate::localization::text("shell.cells.results_changed_before_staging");
+    view.read_with(cx, |view, _| assert!(view.said().contains(&text)));
+}
+
+/// Load from File and the value viewer know the row by its position.
+#[gpui::test]
+fn a_cell_action_after_a_question_belongs_to_its_run(cx: &mut gpui::TestAppContext) {
+    let (view, _panel, cx) = editable_cell_detail(cx, 0, 1);
+    let seen = capture_cell_actions(&view, cx);
+    let null = || crate::cell_actions::CellAction::SetNull;
+    let ran = view.read_with(cx, |view, _| view.run_generation());
+    view.update(cx, |view, cx| {
+        view.request_cell_action_of(ran, 0, (0, 1), null(), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(seen.borrow().len(), 1);
+    view.update(cx, |view, cx| {
+        view.start_query(cx);
+        view.handle_event(two_column_result_set(), cx);
+        view.handle_event(named_rows(&[(7, "Alice")]), cx);
+        view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+        view.request_cell_action_of(ran, 0, (0, 1), null(), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(seen.borrow().len(), 1, "not in the new rows");
 }
 
 /// Sequel Ace #2193: Apply to Query writes the grid's multi-column sort as
@@ -12688,6 +12807,7 @@ fn stage_one_insert(view: &mut ResultsView, cx: &mut gpui::Context<ResultsView>)
     view.apply_staged_op(
         0,
         items_paste_session(),
+        view.run_generation(),
         crate::row_editor::StagedRowOp::Insert {
             values: vec![(
                 "id".to_string(),
@@ -12747,6 +12867,7 @@ fn staged_insert_shows_in_an_empty_result_grid(cx: &mut gpui::TestAppContext) {
         view.apply_staged_op(
             0,
             items_paste_session(),
+            view.run_generation(),
             crate::row_editor::StagedRowOp::Insert {
                 values: vec![(
                     "id".to_string(),

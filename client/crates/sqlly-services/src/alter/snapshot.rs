@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use sqlly_intel::metadata::column_properties::LostProperty;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TableSnapshot {
     pub schema: Option<String>,
@@ -73,6 +75,15 @@ pub struct ColumnExtras {
     /// `serial`, not an identity column). The structure model reads it as
     /// identity; the CREATE script keeps it a serial.
     pub pg_serial: Option<PgSerial>,
+    /// SQL Server: the login cannot see the column's own type, and `data_type`
+    /// is the built-in type below it.
+    pub type_hidden: bool,
+    /// SQL Server: an `xml` column bound to an XML schema collection, which
+    /// `data_type` does not name.
+    pub has_xml_schema: bool,
+    /// SQL Server: what the column loses if a statement restates its type
+    /// without it.
+    pub lost_on_alter: Option<LostProperty>,
 }
 
 /// See [`ColumnExtras::pg_serial`].

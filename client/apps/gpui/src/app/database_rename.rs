@@ -87,13 +87,28 @@ impl AppView {
         rename: &PendingDatabaseRename,
         cx: &mut Context<Self>,
     ) {
-        for tab in &mut self.tabs {
-            if let Some(target) = tab.connection_target.as_mut()
+        for tab_idx in 0..self.tabs.len() {
+            let target = self.tabs[tab_idx].connection_target.as_mut();
+            if let Some(target) = target
                 && let Some(new_name) =
                     renamed_database(rename, target.profile_id, target.database.as_deref())
             {
                 target.database = Some(new_name);
+                self.connection_changed(tab_idx, cx);
             }
+        }
+        for results in self.tabs.iter().map(|tab| tab.results.clone()) {
+            results.update(cx, |results, _| {
+                if let Some(from) = results.rows_came_from()
+                    && let Some(new_name) =
+                        renamed_database(rename, from.id.0, from.database.as_deref())
+                {
+                    results.note_rows_database(new_name);
+                }
+                results.rename_staged_database(|place| {
+                    renamed_database(rename, place.id.0, place.database.as_deref())
+                });
+            });
         }
         if let Some(profile) = self.active_profile.as_mut()
             && let Some(new_name) =

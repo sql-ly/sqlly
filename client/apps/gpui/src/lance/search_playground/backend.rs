@@ -217,7 +217,7 @@ pub fn apply_rerank_to_rows(
 pub async fn hybrid_rows(
     adapter: &LanceAdapter,
     request: HybridSearchRequest,
-    rerank: Option<RerankConfig>,
+    rerank: Option<(RerankConfig, Option<usize>)>,
     id_column: Option<String>,
     cancellation: CancellationToken,
 ) -> BackendResult<PlaygroundRows> {
@@ -235,7 +235,7 @@ pub async fn hybrid_rows(
         collect(result.schema, result.stream, limit, &cancellation).await?;
     let mut provenance = result.provenance;
     let mut reranker_model = None;
-    if let Some(config) = rerank
+    if let Some((config, top_n)) = rerank
         && !rows.is_empty()
     {
         if cancellation.is_cancelled() {
@@ -243,9 +243,12 @@ pub async fn hybrid_rows(
         }
         let documents =
             extract_rerank_documents(&columns, &rows, &text_column, id_column.as_deref());
-        let hits = rerank_documents(&config, &query, &documents, Some(limit))
+        let keep = top_n.map_or(limit, |top_n| top_n.min(limit));
+        let mut hits = rerank_documents(&config, &query, &documents, Some(keep))
             .await
             .map_err(|error| BackendError::new(LanceErrorKind::Failed, error.to_string()))?;
+        // Best first already; local servers may ignore the requested count.
+        hits.truncate(keep);
         rows = apply_rerank_to_rows(&mut columns, rows, &hits);
         provenance.fusion.reranked = true;
         reranker_model = Some(config.effective_model().to_owned());

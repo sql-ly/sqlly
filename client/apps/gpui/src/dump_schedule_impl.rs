@@ -229,6 +229,21 @@ fn is_stamp(rest: &str) -> bool {
 enum OwnedOutput {
     File,
     Directory,
+    /// What was kept of an incomplete run.
+    IncompleteFile,
+    IncompleteDirectory,
+}
+
+/// What follows `.incomplete`, or `.incomplete-2` if that name was taken.
+fn after_incomplete(ext: &str) -> Option<&str> {
+    let rest = ext.strip_prefix(".incomplete")?;
+    match rest.strip_prefix('-') {
+        Some(number) => {
+            let rest = number.trim_start_matches(|c: char| c.is_ascii_digit());
+            (rest.len() < number.len()).then_some(rest)
+        }
+        None => Some(rest),
+    }
 }
 
 /// Whether `name` is exactly an output name this schedule writes:
@@ -241,9 +256,16 @@ fn owned_output_shape(name: &str, schedule: &DumpSchedule) -> Option<OwnedOutput
             .then_some(OwnedOutput::Directory);
     }
     let (stamp, ext) = rest.split_at_checked(15)?;
+    if after_incomplete(ext) == Some("") {
+        return (is_stamp(stamp) && schedule.kind == ScheduleKind::BuiltinDump)
+            .then_some(OwnedOutput::IncompleteDirectory);
+    }
+    let (ext, shape) = match after_incomplete(ext) {
+        Some(ext) => (ext, OwnedOutput::IncompleteFile),
+        None => (ext, OwnedOutput::File),
+    };
     let ext = ext.strip_prefix('.')?;
-    (is_stamp(stamp) && retained_extensions(&schedule.kind).contains(&ext))
-        .then_some(OwnedOutput::File)
+    (is_stamp(stamp) && retained_extensions(&schedule.kind).contains(&ext)).then_some(shape)
 }
 
 /// A directory the built-in file-per-object dump wrote: only its header,
@@ -320,7 +342,8 @@ pub fn native_dump_request(
     }
 }
 
-/// Delete all but the newest `keep` outputs of `schedule` in `dir`. Only
+/// Delete all but the newest `keep` outputs of `schedule` in `dir`, and all
+/// but the newest `keep` incomplete ones: neither takes the other's place. Only
 /// names exactly shaped like this schedule's runs are candidates (see
 /// [`owned_output_shape`]), and a directory is removed only when its
 /// contents are a built-in per-object dump, so another schedule's files, a
@@ -346,8 +369,10 @@ pub fn apply_retention(
             };
             let path = entry.path();
             let owned = match shape {
-                OwnedOutput::File => file_type.is_file(),
-                OwnedOutput::Directory => file_type.is_dir() && is_per_object_dump_dir(&path),
+                OwnedOutput::File | OwnedOutput::IncompleteFile => file_type.is_file(),
+                OwnedOutput::Directory | OwnedOutput::IncompleteDirectory => {
+                    file_type.is_dir() && is_per_object_dump_dir(&path)
+                }
             };
             if owned {
                 entries.push((name, path, shape));
@@ -356,12 +381,23 @@ pub fn apply_retention(
     }
     // Same prefix for every candidate, so name order is timestamp order.
     entries.sort_by(|a, b| a.0.cmp(&b.0));
-    let excess = entries.len().saturating_sub(keep);
+    let (incomplete, complete): (Vec<_>, Vec<_>) = entries.into_iter().partition(|(_, _, shape)| {
+        matches!(
+            shape,
+            OwnedOutput::IncompleteFile | OwnedOutput::IncompleteDirectory
+        )
+    });
+    let excess = [complete, incomplete].into_iter().flat_map(|entries| {
+        let excess = entries.len().saturating_sub(keep);
+        entries.into_iter().take(excess)
+    });
     let mut removed = Vec::new();
-    for (_, path, shape) in entries.into_iter().take(excess) {
+    for (_, path, shape) in excess {
         let ok = match shape {
-            OwnedOutput::Directory => std::fs::remove_dir_all(&path).is_ok(),
-            OwnedOutput::File => std::fs::remove_file(&path).is_ok(),
+            OwnedOutput::Directory | OwnedOutput::IncompleteDirectory => {
+                std::fs::remove_dir_all(&path).is_ok()
+            }
+            OwnedOutput::File | OwnedOutput::IncompleteFile => std::fs::remove_file(&path).is_ok(),
         };
         if ok {
             removed.push(path);

@@ -6348,6 +6348,8 @@ mod tests {
                 "SQL Agent…",
                 "Security…",
                 "Security Simulator…",
+                #[cfg(not(target_arch = "wasm32"))]
+                "Access Review…",
                 "Connection Health…",
                 "Disk Usage…",
                 "Central Management Servers…",

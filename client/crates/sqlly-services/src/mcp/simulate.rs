@@ -1,26 +1,39 @@
-//! Dry-run write verification (`simulate_write`) via a rolled-back transaction.
+//! Trial runs of a change (`simulate_write`), rolled back afterwards.
 //!
-//! Wraps a single DML statement (`INSERT`, `UPDATE`, `DELETE`, `MERGE`) in an
-//! explicit transaction that ALWAYS ends with `ROLLBACK`, executes it with a
-//! bounded timeout, and returns affected row counts, optional `RETURNING`
-//! sample rows, and any constraint/trigger errors without persisting changes.
+//! Exactly one plain `INSERT`, `UPDATE`, `DELETE` or `MERGE` runs in a
+//! transaction that ends with `ROLLBACK`, with a time limit. The answer holds
+//! the number of rows, rows from `RETURNING`, and errors of constraints and
+//! triggers. The statement really runs, so everything that is not known to be
+//! undone by a rollback is refused before it is sent.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sqlly_core::CellValue;
+use sqlly_core::ConnectionKind;
 use sqlly_core::connection::ConnectionProfile;
-use sqlly_intel::query::safety::is_single_statement_for;
+use sqlly_intel::query::safety::{apply_connection_policy_for, plain_write_violation};
 use sqlly_lang::sqlmodel::DatabaseType;
 
-use crate::query::QueryEvent;
+use crate::query::{EPHEMERAL_LANE_PREFIX, QueryEvent};
 use crate::services::Services;
 
 const SIMULATION_TIMEOUT: Duration = Duration::from_secs(10);
 
+const ROLLED_BACK: &str = "This trial run was rolled back. Triggers, sequences and automatic numbering may still have had an effect.";
+const UNCONFIRMED: &str = "SQLly could not confirm that this trial run was rolled back. Check the data before you send the change.";
+const NOT_RUN: &str = "Nothing was run. Use propose_write, so that the user can review the change.";
+
+/// The column in which a batch on SQL Server reports, as its last row, how many
+/// transactions are open.
+const OPEN_TRANSACTIONS: &str = "sqlly_open_transactions";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WriteSimulationResult {
+    /// Without it nothing was sent, and `error` says why.
     pub supported: bool,
+    /// The server confirmed the rollback.
     pub rolled_back: bool,
     pub affected_rows: Option<u64>,
     pub error: Option<String>,
@@ -30,144 +43,265 @@ pub struct WriteSimulationResult {
     pub duration_ms: u64,
 }
 
-/// Whether `db_type` supports transactional dry-run write simulation.
+/// Whether a trial run is possible on `db_type`: only on databases whose
+/// rollback SQLly relies on and tests, and on services that host them.
 pub fn supports_dry_run(db_type: DatabaseType) -> bool {
     matches!(
         db_type,
         DatabaseType::Postgres
-            | DatabaseType::CockroachDb
             | DatabaseType::AmazonAuroraPostgres
             | DatabaseType::AmazonRdsPostgres
             | DatabaseType::AzurePostgresFlexible
             | DatabaseType::CloudSqlPostgres
             | DatabaseType::Neon
             | DatabaseType::Supabase
-            | DatabaseType::YugabyteDb
             | DatabaseType::SqlServer
             | DatabaseType::AzureSqlDatabase
-            | DatabaseType::MySql
-            | DatabaseType::MariaDb
-            | DatabaseType::AmazonAurora
-            | DatabaseType::AmazonRds
-            | DatabaseType::AzureMySqlFlexible
-            | DatabaseType::CloudSqlMySql
             | DatabaseType::Sqlite
-            | DatabaseType::DuckDb
     )
 }
 
-fn is_mysql_family(db_type: DatabaseType) -> bool {
-    matches!(
-        db_type,
-        DatabaseType::MySql
-            | DatabaseType::MariaDb
-            | DatabaseType::AmazonAurora
-            | DatabaseType::AmazonRds
-            | DatabaseType::AzureMySqlFlexible
-            | DatabaseType::CloudSqlMySql
-    )
-}
-
-fn is_mssql_family(db_type: DatabaseType) -> bool {
-    matches!(
-        db_type,
-        DatabaseType::SqlServer | DatabaseType::AzureSqlDatabase
-    )
-}
-
-/// Validate `sql` and wrap it in a dialect-specific transaction that always
-/// ends with `ROLLBACK`.
+/// `sql` in a transaction that ends with `ROLLBACK`, or why it gets no trial
+/// run.
 pub fn build_dry_run_batch(sql: &str, db_type: DatabaseType) -> Result<String, String> {
     if !supports_dry_run(db_type) {
         return Err(format!(
-            "Dry-run write simulation is not supported for engine `{db_type:?}`."
+            "SQLly has no trial run for {}, because it can't be sure there that a rollback undoes everything. {NOT_RUN}",
+            db_type.display_name()
         ));
     }
-
-    let trimmed = sql.trim();
-    if trimmed.is_empty() {
-        return Err("SQL statement is empty.".into());
-    }
-
-    if !is_single_statement_for(db_type, trimmed) {
-        return Err(
-            "Dry-run simulation accepts exactly one DML statement at a time (no multi-statement batches)."
-                .into(),
-        );
-    }
-
-    let words = extract_sql_words(trimmed);
-    if words.is_empty() {
-        return Err("SQL statement contains no executable tokens.".into());
-    }
-
-    // Reject explicit transaction control anywhere in the statement.
-    for (idx, word) in words.iter().enumerate() {
-        match word.as_str() {
-            "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "BEGIN" => {
-                return Err(format!(
-                    "Statement contains transaction control keyword `{word}`, which is disallowed in dry-run simulation."
-                ));
-            }
-            "START" if words.get(idx + 1).map(String::as_str) == Some("TRANSACTION") => {
-                return Err(
-                    "Statement contains `START TRANSACTION`, which is disallowed in dry-run simulation."
-                        .into(),
-                );
-            }
-            _ => {}
-        }
-    }
-
-    let lead = words[0].as_str();
-
-    // MySQL/MariaDB implicitly commits on DDL statements! Never wrap them.
-    const IMPLICIT_COMMIT_DDL: &[&str] = &[
-        "CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME", "LOCK", "UNLOCK", "GRANT", "REVOKE",
-        "ANALYZE", "OPTIMIZE", "REPAIR",
-    ];
-    if IMPLICIT_COMMIT_DDL.contains(&lead) {
-        if is_mysql_family(db_type) {
-            return Err(format!(
-                "`{lead}` causes an implicit COMMIT in MySQL/MariaDB and cannot be safely rolled back in a dry-run simulation."
-            ));
-        }
+    if let Some(why) = plain_write_violation(db_type, sql) {
         return Err(format!(
-            "`{lead}` is DDL, not a DML write (`INSERT`/`UPDATE`/`DELETE`/`MERGE`), and is refused by dry-run write simulation."
+            "A trial run takes exactly one plain INSERT, UPDATE, DELETE or MERGE, and this is not one: {why}. {NOT_RUN}"
         ));
     }
-
-    // Ensure the statement is DML (`INSERT`, `UPDATE`, `DELETE`, `MERGE`, or `WITH ... <dml>`).
-    let is_dml = matches!(lead, "INSERT" | "UPDATE" | "DELETE" | "MERGE")
-        || (lead == "WITH"
-            && words
-                .iter()
-                .any(|w| matches!(w.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE")));
-
-    if !is_dml {
-        return Err(format!(
-            "Dry-run simulation only wraps DML writes (`INSERT`, `UPDATE`, `DELETE`, `MERGE`); got `{lead}`."
-        ));
-    }
-
-    let stmt = trimmed.trim_end_matches(';').trim_end();
-
-    if is_mssql_family(db_type) {
-        Ok(format!(
-            "SET XACT_ABORT ON;\nBEGIN TRANSACTION;\n{stmt};\nSELECT @@ROWCOUNT AS affected_rows;\nROLLBACK TRANSACTION;"
-        ))
-    } else if is_mysql_family(db_type) {
-        Ok(format!(
-            "START TRANSACTION;\n{stmt};\nSELECT ROW_COUNT() AS affected_rows;\nROLLBACK;"
-        ))
+    let stmt = sql.trim().trim_end_matches(';').trim_end();
+    // On lines of their own, so that a comment at the end stays one.
+    Ok(if db_type.connection_kind() == ConnectionKind::Tds {
+        format!(
+            "SET XACT_ABORT ON;\nBEGIN TRANSACTION;\n{stmt}\n;\nSELECT @@ROWCOUNT AS affected_rows;\nROLLBACK TRANSACTION;\nSELECT @@TRANCOUNT AS {OPEN_TRANSACTIONS};"
+        )
     } else {
-        // Postgres, CockroachDB, SQLite, DuckDB
-        Ok(format!("BEGIN;\n{stmt};\nROLLBACK;"))
+        format!("BEGIN;\n{stmt}\n;\nROLLBACK;")
+    })
+}
+
+/// Asks what kind of server answers, which can be another one than the
+/// connection says. SQLite is a file and needs no question.
+fn kind_query(db_type: DatabaseType) -> Option<&'static str> {
+    match db_type.connection_kind() {
+        ConnectionKind::Tds => {
+            Some("SELECT CONVERT(varchar(10), SERVERPROPERTY('EngineEdition')) AS server_kind")
+        }
+        ConnectionKind::PostgresWire => Some("SELECT version() AS server_kind"),
+        _ => None,
     }
 }
 
-/// Execute `sql` inside a rolled-back transaction against `profile` using
-/// `services.queries`, with a 10-second timeout.
+/// Whether the answer to [`kind_query`] is the database itself.
+fn is_itself(db_type: DatabaseType, answer: &str) -> bool {
+    if db_type.connection_kind() == ConnectionKind::Tds {
+        // SQL Server, Azure SQL Database, Managed Instance, Edge, and the SQL
+        // database in Fabric. Not the warehouses of Synapse and Fabric.
+        return matches!(
+            answer.trim(),
+            "1" | "2" | "3" | "4" | "5" | "8" | "9" | "12"
+        );
+    }
+    let Some(rest) = answer.trim().strip_prefix("PostgreSQL ") else {
+        return false;
+    };
+    let version = rest.split_whitespace().next().unwrap_or_default();
+    let digits = version.find(|c: char| !c.is_ascii_digit());
+    let (major, minor) = version.split_at(digits.unwrap_or(version.len()));
+    let released = minor.chars().all(|c| c.is_ascii_digit() || c == '.')
+        || ["beta", "rc", "devel"]
+            .iter()
+            .any(|own| minor.starts_with(own));
+    let lower = rest.to_ascii_lowercase();
+    major.parse::<u32>().is_ok_and(|major| major >= 9)
+        && released
+        && !minor.contains('-')
+        && ![
+            "cloudberry",
+            "cockroach",
+            "crate",
+            "gaussdb",
+            "greenplum",
+            "materialize",
+            "redshift",
+            "risingwave",
+            "warehousepg",
+            "yugabyte",
+            "-yb-",
+        ]
+        .iter()
+        .any(|other| lower.contains(other))
+}
+
+/// Refuses a server that is not the database the connection says, or that
+/// does not tell.
+async fn check_server(services: &Services, profile: &ConnectionProfile) -> Result<(), String> {
+    let Some(query) = kind_query(profile.database_type) else {
+        return Ok(());
+    };
+    let run = run_batch(services, profile, query, 1).await;
+    if let Err(error) = run.end {
+        return Err(format!(
+            "SQLly could not find out what kind of server this is: {error}. {NOT_RUN}"
+        ));
+    }
+    let answer = run.sample_rows.first().and_then(|row| row.first());
+    if !answer.is_some_and(|answer| is_itself(profile.database_type, answer)) {
+        return Err(format!(
+            "This server is not known to be {}, so SQLly can't be sure that a rollback undoes everything there. {NOT_RUN}",
+            profile.database_type.display_name()
+        ));
+    }
+    Ok(())
+}
+
+/// What a batch returned, and whether it ran to its end.
+struct BatchRun {
+    sample_columns: Vec<String>,
+    sample_rows: Vec<Vec<String>>,
+    returned_rows: u64,
+    affected_rows: Option<u64>,
+    /// What the last result said, if it was the report on open transactions.
+    open_transactions: Option<u64>,
+    end: Result<(), String>,
+}
+
+/// One result of a batch.
+#[derive(Default)]
+struct Answer {
+    columns: Vec<String>,
+    first_rows: Vec<Vec<CellValue>>,
+    returned_rows: u64,
+}
+
+impl Answer {
+    fn number(&self) -> Option<u64> {
+        self.first_rows.first()?.first().and_then(cell_to_u64)
+    }
+}
+
+async fn run_batch(
+    services: &Services,
+    profile: &ConnectionProfile,
+    batch: &str,
+    max_sample_rows: usize,
+) -> BatchRun {
+    let mut run = BatchRun {
+        sample_columns: Vec::new(),
+        sample_rows: Vec::new(),
+        returned_rows: 0,
+        affected_rows: None,
+        open_transactions: None,
+        end: Err("the connection ended before the server had finished".into()),
+    };
+    // A session of its own for each trial run.
+    let lane = format!("{EPHEMERAL_LANE_PREFIX}trial-run-{}", uuid::Uuid::new_v4());
+    let timed_out = || Err("the server did not finish within 10 seconds".to_string());
+    let started = tokio::time::timeout(
+        SIMULATION_TIMEOUT,
+        services
+            .queries
+            .execute_in_session(profile, Some(&lane), batch, 256),
+    )
+    .await;
+    let handle = match started {
+        Ok(Ok(handle)) => handle,
+        Ok(Err(error)) => {
+            run.end = Err(error.to_string());
+            return run;
+        }
+        Err(_) => {
+            run.end = timed_out();
+            return run;
+        }
+    };
+    let task_id = handle.task_id.clone();
+    let mut events = handle.events;
+    // By number: results are announced on another channel than their rows, so
+    // the last one announced need not be the one that rows belong to.
+    let mut answers: BTreeMap<usize, Answer> = BTreeMap::new();
+    let mut row_counts: Vec<u64> = Vec::new();
+
+    let drain = tokio::time::timeout(SIMULATION_TIMEOUT, async {
+        while let Some(event) = events.recv().await {
+            match event {
+                QueryEvent::ResultSet { index, columns } => {
+                    answers.entry(index).or_default().columns =
+                        columns.into_iter().map(|c| c.name).collect();
+                }
+                QueryEvent::Rows { index, rows } => {
+                    let answer = answers.entry(index).or_default();
+                    answer.returned_rows += rows.len() as u64;
+                    let room = max_sample_rows.max(1) - answer.first_rows.len();
+                    answer.first_rows.extend(rows.into_iter().take(room));
+                }
+                QueryEvent::RowCount { rows_affected, .. } => {
+                    row_counts.push(rows_affected);
+                }
+                QueryEvent::Error { message } => {
+                    run.end = Err(message);
+                    break;
+                }
+                // Only now has the last statement, the ROLLBACK, run too.
+                QueryEvent::Completed { .. } => {
+                    run.end = Ok(());
+                    break;
+                }
+                QueryEvent::Cancelled => {
+                    run.end = Err("it was stopped before the server had finished".into());
+                    break;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await;
+    if drain.is_err() {
+        let _ = services.queries.cancel(&task_id).await;
+        run.end = timed_out();
+    }
+    // On SQL Server the batch ends with two results of its own. Told by their
+    // place, because the change may return a column of the same name.
+    let mut answers: Vec<Answer> = answers.into_values().collect();
+    let mut explicit_affected = None;
+    if answers
+        .last()
+        .is_some_and(|a| a.columns == [OPEN_TRANSACTIONS])
+    {
+        run.open_transactions = answers.pop().and_then(|a| a.number());
+        if answers
+            .last()
+            .is_some_and(|a| a.columns == ["affected_rows"])
+        {
+            explicit_affected = answers.pop().and_then(|a| a.number());
+        }
+    }
+    if let Some(sample) = answers.into_iter().find(|a| a.returned_rows > 0) {
+        run.returned_rows = sample.returned_rows;
+        run.sample_columns = sample.columns;
+        run.sample_rows = sample
+            .first_rows
+            .iter()
+            .take(max_sample_rows)
+            .map(|row| row.iter().map(cell_to_string).collect())
+            .collect();
+    }
+    if run.end.is_ok() {
+        // The app forwards only a part of a large result, so the driver's count
+        // can be higher than the rows that came. `BEGIN` and `ROLLBACK` report 0.
+        let returned = (run.returned_rows > 0).then_some(run.returned_rows);
+        run.affected_rows = explicit_affected.or(row_counts.iter().copied().max().max(returned));
+    }
+    run
+}
+
+/// Runs `sql` against `profile` in a transaction that is rolled back.
 ///
 /// Callers must never invoke this on a production connection.
 pub async fn simulate_write(
@@ -177,31 +311,32 @@ pub async fn simulate_write(
     max_sample_rows: usize,
 ) -> WriteSimulationResult {
     let started = Instant::now();
+    let mut sim_profile = profile.clone();
+    sim_profile.enforce_read_only = false;
+    sim_profile.block_all_but_select = false;
+    // The batch has its own rollback.
+    sim_profile.auto_wrap_rollback = false;
 
-    if !supports_dry_run(profile.database_type) {
-        return WriteSimulationResult {
-            supported: false,
-            rolled_back: false,
-            affected_rows: None,
-            error: Some(format!(
-                "Dry-run write simulation is not supported for engine `{:?}`.",
-                profile.database_type
+    let allowed = build_dry_run_batch(sql, profile.database_type).and_then(|batch| {
+        match apply_connection_policy_for(&sim_profile, &batch) {
+            Ok(_) => Ok(batch),
+            Err(error) => Err(format!(
+                "This connection does not allow a trial run: {error}. {NOT_RUN}"
             )),
-            sample_columns: Vec::new(),
-            sample_rows: Vec::new(),
-            notes: Vec::new(),
-            duration_ms: started.elapsed().as_millis() as u64,
-        };
-    }
-
-    let batch = match build_dry_run_batch(sql, profile.database_type) {
-        Ok(b) => b,
-        Err(err) => {
+        }
+    });
+    let checked = match allowed {
+        Ok(batch) => check_server(services, &sim_profile).await.map(|()| batch),
+        Err(why) => Err(why),
+    };
+    let batch = match checked {
+        Ok(batch) => batch,
+        Err(why) => {
             return WriteSimulationResult {
-                supported: true,
+                supported: false,
                 rolled_back: false,
                 affected_rows: None,
-                error: Some(err),
+                error: Some(why),
                 sample_columns: Vec::new(),
                 sample_rows: Vec::new(),
                 notes: Vec::new(),
@@ -210,138 +345,35 @@ pub async fn simulate_write(
         }
     };
 
-    let mut sim_profile = profile.clone();
-    sim_profile.enforce_read_only = false;
-    sim_profile.block_all_but_select = false;
-
-    let exec_res = tokio::time::timeout(
-        SIMULATION_TIMEOUT,
-        services.queries.execute(&sim_profile, &batch, 256),
-    )
-    .await;
-
-    let handle = match exec_res {
-        Ok(Ok(h)) => h,
-        Ok(Err(err)) => {
-            return WriteSimulationResult {
-                supported: true,
-                rolled_back: true,
-                affected_rows: None,
-                error: Some(err.to_string()),
-                sample_columns: Vec::new(),
-                sample_rows: Vec::new(),
-                notes: vec!["Statement failed before commit; no changes persisted.".into()],
-                duration_ms: started.elapsed().as_millis() as u64,
-            };
-        }
-        Err(_) => {
-            return WriteSimulationResult {
-                supported: true,
-                rolled_back: true,
-                affected_rows: None,
-                error: Some("Dry-run simulation timed out after 10s.".into()),
-                sample_columns: Vec::new(),
-                sample_rows: Vec::new(),
-                notes: vec!["Connection closed without committing.".into()],
-                duration_ms: started.elapsed().as_millis() as u64,
-            };
-        }
-    };
-
-    let task_id = handle.task_id.clone();
-    let mut events = handle.events;
-
-    let mut current_cols: Vec<String> = Vec::new();
-    let mut sample_columns: Vec<String> = Vec::new();
-    let mut sample_rows: Vec<Vec<String>> = Vec::new();
-    let mut returned_row_total: u64 = 0;
-    let mut explicit_affected: Option<u64> = None;
-    let mut row_counts: Vec<u64> = Vec::new();
-    let mut error: Option<String> = None;
-    let mut notes: Vec<String> = Vec::new();
-
-    let drain = tokio::time::timeout(SIMULATION_TIMEOUT, async {
-        while let Some(event) = events.recv().await {
-            match event {
-                QueryEvent::ResultSet { columns, .. } => {
-                    current_cols = columns.into_iter().map(|c| c.name).collect();
-                }
-                QueryEvent::Rows { rows, .. } => {
-                    let is_affected_set = current_cols.len() == 1
-                        && current_cols[0].eq_ignore_ascii_case("affected_rows");
-                    if is_affected_set {
-                        if let Some(first_row) = rows.first()
-                            && let Some(cell) = first_row.first()
-                        {
-                            explicit_affected = cell_to_u64(cell);
-                        }
-                    } else {
-                        if sample_columns.is_empty() {
-                            sample_columns = current_cols.clone();
-                        }
-                        for row in rows {
-                            returned_row_total += 1;
-                            if sample_rows.len() < max_sample_rows {
-                                sample_rows.push(row.iter().map(cell_to_string).collect());
-                            }
-                        }
-                    }
-                }
-                QueryEvent::RowCount { rows_affected, .. } => {
-                    row_counts.push(rows_affected);
-                }
-                QueryEvent::Error { message } => {
-                    error = Some(message);
-                    break;
-                }
-                QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
-                _ => {}
-            }
-        }
-    })
-    .await;
-
-    if drain.is_err() {
-        let _ = services.queries.cancel(&task_id).await;
-        error = Some("Dry-run simulation timed out after 10s; transaction rolled back.".into());
+    let mut run = run_batch(services, &sim_profile, &batch, max_sample_rows).await;
+    if profile.database_type.connection_kind() == ConnectionKind::Tds
+        && run.end.is_ok()
+        && run.open_transactions != Some(0)
+    {
+        run.end = Err("the server did not report the end of the transaction".into());
     }
-
-    let affected_rows = if error.is_some() {
-        None
-    } else if let Some(n) = explicit_affected {
-        Some(n)
-    } else if returned_row_total > 0 {
-        Some(returned_row_total)
+    let rolled_back = run.end.is_ok();
+    let note = if rolled_back {
+        ROLLED_BACK
     } else {
-        // `BEGIN` and `ROLLBACK` both report 0 affected rows, so the maximum
-        // across all RowCount events in the batch is the DML statement's exact count.
-        row_counts.iter().copied().max()
+        UNCONFIRMED
     };
-
-    if error.is_none() {
-        notes.push(
-            "Transaction executed and rolled back cleanly; database state is unchanged.".into(),
-        );
-        if returned_row_total > sample_rows.len() as u64 {
-            notes.push(format!(
-                "Sample output truncated to {} of {} returned rows.",
-                sample_rows.len(),
-                returned_row_total
-            ));
-        }
-    } else {
-        notes.push(
-            "Statement errored inside rolled-back transaction; database state is unchanged.".into(),
-        );
+    let mut notes = vec![note.to_string()];
+    let returned_rows = run.returned_rows.max(run.affected_rows.unwrap_or(0));
+    if rolled_back && run.returned_rows > 0 && returned_rows > run.sample_rows.len() as u64 {
+        notes.push(format!(
+            "Sample output truncated to {} of {} returned rows.",
+            run.sample_rows.len(),
+            returned_rows
+        ));
     }
-
     WriteSimulationResult {
         supported: true,
-        rolled_back: true,
-        affected_rows,
-        error,
-        sample_columns,
-        sample_rows,
+        rolled_back,
+        affected_rows: run.affected_rows,
+        error: run.end.err(),
+        sample_columns: run.sample_columns,
+        sample_rows: run.sample_rows,
         notes,
         duration_ms: started.elapsed().as_millis() as u64,
     }
@@ -353,7 +385,11 @@ pub fn format_simulation_markdown(res: &WriteSimulationResult) -> String {
     out.push_str(&format!(
         "- **Supported:** {}\n- **Rolled back:** {}\n- **Duration:** {} ms\n",
         if res.supported { "yes" } else { "no" },
-        if res.rolled_back { "yes" } else { "no" },
+        if res.rolled_back {
+            "yes"
+        } else {
+            "not confirmed"
+        },
         res.duration_ms
     ));
     if let Some(n) = res.affected_rows {
@@ -418,222 +454,15 @@ fn cell_to_u64(cell: &CellValue) -> Option<u64> {
     }
 }
 
-/// Extract uppercased identifier/keyword words outside string literals and
-/// `--` / `/* */` comments.
-fn extract_sql_words(sql: &str) -> Vec<String> {
-    let bytes = sql.as_bytes();
-    let mut words = Vec::new();
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'\'' {
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\'' {
-                    i += 1;
-                    if i < bytes.len() && bytes[i] == b'\'' {
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                } else {
-                    i += 1;
-                }
-            }
-        } else if b == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            i += 2;
-            while i < bytes.len() {
-                if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-                    i += 2;
-                    break;
-                }
-                i += 1;
-            }
-        } else if b.is_ascii_alphabetic() || b == b'_' {
-            let start = i;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            words.push(sql[start..i].to_ascii_uppercase());
-        } else {
-            i += 1;
-        }
+/// What a pretend server answers to [`kind_query`], if `sql` asks that.
+#[cfg(test)]
+pub(crate) fn kind_answer(sql: &str) -> Option<&'static str> {
+    if sql.ends_with("'EngineEdition')) AS server_kind") {
+        return Some("3");
     }
-
-    words
+    (sql == "SELECT version() AS server_kind").then_some("PostgreSQL 16.4 on x86_64, 64-bit")
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use sqlly_core::{SecretProvider, SecretRef};
-
-    fn sqlite_profile(path: &std::path::Path) -> ConnectionProfile {
-        let mut profile = ConnectionProfile::sql_login(
-            "sim-test",
-            path.to_string_lossy().as_ref(),
-            "",
-            SecretRef {
-                provider: SecretProvider::InMemory,
-                key: String::new(),
-            },
-        );
-        profile.database_type = DatabaseType::Sqlite;
-        profile
-    }
-
-    #[test]
-    fn supports_dry_run_matches_transactional_engines() {
-        for db in [
-            DatabaseType::Postgres,
-            DatabaseType::CockroachDb,
-            DatabaseType::SqlServer,
-            DatabaseType::AzureSqlDatabase,
-            DatabaseType::MySql,
-            DatabaseType::MariaDb,
-            DatabaseType::Sqlite,
-            DatabaseType::DuckDb,
-        ] {
-            assert!(supports_dry_run(db), "expected dry-run support for {db:?}");
-        }
-        assert!(!supports_dry_run(DatabaseType::ClickHouse));
-        assert!(!supports_dry_run(DatabaseType::Redis));
-        assert!(!supports_dry_run(DatabaseType::Kusto));
-    }
-
-    #[test]
-    fn build_dry_run_batch_wraps_per_dialect_and_rejects_unsafe_input() {
-        let pg = build_dry_run_batch(
-            "UPDATE users SET active = false WHERE id = 1;",
-            DatabaseType::Postgres,
-        )
-        .unwrap();
-        assert!(pg.starts_with("BEGIN;\n"));
-        assert!(pg.ends_with("\nROLLBACK;"));
-
-        let mssql =
-            build_dry_run_batch("DELETE FROM users WHERE id = 1", DatabaseType::SqlServer).unwrap();
-        assert!(mssql.contains("SET XACT_ABORT ON;"));
-        assert!(mssql.contains("SELECT @@ROWCOUNT AS affected_rows;"));
-        assert!(mssql.ends_with("ROLLBACK TRANSACTION;"));
-
-        let mysql =
-            build_dry_run_batch("INSERT INTO users (id) VALUES (1)", DatabaseType::MySql).unwrap();
-        assert!(mysql.starts_with("START TRANSACTION;"));
-        assert!(mysql.contains("SELECT ROW_COUNT() AS affected_rows;"));
-        assert!(mysql.ends_with("ROLLBACK;"));
-
-        // Rejects transaction control
-        assert!(
-            build_dry_run_batch("BEGIN; UPDATE t SET x = 1; COMMIT;", DatabaseType::Postgres)
-                .is_err()
-        );
-        assert!(
-            build_dry_run_batch("UPDATE t SET x = 1; ROLLBACK;", DatabaseType::Postgres).is_err()
-        );
-
-        // Rejects MySQL implicit-commit DDL
-        let ddl_err = build_dry_run_batch("DROP TABLE users", DatabaseType::MySql).unwrap_err();
-        assert!(ddl_err.contains("implicit COMMIT"));
-        assert!(
-            build_dry_run_batch("ALTER TABLE users ADD COLUMN x INT", DatabaseType::MariaDb)
-                .is_err()
-        );
-        assert!(build_dry_run_batch("TRUNCATE TABLE users", DatabaseType::MySql).is_err());
-
-        // Rejects SELECT
-        assert!(build_dry_run_batch("SELECT * FROM users", DatabaseType::Postgres).is_err());
-    }
-
-    #[tokio::test]
-    async fn simulate_write_on_real_sqlite_reports_counts_errors_and_leaves_table_unchanged() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("simulate.db");
-        {
-            let conn = rusqlite::Connection::open(&db_path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE items (
-                    id INTEGER PRIMARY KEY,
-                    name TEXT NOT NULL UNIQUE,
-                    qty INTEGER NOT NULL CHECK (qty >= 0)
-                );
-                INSERT INTO items (id, name, qty) VALUES (1, 'apple', 10), (2, 'pear', 20);",
-            )
-            .unwrap();
-        }
-
-        let services = Services::new();
-        let profile = sqlite_profile(&db_path);
-
-        // 1. INSERT dry-run
-        let ins = simulate_write(
-            &services,
-            &profile,
-            "INSERT INTO items (id, name, qty) VALUES (3, 'plum', 5), (4, 'fig', 8)",
-            10,
-        )
-        .await;
-        assert!(ins.supported);
-        assert!(ins.rolled_back);
-        assert_eq!(ins.error, None);
-        assert_eq!(ins.affected_rows, Some(2));
-
-        // 2. UPDATE with RETURNING * dry-run
-        let upd = simulate_write(
-            &services,
-            &profile,
-            "UPDATE items SET qty = qty + 1 WHERE id <= 2 RETURNING id, name, qty",
-            10,
-        )
-        .await;
-        assert!(upd.rolled_back);
-        assert_eq!(upd.error, None);
-        assert_eq!(upd.affected_rows, Some(2));
-        assert_eq!(upd.sample_columns, vec!["id", "name", "qty"]);
-        assert_eq!(upd.sample_rows.len(), 2);
-        assert_eq!(upd.sample_rows[0], vec!["1", "apple", "11"]);
-
-        // 3. DELETE dry-run
-        let del = simulate_write(&services, &profile, "DELETE FROM items WHERE id = 2", 10).await;
-        assert!(del.rolled_back);
-        assert_eq!(del.error, None);
-        assert_eq!(del.affected_rows, Some(1));
-
-        // 4. Constraint violation returns error cleanly
-        let viol = simulate_write(
-            &services,
-            &profile,
-            "INSERT INTO items (id, name, qty) VALUES (99, 'apple', -5)",
-            10,
-        )
-        .await;
-        assert!(viol.rolled_back);
-        assert!(viol.error.is_some());
-        assert_eq!(viol.affected_rows, None);
-
-        // 5. Verify the SQLite table is 100% UNCHANGED!
-        let conn = rusqlite::Connection::open(&db_path).unwrap();
-        let mut stmt = conn
-            .prepare("SELECT id, name, qty FROM items ORDER BY id")
-            .unwrap();
-        let rows: Vec<(i64, String, i64)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .unwrap()
-            .map(|r| r.unwrap())
-            .collect();
-        assert_eq!(
-            rows,
-            vec![(1, "apple".to_string(), 10), (2, "pear".to_string(), 20),]
-        );
-
-        let md = format_simulation_markdown(&upd).replace("\r\n", "\n");
-        assert!(md.contains("# Write Simulation (Dry-Run)"));
-        assert!(md.contains("**Affected rows:** 2"));
-        assert!(md.contains("| 1 | apple | 11 |"));
-    }
-}
+#[path = "simulate_tests.rs"]
+mod tests;

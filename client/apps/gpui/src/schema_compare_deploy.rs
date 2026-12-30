@@ -131,6 +131,8 @@ impl EventEmitter<ToolDialogEvent> for SchemaCompareDeployDialog {}
 
 pub struct SchemaCompareDeployDialog {
     context: ToolDialogContext,
+    /// Asked again when the deploy starts: an unlock can end meanwhile.
+    production: crate::tool_dialog::ProductionLock,
     page: Page,
     model: DeployModel,
     script: String,
@@ -149,11 +151,13 @@ impl SchemaCompareDeployDialog {
     pub fn new(
         context: ToolDialogContext,
         request: DeployRequest,
+        production: crate::tool_dialog::ProductionLock,
         _window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
         Self {
             context,
+            production,
             page: Page::Review,
             model: request.model,
             script: request.script,
@@ -178,6 +182,19 @@ impl SchemaCompareDeployDialog {
             cx.emit(ToolDialogEvent::Status {
                 level: StatusLevel::Info,
                 message: reason,
+            });
+            return;
+        }
+        let refusal = if self.production.is_locked(cx) {
+            let key = "shell.tools.schema_deploy_production_locked";
+            Some(crate::localization::text(key))
+        } else {
+            crate::mutation_review::direct_write_refusal(&self.context.profile)
+        };
+        if let Some(message) = refusal {
+            cx.emit(ToolDialogEvent::Status {
+                level: StatusLevel::Error,
+                message,
             });
             return;
         }
@@ -219,7 +236,9 @@ impl SchemaCompareDeployDialog {
         });
 
         let async_cx_run = async_cx.clone();
+        let running = crate::quit_question::begin_job("explorer.schema_deploy.title", cx);
         cx.spawn(async move |_this, _cx| {
+            let _running = running;
             let reader = ChunkReader::new(Cursor::new(script.into_bytes()));
             let outcome = run_script(
                 services.queries.as_ref(),
@@ -485,5 +504,65 @@ mod tests {
     fn warning_mentions_manual_steps() {
         let warning = model(1, 2, true, true).warning().unwrap();
         assert!(warning.contains("manual review"));
+    }
+
+    #[gpui::test]
+    fn nothing_is_deployed_to_a_select_only_connection(cx: &mut gpui::TestAppContext) {
+        cx.dispatcher.allow_parking();
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let (_dir, _store, cases) = crate::mutation_review::select_only_cases(DatabaseType::Sqlite);
+        for (from, profile, select_only) in cases {
+            let context = ToolDialogContext::new(profile, sqlly_services::Services::new());
+            let request = DeployRequest {
+                script: "CREATE TABLE t (id INTEGER);".into(),
+                model: model(1, 0, false, true),
+            };
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let (production, _) = crate::tool_dialog::test_production_lock();
+                SchemaCompareDeployDialog::new(context, request, production, window, cx)
+            });
+            view.update(cx, |view, cx| {
+                view.start_run(cx);
+                assert_eq!(view.running, !select_only, "{from}");
+                assert_eq!(view.page == Page::Review, select_only, "{from}");
+                view.cancel.iter().for_each(|cancel| cancel.cancel());
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn nothing_is_deployed_once_production_is_locked_again(cx: &mut gpui::TestAppContext) {
+        use sqlly_intel::query::safety::ProductionDecision;
+        cx.dispatcher.allow_parking();
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        for (decision, refused) in [
+            (ProductionDecision::NotProduction, false),
+            (ProductionDecision::WritesUnlocked, false),
+            (ProductionDecision::ReadOnly, true),
+        ] {
+            let context = crate::tool_dialog::unreachable_tool_context(DatabaseType::Postgres);
+            let request = DeployRequest {
+                script: "CREATE TABLE t (id INTEGER);".into(),
+                model: model(1, 0, false, true),
+            };
+            let (production, now) = crate::tool_dialog::test_production_lock();
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                SchemaCompareDeployDialog::new(context, request, production, window, cx)
+            });
+            now.set(decision);
+            view.update(cx, |view, cx| {
+                view.start_run(cx);
+                assert_eq!(view.running, !refused, "{decision:?}");
+                view.cancel.iter().for_each(|cancel| cancel.cancel());
+            });
+        }
     }
 }

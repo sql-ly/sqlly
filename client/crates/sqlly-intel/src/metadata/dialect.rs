@@ -994,7 +994,9 @@ fn mysql_sql(query: &MetadataQuery) -> String {
 
 fn sqlite_sql(query: &MetadataQuery) -> String {
     match query {
-        MetadataQuery::Schemas => "SELECT name FROM main.pragma_database_list ORDER BY seq".to_string(),
+        // Every other listing reads only the main file, so an attached one
+        // would appear with the main file's tables.
+        MetadataQuery::Schemas => "SELECT 'main' AS name".to_string(),
         MetadataQuery::SchemaObjectCounts => "SELECT 'main' AS name, (SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%') AS object_count".to_string(),
         MetadataQuery::Tables { .. } => "SELECT 'main' AS schema_name, name, NULL AS create_date, NULL AS modify_date FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name".to_string(),
         MetadataQuery::ObjectComments {
@@ -1063,7 +1065,7 @@ fn sqlite_sql(query: &MetadataQuery) -> String {
             table = lit(table),
             name = lit(name)
         ),
-        MetadataQuery::Databases => "SELECT name, 'ONLINE' AS state_desc, NULL AS compatibility_level FROM main.pragma_database_list ORDER BY seq".to_string(),
+        MetadataQuery::Databases => "SELECT name, 'ONLINE' AS state_desc, NULL AS compatibility_level FROM main.pragma_database_list WHERE name = 'main'".to_string(),
         MetadataQuery::ServerCapability => "SELECT sqlite_version() AS product_version, 'SQLite' AS edition, NULL AS engine_edition, NULL AS product_level, NULL AS product_update_level, NULL AS machine_name, 0 AS integrated_security_only".to_string(),
         MetadataQuery::TypeDetail { .. } => "SELECT '' AS schema_name, '' AS name, '' AS base_type, -1 AS max_length, 0 AS precision, 0 AS scale, 0 AS is_nullable WHERE 1 = 0".to_string(),
         MetadataQuery::TableGeneral { table, .. } => format!(

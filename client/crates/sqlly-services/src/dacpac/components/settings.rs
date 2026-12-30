@@ -194,10 +194,12 @@ pub fn settings_path() -> PathBuf {
 
 /// `<local data>/SQLLY/dacpac-components`: per machine, never synced.
 pub fn default_components_folder() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("SQLLY")
-        .join("dacpac-components")
+    components_folder_in(&dirs::data_local_dir().unwrap_or_else(std::env::temp_dir))
+}
+
+/// The same below another base folder. "Clear all data" asks here too.
+pub fn components_folder_in(data_local: &Path) -> PathBuf {
+    data_local.join("SQLLY").join("dacpac-components")
 }
 
 fn non_empty(path: &Option<PathBuf>) -> Option<PathBuf> {

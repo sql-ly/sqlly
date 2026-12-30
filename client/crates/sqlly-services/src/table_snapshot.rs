@@ -13,8 +13,9 @@ fn snapshot_message(key: &'static str, fallback: impl Into<String>) -> DisplayMe
     DisplayMessage::new(key, fallback)
 }
 use sqlly_intel::metadata::MetadataQuery;
+use sqlly_intel::metadata::column_properties::{column_properties_sql, lost_property};
 use sqlly_intel::metadata::ddl::{
-    render_sql_type, table_foreign_keys_ddl_sql, table_primary_key_sql,
+    HIDDEN_CLR_TYPE, render_sql_type, table_foreign_keys_ddl_sql, table_primary_key_sql,
 };
 use sqlly_intel::metadata::dialect::{MetadataDialect, sql_for_engine};
 use sqlly_intel::metadata::dialect_ddl::{self, GenericDdlColumn};
@@ -226,9 +227,32 @@ pub async fn load_table_snapshot(
                 pk_constraint_name,
                 ..
             },
-        extras: column_extras,
+        extras: mut column_extras,
         warnings: mut load_warnings,
     } = load_shape_with_extras(queries, profile, database, schema, table).await?;
+    if dialect == MetadataDialect::SqlServer {
+        let sql = column_properties_sql(Some((&schema_q, table)));
+        let rows = collect_rows(queries, profile_with_db(profile, database), &sql).await;
+        let rows = rows
+            .map_err(|error| {
+                let reason = crate::masking::catalog_error(&sql, &error.to_string());
+                tracing::warn!(%reason, "cannot read masks and SPARSE");
+                load_warnings.push(
+                    snapshot_message(
+                        "services.table_snapshot.warnings.masks_unreadable",
+                        format!("Could not read which columns are masked or sparse: {reason}"),
+                    )
+                    .with_arg("detail", reason),
+                );
+            })
+            .ok();
+        for column in &columns_merged {
+            if let Some(lost) = lost_property(rows.as_deref(), &column.name) {
+                let extras = column_extras.entry(column.name.clone()).or_default();
+                extras.lost_on_alter = Some(lost);
+            }
+        }
+    }
     let (indexes, opaque_index_ddl) =
         load_indexes(queries, profile, database, &schema_q, table).await?;
     let foreign_keys =
@@ -403,11 +427,13 @@ fn tds_object_id(schema: &str, table: &str) -> String {
 fn tds_columns_sql(schema: &str, table: &str) -> String {
     let object = tds_object_id(schema, table);
     format!(
-        "SELECT c.name, t.name AS type_name, c.max_length, c.precision, c.scale, c.is_nullable, c.is_identity, \
+        "SELECT c.name, COALESCE(t.name, TYPE_NAME(c.system_type_id), '{HIDDEN_CLR_TYPE}') AS type_name, c.max_length, c.precision, c.scale, c.is_nullable, c.is_identity, \
          CONVERT(nvarchar(64), ic.seed_value) AS identity_seed, CONVERT(nvarchar(64), ic.increment_value) AS identity_increment, \
          c.is_computed, cc.definition AS computed_definition, CAST(COALESCE(cc.is_persisted, 0) AS int) AS is_persisted, \
-         c.collation_name, CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), 'Collation')) AS database_collation \
-         FROM sys.columns c JOIN sys.types t ON c.user_type_id = t.user_type_id \
+         c.collation_name, CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), 'Collation')) AS database_collation, \
+         CASE WHEN t.user_type_id IS NULL THEN 1 ELSE 0 END AS type_hidden, \
+         CASE WHEN c.xml_collection_id <> 0 THEN 1 ELSE 0 END AS has_xml_schema \
+         FROM sys.columns c LEFT JOIN sys.types t ON c.user_type_id = t.user_type_id \
          LEFT JOIN sys.identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id \
          LEFT JOIN sys.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id \
          WHERE c.object_id = {object} ORDER BY c.column_id"
@@ -976,12 +1002,16 @@ async fn load_columns(
                     let is_persisted = cell_to_bool(cells.next()).unwrap_or(false);
                     let collation = cell_to_string(cells.next());
                     let database_collation = cell_to_string(cells.next());
+                    let type_hidden = cell_to_bool(cells.next()).unwrap_or(false);
+                    let has_xml_schema = cell_to_bool(cells.next()).unwrap_or(false);
                     let mut extra = ColumnExtras {
                         collation: tds_explicit_collation(
                             collation,
                             database_collation.as_deref(),
                             is_computed,
                         ),
+                        type_hidden,
+                        has_xml_schema,
                         ..ColumnExtras::default()
                     };
                     if is_identity && let (Some(seed), Some(increment)) = (seed, increment) {
@@ -2245,6 +2275,7 @@ mod tests {
     use crate::query::QueryEvent;
     use async_trait::async_trait;
     use sqlly_core::{CellValue, SecretProvider, SecretRef};
+    use sqlly_intel::metadata::column_properties::LostProperty;
     use std::sync::Mutex;
     use tokio::sync::mpsc;
 
@@ -3248,6 +3279,7 @@ mod tests {
 
     #[tokio::test]
     async fn comment_read_failure_does_not_fail_the_snapshot() {
+        // Fails for the masks as well, which then count as unknown.
         struct FailingQueries;
         #[async_trait]
         impl QueryExecutor for FailingQueries {
@@ -3258,12 +3290,16 @@ mod tests {
                 _row_buffer: usize,
             ) -> sqlly_core::StudioResult<crate::query::QueryHandle> {
                 let (tx, rx) = mpsc::channel(16);
-                if sql.contains("extended_properties") {
+                if sql.contains("extended_properties") || sql.contains("AS is_masked") {
                     tx.send(QueryEvent::Error {
                         message: "permission denied".into(),
                     })
                     .await
                     .ok();
+                } else if sql.contains("sys.identity_columns") {
+                    let rows = vec![vec![s("id"), s("int")]];
+                    tx.send(QueryEvent::Rows { index: 0, rows }).await.ok();
+                    tx.send(QueryEvent::Completed { elapsed_ms: 1 }).await.ok();
                 } else {
                     tx.send(QueryEvent::Rows {
                         index: 0,
@@ -3293,6 +3329,16 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(
+            snap.column_extras.get("id").and_then(|e| e.lost_on_alter),
+            Some(LostProperty::Unknown)
+        );
+        let told = snap.load_warnings.iter().map(ToString::to_string);
+        let told: Vec<String> = told.filter(|w| w.contains("masked")).collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("permission denied"), "{told:?}");
+        // The script that creates the table shows it too.
+        assert!(!told[0].contains("refused"), "{told:?}");
         assert_eq!(snap.table_comment, None);
         assert!(snap.column_comments.is_empty());
         // …but the snapshot knows the descriptions are unknown, not unset.
@@ -3347,7 +3393,34 @@ mod tests {
                             s("([id]*(2))"),
                             i(1),
                         ],
+                        vec![
+                            s("phone"),
+                            s("varchar"),
+                            i(20),
+                            i(0),
+                            i(0),
+                            i(1),
+                            i(0),
+                            CellValue::Null,
+                            CellValue::Null,
+                            i(0),
+                            CellValue::Null,
+                            i(0),
+                            CellValue::Null,
+                            CellValue::Null,
+                            i(1),
+                        ],
                     ],
+                ),
+                (
+                    "AS is_masked".into(),
+                    [("id", 0), ("phone", 1)]
+                        .map(|(name, masked)| {
+                            let place = [s("dbo"), s("we'ird.table"), s(name)];
+                            let flags = [i(masked), i(0), i(3), i(16)];
+                            place.into_iter().chain(flags).collect::<Vec<_>>()
+                        })
+                        .to_vec(),
                 ),
                 ("ep.minor_id > 0".into(), vec![vec![s("id"), s("")]]),
                 ("ep.minor_id = 0".into(), vec![vec![s("")]]),
@@ -3368,6 +3441,13 @@ mod tests {
             extras.identity_seed_increment,
             Some(("1000".to_string(), "5".to_string()))
         );
+        assert!(!extras.type_hidden);
+        // Listed without a mask, masked, and not listed at all.
+        let lost = |name: &str| snap.column_extras.get(name).and_then(|e| e.lost_on_alter);
+        assert_eq!(lost("id"), None);
+        assert_eq!(lost("phone"), Some(LostProperty::Masked));
+        assert_eq!(lost("twice"), Some(LostProperty::Unknown));
+        assert!(snap.column_extras.get("phone").unwrap().type_hidden);
         let twice = snap.column_extras.get("twice").unwrap();
         assert_eq!(
             twice.generated,

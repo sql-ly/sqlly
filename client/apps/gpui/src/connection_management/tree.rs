@@ -53,7 +53,22 @@ impl ConnectionManagement {
     }
 
     pub(crate) fn refresh_tree(&mut self, cx: &mut Context<Self>) {
+        let known = self
+            .tree
+            .children_of(None)
+            .into_iter()
+            .map(|root| root.id.0.clone())
+            .collect::<HashSet<_>>();
         self.tree = Self::build_tree_with_azure(&self.azure_discoveries);
+        // A section that was not there before opens like those of a new dialog.
+        for root in self.tree.children_of(None) {
+            if !known.contains(&root.id.0) {
+                self.expanded.insert(root.id.0.clone());
+                for child in self.tree.children_of(Some(&root.id)) {
+                    self.expanded.insert(child.id.0.clone());
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -1278,16 +1293,23 @@ fn localize_tree_labels(tree: &mut ConnectionManagementTree) {
             node.label = crate::localization::text("connections.management.kusto_root");
             continue;
         }
-        let key = match node.label.as_str() {
-            "SQL Servers" => "connections.management.sql_servers_root",
-            "Unassigned Client" => "connections.management.unassigned_client",
-            "Unassigned Project" => "connections.management.unassigned_project",
-            "PRODUCTION" => "connections.management.production_environment",
-            "STAGING" => "connections.management.staging_environment",
-            "TEST" => "connections.management.test_environment",
-            "DEV" => "connections.management.dev_environment",
-            "LOCAL" => "connections.management.local_environment",
-            "UNSET" => "connections.management.unset_environment",
+        if node.kind == ConnectionManagementNodeKind::FileDatabasesRoot {
+            node.label = crate::localization::text("connections.management.files_root");
+            continue;
+        }
+        // Anything else is a name of the user's own: a folder or a client may
+        // be called "TEST".
+        use ConnectionManagementNodeKind as Kind;
+        let key = match (node.kind, node.label.as_str()) {
+            (Kind::SqlServersRoot, "SQL Servers") => "connections.management.sql_servers_root",
+            (Kind::Client, "Unassigned Client") => "connections.management.unassigned_client",
+            (Kind::Project, "Unassigned Project") => "connections.management.unassigned_project",
+            (Kind::Environment, "PRODUCTION") => "connections.management.production_environment",
+            (Kind::Environment, "STAGING") => "connections.management.staging_environment",
+            (Kind::Environment, "TEST") => "connections.management.test_environment",
+            (Kind::Environment, "DEV") => "connections.management.dev_environment",
+            (Kind::Environment, "LOCAL") => "connections.management.local_environment",
+            (Kind::Environment, "UNSET") => "connections.management.unset_environment",
             _ => continue,
         };
         node.label = crate::localization::text(key);

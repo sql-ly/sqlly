@@ -687,6 +687,15 @@ impl AppView {
                 cx.notify();
             }
             AiPanelEvent::RunSql(sql) => {
+                if self.active_profile.is_none() {
+                    let text = crate::localization::text("shell.execute.no_active_connection");
+                    self.set_status(StatusLevel::Error, text);
+                    cx.notify();
+                    return;
+                }
+                if self.tab_belongs_elsewhere(self.active_tab, cx) {
+                    self.new_tab(cx, Some(sql.clone()));
+                }
                 let proc_dialect = self.active_proc_dialect();
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                     tab.proc_mode.refresh_from_script_for(sql, proc_dialect);
@@ -730,11 +739,13 @@ impl AppView {
                 }
             }
             AiPanelEvent::ProposeWrite { sql } => {
-                if let Some(profile) = self.active_profile.as_ref() {
-                    self.agent_write_grant =
-                        Some(crate::agent_grant::WriteGrant::new(sql.as_str(), profile));
-                }
+                let grant = self
+                    .active_profile
+                    .as_ref()
+                    .map(|profile| crate::agent_grant::WriteGrant::new(sql.as_str(), profile));
                 self.new_tab(cx, Some(sql.clone()));
+                let tab_id = self.tabs.get(self.active_tab).map(|tab| tab.id.clone());
+                self.agent_write_grant = tab_id.zip(grant);
                 self.execute_query_with_origin(
                     self.active_tab,
                     super::execute::ExecuteOrigin::AgentGrant { sql: sql.clone() },
@@ -970,7 +981,8 @@ impl AppView {
         let followed = super::fk_follow::followed_values(editor, &failure.sql);
         let sql = super::fk_follow::without(&followed, &failure.sql);
         let error = super::fk_follow::without(&followed, &failure.error);
-        let error = crate::ai_history_prompt::MaskedText::new(&masking, &sql, &error);
+        let engine = failure.source.only_engine();
+        let error = crate::ai_history_prompt::MaskedText::new(&masking, engine, &sql, &error);
         failure.error = error.to_string();
         // The context quotes the statement as it ran, with a followed key.
         let context = (sql == failure.sql)
@@ -1121,11 +1133,12 @@ impl AppView {
         cx.notify();
     }
 
-    fn activate_tab_for_ai_fix(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn activate_tab_for_ai_fix(&mut self, index: usize, cx: &mut Context<Self>) {
         self.active_tab = index;
         self.record_tab_activation(index);
         self.retarget_same_buffer_view(cx);
         self.sync_toolbar_to_active_tab();
+        self.sync_connection_to_active_tab(cx);
     }
 
     /// Open the AI drawer seeded with a digest of the captured execution plan
@@ -1185,7 +1198,8 @@ impl AppView {
         let error = run.error.as_deref().map(|error| {
             let known = super::fk_follow::without(&followed, &sql);
             let error = super::fk_follow::without(&followed, error);
-            crate::ai_history_prompt::MaskedText::new(&masking, &known, &error)
+            let engine = run.source.only_engine();
+            crate::ai_history_prompt::MaskedText::new(&masking, engine, &known, &error)
         });
         let outcome = if error.is_some() {
             "failed"

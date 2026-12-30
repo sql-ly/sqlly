@@ -255,7 +255,13 @@ impl IndexLabView {
             (None, Some(error)) => Some(rehearsal_validation_text(*error)),
             (None, None) => None,
         }?;
-        Some(warning_text(text))
+        Some(
+            div()
+                .px(px(Theme::scaled(12.0)))
+                .py(px(Theme::scaled(4.0)))
+                .child(warning_text(text))
+                .into_any_element(),
+        )
     }
 
     pub(super) fn estimated_work(&self) -> String {
@@ -311,7 +317,7 @@ impl IndexLabView {
                 .child(field(
                     "lance.index_lab.metric_label",
                     Select::new(&self.metric_select)
-                        .w(px(Theme::scaled(110.0)))
+                        .w(px(Theme::scaled(200.0)))
                         .into_any_element(),
                 ))
                 .child(field(
@@ -393,14 +399,6 @@ impl IndexLabView {
             .zip(self.lane_inputs.iter())
             .filter(|(lane, inputs)| lane.id == inputs.id)
             .collect();
-        // One label column as wide as the widest lane name (and its
-        // heading), in whole points, so every row's inputs line up.
-        let label_width = lane_label_width(
-            lanes
-                .iter()
-                .map(|(lane, _)| super::text::configuration_label(&lane.id)),
-            cx,
-        );
         for (index, (lane, inputs)) in lanes.iter().enumerate() {
             let id = lane.id.clone();
             body = body.child(
@@ -411,13 +409,8 @@ impl IndexLabView {
                     .gap(px(Theme::scaled(8.0)))
                     .child(field(
                         "lance.index_lab.lane_id_column",
-                        div()
-                            .w(px(label_width))
-                            .h(px(Theme::scaled(28.0)))
-                            .flex()
-                            .items_center()
-                            .text_size(px(Theme::font_size_ratio(0.85)))
-                            .child(super::text::configuration_label(&lane.id))
+                        Input::new(&inputs.name)
+                            .w(px(Theme::scaled(190.0)))
                             .into_any_element(),
                     ))
                     .child(field(
@@ -510,9 +503,6 @@ impl IndexLabView {
                     .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
                 ),
         );
-        if let Some(element) = self.render_validation() {
-            body = body.child(element);
-        }
         if let Some(prepared) = &self.prepared {
             body = body.child(section_label("lance.index_lab.sample_label"));
             body = body.child(div().text_size(px(Theme::font_size_ratio(0.85))).child(
@@ -564,7 +554,10 @@ impl IndexLabView {
 
     pub(super) fn render_results(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.report.is_none() {
-            return self.render_empty("lance.index_lab.no_report");
+            return div()
+                .px(px(Theme::scaled(12.0)))
+                .child(self.render_empty("lance.index_lab.no_report"))
+                .into_any_element();
         }
         let mut body = div()
             .flex()
@@ -677,11 +670,13 @@ impl IndexLabView {
                 .flex_wrap()
                 .items_center()
                 .gap(px(Theme::scaled(8.0)))
-                .child(
-                    div()
-                        .flex_1()
-                        .child(section_label("lance.index_lab.queries_label")),
-                )
+                .child(div().flex_1().child(match &self.selected_configuration {
+                    Some(id) => section_text(crate::localization::format(
+                        "lance.index_lab.queries_for_label",
+                        &[("configuration", &super::text::configuration_label(id))],
+                    )),
+                    None => section_label("lance.index_lab.queries_label"),
+                }))
                 // Clean queries are folded away until asked for; the toggle
                 // only shows when there are some to fold.
                 .children((problem_queries < self.query_rows.len()).then(|| {
@@ -721,9 +716,6 @@ impl IndexLabView {
             None if !self.query_rows.is_empty() => empty_text("lance.index_lab.queries_all_clean"),
             None => empty_text("lance.index_lab.no_queries"),
         });
-        if let Some(element) = self.render_validation() {
-            body = body.child(element);
-        }
         div()
             .flex()
             .flex_col()
@@ -789,32 +781,4 @@ fn sampling_field(label_key: &'static str, control: AnyElement) -> AnyElement {
         )
         .child(control)
         .into_any_element()
-}
-
-/// The lane-name column's width in whole points: the widest of the lane
-/// names (at the row's text size) and the column heading (at the field
-/// label size), so the inputs after it start at the same x on every row
-/// instead of shifting with each name's length.
-fn lane_label_width(labels: impl Iterator<Item = String>, cx: &App) -> f32 {
-    let text_system = cx.text_system();
-    let font_id = text_system.resolve_font(&Theme::ui_font());
-    let width = |text: &str, ratio: f32| -> f32 {
-        let size = px(Theme::font_size_ratio(ratio));
-        text.chars()
-            .map(|ch| {
-                text_system
-                    .advance(font_id, size, ch)
-                    .map_or(0.0, |advance| f32::from(advance.width))
-            })
-            .sum()
-    };
-    let heading = width(
-        &crate::localization::text("lance.index_lab.lane_id_column"),
-        0.8,
-    );
-    let widest = labels
-        .map(|label| width(&label, 0.85))
-        .fold(heading, f32::max);
-    // A point of slack for kerning the per-glyph sum does not see.
-    (widest + Theme::scaled(1.0)).ceil()
 }

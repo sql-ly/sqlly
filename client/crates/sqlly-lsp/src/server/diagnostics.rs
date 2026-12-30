@@ -175,6 +175,7 @@ fn issue_code_label(code: sqlly_ai::catalog::SqlIssueCode) -> &'static str {
         ParseError => "ParseError",
         EmptyStatement => "EmptyStatement",
         MultipleStatements => "MultipleStatements",
+        ChangeInsideStatement => "ChangeInsideStatement",
         UnresolvedTable => "UnresolvedTable",
         AmbiguousTable => "AmbiguousTable",
         UnresolvedColumn => "UnresolvedColumn",

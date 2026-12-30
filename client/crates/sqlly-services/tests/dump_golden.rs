@@ -10,8 +10,8 @@ use sqlly_core::{
 use sqlly_lang::sqlmodel::DatabaseType;
 use sqlly_services::{
     BulkColumnRow, DefaultCatalogService, DefaultIntellisense, DumpContent, DumpLayout,
-    DumpOptions, ForeignKeyRow, MetadataNode, MetadataService, QueryEvent, QueryExecutor,
-    QueryHandle, Services, run_database_dump,
+    DumpOptions, DumpPhase, DumpProgress, ForeignKeyRow, MetadataNode, MetadataService, QueryEvent,
+    QueryExecutor, QueryHandle, Services, run_database_dump,
 };
 use sqlly_testkit::golden::GoldenTest;
 use tempfile::tempdir;
@@ -46,10 +46,13 @@ impl MetadataService for FakeMetadata {
     async fn list_views(
         &self,
         _profile: &ConnectionProfile,
-        _database: &str,
+        database: &str,
         _schema: Option<&str>,
     ) -> StudioResult<Vec<MetadataNode>> {
-        Ok(Vec::new())
+        Ok(match database {
+            "with_view" => vec![MetadataNode::new("totals", ObjectKind::View).with_schema("dbo")],
+            _ => Vec::new(),
+        })
     }
 
     async fn list_programmable_objects(
@@ -168,6 +171,8 @@ struct FakeDumpQueries {
     executed: Mutex<Vec<String>>,
     /// End every table's data the way a producer that died does.
     stops_early: bool,
+    /// Refuse to read any table's data.
+    fails: bool,
     /// Catalog reads with one of these words end that way.
     lost_reads: &'static [&'static str],
     /// The server has no `information_schema.events`.
@@ -179,6 +184,7 @@ impl FakeDumpQueries {
         Self {
             executed: Mutex::new(Vec::new()),
             stops_early: false,
+            fails: false,
             lost_reads: &[],
             no_events_list: false,
         }
@@ -229,6 +235,9 @@ impl QueryExecutor for FakeDumpQueries {
         _row_buffer: usize,
     ) -> StudioResult<QueryHandle> {
         self.executed.lock().unwrap().push(sql.to_string());
+        if self.fails && sql.starts_with("SELECT * FROM") {
+            return Err(sqlly_core::StudioError::QueryExecution("gone".into()));
+        }
         let (tx, rx) = mpsc::channel(16);
         if self.lost_reads.iter().any(|word| sql.contains(word)) {
             tx.send(QueryEvent::Cancelled).await.ok();
@@ -286,6 +295,17 @@ impl QueryExecutor for FakeDumpQueries {
         {
             // PostgreSQL's extension, sequence, dependency and zero-column
             // reads, and SQL Server's external tables: this database has none.
+        } else if sql.contains("AS is_masked") {
+            // Nothing in this database is masked or sparse.
+            let rows = ["id", "name", "customer_id", "note"].map(|column| {
+                let mut row = ["dbo", "t", column]
+                    .map(|text| CellValue::String(text.into()))
+                    .to_vec();
+                row.extend([0, 0, 3, 16].map(CellValue::I64));
+                row
+            });
+            let rows = rows.to_vec();
+            tx.send(QueryEvent::Rows { index: 0, rows }).await.ok();
         } else if sql.to_ascii_uppercase().contains("FROM") {
             let table = ["customers", "orders", "audit"]
                 .into_iter()
@@ -335,7 +355,7 @@ fn services() -> Services {
     services_with(FakeDumpQueries::new())
 }
 
-fn services_with(queries: FakeDumpQueries) -> Services {
+fn services_with(queries: impl QueryExecutor + 'static) -> Services {
     let queries: Arc<dyn QueryExecutor> = Arc::new(queries);
     Services::from_parts(
         Arc::new(sqlly_services::DefaultConnectionManager::new()),
@@ -573,6 +593,7 @@ async fn a_table_cut_off_by_a_lost_connection_is_reported() {
     let dir = tempdir().unwrap();
     let mut queries = FakeDumpQueries::new();
     queries.stops_early = true;
+    std::fs::write(dir.path().join("dump.sql"), "the earlier dump").unwrap();
     let report = run_database_dump(
         &services_with(queries),
         &profile(DatabaseType::Postgres),
@@ -594,7 +615,12 @@ async fn a_table_cut_off_by_a_lost_connection_is_reported() {
         .count();
     assert_eq!(cut_off, 3, "one for each table: {:?}", report.warnings);
     assert_eq!(report.incomplete.len(), 3, "{:?}", report.incomplete);
-    let script = std::fs::read_to_string(dir.path().join("dump.sql")).unwrap();
+    let earlier = std::fs::read_to_string(dir.path().join("dump.sql")).unwrap();
+    assert_eq!(earlier, "the earlier dump");
+    assert!(!report.is_complete());
+    let kept = dir.path().join("dump.incomplete.sql");
+    assert_eq!(report.saved_to, Some(kept.clone()));
+    let script = std::fs::read_to_string(kept).unwrap();
     for table in &report.incomplete {
         let note = format!("-- INCOMPLETE: {table}");
         assert!(script.lines().any(|line| line == note), "{note}: {script}");
@@ -656,8 +682,306 @@ async fn a_server_without_events_causes_no_warning() {
     assert_eq!(report.warnings.iter().filter(about_events).count(), 0);
 }
 
+fn names(folder: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A dump that ends early, whatever the reason, must not cost the file or
+/// folder of an earlier one.
 #[tokio::test]
-async fn cancel_before_data_leaves_marker() {
+async fn an_earlier_dump_survives_a_failed_and_a_cancelled_one() {
+    for layout in [DumpLayout::SingleFile, DumpLayout::FilePerObject] {
+        let dir = tempdir().unwrap();
+        let (output, data) = match layout {
+            DumpLayout::SingleFile => (dir.path().join("dump.sql"), dir.path().join("dump.sql")),
+            DumpLayout::FilePerObject => (
+                dir.path().join("dump"),
+                dir.path().join("dump/data/004_dbo.audit.sql"),
+            ),
+        };
+        let options = DumpOptions {
+            layout,
+            ..Default::default()
+        };
+        // `stop` is when to press Cancel.
+        let dump = async |queries: FakeDumpQueries, stop: Option<fn(&DumpProgress) -> bool>| {
+            let cancel = Arc::new(AtomicBool::new(false));
+            let pressed = cancel.clone();
+            run_database_dump(
+                &services_with(queries),
+                &profile(DatabaseType::Postgres),
+                "appdb",
+                &output,
+                &options,
+                cancel,
+                &mut |progress| {
+                    if stop.is_some_and(|stop| stop(&progress)) {
+                        pressed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                },
+            )
+            .await
+        };
+        let fails = || {
+            let mut queries = FakeDumpQueries::new();
+            queries.fails = true;
+            queries
+        };
+        // Nothing was there before: nothing is there after.
+        assert!(dump(fails(), None).await.is_err());
+        assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
+
+        let good = dump(FakeDumpQueries::new(), None).await.unwrap();
+        assert!(good.is_complete());
+        assert_eq!(good.saved_to.as_deref(), Some(output.as_path()));
+        assert!(good.files.iter().all(|file| file.is_file()));
+        let earlier = std::fs::read_to_string(&data).unwrap();
+        assert!(earlier.contains("INSERT INTO"), "{earlier}");
+        let before = names(output.parent().unwrap());
+
+        assert!(dump(fails(), None).await.is_err());
+        for stop in [
+            (|p: &DumpProgress| p.phase == DumpPhase::Structure) as fn(&DumpProgress) -> bool,
+            |p| p.phase == DumpPhase::Data,
+            |p| p.rows_written > 0,
+        ] {
+            let report = dump(FakeDumpQueries::new(), Some(stop)).await.unwrap();
+            assert!(report.cancelled && !report.is_complete());
+            assert_eq!((report.files.len(), report.saved_to), (0, None));
+        }
+        assert_eq!(std::fs::read_to_string(&data).unwrap(), earlier);
+        assert_eq!(names(output.parent().unwrap()), before);
+        if layout == DumpLayout::FilePerObject {
+            assert_eq!(
+                names(&output),
+                [
+                    "00_header.sql",
+                    "99_epilogue.sql",
+                    "data",
+                    "manifest.sql",
+                    "structure"
+                ]
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_incomplete_folder_dump_is_kept_beside_the_earlier_one() {
+    let dir = tempdir().unwrap();
+    let output = dir.path().join("dump");
+    std::fs::create_dir(&output).unwrap();
+    std::fs::write(output.join("manifest.sql"), "earlier").unwrap();
+    let mut queries = FakeDumpQueries::new();
+    queries.stops_early = true;
+    let report = run_database_dump(
+        &services_with(queries),
+        &profile(DatabaseType::Postgres),
+        "appdb",
+        &output,
+        &DumpOptions {
+            layout: DumpLayout::FilePerObject,
+            ..Default::default()
+        },
+        Arc::new(AtomicBool::new(false)),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let kept = dir.path().join("dump.incomplete");
+    assert_eq!(report.saved_to, Some(kept.clone()));
+    assert_eq!(names(&output), ["manifest.sql"]);
+    let read = |path: &std::path::Path| std::fs::read_to_string(path).unwrap();
+    assert_eq!(read(&output.join("manifest.sql")), "earlier");
+    // The manifest leads to the files that are there.
+    let manifest = read(&kept.join("manifest.sql"));
+    assert_eq!(manifest.lines().count(), report.files.len() - 1);
+    for line in manifest.lines() {
+        assert!(
+            std::path::Path::new(line.trim_start_matches(":r ")).is_file(),
+            "{line}"
+        );
+    }
+}
+
+/// The server answers, but shows no definition of the view.
+#[tokio::test]
+async fn a_missing_definition_makes_the_dump_incomplete() {
+    let dir = tempdir().unwrap();
+    let output = dir.path().join("dump.sql");
+    let report = run_database_dump(
+        &services(),
+        &profile(DatabaseType::MySql),
+        "with_view",
+        &output,
+        &DumpOptions::default(),
+        Arc::new(AtomicBool::new(false)),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(!report.is_complete());
+    assert!(report.incomplete.is_empty(), "{:?}", report.incomplete);
+    assert!(
+        report
+            .missing_definitions
+            .contains(&"dbo.totals".to_string()),
+        "{:?}",
+        report.missing_definitions
+    );
+    assert!(!output.exists());
+    let script = std::fs::read_to_string(dir.path().join("dump.incomplete.sql")).unwrap();
+    assert!(script.contains("-- SKIPPED:"), "{script}");
+}
+
+/// A MySQL server behind the connection's own rules, as the driver applies them.
+#[derive(Default)]
+struct MySqlServer {
+    sent: Mutex<Vec<String>>,
+    /// Shows no stored definition of this table.
+    withholds: Option<&'static str>,
+}
+
+#[async_trait]
+impl QueryExecutor for MySqlServer {
+    async fn execute(
+        &self,
+        profile: &ConnectionProfile,
+        sql: &str,
+        _row_buffer: usize,
+    ) -> StudioResult<QueryHandle> {
+        sqlly_intel::query::safety::check_connection_policy_for(profile, sql)?;
+        self.sent.lock().unwrap().push(sql.to_string());
+        let text = |text: &str| CellValue::String(text.into());
+        let named = ["customers", "orders", "audit"]
+            .into_iter()
+            .find(|table| sql.contains(table))
+            .unwrap_or("audit");
+        let rows = if sql.starts_with("SHOW CREATE TABLE") {
+            if self.withholds == Some(named) {
+                return Err(sqlly_core::StudioError::QueryExecution(
+                    "SHOW command denied".into(),
+                ));
+            }
+            let stored = format!(
+                "CREATE TABLE `{named}` (\n  `id` int NOT NULL,\n  PRIMARY KEY (`id`),\n  \
+                 CONSTRAINT `positive` CHECK ((`id` > 0))\n) ENGINE=InnoDB COLLATE=utf8mb4_bin"
+            );
+            vec![vec![text(named), text(&stored)]]
+        } else if sql.starts_with("SHOW CREATE VIEW") {
+            vec![vec![
+                text("totals"),
+                text("CREATE VIEW `totals` AS select 1 AS `one`"),
+            ]]
+        } else if sql.to_lowercase().contains("referenced_table_schema") {
+            let key = ["to_parent", "dbo", "orders", "id", "dbo", "customers", "id"];
+            vec![key.map(text).to_vec()]
+        } else if sql.contains("c.column_type") {
+            vec![vec![
+                text("id"),
+                text("int"),
+                text("int"),
+                CellValue::I64(0),
+                text(""),
+                CellValue::Null,
+                text(""),
+            ]]
+        } else {
+            Vec::new()
+        };
+        let (tx, rx) = mpsc::channel(4);
+        tx.send(QueryEvent::Rows { index: 0, rows }).await.ok();
+        tx.send(QueryEvent::Completed { elapsed_ms: 1 }).await.ok();
+        Ok(QueryHandle {
+            task_id: "dump-test".into(),
+            events: rx,
+        })
+    }
+
+    async fn cancel(&self, _task_id: &str) -> StudioResult<()> {
+        Ok(())
+    }
+}
+
+/// Without the stored definition a table loses its CHECK constraints,
+/// collations and options, so the dump lacks something.
+#[tokio::test]
+async fn a_mysql_dump_is_complete_only_with_every_stored_definition() {
+    for db in [DatabaseType::MySql, DatabaseType::MariaDb] {
+        for selects_only in [false, true] {
+            for withholds in [None, Some("orders")] {
+                let case = format!("{db:?}, SELECT only: {selects_only}, without {withholds:?}");
+                let dir = tempdir().unwrap();
+                let output = dir.path().join("dump.sql");
+                let mut profile = profile(db);
+                profile.block_all_but_select = selects_only;
+                let server = MySqlServer {
+                    withholds,
+                    ..Default::default()
+                };
+                let report = run_database_dump(
+                    &services_with(server),
+                    &profile,
+                    "with_view",
+                    &output,
+                    &DumpOptions {
+                        drop_if_exists: true,
+                        ..Default::default()
+                    },
+                    Arc::new(AtomicBool::new(false)),
+                    &mut |_| {},
+                )
+                .await
+                .unwrap();
+                let missing: Vec<String> = withholds
+                    .iter()
+                    .map(|table| format!("dbo.{table}"))
+                    .collect();
+                assert_eq!(report.missing_definitions, missing, "{case}");
+                assert_eq!(report.is_complete(), withholds.is_none(), "{case}");
+                assert_eq!(output.exists(), withholds.is_none(), "{case}");
+                let script = std::fs::read_to_string(report.saved_to.unwrap()).unwrap();
+                let whole = 3 - missing.len();
+                assert_eq!(
+                    script.matches("CHECK ((`id` > 0))").count(),
+                    whole,
+                    "{case}"
+                );
+                assert_eq!(
+                    script.matches("COLLATE=utf8mb4_bin").count(),
+                    whole,
+                    "{case}"
+                );
+                assert!(script.contains("VIEW `totals`"), "{case}: {script}");
+                assert!(
+                    script.contains("CREATE TABLE `orders` ("),
+                    "{case}: {script}"
+                );
+                let rebuilt_key = script.contains("REFERENCES `customers` (`id`)");
+                assert_eq!(rebuilt_key, withholds.is_some(), "{case}: {script}");
+                // It restores into a database of any name.
+                let names_source = |line: &&str| !line.starts_with("--") && line.contains("`dbo`");
+                assert_eq!(script.lines().find(names_source), None, "{case}");
+                for table in &missing {
+                    let told = |w: &sqlly_core::DisplayMessage| w.fallback().starts_with(table);
+                    assert!(
+                        report.warnings.iter().any(told),
+                        "{case}: {:?}",
+                        report.warnings
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancelling_before_the_data_leaves_no_file() {
     let dir = tempdir().unwrap();
     let output = dir.path().join("partial.sql");
     let cancel = Arc::new(AtomicBool::new(true));
@@ -676,6 +1000,5 @@ async fn cancel_before_data_leaves_marker() {
     .await
     .unwrap();
     assert!(report.cancelled);
-    let text = std::fs::read_to_string(&output).unwrap();
-    assert!(text.trim_end().ends_with("-- CANCELLED"));
+    assert!(names(dir.path()).is_empty());
 }

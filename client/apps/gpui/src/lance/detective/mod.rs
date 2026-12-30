@@ -317,7 +317,11 @@ impl RetrievalDetectiveView {
         let top_k_input = cx.new(|cx| InputState::new(window, cx).default_value("10"));
         let metric_select = cx.new(|cx| {
             SelectState::new(
-                vec!["L2".into(), "Cosine".into(), "Dot".into()],
+                crate::localization::select_labels(
+                    window,
+                    cx,
+                    crate::lance::view_support::search_metric_items,
+                ),
                 Some(IndexPath::new(0)),
                 window,
                 cx,

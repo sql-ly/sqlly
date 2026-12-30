@@ -9,6 +9,9 @@ use std::time::Duration;
 use rusqlite::Connection;
 use uuid::Uuid;
 
+#[path = "mcp_stdio/table_lists.rs"]
+mod table_lists;
+
 fn spawn_mcp(
     home: &tempfile::TempDir,
     policy_json: Option<&str>,

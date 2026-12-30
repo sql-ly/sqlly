@@ -414,22 +414,9 @@ impl ExportSnapshotJob {
     ) -> Result<(), sqlly_core::DisplayMessage> {
         self.left_out()?;
         if !gzip && let Self::Excel { snapshot } = self {
-            use std::io::Write as _;
-            let write_res = (|| -> std::io::Result<()> {
-                let file = std::fs::File::create(path)?;
-                let mut writer = std::io::BufWriter::with_capacity(256 * 1024, file);
-                snapshot.write_to_writer(&mut writer)?;
-                writer.flush()
-            })();
-            return write_res.map_err(|error| {
-                crate::localization::deferred(
-                    "results.export.save_failed",
-                    &[
-                        ("file_path", &path.display().to_string()),
-                        ("error", &error.to_string()),
-                    ],
-                )
-            });
+            let write_res =
+                crate::fs_safe::write_chosen_file(path, |out| snapshot.write_to_writer(out));
+            return write_res.map_err(|error| save_failed(path, error));
         }
         let Some(bytes) = self.serialize() else {
             return Ok(());
@@ -448,6 +435,18 @@ pub(crate) fn default_export_directory() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
+fn save_failed(
+    path: &std::path::Path,
+    error: sqlly_core::DisplayMessage,
+) -> sqlly_core::DisplayMessage {
+    let path = path.display().to_string();
+    crate::localization::deferred(
+        "results.export.save_failed",
+        &[("file_path", path.as_str()), ("error", error.fallback())],
+    )
+    .with_message_arg("error", error)
+}
+
 /// Write export bytes to `path`, returning a deferred [`DisplayMessage`] on
 /// failure so background threads never touch thread-local UI localization.
 /// When `gzip` is true the payload streams directly through a buffered
@@ -459,35 +458,17 @@ pub(crate) fn write_export_bytes_deferred(
     gzip: bool,
 ) -> Result<(), sqlly_core::DisplayMessage> {
     let final_path = export_options::gz_path(path, gzip);
-    let write_res: std::io::Result<()> = if gzip {
+    let write_res = crate::fs_safe::write_chosen_file(&final_path, |out| {
+        use std::io::Write as _;
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            (|| -> std::io::Result<()> {
-                use std::io::{BufWriter, Write};
-                let file = std::fs::File::create(&final_path)?;
-                let buffered = BufWriter::with_capacity(256 * 1024, file);
-                let mut enc = flate2::write::GzEncoder::new(buffered, flate2::Compression::fast());
-                enc.write_all(bytes)?;
-                let mut buffered = enc.finish()?;
-                buffered.flush()
-            })()
+        if gzip {
+            let mut enc = flate2::write::GzEncoder::new(out, flate2::Compression::fast());
+            enc.write_all(bytes)?;
+            return enc.finish().map(|_| ());
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            std::fs::write(&final_path, bytes)
-        }
-    } else {
-        std::fs::write(&final_path, bytes)
-    };
-    write_res.map_err(|error| {
-        crate::localization::deferred(
-            "results.export.save_failed",
-            &[
-                ("file_path", &final_path.display().to_string()),
-                ("error", &error.to_string()),
-            ],
-        )
-    })
+        out.write_all(bytes)
+    });
+    write_res.map_err(|error| save_failed(&final_path, error))
 }
 
 /// Write export bytes to `path`. When `gzip` is true the payload is

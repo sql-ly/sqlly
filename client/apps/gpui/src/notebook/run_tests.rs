@@ -191,6 +191,41 @@ fn a_cell_asked_for_again_during_a_run_runs_again(cx: &mut TestAppContext) {
     assert_eq!(state(&view, "b", cx), CellStatus::Fresh);
 }
 
+/// A write waits for the write before it, without reading from it.
+#[gpui::test]
+fn no_cell_stays_queued_behind_a_failed_write(cx: &mut TestAppContext) {
+    let _root = Root::new();
+    let (view, cx) = open(
+        cx,
+        notebook(&[
+            ("a", "crm", "DELETE FROM t WHERE id = 1"),
+            ("b", "crm", "DELETE FROM t WHERE id = 2"),
+            ("c", "crm", "DELETE FROM t WHERE id = 3"),
+            ("d", "sales", "SELECT 4"),
+        ]),
+    );
+    let ran = record(&view, cx);
+    let results = attach(&view, &["a", "b", "c", "d"], cx);
+    view.update(cx, |nb, cx| nb.run_all(cx));
+    view.update(cx, |nb, cx| {
+        nb.dispatch_result("a", DispatchOutcome::Started, cx);
+        nb.dispatch_result("d", DispatchOutcome::Started, cx);
+        nb.cell_finished("a", false, cx);
+    });
+    assert_eq!(state(&view, "a", cx), CellStatus::Failed);
+    let told = |nb: &NotebookView, id: &str| nb.cell_message(id).unwrap_or_default();
+    for (id, before) in [("b", "a"), ("c", "a")] {
+        assert_eq!(state(&view, id, cx), CellStatus::Blocked, "{id}");
+        let told = view.read_with(cx, |nb, _| told(nb, id));
+        let why = format!("Waiting on cell {before}, which cannot run");
+        assert_eq!(told, why, "{id}");
+    }
+    assert_eq!(state(&view, "d", cx), CellStatus::Running);
+    complete(&results[3], cx);
+    assert!(!view.read_with(cx, |nb, _| nb.is_running()));
+    assert_eq!(*ran.borrow(), ["a", "d"]);
+}
+
 #[gpui::test]
 fn a_cell_that_never_starts_fails_alone(cx: &mut TestAppContext) {
     let _root = Root::new();

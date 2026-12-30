@@ -93,6 +93,18 @@ enum Request {
 pub struct DuckDbClient {
     requests: mpsc::Sender<Request>,
     interrupt: Arc<::duckdb::InterruptHandle>,
+    /// What to say when this connection meets closed files. Only where a
+    /// process serves nobody but AI.
+    for_ai: Option<ForAi>,
+}
+
+impl DuckDbClient {
+    fn explain(&self, error: String) -> String {
+        match &self.for_ai {
+            Some(for_ai) => for_ai.explain(error),
+            None => error,
+        }
+    }
 }
 
 /// Cloneable interruption handle: stops the connection's currently executing
@@ -160,32 +172,81 @@ fn quote_identifier(name: &str) -> String {
 /// cannot be opened (bad directory, locked by another process, not a
 /// DuckDB database).
 pub async fn open_client(profile: &ConnectionProfile) -> StudioResult<DuckDbClient> {
+    open_client_as(profile, ONLY_FOR_AI.load(Ordering::Relaxed)).await
+}
+
+async fn open_client_as(
+    profile: &ConnectionProfile,
+    only_for_ai: bool,
+) -> StudioResult<DuckDbClient> {
     sqlly_core::saved_tunnel::refuse_relay(profile)?;
     let path = database_path(profile)?;
     let catalog = catalog_to_use(profile, &path);
     let (tx, rx) = mpsc::channel::<Request>(16);
-    let (ready_tx, ready_rx) = oneshot::channel::<Result<Arc<::duckdb::InterruptHandle>, String>>();
+    let (ready_tx, ready_rx) = oneshot::channel::<Result<Ready, String>>();
+    // Files are closed for a whole instance, and that of `:memory:` lives as
+    // long as the process: each connection gets its own there.
+    let memory = if only_for_ai {
+        format!(
+            "{} {} {}",
+            profile.id.0,
+            profile.ai_may_read_files,
+            profile.startup_sql.as_deref().unwrap_or_default()
+        )
+    } else {
+        String::new()
+    };
     std::thread::Builder::new()
         .name("sqlly-duckdb".to_string())
-        .spawn(move || connection_thread(path, rx, ready_tx))
+        .spawn(move || connection_thread(path, memory, rx, ready_tx))
         .map_err(|e| StudioError::Connection(format!("failed to spawn duckdb thread: {e}")))?;
-    let interrupt = ready_rx
+    let (interrupt, start) = ready_rx
         .await
         .map_err(|_| StudioError::Connection("duckdb thread exited before ready".to_string()))?
         .map_err(StudioError::Connection)?;
-    let client = DuckDbClient {
+    let mut client = DuckDbClient {
         requests: tx,
         interrupt,
+        for_ai: None,
     };
-    if let Some(catalog) = catalog {
-        execute_batch_on_client(&client, &format!("USE {}", quote_identifier(&catalog)))
+    let switch = catalog.map(|catalog| {
+        let switch = format!("USE {}", quote_identifier(&catalog));
+        (catalog, switch)
+    });
+    // The startup SQL may count on being in the chosen catalog, or be what
+    // attaches it.
+    if let Some((_, switch)) = &switch {
+        let _ = execute_batch_on_client(&client, switch).await;
+    }
+    if only_for_ai {
+        client.for_ai = Some(start_for_ai(&client, profile, &start).await?);
+    } else {
+        apply_startup_sql(&client, profile).await?;
+    }
+    let Some((catalog, switch)) = switch else {
+        return Ok(client);
+    };
+    // It may also have gone elsewhere. Only then switch again, because that
+    // would undo a schema it chose.
+    if !current_catalog(&client)
+        .await?
+        .eq_ignore_ascii_case(&catalog)
+    {
+        execute_batch_on_client(&client, &switch)
             .await
             .map_err(|e| {
                 StudioError::Connection(format!("cannot switch to catalog '{catalog}': {e}"))
             })?;
     }
-    apply_startup_sql(&client, profile).await?;
     Ok(client)
+}
+
+async fn current_catalog(client: &DuckDbClient) -> StudioResult<String> {
+    let sets = query_rows_on_client(client, "SELECT current_database()", &[]).await?;
+    match sets.first().and_then(|set| set.rows.first()?.first()) {
+        Some(CellValue::String(name)) => Ok(name.clone()),
+        _ => Ok(String::new()),
+    }
 }
 
 // ── Extension downloads ─────────────────────────────────────────────────
@@ -242,6 +303,307 @@ pub fn set_external_access_allowed(allowed: bool) {
 fn external_access_allowed() -> bool {
     EXTERNAL_ACCESS_ALLOWED.load(Ordering::Relaxed)
 }
+
+/// Whether this process runs queries for an AI and nobody else, as the MCP
+/// server does. The app runs those of people too, on the same instance, so
+/// there only the check of the text holds.
+static ONLY_FOR_AI: AtomicBool = AtomicBool::new(false);
+
+/// Close files to every connection that does not open them to AI
+/// ([`ConnectionProfile::ai_may_read_files`]). Call once at startup.
+pub fn serve_only_ai() {
+    ONLY_FOR_AI.store(true, Ordering::Relaxed);
+}
+
+/// The startup of connections to one instance, one after the other: from the
+/// look at whether files are still open until they are closed, no other
+/// connection may be in its startup SQL. Holds the statements that already ran
+/// on the instance while files were open, and for a setting the value it got.
+type StartForAi = Arc<tokio::sync::Mutex<HashMap<String, Option<String>>>>;
+
+/// What a connection that serves AI knows about closed files.
+struct ForAi {
+    files_allowed: bool,
+    /// The startup statements that DuckDB refused because files were already
+    /// closed: their place and first word. The rest can hold a password.
+    refused: Vec<String>,
+    /// Some of them because the settings were locked.
+    locked: bool,
+}
+
+impl ForAi {
+    fn about_startup(&self) -> Option<String> {
+        if self.refused.is_empty() {
+            return None;
+        }
+        let or_locked = if self.locked {
+            ", or had locked its settings"
+        } else {
+            ""
+        };
+        Some(format!(
+            "Not run from this connection's startup SQL: {}. Another connection had already \
+             closed this database to files and extensions, which SQLLY does for AI once the \
+             startup SQL is done{or_locked}. Try again when no other query runs on this database. \
+             If it stays like this, tell the user",
+            self.refused.join(", ")
+        ))
+    }
+
+    /// `error` with what the user can do about it.
+    fn explain(&self, error: String) -> String {
+        let mut said = error;
+        if is_closed_error(&said) {
+            said.push_str(". ");
+            said.push_str(if self.files_allowed {
+                "This connection lets AI read local files, but another connection to the same \
+                 database does not, and that closes files for both while it is in use. Try again \
+                 when no other query runs on this database, or ask the user to use the same \
+                 setting for both connections"
+            } else {
+                "SQLLY closes files to AI on this connection, also behind views and in attached \
+                 data lakes. If the user wants AI to read them, they can edit the connection in \
+                 SQLLY and turn on \"AI may read local files through this connection\" under Safety"
+            });
+        } else if said.contains("but it exists in the") && said.contains("extension") {
+            said.push_str(
+                ". SQLLY loads no extensions for AI. The user can add INSTALL and LOAD for this \
+                 one to the connection's startup SQL",
+            );
+        }
+        if let Some(startup) = self.about_startup() {
+            said.push_str(". ");
+            said.push_str(&startup);
+        }
+        said
+    }
+}
+
+/// Whether DuckDB refused something because external access is off.
+fn is_closed_error(error: &str) -> bool {
+    [
+        "disabled through configuration",
+        "disabled by configuration",
+        "enable_external_access is disabled",
+    ]
+    .iter()
+    .any(|own| error.contains(own))
+}
+
+/// What a startup statement did can be gone for the next connection, if it is
+/// about the session and not about the instance.
+fn is_of_the_session(sql: &str) -> bool {
+    let words: Vec<String> = sql
+        .split_whitespace()
+        .take(4)
+        .map(str::to_ascii_uppercase)
+        .collect();
+    let first = words.first().map(String::as_str).unwrap_or_default();
+    !matches!(
+        first,
+        "ATTACH" | "COPY" | "CREATE" | "FORCE" | "INSERT" | "INSTALL" | "LOAD"
+    ) || words.iter().any(|own| own == "TEMP" || own == "TEMPORARY")
+}
+
+/// Whether DuckDB refused a setting because `lock_configuration` is on.
+fn is_locked_error(error: &str) -> bool {
+    error.contains("the configuration has been locked")
+}
+
+/// Whether something of the instance is there already, so that a statement that
+/// ran on it before has nothing left to do.
+fn is_there_already(word: &str, error: &str) -> bool {
+    matches!(word, "ATTACH" | "CREATE")
+        && (error.contains("already exists") || error.contains("already attached"))
+}
+
+/// The setting that `SET`, `RESET` or `PRAGMA` is about, and not a variable.
+fn setting_name(sql: &str) -> Option<String> {
+    if !matches!(leading_keyword(sql).as_str(), "SET" | "RESET" | "PRAGMA") {
+        return None;
+    }
+    let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut words = strip_leading_trivia(sql)
+        .split(|c| !is_part(c))
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .skip(1);
+    let first = words.next()?;
+    match first.as_str() {
+        "global" | "local" | "session" => words.next(),
+        "variable" => None,
+        _ => Some(first),
+    }
+}
+
+async fn setting_value(client: &DuckDbClient, name: &str) -> StudioResult<Option<String>> {
+    let sql = format!("SELECT current_setting('{name}')::VARCHAR");
+    let sets = query_rows_on_client(client, &sql, &[]).await?;
+    let value = sets.first().and_then(|set| set.rows.first()?.first());
+    Ok(match value {
+        Some(CellValue::String(own)) => Some(own.clone()),
+        _ => None,
+    })
+}
+
+/// The connection's startup SQL is the user's own, so it runs first, and what
+/// it attached stays attached. Then files are closed, unless the connection
+/// opens them to AI. That holds for the whole instance, so a second connection
+/// can find them closed: the statements that need them were run by the first,
+/// or are left out and reported, and all others run.
+async fn start_for_ai(
+    client: &DuckDbClient,
+    profile: &ConnectionProfile,
+    start: &StartForAi,
+) -> StudioResult<ForAi> {
+    let mut ran = start.lock().await;
+    let external = setting_value(client, "enable_external_access").await?;
+    let closed = external.as_deref() == Some("false");
+    let lock = setting_value(client, "lock_configuration").await?;
+    let locked = lock.as_deref() == Some("true");
+    let mut for_ai = ForAi {
+        files_allowed: profile.ai_may_read_files,
+        refused: Vec::new(),
+        locked: false,
+    };
+    let batches = sqlly_core::startup_sql_batches(profile).unwrap_or_default();
+    let statements: Vec<String> = batches
+        .into_iter()
+        .flat_map(|sql| sqlly_lang::seclex::execution_units(sql, sqlly_core::DatabaseType::DuckDb))
+        .map(|unit| unit.text.trim().to_string())
+        .collect();
+    // They would keep files open, so they wait until those are closed.
+    let mut locks = Vec::new();
+    // Where the open transaction starts, and what ran in it.
+    let mut begun = None;
+    let mut in_it: Vec<&str> = Vec::new();
+    let mut next = 0;
+    while let Some(sql) = statements.get(next).map(String::as_str) {
+        let at = next;
+        next += 1;
+        if setting_name(sql).as_deref() == Some("lock_configuration") {
+            locks.push(sql);
+            continue;
+        }
+        let word = leading_keyword(sql);
+        let Err(error) = execute_batch_on_client(client, sql).await else {
+            match word.as_str() {
+                "BEGIN" | "START" => begun = Some(at),
+                "ROLLBACK" | "ABORT" => {
+                    begun = None;
+                    in_it.clear();
+                }
+                "COMMIT" | "END" => {
+                    begun = None;
+                    ran.extend(in_it.drain(..).map(|sql| (sql.to_string(), None)));
+                }
+                _ if closed => {}
+                "CREATE" | "INSERT" | "COPY" if begun.is_some() => in_it.push(sql),
+                _ => {
+                    ran.insert(sql.to_string(), None);
+                }
+            }
+            continue;
+        };
+        let text = error.to_string();
+        let before = ran.get(sql);
+        let ran_before = before.is_some();
+        if ran_before && is_there_already(&word, &text) {
+            continue;
+        }
+        let setting = setting_name(sql);
+        // A file in place of a table is only a missing table by now.
+        let is_closed =
+            closed && (is_closed_error(&text) || ran_before && text.contains("does not exist"));
+        let is_locked = locked && ran_before && is_locked_error(&text);
+        if !is_closed && !is_locked {
+            return Err(sqlly_core::startup_sql_failed(for_ai.explain(text)));
+        }
+        // Settings that need open files are all of the instance. Others may be
+        // of the session, so their value tells.
+        let is_done = match &setting {
+            Some(_) if is_closed => ran_before,
+            Some(name) => {
+                let own = setting_value(client, name).await.ok().flatten();
+                own.is_some() && before == Some(&own)
+            }
+            None => ran_before && !is_of_the_session(sql),
+        };
+        for_ai.locked |= is_locked && !is_done;
+        if let Some(first) = begun.take() {
+            // DuckDB may take nothing more in this transaction but its end.
+            in_it.clear();
+            execute_batch_on_client(client, "ROLLBACK")
+                .await
+                .map_err(sqlly_core::startup_sql_failed)?;
+            let ends = |sql: &String| {
+                let word = leading_keyword(sql);
+                matches!(word.as_str(), "ABORT" | "COMMIT" | "END" | "ROLLBACK")
+            };
+            let end = statements[at..].iter().position(ends);
+            let end = end.map_or(statements.len() - 1, |own| at + own);
+            next = end + 1;
+            let mut whole = statements[first + 1..=end].iter();
+            let all_done = is_done
+                && whole.all(|sql| ends(sql) || ran.contains_key(sql) && !is_of_the_session(sql));
+            if !all_done {
+                tracing::warn!(statement = at + 1, %word, "startup transaction rolled back");
+                for_ai.refused.push(format!(
+                    "statements {} to {} (a transaction, rolled back because of statement {}, \
+                     {word})",
+                    first + 1,
+                    end + 1,
+                    at + 1
+                ));
+            }
+            continue;
+        }
+        if is_done {
+            continue;
+        }
+        tracing::warn!(statement = at + 1, %word, "startup SQL met closed files");
+        for_ai
+            .refused
+            .push(format!("statement {} ({word})", at + 1));
+    }
+    if !profile.ai_may_read_files && !(closed && locked) {
+        let done = execute_batch_on_client(client, CLOSE_TO_AI_SQL).await;
+        done.map_err(|error| {
+            if !is_locked_error(&error.to_string()) {
+                return error;
+            }
+            StudioError::Connection(
+                "SQLLY can't close this database to files for AI, because another connection has \
+                 locked its settings while files were open. Try again when no other query runs on \
+                 this database, or ask the user to use the same setting for both connections"
+                    .to_string(),
+            )
+        })?;
+    }
+    if !locked {
+        for sql in locks {
+            execute_batch_on_client(client, sql)
+                .await
+                .map_err(sqlly_core::startup_sql_failed)?;
+        }
+    }
+    if !closed {
+        for sql in &statements {
+            if let Some(name) = setting_name(sql)
+                && let Some(value) = ran.get_mut(sql)
+            {
+                *value = setting_value(client, &name).await.ok().flatten();
+            }
+        }
+    }
+    Ok(for_ai)
+}
+
+/// Without external access no extension can be loaded, so DuckDB should not
+/// download one first.
+const CLOSE_TO_AI_SQL: &str = "SET autoinstall_known_extensions = false; \
+     SET autoload_known_extensions = false; \
+     SET enable_external_access = false;";
 
 /// Applied to every new instance while external access is forbidden. The
 /// main database file is already open by then, so it keeps working.
@@ -363,7 +725,9 @@ pub async fn execute_batch_on_client(client: &DuckDbClient, sql: &str) -> Studio
         .map_err(|_| StudioError::Connection("duckdb connection thread gone".to_string()))?;
     while let Some(item) = items_rx.recv().await {
         match item {
-            Item::Error(message) => return Err(StudioError::QueryExecution(message)),
+            Item::Error(message) => {
+                return Err(StudioError::QueryExecution(client.explain(message)));
+            }
             Item::Done => return Ok(()),
             _ => {}
         }
@@ -378,11 +742,28 @@ async fn apply_startup_sql(client: &DuckDbClient, profile: &ConnectionProfile) -
         return Ok(());
     };
     for batch in batches {
-        execute_batch_on_client(client, batch)
-            .await
-            .map_err(sqlly_core::startup_sql_failed)?;
+        for unit in sqlly_lang::seclex::execution_units(batch, sqlly_core::DatabaseType::DuckDb) {
+            match execute_batch_on_client(client, &unit.text).await {
+                Err(StudioError::QueryExecution(message)) if attached_before(&message) => {}
+                done => done.map_err(sqlly_core::startup_sql_failed)?,
+            }
+        }
     }
     Ok(())
+}
+
+/// Connections to one file share an instance, and with it what is attached.
+/// So the `ATTACH` of a second connection fails while the first is open, but
+/// the file is there under the wanted name.
+fn attached_before(message: &str) -> bool {
+    let name = |before: &str| {
+        let (_, rest) = message.split_once(before)?;
+        rest.split_once('"').map(|(name, _)| name)
+    };
+    name("Cannot attach \"").is_some_and(|wanted| {
+        name("is already attached by database \"")
+            .is_some_and(|present| present.eq_ignore_ascii_case(wanted))
+    })
 }
 
 /// Run a statement batch on an open client, streaming results through the
@@ -409,6 +790,9 @@ pub async fn execute_on_client(
         .map_err(|_| StudioError::Connection("duckdb connection thread gone".to_string()))?;
 
     let mut streamer = QueryStreamer::begin(events, rows_tx)?;
+    if let Some(startup) = client.for_ai.as_ref().and_then(ForAi::about_startup) {
+        streamer.message(startup)?;
+    }
     let mut failure = Some(StudioError::Connection(
         "duckdb connection thread gone".to_string(),
     ));
@@ -429,7 +813,7 @@ pub async fn execute_on_client(
             }
             Item::Affected(n) => streamer.statement_completed(n)?,
             Item::Error(message) => {
-                failure = Some(graph_script.explain(message));
+                failure = Some(graph_script.explain(client.explain(message)));
                 break;
             }
         }
@@ -460,7 +844,7 @@ pub async fn query_rows_on_client(
         .map_err(|_| StudioError::Connection("duckdb connection thread gone".to_string()))?;
     rx.await
         .map_err(|_| StudioError::Connection("duckdb connection thread gone".to_string()))?
-        .map_err(StudioError::QueryExecution)
+        .map_err(|message| StudioError::QueryExecution(client.explain(message)))
 }
 
 /// Parameterized non-query on an open client; returns affected rows.
@@ -481,7 +865,7 @@ pub async fn execute_params_on_client(
         .map_err(|_| StudioError::Connection("duckdb connection thread gone".to_string()))?;
     rx.await
         .map_err(|_| StudioError::Connection("duckdb connection thread gone".to_string()))?
-        .map_err(StudioError::QueryExecution)
+        .map_err(|message| StudioError::QueryExecution(client.explain(message)))
 }
 
 /// `SqlTransport` implementation for DuckDB, usable with the shared
@@ -544,6 +928,7 @@ struct SharedDatabase {
     root: Option<parking_lot::Mutex<::duckdb::Connection>>,
     /// Registry key for file databases; `None` for the `:memory:` scratch.
     key: Option<PathBuf>,
+    start: StartForAi,
 }
 
 impl SharedDatabase {
@@ -556,6 +941,7 @@ impl SharedDatabase {
         Self {
             root: Some(parking_lot::Mutex::new(conn)),
             key,
+            start: StartForAi::default(),
         }
     }
 
@@ -603,8 +989,9 @@ struct Registry {
     /// File databases, released once the last client drops: another process
     /// (the DuckDB CLI, a notebook) can then open the file.
     files: HashMap<PathBuf, Weak<SharedDatabase>>,
-    /// The process-lifetime `:memory:` scratch database.
-    memory: Option<Arc<SharedDatabase>>,
+    /// The process-lifetime `:memory:` scratch database. A process that serves
+    /// only AI has one for each connection, and other processes have one, `""`.
+    memory: HashMap<String, Arc<SharedDatabase>>,
 }
 
 static REGISTRY: LazyLock<parking_lot::Mutex<Registry>> =
@@ -669,24 +1056,26 @@ fn wait_for_close(
 /// the next query, the explorer, and IntelliSense.
 #[cfg(test)]
 fn acquire(path: &str) -> ::duckdb::Result<(Arc<SharedDatabase>, ::duckdb::Connection)> {
-    acquire_within(path, CLOSE_WAIT, &|| false)
+    acquire_within(path, "", CLOSE_WAIT, &|| false)
 }
 
 fn acquire_within(
     path: &str,
+    memory: &str,
     close_wait: std::time::Duration,
     abandoned: &dyn Fn() -> bool,
 ) -> ::duckdb::Result<(Arc<SharedDatabase>, ::duckdb::Connection)> {
     let mut registry = REGISTRY.lock();
     let shared = if path == MEMORY_DATABASE {
-        match &registry.memory {
+        match registry.memory.get(memory) {
             Some(shared) => Arc::clone(shared),
             None => {
                 let shared = Arc::new(SharedDatabase::new(
                     ::duckdb::Connection::open_in_memory()?,
                     None,
                 ));
-                registry.memory = Some(Arc::clone(&shared));
+                let own = Arc::clone(&shared);
+                registry.memory.insert(memory.to_string(), own);
                 shared
             }
         }
@@ -745,12 +1134,17 @@ fn registry_key(path: &str) -> PathBuf {
 
 // ── Connection thread ────────────────────────────────────────────────────
 
+/// What an opened connection hands to its client.
+type Ready = (Arc<::duckdb::InterruptHandle>, StartForAi);
+
 fn connection_thread(
     path: String,
+    memory: String,
     mut requests: mpsc::Receiver<Request>,
-    ready: oneshot::Sender<Result<Arc<::duckdb::InterruptHandle>, String>>,
+    ready: oneshot::Sender<Result<Ready, String>>,
 ) {
-    let (_shared, conn) = match acquire_within(&path, CLOSE_WAIT, &|| ready.is_closed()) {
+    let opened = acquire_within(&path, &memory, CLOSE_WAIT, &|| ready.is_closed());
+    let (shared, conn) = match opened {
         Ok(opened) => opened,
         Err(e) => {
             let _ = ready.send(Err(format!("cannot open '{path}': {e}")));
@@ -761,7 +1155,7 @@ fn connection_thread(
         let _ = ready.send(Err(format!("'{path}' is not a usable database: {e}")));
         return;
     }
-    let _ = ready.send(Ok(conn.interrupt_handle()));
+    let _ = ready.send(Ok((conn.interrupt_handle(), Arc::clone(&shared.start))));
 
     while let Some(request) = requests.blocking_recv() {
         match request {
@@ -1562,6 +1956,7 @@ mod tests {
             let client = DuckDbClient {
                 requests,
                 interrupt: conn.interrupt_handle(),
+                for_ai: None,
             };
             let run = execute_batch_on_client(&client, "SELECT 1").await;
             match run {
@@ -1611,6 +2006,436 @@ mod tests {
         let set = sets.remove(0);
         let row = set.rows.into_iter().next().expect("one row");
         (set.columns, row)
+    }
+
+    /// In a process that serves only AI: the user's startup SQL still reads its
+    /// files, and nothing after it does, on this connection and the next.
+    #[tokio::test]
+    async fn files_are_closed_to_ai_after_the_startup_sql() {
+        let (dir, mut profile) = fresh_profile();
+        let file = dir.path().join("a.csv");
+        std::fs::write(&file, "x\n1\n").unwrap();
+        let other = dir.path().join("other.duckdb");
+        let scan = format!("SELECT * FROM read_csv('{}')", file.display());
+        profile.startup_sql = Some(format!(
+            "ATTACH IF NOT EXISTS '{}' AS other; \
+             CREATE TABLE IF NOT EXISTS other.main.a AS {scan};",
+            other.display()
+        ));
+        let mut clients = Vec::new();
+        for turn in 0..2 {
+            let client = open_client_as(&profile, true).await.unwrap();
+            let sets = query_rows_on_client(&client, "SELECT x FROM other.main.a", &[]).await;
+            assert_eq!(sets.unwrap()[0].rows.len(), 1, "{turn}");
+            for sql in [scan.as_str(), "SET enable_external_access = true"] {
+                let ran = query_rows_on_client(&client, sql, &[]).await;
+                assert!(ran.is_err(), "{turn}: {sql}");
+            }
+            clients.push(client);
+        }
+    }
+
+    /// DuckDB takes one statement at a time, so a change inside a `WITH` must
+    /// not be sent on its own.
+    #[tokio::test]
+    async fn a_change_inside_a_with_runs_as_one_statement() {
+        let (_dir, profile) = fresh_profile();
+        let client = open_client(&profile).await.unwrap();
+        let run = async |sql: &str| {
+            let ran = execute_batch_on_client(&client, sql).await;
+            ran.unwrap_or_else(|error| panic!("{sql}: {error}"));
+        };
+        run("CREATE TABLE t(x INT); INSERT INTO t VALUES (1), (2), (3)").await;
+        run("WITH a AS (UPDATE t SET x = 9 WHERE x = 2 RETURNING x) UPDATE t SET x = 8 WHERE x = 1;")
+            .await;
+        let rows = "SELECT string_agg(x::VARCHAR, ',' ORDER BY x) FROM t";
+        assert_eq!(
+            one_value(&client, rows).await,
+            CellValue::String("3,8,9".into())
+        );
+        let deleted =
+            "WITH a AS (DELETE FROM t WHERE x > 3 RETURNING *) SELECT count(*)::VARCHAR FROM a";
+        assert_eq!(
+            one_value(&client, deleted).await,
+            CellValue::String("2".into())
+        );
+        assert_eq!(
+            one_value(&client, rows).await,
+            CellValue::String("3".into())
+        );
+    }
+
+    async fn one_value(client: &DuckDbClient, sql: &str) -> CellValue {
+        let sets = query_rows_on_client(client, sql, &[]).await;
+        sets.unwrap_or_else(|error| panic!("{sql}: {error}"))[0].rows[0][0].clone()
+    }
+
+    /// What the ICU extension gives is built in: nothing is loaded for it, and
+    /// nothing is downloaded.
+    #[tokio::test]
+    async fn dates_with_a_time_zone_work_with_closed_files() {
+        let (_dir, profile) = fresh_profile();
+        let client = open_client_as(&profile, true).await.unwrap();
+        for sql in [
+            "SELECT current_date - 30 < current_date",
+            "SELECT today() = current_date",
+            "SELECT date_trunc('month', now()) <= now()",
+            "SELECT date_part('year', now()) = year(now())",
+            "SELECT month(TIMESTAMPTZ '2026-03-05 12:00:00+00') = 3",
+            "SELECT now() - INTERVAL 1 MONTH < now()",
+            "SELECT time_bucket(INTERVAL 1 DAY, now()) <= now()",
+            "SELECT strftime(now(), '%Y') = year(now())::VARCHAR",
+        ] {
+            assert_eq!(
+                one_value(&client, sql).await,
+                CellValue::Bool(true),
+                "{sql}"
+            );
+        }
+        // The list of extensions also looks into the user's own folder, so
+        // this is asked where files are open.
+        let (_, row) = scalar_row(
+            "SELECT installed AND loaded FROM duckdb_extensions() \
+             WHERE extension_name = 'icu' AND install_mode = 'STATICALLY_LINKED'",
+        )
+        .await;
+        assert_eq!(row, [CellValue::Bool(true)]);
+    }
+
+    /// Many connections to one file at once: none meets files that another one
+    /// closed in the middle of its startup SQL.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn connections_that_start_together_all_run_their_startup_sql() {
+        for turn in 0..5 {
+            let (dir, mut profile) = fresh_profile();
+            let file = dir.path().join("a.csv");
+            std::fs::write(&file, "x\n1\n").unwrap();
+            let other = dir.path().join("other.duckdb");
+            profile.startup_sql = Some(format!(
+                "ATTACH IF NOT EXISTS '{}' AS lake; \
+                 CREATE TABLE IF NOT EXISTS lake.main.a AS SELECT * FROM '{}'; \
+                 USE lake; \
+                 CREATE TEMP TABLE mine AS SELECT 7 AS x;",
+                other.display(),
+                file.display()
+            ));
+            let opened = (0..8).map(|_| {
+                let profile = profile.clone();
+                tokio::spawn(async move { open_client_as(&profile, true).await })
+            });
+            // Held until all are open, so that they share one instance.
+            let mut clients = Vec::new();
+            for client in opened.collect::<Vec<_>>() {
+                let client = client.await.unwrap();
+                clients.push(client.unwrap_or_else(|error| panic!("{turn}: {error}")));
+            }
+            for client in &clients {
+                assert!(client.for_ai.as_ref().unwrap().refused.is_empty(), "{turn}");
+                assert_eq!(
+                    one_value(client, "SELECT x FROM a").await,
+                    CellValue::I64(1)
+                );
+                let own = one_value(client, "SELECT x FROM mine").await;
+                assert_eq!(own, CellValue::I64(7), "{turn}");
+                let scan = format!("SELECT * FROM read_csv('{}')", file.display());
+                let ran = query_rows_on_client(client, &scan, &[]).await;
+                assert!(ran.is_err(), "{turn}");
+            }
+        }
+    }
+
+    /// The rest of the startup SQL runs after a statement that met closed
+    /// files, and the user learns which one it was, without its text.
+    #[tokio::test]
+    async fn startup_sql_goes_on_after_a_refused_statement() {
+        let (dir, first) = fresh_profile();
+        let _open = open_client_as(&first, true).await.unwrap();
+        let mut second = first.clone();
+        second.startup_sql = Some(format!(
+            "LOAD spatial; ATTACH '{}' AS lake; SET VARIABLE region = 'north'; \
+             CREATE TEMP TABLE mine AS SELECT 7 AS x;",
+            dir.path().join("secret.duckdb").display()
+        ));
+        let client = open_client_as(&second, true).await.unwrap();
+        assert_eq!(
+            one_value(&client, "SELECT x FROM mine").await,
+            CellValue::I64(7)
+        );
+        let region = one_value(&client, "SELECT getvariable('region')").await;
+        assert_eq!(region, CellValue::String("north".into()));
+
+        let says = |said: &str| {
+            assert!(
+                said.contains("statement 1 (LOAD), statement 2 (ATTACH)"),
+                "{said}"
+            );
+            assert!(!said.contains("secret.duckdb"), "{said}");
+        };
+        let events = EventBus::new(64);
+        let mut sub = events.subscribe();
+        execute_on_client(&client, &second, "SELECT 1", &events, None)
+            .await
+            .unwrap();
+        let told = payloads(&mut sub)
+            .into_iter()
+            .find_map(|payload| match payload {
+                EventPayload::Message { text, .. } => Some(text),
+                _ => None,
+            });
+        says(&told.expect("a message"));
+        let failed = query_rows_on_client(&client, "SELECT * FROM lake.a", &[]).await;
+        says(&failed.unwrap_err().to_string());
+
+        // Without the attached database, `USE` would leave the queries in
+        // another one than the user meant.
+        second.startup_sql = Some(format!(
+            "ATTACH '{}' AS lake; USE lake;",
+            dir.path().join("secret.duckdb").display()
+        ));
+        let failed = open_client_as(&second, true).await.err().unwrap();
+        let said = failed.to_string();
+        assert!(said.contains("Startup SQL failed"), "{said}");
+        assert!(said.contains("statement 1 (ATTACH)"), "{said}");
+    }
+
+    fn left_out(client: &DuckDbClient) -> &[String] {
+        &client.for_ai.as_ref().unwrap().refused
+    }
+
+    /// A setting of the instance is there for the next connection, so nobody
+    /// is told that it did not run.
+    #[tokio::test]
+    async fn settings_of_the_instance_are_not_reported_as_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_file, on_disk) = fresh_profile();
+        for mut profile in [memory_profile(), on_disk] {
+            profile.id = sqlly_core::ConnectionId::new();
+            let own = dir.path().display();
+            profile.startup_sql = Some(format!(
+                "SET temp_directory = '{own}/spill'; SET allowed_directories = ['{own}/in']; \
+                 SET VARIABLE region = 'north';"
+            ));
+            let first = open_client_as(&profile, true).await.unwrap();
+            let second = open_client_as(&profile, true).await.unwrap();
+            for client in [&first, &second] {
+                assert_eq!(left_out(client), [""; 0]);
+                let spill = one_value(client, "SELECT current_setting('temp_directory')").await;
+                assert_eq!(spill, CellValue::String(format!("{own}/spill")));
+                let region = one_value(client, "SELECT getvariable('region')").await;
+                assert_eq!(region, CellValue::String("north".into()));
+            }
+        }
+    }
+
+    /// Without `IF NOT EXISTS`, too: what the first connection attached or
+    /// created is there.
+    #[tokio::test]
+    async fn what_is_there_already_counts_as_done() {
+        for files in [false, true] {
+            let (dir, mut profile) = fresh_profile();
+            profile.ai_may_read_files = files;
+            let other = dir.path().join("other.duckdb");
+            profile.startup_sql = Some(format!(
+                "ATTACH '{}' AS lake; CREATE TABLE lake.main.a AS SELECT 1 AS x; USE lake;",
+                other.display()
+            ));
+            let first = open_client_as(&profile, true).await.unwrap();
+            let second = open_client_as(&profile, true).await.unwrap();
+            for client in [&first, &second] {
+                assert_eq!(left_out(client), [""; 0], "{files}");
+                let x = one_value(client, "SELECT x FROM a").await;
+                assert_eq!(x, CellValue::I64(1), "{files}");
+            }
+            // Another statement of the same kind did not run yet.
+            profile.startup_sql = Some("CREATE TABLE b (x INT); CREATE TABLE b (y INT)".into());
+            assert!(open_client_as(&profile, true).await.is_err(), "{files}");
+        }
+    }
+
+    /// A lock in the startup SQL holds, and does not keep files open.
+    #[tokio::test]
+    async fn a_lock_of_the_settings_waits_until_files_are_closed() {
+        let (_dir, mut profile) = fresh_profile();
+        profile.startup_sql = Some(
+            "SET lock_configuration = true; SET threads = 2; SET TimeZone = 'Asia/Kathmandu';"
+                .into(),
+        );
+        let first = open_client_as(&profile, true).await.unwrap();
+        for (name, value) in [
+            ("enable_external_access", "false"),
+            ("lock_configuration", "true"),
+            ("threads", "2"),
+            ("TimeZone", "Asia/Kathmandu"),
+        ] {
+            let own = setting_value(&first, name).await.unwrap();
+            assert_eq!(own.as_deref(), Some(value), "{name}");
+        }
+        assert_eq!(left_out(&first), [""; 0]);
+        // The threads are those of the instance, the time zone is not.
+        let second = open_client_as(&profile, true).await.unwrap();
+        assert_eq!(left_out(&second), ["statement 3 (SET)"]);
+        let about = second.for_ai.as_ref().unwrap().about_startup().unwrap();
+        assert!(about.contains("locked its settings"), "{about}");
+    }
+
+    /// If files can't be closed any more, the connection does not open.
+    #[tokio::test]
+    async fn a_lock_with_open_files_keeps_the_stricter_connection_out() {
+        let (_dir, mut open) = fresh_profile();
+        let strict = open.clone();
+        open.ai_may_read_files = true;
+        open.startup_sql = Some("SET lock_configuration = true".into());
+        let _first = open_client_as(&open, true).await.unwrap();
+        let failed = open_client_as(&strict, true).await.err().unwrap();
+        assert!(
+            failed.to_string().contains("locked its settings"),
+            "{failed}"
+        );
+    }
+
+    /// The rest of a transaction makes no sense without the refused part.
+    #[tokio::test]
+    async fn a_startup_transaction_with_a_refused_statement_is_rolled_back() {
+        let (dir, first) = fresh_profile();
+        let _open = open_client_as(&first, true).await.unwrap();
+        let mut second = first.clone();
+        second.startup_sql = Some(format!(
+            "SET VARIABLE region = 'north'; BEGIN; CREATE TABLE a AS SELECT 1 AS x; \
+             CREATE TABLE b AS SELECT * FROM read_csv('{}'); INSERT INTO b SELECT 2; COMMIT; \
+             CREATE TEMP TABLE mine AS SELECT 7 AS x;",
+            dir.path().join("secret.csv").display()
+        ));
+        let client = open_client_as(&second, true).await.unwrap();
+        let said = left_out(&client);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("statements 2 to 6 "), "{said:?}");
+        assert!(
+            said[0].contains("because of statement 4, CREATE"),
+            "{said:?}"
+        );
+        let mine = one_value(&client, "SELECT x FROM mine").await;
+        assert_eq!(mine, CellValue::I64(7));
+        let kept = query_rows_on_client(&client, "SELECT * FROM a", &[]).await;
+        assert!(kept.is_err());
+    }
+
+    /// The first connection ran the whole transaction, so nothing is missing.
+    #[tokio::test]
+    async fn a_startup_transaction_that_ran_before_is_not_reported() {
+        let (dir, mut profile) = fresh_profile();
+        let file = dir.path().join("a.csv");
+        std::fs::write(&file, "x\n1\n").unwrap();
+        profile.startup_sql = Some(format!(
+            "BEGIN; CREATE OR REPLACE TABLE a AS SELECT * FROM read_csv('{}'); COMMIT;",
+            file.display()
+        ));
+        let first = open_client_as(&profile, true).await.unwrap();
+        let second = open_client_as(&profile, true).await.unwrap();
+        for client in [&first, &second] {
+            assert_eq!(left_out(client), [""; 0]);
+            assert_eq!(
+                one_value(client, "SELECT x FROM a").await,
+                CellValue::I64(1)
+            );
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_setting_is_found() {
+        for (sql, name) in [
+            ("SET threads = 2", Some("threads")),
+            (
+                "set global Lock_Configuration=true",
+                Some("lock_configuration"),
+            ),
+            (
+                "SET \"lock_configuration\" TO 1",
+                Some("lock_configuration"),
+            ),
+            ("PRAGMA lock_configuration=true", Some("lock_configuration")),
+            ("RESET SESSION TimeZone", Some("timezone")),
+            ("SET VARIABLE lock_configuration = 1", None),
+            ("SELECT 'SET threads'", None),
+        ] {
+            assert_eq!(setting_name(sql).as_deref(), name, "{sql}");
+        }
+    }
+
+    /// An error that has nothing to do with closed files still stops it.
+    #[tokio::test]
+    async fn other_startup_errors_still_fail_for_ai() {
+        let (_dir, mut profile) = fresh_profile();
+        let _open = open_client_as(&profile, true).await.unwrap();
+        profile.startup_sql = Some("SELECT no_such_column".into());
+        assert!(open_client_as(&profile, true).await.is_err());
+    }
+
+    /// Two connections to one file, and only one lets AI read files: the
+    /// stricter one counts while both are open, and the other one says so.
+    #[tokio::test]
+    async fn the_stricter_of_two_connections_to_one_file_counts() {
+        let (dir, strict) = fresh_profile();
+        let file = dir.path().join("a.csv");
+        std::fs::write(&file, "x\n1\n").unwrap();
+        let scan = format!("SELECT * FROM read_csv('{}')", file.display());
+        let mut open = strict.clone();
+        open.ai_may_read_files = true;
+
+        let reader = open_client_as(&open, true).await.unwrap();
+        assert!(query_rows_on_client(&reader, &scan, &[]).await.is_ok());
+        let other = open_client_as(&strict, true).await.unwrap();
+        for reader in [reader, open_client_as(&open, true).await.unwrap()] {
+            let failed = query_rows_on_client(&reader, &scan, &[]).await;
+            let said = failed.unwrap_err().to_string();
+            assert!(said.contains("another connection to the same"), "{said}");
+            assert_eq!(one_value(&reader, "SELECT 1").await, CellValue::I64(1));
+        }
+        let failed = query_rows_on_client(&other, &scan, &[]).await;
+        let said = failed.unwrap_err().to_string();
+        assert!(said.contains("AI may read local files"), "{said}");
+    }
+
+    /// `:memory:` lives as long as the process, so one connection must not
+    /// close it for the others.
+    #[tokio::test]
+    async fn each_connection_for_ai_has_its_own_memory_database() {
+        let strict = memory_profile();
+        let mut open = memory_profile();
+        open.id = sqlly_core::ConnectionId::new();
+        open.ai_may_read_files = true;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.csv");
+        std::fs::write(&file, "x\n1\n").unwrap();
+        let scan = format!("SELECT x FROM read_csv('{}')", file.display());
+        let closed = open_client_as(&strict, true).await.unwrap();
+        assert!(query_rows_on_client(&closed, &scan, &[]).await.is_err());
+        let client = open_client_as(&open, true).await.unwrap();
+        assert_eq!(one_value(&client, &scan).await, CellValue::I64(1));
+        execute_batch_on_client(&client, "CREATE TABLE kept (a INT)")
+            .await
+            .unwrap();
+        drop(client);
+        let again = open_client_as(&open, true).await.unwrap();
+        assert_eq!(
+            one_value(&again, "SELECT count(*) FROM kept").await,
+            CellValue::I64(0)
+        );
+        let kept = query_rows_on_client(&closed, "SELECT * FROM kept", &[]).await;
+        assert!(kept.is_err());
+        // The app's own is not touched by any of it.
+        let app = open_client(&strict).await.unwrap();
+        assert_eq!(one_value(&app, &scan).await, CellValue::I64(1));
+    }
+
+    #[tokio::test]
+    async fn files_stay_open_to_ai_with_the_switch() {
+        let (dir, mut profile) = fresh_profile();
+        let file = dir.path().join("a.csv");
+        std::fs::write(&file, "x\n1\n").unwrap();
+        profile.ai_may_read_files = true;
+        let client = open_client_as(&profile, true).await.unwrap();
+        let scan = format!("SELECT * FROM read_csv('{}')", file.display());
+        assert!(query_rows_on_client(&client, &scan, &[]).await.is_ok());
     }
 
     /// With external access off an instance still runs ordinary SQL on its
@@ -1845,7 +2670,7 @@ mod tests {
         // What a last client leaves while its close is still running.
         REGISTRY.lock().files.insert(key.clone(), Weak::new());
         let wait = std::time::Duration::from_millis(50);
-        let Err(error) = acquire_within(path, wait, &|| false) else {
+        let Err(error) = acquire_within(path, "", wait, &|| false) else {
             panic!("opened a second instance");
         };
         assert_eq!(error.to_string(), STILL_CLOSING);
@@ -1853,7 +2678,7 @@ mod tests {
 
         // Whoever asked has gone: the wait ends long before its limit.
         let start = std::time::Instant::now();
-        assert!(acquire_within(path, CLOSE_WAIT, &|| true).is_err());
+        assert!(acquire_within(path, "", CLOSE_WAIT, &|| true).is_err());
         assert!(start.elapsed() < CLOSE_WAIT / 2);
         assert!(!Path::new(path).exists(), "the file was not touched");
 
@@ -2570,6 +3395,88 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(sets[0].rows[0][0], CellValue::I64(1));
+    }
+
+    #[tokio::test]
+    async fn a_second_connection_can_use_what_the_first_attached() {
+        let (dir, mut profile) = fresh_profile();
+        let file = dir.path().join("archive.duckdb");
+        let attach = |name: &str| Some(format!("ATTACH '{}' AS {name};", file.display()));
+        profile.startup_sql = attach("archive");
+        let first = open_client(&profile).await.unwrap();
+        execute_batch_on_client(&first, "CREATE TABLE archive.t AS SELECT 7 AS id")
+            .await
+            .unwrap();
+        let second = open_client(&profile).await.unwrap();
+        let sets = query_rows_on_client(&second, "SELECT id FROM archive.t", &[])
+            .await
+            .unwrap();
+        assert_eq!(sets[0].rows, [[CellValue::I64(7)]]);
+
+        // Under another name it would be missing, so that is still an error.
+        profile.startup_sql = attach("other");
+        assert!(open_client(&profile).await.is_err());
+        profile.startup_sql = Some("ATTACH '/no/such/folder/x.duckdb' AS x;".into());
+        assert!(open_client(&profile).await.is_err());
+    }
+
+    /// The chosen database can be one that only the startup SQL attaches, and
+    /// wins over a `USE` in it.
+    #[tokio::test]
+    async fn the_chosen_catalog_is_current_after_the_startup_sql() {
+        let (dir, mut profile) = fresh_profile();
+        let attach = format!(
+            "ATTACH '{}' AS archive;",
+            dir.path().join("archive.duckdb").display()
+        );
+        let current = async |profile: &ConnectionProfile| {
+            let client = open_client(profile).await.unwrap();
+            let sql = "SELECT current_database() || '.' || current_schema()";
+            let sets = query_rows_on_client(&client, sql, &[]).await.unwrap();
+            sets[0].rows[0][0].clone()
+        };
+        let own = {
+            let CellValue::String(own) = current(&profile).await else {
+                panic!("a name");
+            };
+            own.split('.').next().unwrap().to_string()
+        };
+        let path = database_path(&profile).unwrap();
+        profile.server = path;
+        profile.startup_sql = Some(attach.clone());
+        profile.database = Some("archive".into());
+        assert_eq!(
+            current(&profile).await,
+            CellValue::String("archive.main".into())
+        );
+
+        // Without a chosen database, the startup SQL decides.
+        profile.startup_sql = Some(format!("{attach} USE archive;"));
+        profile.database = None;
+        assert_eq!(
+            current(&profile).await,
+            CellValue::String("archive.main".into())
+        );
+        profile.database = Some(own.clone());
+        assert_eq!(
+            current(&profile).await,
+            CellValue::String(format!("{own}.main"))
+        );
+
+        // A schema chosen by the startup SQL stays.
+        profile.startup_sql =
+            Some("CREATE SCHEMA IF NOT EXISTS reporting; USE reporting;".to_string());
+        assert_eq!(
+            current(&profile).await,
+            CellValue::String(format!("{own}.reporting"))
+        );
+
+        profile.database = Some("nowhere".into());
+        let error = open_client(&profile).await.err().unwrap().to_string();
+        assert!(
+            error.contains("cannot switch to catalog 'nowhere'"),
+            "{error}"
+        );
     }
 
     #[tokio::test]

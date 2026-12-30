@@ -3,8 +3,10 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
-use sqlly_core::{CellValue, ConnectionKind, DatabaseType, ResultColumn};
+use crate::results::staging::Staging;
+use sqlly_core::{CellValue, ConnectionKind, ConnectionProfile, DatabaseType, ResultColumn};
 use sqlly_services::row_editing::{
     ColumnExpression, DeleteRowRequest, InsertRowRequest, RowEditSession, StagedBatch, StagedOp,
     UpdateRowRequest,
@@ -80,6 +82,10 @@ pub struct PendingChanges {
     pub originals: BTreeMap<RowKey, Vec<CellValue>>,
     pub new_rows: Vec<Vec<(String, CellEdit)>>,
     pub deleted: BTreeSet<RowKey>,
+    /// Where the rows came from: they are saved there and nowhere else.
+    pub place: Option<Arc<ConnectionProfile>>,
+    /// The run whose rows `session` was opened for.
+    pub run: u64,
 }
 
 #[derive(Default)]
@@ -112,6 +118,27 @@ impl PendingHistory {
         self.current.to_batch(db)
     }
 
+    /// Edits staged from now on are of rows from `place`. What is staged
+    /// already keeps its own.
+    pub fn begin_in(&mut self, place: Option<&ConnectionProfile>) {
+        if self.current.is_empty() {
+            self.current.place = place.cloned().map(Arc::new);
+        }
+    }
+
+    /// A database was renamed, also for what Undo and Redo bring back.
+    pub fn rename_database(&mut self, new_name: impl Fn(&ConnectionProfile) -> Option<String>) {
+        let steps = self.undo.iter_mut().chain(&mut self.redo);
+        for place in steps
+            .chain([&mut self.current])
+            .filter_map(|changes| changes.place.as_mut())
+        {
+            if let Some(name) = new_name(place) {
+                Arc::make_mut(place).database = Some(name);
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
         self.snapshot();
         self.current.clear();
@@ -140,13 +167,13 @@ impl PendingHistory {
 
     pub fn stage_update(
         &mut self,
-        session: RowEditSession,
+        staging: impl Into<Staging>,
         key: RowKey,
         original_row: Vec<CellValue>,
         changes: BTreeMap<String, CellEdit>,
     ) {
         self.snapshot();
-        self.current.session = Some(session);
+        self.current.take(staging.into());
         self.current.apply_update(key, original_row, changes);
     }
 
@@ -154,14 +181,14 @@ impl PendingHistory {
     /// Returns the number of cell values actually staged.
     pub fn stage_updates(
         &mut self,
-        session: RowEditSession,
+        staging: impl Into<Staging>,
         updates: Vec<(RowKey, Vec<CellValue>, BTreeMap<String, CellEdit>)>,
     ) -> usize {
         if updates.is_empty() {
             return 0;
         }
         self.snapshot();
-        self.current.session = Some(session);
+        self.current.take(staging.into());
         let mut staged = 0;
         for (key, original_row, changes) in updates {
             staged += self.current.apply_update(key, original_row, changes);
@@ -213,42 +240,50 @@ impl PendingHistory {
         changed
     }
 
-    pub fn stage_insert(&mut self, session: RowEditSession, values: Vec<(String, CellEdit)>) {
+    pub fn stage_insert(&mut self, staging: impl Into<Staging>, values: Vec<(String, CellEdit)>) {
         self.snapshot();
-        self.current.session = Some(session);
+        self.current.take(staging.into());
         self.current.new_rows.push(values);
     }
 
     /// Stage several inserts as ONE undo step.
-    pub fn stage_inserts(&mut self, session: RowEditSession, rows: Vec<Vec<(String, CellEdit)>>) {
+    pub fn stage_inserts(
+        &mut self,
+        staging: impl Into<Staging>,
+        rows: Vec<Vec<(String, CellEdit)>>,
+    ) {
         if rows.is_empty() {
             return;
         }
         self.snapshot();
-        self.current.session = Some(session);
+        self.current.take(staging.into());
         self.current.new_rows.extend(rows);
     }
 
     pub fn stage_delete(
         &mut self,
-        session: RowEditSession,
+        staging: impl Into<Staging>,
         key: RowKey,
         original_row: Vec<CellValue>,
     ) {
         self.snapshot();
-        self.current.session = Some(session);
+        self.current.take(staging.into());
         self.current.dirty.remove(&key);
         self.current.originals.insert(key.clone(), original_row);
         self.current.deleted.insert(key);
     }
 
     /// Stage several deletes as one undo step (multi-select Stage Delete).
-    pub fn stage_deletes(&mut self, session: RowEditSession, rows: Vec<(RowKey, Vec<CellValue>)>) {
+    pub fn stage_deletes(
+        &mut self,
+        staging: impl Into<Staging>,
+        rows: Vec<(RowKey, Vec<CellValue>)>,
+    ) {
         if rows.is_empty() {
             return;
         }
         self.snapshot();
-        self.current.session = Some(session);
+        self.current.take(staging.into());
         for (key, original_row) in rows {
             self.current.dirty.remove(&key);
             self.current.originals.insert(key.clone(), original_row);
@@ -288,6 +323,11 @@ impl PendingHistory {
 }
 
 impl PendingChanges {
+    fn take(&mut self, staging: Staging) {
+        self.session = Some(staging.session);
+        self.run = staging.run;
+    }
+
     /// Merge one row's column edits into the staged set. Returns the number
     /// of cell values written (an edit equal to the original un-stages the
     /// column instead). Caller owns session/undo bookkeeping.

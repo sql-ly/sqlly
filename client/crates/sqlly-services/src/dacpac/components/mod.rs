@@ -23,7 +23,7 @@ use serde::Deserialize;
 pub use install::{InstallProgress, InstallStep, install, remove_downloads};
 pub use settings::{
     Consent, DOTNET_FEED, DacpacSettings, MAX_PUBLISH_GRACE, MIN_PUBLISH_GRACE, NUGET_FEED,
-    RuntimeChoice, default_components_folder, settings_path,
+    RuntimeChoice, components_folder_in, default_components_folder, settings_path,
 };
 
 use super::error::{DacpacError, DacpacErrorKind};

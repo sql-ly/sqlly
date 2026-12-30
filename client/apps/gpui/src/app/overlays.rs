@@ -309,12 +309,20 @@ pub(super) struct OverlayHost {
     pub(super) ssh_challenge_dialog:
         Option<Entity<crate::ssh_challenge_dialog::SshChallengeDialog>>,
     /// Open row-editor modal plus the results view it was opened from, so a
-    /// committed save can refresh that grid on dismissal.
-    pub(super) row_editor: Option<(Entity<crate::row_editor::RowEditor>, Entity<ResultsView>)>,
+    /// committed save can refresh that grid on dismissal, and the run that it
+    /// showed then.
+    pub(super) row_editor: Option<(
+        Entity<crate::row_editor::RowEditor>,
+        Entity<ResultsView>,
+        u64,
+    )>,
     /// Row editors popped into their own windows, paired with their source grid
     /// so a committed save still refreshes it after the modal is gone.
-    pub(super) popped_out_row_editors:
-        Vec<(Entity<crate::row_editor::RowEditor>, Entity<ResultsView>)>,
+    pub(super) popped_out_row_editors: Vec<(
+        Entity<crate::row_editor::RowEditor>,
+        Entity<ResultsView>,
+        u64,
+    )>,
     /// "Choose Row Key Columns" dialog for a table without a primary key.
     pub(super) row_key_picker: Option<Entity<crate::row_key_picker::RowKeyPicker>>,
     /// Run Statements picker overlay.

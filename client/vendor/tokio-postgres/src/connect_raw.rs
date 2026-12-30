@@ -116,14 +116,17 @@ where
     let (process_id, secret_key, parameters) = read_info(&mut stream).await?;
 
     let (sender, receiver) = mpsc::unbounded();
+    // SQLLY patch
+    let status = std::sync::Arc::new(crate::client::SessionStatus::default());
     let client = Client::new(
+        status.clone(),
         sender,
         config.ssl_mode,
         config.ssl_negotiation,
         process_id,
         secret_key,
     );
-    let connection = Connection::new(stream.inner, stream.delayed, parameters, receiver);
+    let connection = Connection::new(stream.inner, stream.delayed, parameters, receiver, status);
 
     Ok((client, connection))
 }

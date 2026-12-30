@@ -5865,6 +5865,10 @@
         "unresolved_run": {
           "value": "Choisissez une connexion locale pour {connection_name} avant d’exécuter cette cellule.",
           "location": "SQL notebook → status bar and cell: error shown when a cell's saved connection does not exist on this computer."
+        },
+        "other_file_run": {
+          "value": "{connection_name} n’ouvre pas {file}, avec lequel cette cellule a été enregistrée. Choisissez une connexion pour ce fichier, ou choisissez de nouveau {connection_name} pour utiliser son propre fichier.",
+          "location": "SQL notebook → status bar and cell: error shown when a cell was saved with a database file that its connection does not open; {file} is the path of that file."
         }
       },
       "run": {
@@ -7296,6 +7300,10 @@
           "value": "Les valeurs de la colonne {column} dans {cell_name}",
           "location": "SQL notebook → AI cell → Cloud sharing preview: item in the never-sent list for a sensitive-looking result column; {column} is the column, {cell_name} the cell whose result has it."
         },
+        "excluded_result": {
+          "value": "Le résultat de {cell_name}, à cause de la liste des tables dans Paramètres ▸ IA ▸ MCP",
+          "location": "SQL notebook → AI cell → Cloud sharing preview: item in the never-sent list for a cell whose whole result is left out because of the table lists; {cell_name} is the cell."
+        },
         "excluded_credentials": {
           "value": "Les identifiants de connexion et tout ce qui ressemble à un mot de passe, une clé ou un jeton",
           "location": "SQL notebook → AI cell → Cloud sharing preview: item in the never-sent list about credentials and secrets."
@@ -7375,6 +7383,10 @@
         "not_run": {
           "value": "{cell} n’a pas de résultat pour l’instant, la comparaison est impossible.",
           "location": "SQL notebook → AI cell → Explain changes findings: finding that a cell has no current result to compare; {cell} is the cell."
+        },
+        "held_back": {
+          "value": "{cell} n’est pas comparé, car la liste des tables dans Paramètres ▸ IA ▸ MCP ne permet pas de partager son résultat avec l’IA.",
+          "location": "SQL notebook → AI cell → Explain changes findings: finding that a cell is not compared because the table lists keep its result from the AI; {cell} is the cell. Settings ▸ AI ▸ MCP is a place in the app."
         },
         "parameters": {
           "value": "{cell} a changé parce que les paramètres qu’elle utilise ont changé.",
@@ -7495,6 +7507,14 @@
         "no_model": {
           "value": "Aucun modèle d'IA n'est configuré. Choisissez un profil cloud dans Paramètres ▸ IA ou lancez un moteur local comme Ollama.",
           "location": "SQL notebook → AI cell: error shown instead of a result when no AI model is set up (no cloud profile chosen and no local runtime found)."
+        },
+        "checking_results": {
+          "value": "Vérification des résultats qui peuvent être partagés avec l’IA…",
+          "location": "SQL notebook → AI cell: status line while SQLLY checks which earlier results of the notebook the AI may see, before the run starts."
+        },
+        "held_back": {
+          "value": "Non partagés avec l’IA : les résultats de {cells}. La liste des tables dans Paramètres ▸ IA ▸ MCP n’autorise pas une table qu’ils lisent, ou SQLLY ne peut pas déterminer quelles tables ils lisent.",
+          "location": "SQL notebook → AI cell: note during and after a run that names the cells whose results were left out because of the table lists; {cells} is a comma-separated list of cell names."
         },
         "instructions_echoed": {
           "value": "Le modèle a renvoyé ses propres instructions au lieu d'une réponse ; la réponse n'est donc pas affichée. Vérifiez le modèle choisi dans Paramètres ▸ IA.",
@@ -7698,6 +7718,10 @@
           "value": "{query} sur {connection} a échoué",
           "location": "SQL notebook → AI cell → Queries the agent ran: line of a query that failed; {query} is its id, {connection} the connection slot."
         },
+        "table_list": {
+          "value": "Refusée à cause de la liste des tables dans Paramètres ▸ IA ▸ MCP : une table n’est pas autorisée, ou SQLLY ne peut pas déterminer quelles tables la requête lit.",
+          "location": "SQL notebook → AI cell → Queries the agent ran: reason below a query that the table lists refused."
+        },
         "hide": {
           "value": "Masquer",
           "location": "SQL notebook → AI cell → Queries the agent ran: button that collapses the list."
@@ -7727,6 +7751,10 @@
         "not_runnable": {
           "value": "Refusé : {cell} n’est ni une requête en lecture seule ni une cellule locale, elle ne peut donc pas être exécutée pour l’agent.",
           "location": "SQL notebook → AI cell → Proposed changes: why SQLLY refused to run a cell that is not a read-only query or local cell; {cell} is the cell."
+        },
+        "reaches_outside": {
+          "location": "SQL notebook → AI cell → Proposed changes: why SQLLY refused proposed SQL that reads files, a web address or another server.",
+          "value": "Refusé : ce SQL lit des fichiers, une adresse web ou un autre serveur, ce que l'IA n'a pas le droit de faire sur cette connexion. Pour DuckDB, vous pouvez autoriser les fichiers locaux dans les réglages de la connexion, sous « Garde-fous »."
         },
         "self_edit": {
           "value": "Refusé : l’agent ne peut pas modifier sa propre cellule IA.",
@@ -9342,6 +9370,10 @@
       "uuid": {
         "value": "Identifiants uniques pour les sessions et les requêtes.",
         "location": "About SQLLY and Open Source Licenses → Dependencies → uuid: explanation of the credited unique identifier generation."
+      },
+      "unicode_data": {
+        "value": "Règles de tri et fuseaux horaires intégrés à DuckDB.",
+        "location": "About SQLLY and Open Source Licenses → Dependencies → Unicode data: explanation of the credited sorting and time zone data."
       }
     },
     "store_update_status": {
@@ -9809,6 +9841,10 @@
         "value": "Arrêté : limite de tours atteinte ({limit}). Augmentez la limite dans Paramètres ▸ IA ou affinez la requête.",
         "location": "AI → Assistant Panel → Generate and Ask → Agent mode: note added when the agent stops after reaching the maximum number of turns; {limit} is that maximum, which can be raised in Settings ▸ AI."
       },
+      "table_list_refused": {
+        "value": "SQLLY a refusé une demande de l’IA. La liste des tables dans Paramètres ▸ IA ▸ MCP n’autorise pas une de ses tables, ou SQLLY ne peut pas déterminer quelles tables elle lit. Vous pouvez y modifier la liste ou exécuter la requête vous-même.",
+        "location": "AI → Assistant Panel → Agent mode: note below a tool call that the table lists refused, shown once for each question."
+      },
       "agent_turn_status": {
         "value": "Tour {current}/{total}",
         "location": "AI → Assistant Panel → Generate and Ask → Agent mode: progress note added to the conversation as a local coding-agent CLI starts each turn; {current} is the turn number and {total} is the maximum turns."
@@ -10180,6 +10216,10 @@
       "validation_review_title": {
         "value": "Révision requise",
         "location": "AI → Assistant Panel → Generate and Ask → Conversation → Generated SQL → Validation: amber heading in the validation box when the generated SQL contains an operation, such as a data change, that needs the user's review before running."
+      },
+      "context_cut": {
+        "value": "Les listes de tables ont changé. L'IA ne reçoit plus les messages ci-dessus.",
+        "location": "AI → Assistant Panel: note in the chat after the table lists changed; messages above it are no longer sent to the model."
       }
     },
     "playground": {
@@ -10378,6 +10418,28 @@
       "optimize_selection_name": {
         "value": "Optimiser la sélection",
         "location": "AI assistant panel → Prompt box → Templates menu: built-in menu item that fills the prompt with a request for a faster rewrite of the selected SQL and switches the panel to the Generate tab; short imperative command name."
+      }
+    },
+    "table_lists": {
+      "read_again": {
+        "value": "Relire le fichier",
+        "location": "Settings → AI → MCP → Which tables AI may read: button below the warning that the settings file can't be read; reads it again after the user repaired it."
+      },
+      "set_aside": {
+        "value": "L’ancien fichier se trouve maintenant à l’emplacement {file}. Tous les paramètres de cette page ont repris leurs valeurs par défaut et les listes des tables sont vides.",
+        "location": "Settings → AI → MCP → Which tables AI may read: status after Start with a new file; {file} is the full path that the old, unreadable file was moved to."
+      },
+      "start_over": {
+        "value": "Repartir avec un nouveau fichier",
+        "location": "Settings → AI → MCP → Which tables AI may read: button below the warning that the settings file can't be read; keeps the old file under another name and starts with defaults."
+      },
+      "unreadable": {
+        "value": "SQLLY ne peut pas lire son fichier de paramètres {file}. Ce fichier peut indiquer quelles tables l’IA peut lire, donc l’IA n’en reçoit aucune pour le moment. Réparez le fichier ou ouvrez Paramètres ▸ IA ▸ MCP pour repartir avec un nouveau.",
+        "location": "AI Assistant Panel, SQL notebook → AI cell, and Settings → AI → MCP → Which tables AI may read: warning that the settings file with the table lists can't be read; {file} is its full path."
+      },
+      "changed": {
+        "value": "Ces réglages ont changé depuis l'ouverture de cette page, votre dernière modification n'a donc pas été enregistrée. Relisez le fichier, puis refaites votre modification.",
+        "location": "Settings → AI → MCP → Which tables AI may read: warning, with the button to read the file again, that the settings file was changed elsewhere and the last change on the page was not saved."
       }
     }
   },
@@ -11833,6 +11895,10 @@
         "report_servers": {
           "value": "Serveurs de rapports",
           "location": "Command palette → Tools: command opening the Report Servers tab for SQL Server Reporting Services and Power BI Report Server."
+        },
+        "access_review": {
+          "value": "Revue des accès…",
+          "location": "Command Palette → Commands list → Tools category: command name that opens the Access Review tab, for collecting, deciding on and documenting who can access what."
         }
       },
       "transaction": {
@@ -13005,6 +13071,14 @@
         "value": "Exiger une demande approuvée pour les modifications de données",
         "location": "New/Edit Connection dialog → Connection options: checkbox label under “Block all but SELECT”; when ticked, direct data changes are refused on this connection and only an approved change request can change data."
       },
+      "ai_files_label": {
+        "location": "New/Edit Connection dialog → Safety section: checkbox label, shown for DuckDB only; when ticked, queries written by an AI may read files on this computer. Off by default.",
+        "value": "L'IA peut lire des fichiers locaux via cette connexion"
+      },
+      "ai_files_hint": {
+        "location": "New/Edit Connection dialog → Safety section: note under the checkbox “AI may read local files through this connection”; says plainly how far the permission goes.",
+        "value": "Cela concerne tout fichier que vous pouvez lire sur cet ordinateur, pas seulement les fichiers de données. Les adresses web et les autres bases de données restent fermées à l'IA. Vos propres requêtes peuvent toujours lire des fichiers. Quand les règles de masquage sont activées, l'IA voit les valeurs des fichiers sous la forme [masked] ; les noms de colonnes restent visibles. Sans elles, elle voit les vraies valeurs. Le masquage des PII ne concerne alors que les agents connectés via MCP, et seulement les valeurs qui semblent personnelles."
+      },
       "browse_private_key_button": {
         "value": "Parcourir…",
         "location": "New/Edit Connection dialog → Tunnel / Proxy → SSH tunnel: button beside the Private key file field (key-file authentication) that opens a file picker to choose the SSH private key."
@@ -13580,6 +13654,10 @@
       "summary_approved_changes": {
         "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: data changes need an approved change request.",
         "value": "Modifications approuvées uniquement"
+      },
+      "summary_ai_files": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: AI may read local files through this connection.",
+        "value": "L'IA lit les fichiers locaux"
       },
       "summary_rollback": {
         "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: the guardrail that wraps execution in a transaction and rolls it back is on.",
@@ -16138,6 +16216,10 @@
       "sql_servers_root": {
         "value": "Serveurs SQL",
         "location": "Connections & Settings dialog → Connections pane → Connection list: top-level root node of the saved-connection tree, under which connections are grouped by client, project, environment and server."
+      },
+      "files_root": {
+        "value": "SQLite, DuckDB et Lance",
+        "location": "Connections & Settings dialog → Connections pane → connection tree: section heading above connections that open a file or folder (SQLite, DuckDB, Lance and LanceDB)."
       },
       "kusto_root": {
         "value": "Azure Data Explorer",
@@ -22052,8 +22134,8 @@
         "location": "Export Database as SQL → Running: button cancelling the active dump."
       },
       "cancelled": {
-        "value": "Export annulé — sortie partielle dans {path}",
-        "location": "Export Database as SQL → Completion: status shown after cancellation with partial output."
+        "value": "Export annulé. Aucun fichier n'a été écrit, et un fichier antérieur reste inchangé",
+        "location": "Export Database as SQL → Completion: status after the person cancelled the export; nothing was written, and an earlier file with the chosen name is unchanged."
       },
       "choose_button": {
         "value": "Choisir…",
@@ -22392,8 +22474,8 @@
         "value": "« Encapsuler dans une transaction » n’est pas disponible avec un fichier par objet : BEGIN et COMMIT seraient dans des fichiers distincts, qui ne forment une transaction que s’ils sont tous exécutés dans l’ordre dans la même session."
       },
       "incomplete": {
-        "value": "Export incomplet — certaines lignes de {tables} n'ont pas pu être lues. Il manque des lignes dans {path}",
-        "location": "Export Database as SQL → Completion: error status when the rows of some tables could not be read to the end; {tables} lists them, {path} is the file or folder."
+        "value": "Export incomplet : les lignes ou la définition de {objects} n'ont pas pu être lues. Ce qui a pu être lu se trouve dans {path}",
+        "location": "Export Database as SQL → Completion: error status when rows of some tables, or the definitions of some views or procedures, could not be read; {objects} lists them, {path} is the file or folder with what was read. It is not the chosen name, which only a complete export gets."
       },
       "more_warnings": {
         "value": "Avertissements non affichés : {count}",
@@ -22603,9 +22685,9 @@
         "value": "Rien n'a encore été collecté — faites un clic droit sur une table, une vue, une procédure ou une fonction et choisissez Panier de déploiement ▸ Ajouter au panier de déploiement.",
         "location": "Deploy Cart → Items: empty state explaining how to collect database objects."
       },
-      "export_cancelled_partial": {
-        "value": "Annulé — des fichiers partiels subsistent dans {path}",
-        "location": "Deploy Cart → Files: cancellation status warning where partial output remains."
+      "export_cancelled": {
+        "value": "annulé, aucun fichier n'a été écrit",
+        "location": "Deploy Cart → Files: reason why the export to files ended when the person cancelled it; no files were written."
       },
       "export_failed": {
         "value": "L'exportation du panier pour {group} a échoué : {error}",
@@ -22712,8 +22794,8 @@
         "location": "Deploy Cart → Target conflicts: warning identifying a group that generation will skip."
       },
       "export_incomplete": {
-        "value": "certaines lignes de {tables} n'ont pas pu être lues ; les fichiers dans {path} sont incomplets",
-        "location": "Deploy Cart → Status: reason why the export to files failed when the rows of some tables could not be read to the end; {tables} lists them, {path} is the folder."
+        "value": "les lignes ou la définition de {objects} n'ont pas pu être lues ; ce qui a pu être lu se trouve dans {path}",
+        "location": "Deploy Cart → Status: reason why the export to files failed when rows of some tables, or the definitions of some objects, could not be read; {objects} lists them, {path} is the folder with what was read."
       },
       "data_incomplete": {
         "value": "certaines lignes de {tables} n'ont pas pu être lues, aucun script n'a donc été créé",
@@ -24310,6 +24392,10 @@
       "find_reports": {
         "value": "Trouver les rapports qui l'utilisent",
         "location": "Explorer object context menu → Tools: item on tables, views, procedures and functions that finds the reports using the object."
+      },
+      "tool_access_review": {
+        "value": "Revue des accès…",
+        "location": "Explorer → Server or database context menu → Tools: command opening the Access Review tab."
       }
     },
     "native_restore": {
@@ -25123,9 +25209,37 @@
         "value": "Nullabilité",
         "location": "Object Editor → Columns: column containing NULL or NOT NULL."
       },
+      "nullability_masked": {
+        "location": "Object Editor → Columns: why the NULL checkbox is off for a column that SQL Server masks. MASKED WITH is SQL and stays as it is.",
+        "value": "{name} est masquée par SQL Server. Modifier NULL ici supprimerait le masque. Écrivez vous-même l'ALTER COLUMN en y répétant MASKED WITH."
+      },
+      "nullability_sparse": {
+        "location": "Object Editor → Columns: why the NULL checkbox is off for a SPARSE column. SPARSE is SQL and stays as it is.",
+        "value": "{name} est une colonne SPARSE. Modifier NULL ici supprimerait cette propriété. Écrivez vous-même l'ALTER COLUMN en y répétant SPARSE."
+      },
+      "nullability_type_hidden": {
+        "value": "Votre connexion ne peut pas voir le type de {name}. Modifier NULL ici le remplacerait par le type intégré.",
+        "location": "Object Editor → Columns: why the NULL checkbox is off when the login has no right to see the column's type."
+      },
+      "nullability_unreadable": {
+        "location": "Object Editor → Columns: why the NULL checkbox is off when it could not be read whether SQL Server masks the column.",
+        "value": "SQLly n'a pas pu lire si {name} est masquée ou SPARSE. Modifier NULL ici pourrait supprimer le masque. Rouvrez l'éditeur ou écrivez vous-même l'ALTER COLUMN."
+      },
+      "nullability_unreadable_reason": {
+        "location": "Object Editor → Columns: why the NULL checkbox is off when the query for masked columns failed. {reason} is the database's own message.",
+        "value": "SQLly n'a pas pu lire si {name} est masquée ou SPARSE. Modifier NULL ici pourrait supprimer le masque. Raison : {reason}"
+      },
       "nullability_unsupported_engine": {
         "value": "La modification de la nullabilité d'une colonne n'est pas prise en charge sur {engine}.",
         "location": "Object Editor → Apply: error when the engine cannot alter column nullability."
+      },
+      "nullability_whole_definition": {
+        "value": "Sur {engine}, modifier NULL ici remplacerait toute la définition de la colonne. Utilisez plutôt « Modifier la structure… » et lisez les avertissements de son script.",
+        "location": "Object Editor → Columns: why the NULL checkbox is off on MySQL and MariaDB."
+      },
+      "nullability_xml_schema": {
+        "value": "{name} est liée à une collection de schémas XML. Modifier NULL ici la supprimerait.",
+        "location": "Object Editor → Columns: why the NULL checkbox is off for an xml column with an XML schema collection."
       },
       "order_column": {
         "value": "Ordre",
@@ -32679,6 +32793,14 @@
         "where_clause_title": {
           "value": "Construire une clause WHERE à partir de la grille",
           "location": "Help → Tip of the Day → Build a WHERE clause from the grid: title text for this specific tip."
+        },
+        "access_review_title": {
+          "value": "Prêt pour l’audit des accès",
+          "location": "Help → Tip of the Day → Ready for the access audit: title text for this specific tip."
+        },
+        "access_review_body": {
+          "value": "La revue des accès lit qui peut accéder à quoi sur vos serveurs, montre ce qui a changé depuis la dernière fois et consigne qui l’a approuvé. Ouvrez-la depuis la palette de commandes ou sous Outils, dans le menu contextuel d’un serveur.",
+          "location": "Help → Tip of the Day → Ready for the access audit: body text for this specific tip."
         }
       }
     }
@@ -33403,6 +33525,14 @@
         "value": "La simulation à blanc a réussi ({duration_ms} ms) — annulée",
         "location": "MCP Approval Modal → Verification card: summary line when a rolled-back dry-run succeeded without reporting an affected row count."
       },
+      "simulation_rolled_back_note": {
+        "value": "Les modifications de cette simulation à blanc ont été annulées. Les déclencheurs, les séquences et la numérotation automatique peuvent tout de même avoir eu un effet.",
+        "location": "MCP Approval Modal → Verification card: muted note under the dry-run summary, saying what a rolled-back trial run can still leave behind."
+      },
+      "simulation_unconfirmed_note": {
+        "value": "SQLly n’a pas pu confirmer que les modifications de cette simulation à blanc ont été annulées. Vérifiez les données avant d’approuver.",
+        "location": "MCP Approval Modal → Verification card: second line of the danger alert when the trial run failed or its connection was lost, so its rollback is not certain."
+      },
       "simulation_sample_rows_label": {
         "value": "Échantillon de lignes modifiées (annulées)",
         "location": "MCP Approval Modal → Verification card: subheading above the sample rows returned by the dry-run simulation."
@@ -34069,6 +34199,10 @@
       "location": "Workbench → Status bar → Notifications dialog: small dim header line above each notification message; {label} is the notification type (e.g. “Query completed”) and {time} is when it happened."
     },
     "kind": {
+      "export_failed": {
+        "value": "Échec de l'exportation",
+        "location": "Workbench → Status bar → Notifications dialog: notification type label for an export or a scheduled dump that failed, or whose file lacks rows; shown before the time in the row header."
+      },
       "export_saved": {
         "value": "Exportation enregistrée",
         "location": "Workbench → Status bar → Notifications dialog: notification type label for a finished file deliverable (result export, table data export or schema documentation); shown before the time."
@@ -34088,6 +34222,14 @@
       "update_available": {
         "value": "Mise à jour disponible",
         "location": "Workbench → Status bar → Notifications dialog: notification type label for a notice that a newer SQLLY version can be installed; shown before the time in the row header."
+      },
+      "restore_finished": {
+        "value": "Restauration terminée",
+        "location": "Workbench → Status bar → Notifications dialog: notification type label for a database restore that ended; shown before the time in the row header."
+      },
+      "restore_failed": {
+        "value": "Échec de la restauration",
+        "location": "Workbench → Status bar → Notifications dialog: notification type label for a database restore that failed; shown before the time in the row header."
       }
     },
     "system_toggle": {
@@ -35701,6 +35843,10 @@
       }
     },
     "sql_validation": {
+      "change_inside_statement": {
+        "value": "Une partie entre parenthèses modifie des données. Écrivez cette modification dans une instruction séparée.",
+        "location": "AI panel → Generated SQL review: the finding shown when generated SQL has an INSERT, UPDATE, DELETE or MERGE in parentheses inside another statement, such as WITH a AS (DELETE …) SELECT …. The SQL is refused."
+      },
       "issue_count_many": {
         "value": "{count} problèmes",
         "location": "Workbench → Status bar → Validate SQL result: plural count of findings inserted into the validation summary; {count} is the number of issues (2+, or 0 in some cases)."
@@ -43592,6 +43738,22 @@
           "value": "Les descriptions actuelles n'ont pas pu être lues ({detail}) ; rouvrez l'éditeur avant de les modifier.",
           "location": "Structure Editor → Description changes: error preventing edits when current server descriptions could not be loaded; preserve the raw detail."
         },
+        "mssql_column_masked": {
+          "location": "Structure Editor → Script on SQL Server: error when a column with a new type or NULL is masked by the server.",
+          "value": "SQL Server masque la colonne {column_name}. Modifier son type ou NULL supprime le masque si l'instruction ne le répète pas. Aucun script n'a été écrit. Écrivez vous-même l'ALTER COLUMN en y répétant MASKED WITH."
+        },
+        "mssql_column_sparse": {
+          "location": "Structure Editor → Script on SQL Server: error when a column with a new type or NULL is SPARSE.",
+          "value": "La colonne {column_name} est SPARSE. Modifier son type ou NULL supprime cette propriété si l'instruction ne la répète pas. Aucun script n'a été écrit. Écrivez vous-même l'ALTER COLUMN en y répétant SPARSE."
+        },
+        "mssql_column_unreadable": {
+          "location": "Structure Editor → Script on SQL Server: error when a column with a new type or NULL may be masked, which could not be read.",
+          "value": "SQLly n'a pas pu lire si la colonne {column_name} est masquée ou SPARSE. Modifier son type ou NULL pourrait supprimer le masque. Aucun script n'a été écrit. Rouvrez l'éditeur ou écrivez vous-même l'ALTER COLUMN."
+        },
+        "mysql_definition_unreadable": {
+          "value": "La définition actuelle de la colonne {column_name} n'a pas pu être lue ; la modifier pourrait lui faire perdre son jeu de caractères, son classement ou d'autres attributs. Aucun script n'a été écrit. Rouvrez l'éditeur ou écrivez vous-même l'ALTER TABLE.",
+          "location": "Structure Editor → Script on MySQL and MariaDB: error when the current definition of a changed column could not be read."
+        },
         "unsupported_engine": {
           "value": "L'éditeur de structure ne prend pas encore en charge ce moteur",
           "location": "Structure Editor → Engine capability error: message shown when table structure editing is unavailable for the connected engine."
@@ -44317,7 +44479,33 @@
         "row_history": {
           "value": "{object_name} : l'export contient les lignes actuelles de cette table versionnée par le système, mais pas l'historique de ses lignes",
           "location": "Database Dump → Warnings: MariaDB, one line per system-versioned table whose rows are exported; {object_name} is its name."
+        },
+        "interrupted_export": {
+          "location": "Database Dump → Export Warnings: warning when an earlier export to the same folder crashed while it replaced files; {path} is the folder with the earlier files it had taken out, which SQLly leaves alone.",
+          "value": "Un export antérieur vers ce dossier a été interrompu pendant le remplacement des fichiers. Les fichiers antérieurs retirés se trouvent dans {path}"
         }
+      },
+      "attached_database": {
+        "value": "« {database} » est attachée à cette connexion SQLite. Connectez-vous à son propre fichier pour l’exporter.",
+        "location": "Database Dump → Export: error when the chosen database is a second file attached to a SQLite connection, which cannot be exported from there."
+      },
+      "other_database": {
+        "location": "Database Dump → Export: error when the connection ends up in another database than the chosen one, usually because its startup SQL switches; {current} is the database it is in, {database} the chosen one.",
+        "value": "La connexion se trouve dans la base de données « {current} » et non dans « {database} » : rien n'a été exporté. Vérifiez son SQL de démarrage."
+      }
+    },
+    "safe_output": {
+      "not_replaced": {
+        "location": "Any export or dump → Error: the export is complete, but the earlier file with the chosen name could not be replaced, for example because another program has it open; {path} is that file, {detail} the reason from the system, {kept_path} the new file with the complete export.",
+        "value": "Impossible de remplacer {path} : {detail}. L'export complet se trouve dans {kept_path}"
+      },
+      "damaged": {
+        "location": "Any export or dump → Error: the export is complete, but copying it over the chosen file stopped halfway, for example because the disk is full, so what the file held before is lost; {path} is that file, {detail} the reason from the system, {kept_path} the file with the complete export.",
+        "value": "{path} n'a pas été écrit jusqu'au bout : {detail}. Son contenu antérieur est perdu. L'export complet se trouve dans {kept_path}"
+      },
+      "mixed": {
+        "location": "Export Database as SQL, one file per object → Error: replacing the files of the chosen folder stopped halfway and could not be undone; {path} is the folder, {detail} the reason from the system, {kept_path} the folder with the earlier and new files that are not in it.",
+        "value": "{path} contient maintenant des fichiers de l'export antérieur et du nouveau : {detail}. Les autres fichiers des deux se trouvent dans {kept_path}"
       }
     },
     "embedded": {
@@ -55891,6 +56079,58 @@
         "pooled_connection_timeout": {
           "value": "Erreur de connexion : la connexion du pool n'a pas répondu sous {seconds} secondes",
           "location": "Query tab → Run query → Connection reuse: error when a kept-open SQL Server connection does not answer its health check in time; {seconds} is the time limit."
+        },
+        "change_unknown": {
+          "value": "La connexion a été perdue après l'envoi de l'instruction : on ignore si elle a été exécutée. Elle n'a pas été relancée automatiquement. Si elle modifie des données, vérifiez-les avant de l'exécuter à nouveau. {detail}",
+          "location": "Query tab → Run query: error in the results when the connection to SQL Server or MySQL broke after a statement that may change data was sent and before the server answered; {detail} is the technical message."
+        },
+        "transaction_lost": {
+          "value": "La transaction de cet onglet n'existe plus et ses modifications non validées sont perdues. L'instruction n'a pas été exécutée.",
+          "location": "Query tab → Manual commit mode → Run: error in the results when the tab's transaction no longer exists on the server; the statement was not run, because it would have been committed at once."
+        },
+        "commit_transaction_lost": {
+          "value": "Rien n'a été validé : la transaction de cet onglet n'existe plus et ses modifications non validées sont perdues.",
+          "location": "Query tab → Manual commit mode → Commit: error when the transaction no longer exists on the server, so there was nothing to commit."
+        },
+        "commit_rolled_back": {
+          "value": "Rien n'a été validé : une instruction de cette transaction a échoué, le serveur ne pouvait donc que l'annuler.",
+          "location": "Query tab → Manual commit mode → Commit on PostgreSQL: error when an earlier statement of the transaction had failed, so the server rolled the transaction back instead of committing it."
+        },
+        "commit_no_transaction": {
+          "value": "Il n'y avait aucune transaction ouverte à valider : une instruction ou une erreur y avait déjà mis fin.",
+          "location": "Query tab → Manual commit mode → Commit: error when the server has no transaction open any more, because a statement or an error had ended it."
+        },
+        "commit_not_confirmed": {
+          "location": "Results grid → Edit Row → Save, Tools → Data Transfer or Tools → Masked Copy on SQL Server: error when the server still had a transaction open after the commit and the rollback was not confirmed.",
+          "value": "SQLly n'a pas pu confirmer si les modifications ont été enregistrées. Vérifiez les données avant de les refaire."
+        },
+        "commit_not_saved": {
+          "location": "Results grid → Edit Row → Save, Tools → Data Transfer or Tools → Masked Copy on SQL Server: error when the server still had the transaction open after the commit and SQLly rolled it back.",
+          "value": "Les modifications n'ont pas été enregistrées : le serveur a gardé la transaction ouverte après la validation, SQLly l'a donc annulée."
+        },
+        "commit_unknown": {
+          "value": "La connexion a été perdue pendant la validation : on ignore si les modifications ont été enregistrées. Vérifiez les données avant de les exécuter à nouveau. {detail}",
+          "location": "Query tab → Manual commit mode → Commit, or saving edited rows: error when the connection broke before the server had answered the commit; {detail} is the technical message."
+        },
+        "transaction_unsure": {
+          "value": "La transaction de cet onglet est déjà terminée et SQLLY ne peut pas savoir si ses modifications ont été enregistrées. Rien d'autre n'a été exécuté ni validé. Vérifiez les données avant de les refaire.",
+          "location": "Query tab → Manual commit mode → Run or Commit: error when the tab's transaction has already ended in a run that may have committed it, so SQLLY cannot say whether the changes were saved."
+        },
+        "commit_not_carried_out": {
+          "value": "Le serveur n'a pas effectué la validation et la transaction est toujours ouverte. Si SHOWPLAN, NOEXEC ou PARSEONLY est activé dans cet onglet, désactivez-le d'abord.",
+          "location": "Query tab → Manual commit mode → Commit: error when the server answered the commit without carrying it out, for example while SHOWPLAN is on. Keep SHOWPLAN, NOEXEC and PARSEONLY as they are."
+        },
+        "transaction_already_open": {
+          "location": "Query tab → Manual commit mode → Run: error on MySQL and MariaDB when the person typed BEGIN in auto commit mode and then switched the tab to manual mode. (A) is the letter on the mode button.",
+          "value": "Cet onglet a déjà une transaction ouverte, démarrée en validation automatique (A). Rien n'a été exécuté. Passez l'onglet en validation automatique (A), puis commencez par y valider ou annuler la transaction."
+        },
+        "begin_not_carried_out": {
+          "value": "Le serveur n'a pas démarré de transaction, donc rien n'a été exécuté. La connexion de l'onglet a été fermée, et des réglages comme SHOWPLAN ont disparu avec elle. Si vous relancez l'instruction, elle sera réellement exécutée.",
+          "location": "Query tab → Manual commit mode → Run: error when the server did not begin the tab's transaction, for example because SHOWPLAN was on for the connection. The connection is closed with its settings; the next run uses a new one and really carries out the statement."
+        },
+        "commit_rest_rolled_back": {
+          "value": "Une instruction a échoué, donc le serveur n'a pu qu'annuler ce qui était encore ouvert. Si un COMMIT a été exécuté avant, des modifications précédentes sont peut-être déjà enregistrées. Vérifiez les données avant de les refaire.",
+          "location": "Query tab → Manual commit mode → Commit: error on PostgreSQL when a statement had failed after a COMMIT in the same run; the rest was rolled back."
         }
       },
       "exact_values_need_update": {
@@ -57214,6 +57454,10 @@
           "value": "Les descriptions n'ont pas pu être lues : {detail}",
           "location": "Structure Editor → Snapshot Load Warnings: warning shown when table and column descriptions cannot be read; preserve the raw detail."
         },
+        "masks_unreadable": {
+          "location": "Structure Editor → Snapshot Load Warnings: warning when the query for SQL Server's masked and SPARSE columns failed. {detail} is the database's own message.",
+          "value": "Impossible de lire quelles colonnes sont masquées ou SPARSE : {detail}"
+        },
         "oracle_column_fallback": {
           "value": "Les types de colonnes ont été lus via le modèle de catalogue partagé ({detail}) ; la sémantique de longueur CHAR/BYTE et les colonnes INTEGER risquent de ne pas être retranscrites exactement",
           "location": "Structure Editor → Oracle Snapshot Warning: lower-fidelity fallback notice after the native column read fails; preserve the raw detail."
@@ -57474,11 +57718,11 @@
         },
         "mysql_delete": {
           "location": "Data Transfer → Plan summary box: note for MySQL and MariaDB targets in the truncate mode, shown before the start. Keep SQL words.",
-          "value": "Les anciennes lignes sont supprimées dans la même transaction que la copie et reviennent donc en cas d’échec. AUTO_INCREMENT continue de compter. SQLly utilise TRUNCATE, qui est irréversible, si la table a des triggers de suppression, une clé étrangère vers elle-même sans CASCADE ou un moteur sans transactions, ou si votre compte ne voit peut-être pas toutes les clés étrangères."
+          "value": "Les anciennes lignes sont supprimées dans la même transaction que la copie et reviennent donc en cas d’échec ou d’arrêt. AUTO_INCREMENT continue de compter. SQLly utilise TRUNCATE, qui est irréversible, si la table a des triggers de suppression, une clé étrangère vers elle-même sans CASCADE ou un moteur sans transactions, ou si votre compte ne voit peut-être pas toutes les clés étrangères."
         },
         "truncate_not_undone": {
           "location": "Data Transfer → Truncate Warnings: notice for one MySQL table, shown before it is emptied and in the summary. Keep TRUNCATE.",
-          "value": "{table_name} : vidée avec TRUNCATE. Si le transfert échoue, les anciennes lignes de la cible ne reviennent pas."
+          "value": "{table_name} : vidée avec TRUNCATE. Si le transfert échoue ou est arrêté, les anciennes lignes de la cible ne reviennent pas."
         },
         "time_rounded": {
           "location": "Data Transfer → Value Conversion Warnings: notice shown when a source time has more decimal places than the target keeps.",
@@ -57491,6 +57735,34 @@
         "non_finite_null": {
           "value": "les valeurs à virgule flottante non finies ont été envoyées comme NULL",
           "location": "Data Transfer → Value Conversion Warnings: notice shown when non-finite floating-point values are written as NULL."
+        },
+        "no_rollback": {
+          "location": "Data Transfer → Rollback Warnings: notice for one target table without reliable transactions, shown before its rows are written and in the summary.",
+          "value": "{table_name} : SQLly ne peut pas compter sur une annulation pour cette table. Si le transfert échoue ou est arrêté, les lignes déjà écrites peuvent rester dans la cible."
+        },
+        "rows_left": {
+          "location": "Data Transfer results window → Outcome report (rows left behind): the transfer failed or was stopped inside a table that cannot be rolled back; {row_count} is the smallest number of rows known to be written.",
+          "value": "{table_name} : des lignes étaient déjà écrites (au moins {row_count}) et peuvent encore se trouver dans la cible. Vérifiez-la avant de relancer le transfert."
+        },
+        "finished_after_stop": {
+          "location": "Data Transfer results window → Outcome report (late Stop): the user pressed Stop, but the table was completed because undoing it would have lost its old rows. Use the name of the Stop button.",
+          "value": "{table_name} : quand vous avez cliqué sur Arrêter, SQLly n’était pas certain de pouvoir remettre cette table dans son état d’origine. Il l’a donc terminée."
+        },
+        "rollback_unknown": {
+          "location": "Data Transfer results window → Outcome report (rollback failed): undoing a table after Stop or an error did not succeed, so its state is not known; keep {detail} last.",
+          "value": "{table_name} : SQLly n’a pas pu confirmer que ses modifications de cette table ont été annulées. Vérifiez la cible avant de relancer le transfert. {detail}"
+        },
+        "rows_maybe_left": {
+          "location": "Data Transfer results window → Outcome report (first rows unclear): the first insert into a table that cannot be rolled back failed, so nobody knows whether some of its rows were written.",
+          "value": "{table_name} : des lignes ont peut-être déjà été écrites et peuvent encore se trouver dans la cible. Vérifiez-la avant de relancer le transfert."
+        },
+        "empty_table_left": {
+          "location": "Data Transfer results window → Outcome report (new table left): copying into a table that the transfer had just created failed or was stopped, and its creation cannot be undone.",
+          "value": "{table_name} : la nouvelle table reste dans la cible, sans lignes."
+        },
+        "new_table_maybe_left": {
+          "location": "Data Transfer results window → Outcome report (new table unclear): as the line for a new table left behind, on servers where nobody knows whether its creation was undone.",
+          "value": "{table_name} : la nouvelle table restera peut-être dans la cible."
         }
       }
     },
@@ -59273,6 +59545,10 @@
             "value": "'{owner}' possède '{resource_name}' et détient implicitement CONTROL ; DENY ne peut pas s'appliquer à un propriétaire.",
             "location": "Security Simulator → Explain access → Grant paths (SQL Server): why this permission path grants or denies the request; message about \"owns holds implicit control deny cannot\". Placeholders: {owner} = owner (user or role) name; {resource_name} = object name."
           },
+          "revoked_columns_block_full_row": {
+            "value": "{action_up} a été révoqué sur les colonnes {columns_list} de {resource}, donc lire ou modifier toutes les colonnes échoue",
+            "location": "Security Simulator → Explain access → Grant paths (SQL Server): why reading or changing every column of a table fails although the table is granted. Placeholders: {action_up} = privilege name such as SELECT; {columns_list} = comma-separated names; {resource} = object name (table, view, routine or schema)."
+          },
           "sysadmin_bypasses_permission_checks": {
             "value": "L'appartenance à sysadmin contourne tous les contrôles de permission, y compris DENY ; la connexion agit en tant que dbo.",
             "location": "Security Simulator → Explain access → Grant paths (SQL Server): why this permission path grants or denies the request; message about \"sysadmin bypasses permission checks\"."
@@ -59515,6 +59791,10 @@
       }
     },
     "script_runner": {
+      "stopped_at_time_limit": {
+        "value": "Arrêté : le délai a expiré juste au moment où une instruction se terminait ; elle a donc pu être exécutée. SQLly a fermé la connexion et le serveur annule ce qui n'était pas validé.",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the statement time limit ran out at the moment a statement ended, so SQLly closed the connection."
+      },
       "connection_lost": {
         "value": "Arrêté : la connexion au serveur a été perdue et le serveur a annulé la transaction qui était ouverte.",
         "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to the server dropped in the middle of the script."
@@ -61421,6 +61701,564 @@
           "value": "Ce système n’autorise un programme à ouvrir que {count} fichiers. S’ils viennent à manquer pendant la vérification, le client Oracle peut fermer SQLly, et il n’y a pas de rapport. Augmentez d’abord la limite stricte (hard limit) de fichiers ouverts à au moins 1024"
         }
       }
+    },
+    "access_review": {
+      "read_cancelled": {
+        "value": "la lecture a été annulée",
+        "location": "Access Review → Evidence → What could not be read: cause placed in the {error} part of another message when the read was cancelled."
+      },
+      "result_too_large": {
+        "value": "le résultat était trop volumineux pour être lu en entier",
+        "location": "Access Review → Evidence → What could not be read: cause placed in the {error} part of another message when the answer was too big to load."
+      },
+      "connection_ended": {
+        "value": "la connexion s’est terminée avant la réception complète du résultat",
+        "location": "Access Review → Evidence → What could not be read: cause placed in the {error} part of another message when the connection dropped partway."
+      },
+      "tunnel_changed": {
+        "value": "le tunnel enregistré de cette connexion a été modifié pendant la collecte, il peut donc s’agir d’un autre serveur ; relancez la collecte",
+        "location": "Access Review → Evidence → What could not be read: reason beside a server or database, and cause placed in the {error} part of another message, when the saved tunnel was edited meanwhile."
+      },
+      "no_database_read": {
+        "value": "Aucune base de données de ce serveur n’a pu être lue.",
+        "location": "Access Review → Evidence → What could not be read: reason for a server where every database failed."
+      },
+      "database_unavailable": {
+        "value": "La base de données n’est pas disponible ({state}).",
+        "location": "Access Review → Evidence → What could not be read: reason for a database that is offline or restoring; {state} is the server’s own word for its state."
+      },
+      "database_refuses_connections": {
+        "value": "La base de données n’autorise pas les connexions.",
+        "location": "Access Review → Evidence → What could not be read: reason for a PostgreSQL database set to allow no connections."
+      },
+      "no_database_access": {
+        "value": "Le compte utilisé pour la collecte n’a pas accès à cette base de données.",
+        "location": "Access Review → Evidence → What could not be read: reason for a database the signed-in account may not open."
+      },
+      "database_missing": {
+        "value": "Cette base de données n’existe pas, ou le compte utilisé pour la collecte ne la voit pas.",
+        "location": "Access Review → Evidence → What could not be read: reason for a database asked for by name that no server lists."
+      },
+      "no_accounts_read": {
+        "value": "Aucun compte n’a pu être lu.",
+        "location": "Access Review → Evidence → What could not be read: reason when no account list came back."
+      },
+      "object_limit": {
+        "value": "Plus de {limit} objets ; les propriétaires des autres n’ont pas été lus.",
+        "location": "Access Review → Evidence → What could not be read: reason when a database has too many objects; {limit} is how many were read."
+      },
+      "effective_limit": {
+        "value": "L’accès effectif a été coupé à {limit} lignes ; les attributions directes sont complètes.",
+        "location": "Access Review → Evidence → What could not be read: reason when the list of effective access was too long; {limit} is the row limit."
+      },
+      "database_list_unread": {
+        "value": "La liste des bases de données n’a pas pu être lue : {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that the list of databases could not be read; {error} is the cause, often the server’s own text."
+      },
+      "login_dates_unread": {
+        "value": "Les dates des connexions n’ont pas pu être lues : {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that login creation and password dates could not be read; {error} is the cause, often the server’s own text."
+      },
+      "endpoint_permissions_unread": {
+        "value": "Les autorisations des points de terminaison et des groupes de disponibilité n’ont pas pu être lues : {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that SQL Server endpoint and availability group permissions could not be read; {error} is the cause, often the server’s own text."
+      },
+      "role_attributes_unread": {
+        "value": "Les attributs des rôles n’ont pas pu être lus : {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that PostgreSQL role attributes such as SUPERUSER could not be read; {error} is the cause, often the server’s own text."
+      },
+      "password_dates_unread": {
+        "value": "Les dates des mots de passe n’ont pas pu être lues : {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that MySQL password change dates could not be read; {error} is the cause, often the server’s own text."
+      },
+      "sign_in_dates_unread": {
+        "value": "Les dates de dernière connexion n’ont pas pu être lues : {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that Oracle last sign-in dates could not be read; {error} is the cause, often the server’s own text."
+      },
+      "other_permissions_unread": {
+        "value": "Les autorisations sur les types, certificats, clés et assemblys n’ont pas pu être lues : {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that SQL Server permissions on types, certificates, keys and assemblies could not be read; {error} is the cause, often the server’s own text."
+      },
+      "database_privileges_unread": {
+        "value": "Les privilèges au niveau de la base de données n’ont pas pu être lus : {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that PostgreSQL privileges on the database itself could not be read; {error} is the cause, often the server’s own text."
+      },
+      "catalog_unread": {
+        "value": "{source} n’a pas pu être lu : {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that one system table or view, named by {source}, could not be read; {error} is the cause, often the server’s own text."
+      },
+      "grants_partly_visible": {
+        "value": "Les droits de {source} ne sont que partiellement visibles : {error}",
+        "location": "Access Review → Evidence → What could not be read: reason when the MySQL grant table {source} is closed to the account, so only some grants show; {error} is the server’s text."
+      },
+      "catalog_unexpected_shape": {
+        "value": "{source} ne contient pas les colonnes attendues ; ses droits n’ont donc pas été lus.",
+        "location": "Access Review → Evidence → What could not be read: reason when the system table {source} lacks columns SQLly needs."
+      },
+      "partial_revokes_unread": {
+        "value": "partial_revokes est sur ON, mais les restrictions de mysql.user n’ont pas pu être lues ; certains droits globaux peuvent donc être plus limités qu’affiché.",
+        "location": "Access Review → Evidence → What could not be read: reason when MySQL partial revokes are on but cannot be read."
+      },
+      "no_view_definition": {
+        "value": "Le compte utilisé pour la collecte n’a pas l’autorisation VIEW DEFINITION sur cette base de données ; il ne voit donc qu’une partie des comptes et des autorisations.",
+        "location": "Access Review → Evidence → What could not be read: reason when the SQL Server account lacks the VIEW DEFINITION permission."
+      },
+      "no_view_any_definition": {
+        "value": "Le compte utilisé pour la collecte n’a pas l’autorisation VIEW ANY DEFINITION ; il ne voit donc que sa propre connexion et les rôles serveur fixes.",
+        "location": "Access Review → Evidence → What could not be read: reason when the SQL Server account lacks the VIEW ANY DEFINITION permission."
+      },
+      "oracle_own_login_only": {
+        "value": "Les vues DBA_ n’ont pas pu être lues ({error}) ; seul ce que voit le compte utilisé pour la collecte est donc listé.",
+        "location": "Access Review → Evidence → What could not be read: reason when the Oracle DBA_ views are closed to the account; {error} is the server’s text."
+      },
+      "oracle_schema_privileges_unread": {
+        "value": "Les privilèges accordés sur des schémas entiers n’ont pas pu être lus.",
+        "location": "Access Review → Evidence → What could not be read: reason when Oracle schema-level privileges could not be read."
+      },
+      "accounts_unconfirmed": {
+        "value": "Il n’est pas certain que tous les comptes aient été lus.",
+        "location": "Access Review → Evidence → What could not be read: reason when the engine never said whether the account list was complete."
+      },
+      "memberships_unconfirmed": {
+        "value": "Il n’est pas certain que toutes les appartenances aux rôles aient été lues.",
+        "location": "Access Review → Evidence → What could not be read: reason when the engine never said whether role memberships were complete."
+      },
+      "permissions_unconfirmed": {
+        "value": "Il n’est pas certain que toutes les autorisations aient été lues.",
+        "location": "Access Review → Evidence → What could not be read: reason when the engine never said whether permissions were complete."
+      },
+      "duplicate_connection": {
+        "value": "{connection} pointe vers un serveur déjà présent dans cette revue ; il n’a donc été lu qu’une fois.",
+        "location": "Access Review → Evidence → Limits of this review: note that the connection named {connection} leads to a server already covered."
+      },
+      "system_databases_skipped": {
+        "value": "Les bases de données système ont été exclues du périmètre : {names}.",
+        "location": "Access Review → Evidence → Limits that may hide access: note listing the system databases {names} that were not collected."
+      },
+      "default_privileges": {
+        "value": "Règles de privilèges par défaut (ALTER DEFAULT PRIVILEGES) qui accorderont l’accès aux objets créés plus tard : {count}. Elles ne sont pas listées comme accès.",
+        "location": "Access Review → Evidence → Limits of this review: note about PostgreSQL default privileges; {count} is the number of rules."
+      },
+      "azure_server_level": {
+        "value": "Azure SQL Database ne montre pas les connexions et rôles du serveur depuis une base de données, et l’administrateur du serveur apparaît comme dbo. Vérifiez dans Azure l’administrateur du serveur et les attributions de rôles Azure.",
+        "location": "Access Review → Evidence → Limits that may hide access: note about what Azure SQL Database hides."
+      },
+      "azure_entra_groups": {
+        "value": "Azure SQL Database ne peut pas lister en T-SQL les membres des groupes Microsoft Entra.",
+        "location": "Access Review → Evidence → What this review does not cover: note that Azure SQL Database hides who is in Entra groups."
+      },
+      "sql_server_no_sign_in_dates": {
+        "value": "SQL Server ne conserve pas durablement la date de dernière connexion ; cette revue ne permet donc pas de repérer les connexions inutilisées.",
+        "location": "Access Review → Evidence → What this review does not cover: note that SQL Server does not keep sign-in dates."
+      },
+      "postgres_no_sign_in_dates": {
+        "value": "PostgreSQL n’enregistre pas la date de dernière connexion.",
+        "location": "Access Review → Evidence → What this review does not cover: note that PostgreSQL does not keep sign-in dates."
+      },
+      "mysql_no_sign_in_dates": {
+        "value": "MySQL et MariaDB n’enregistrent pas la date de dernière connexion.",
+        "location": "Access Review → Evidence → What this review does not cover: note that MySQL and MariaDB do not keep sign-in dates."
+      },
+      "unused_imported_groups": {
+        "value": "Le fichier des membres contient des groupes sans accès ici ; vérifiez l’orthographe, domaine compris : {names}.",
+        "location": "Access Review → Evidence → Limits of this review: note that the imported membership file names groups {names} that matched nothing."
+      },
+      "database_elsewhere": {
+        "value": "{name} n’est pas listé sur ce serveur ; il n’a donc été lu que là où il existe.",
+        "location": "Access Review → Evidence → Limits of this review: note that the database {name}, asked for by name, exists only on another chosen server."
+      },
+      "database_named_twice": {
+        "value": "{name} désigne une base de données déjà indiquée avec d’autres majuscules et minuscules. Elle figure une seule fois dans cette revue.",
+        "location": "Access Review → Evidence → Limits of this review: note about a database named twice in the choice; {name} is the second spelling."
+      },
+      "entra_group": {
+        "value": "Il s’agit d’un groupe Microsoft Entra. Ses membres ne sont pas visibles depuis la base de données ; importez un fichier de membres exporté d’Entra pour les lister.",
+        "location": "Access Review → People → Group members: note under a Microsoft Entra group whose members the database cannot show."
+      },
+      "nested_group_not_in_file": {
+        "value": "{name} est imbriqué dans ce groupe, mais le fichier des membres n’en donne pas la composition.",
+        "location": "Access Review → People → Group members: note that the nested group {name} is missing from the imported membership file."
+      },
+      "members_without_type": {
+        "value": "Membres sans type : {count}. Ils sont affichés comme des personnes, mais chacun peut être un groupe dont les membres manquent ici. Renseignez la colonne member_type avec user ou group.",
+        "location": "Access Review → People → Group members: note that the nested group {name} is missing from the imported membership file. member_type, user and group are typed in a file and stay as they are."
+      },
+      "nested_group_limit": {
+        "value": "Plus de {limit} groupes imbriqués ; les autres n’ont pas été lus.",
+        "location": "Access Review → People → Group members: note that a group contains too many nested groups; {limit} is the maximum followed."
+      },
+      "group_read_cancelled": {
+        "value": "La collecte a été annulée avant la lecture de ce groupe.",
+        "location": "Access Review → People → Group members: note that collection was stopped before this group was reached."
+      },
+      "group_name_invalid": {
+        "value": "{name} n’est pas un nom que SQL Server peut rechercher.",
+        "location": "Access Review → People → Group members: note that the group name {name} contains characters that cannot be sent to the server."
+      },
+      "group_no_answer": {
+        "value": "SQL Server n’a renvoyé aucun membre pour {name}. Le groupe peut être vide ou illisible, ou le contrôleur de domaine injoignable.",
+        "location": "Access Review → People → Group members: note that SQL Server answered with an empty list for the group {name}."
+      },
+      "group_unread": {
+        "value": "{name} n’a pas pu être lu : {error}",
+        "location": "Access Review → People → Group members: note that looking up the group {name} failed; {error} is the cause, often the server’s own text."
+      },
+      "nested_groups_caveat": {
+        "value": "SQL Server liste les membres qu’il peut résoudre et peut omettre les groupes de domaine imbriqués et les groupes universels. Pour en être sûr, importez un fichier de membres depuis l’annuaire.",
+        "location": "Access Review → People → Group members: note under every group whose members came from SQL Server."
+      },
+      "addition_unconfirmed": {
+        "value": "La revue précédente n’a pas pu le confirmer : {reason}",
+        "location": "Access Review → Changes → Detail column: why new access may not be new; {reason} is another whole message about the earlier review."
+      },
+      "removal_unconfirmed": {
+        "value": "Absent cette fois, mais la suppression n’est pas confirmée : {reason}",
+        "location": "Access Review → Changes → Detail column: why missing access may still exist; {reason} is another whole message about this review."
+      },
+      "place_not_reviewed": {
+        "value": "cet emplacement ne faisait pas partie de la revue.",
+        "location": "Access Review → Changes → Detail column: reason placed inside another message when the server or database was not in that review."
+      },
+      "not_fully_read": {
+        "value": "la lecture n’a pas été complète.",
+        "location": "Access Review → Changes → Detail column: reason placed inside another message when no better cause is known."
+      },
+      "now_elevated": {
+        "value": "Le compte n’avait pas de droits élevés sur ce serveur auparavant ; il en a maintenant.",
+        "location": "Access Review → Changes → Detail column: an account without strong rights has gained an elevated one."
+      },
+      "now_critical": {
+        "value": "Le compte n’avait pas de droits élevés sur ce serveur auparavant ; il en a maintenant un critique.",
+        "location": "Access Review → Changes → Detail column: an account without strong rights has gained a critical one, such as full control of the server."
+      },
+      "elevated_to_critical": {
+        "value": "Le droit le plus fort de ce compte sur ce serveur était élevé ; il est maintenant critique.",
+        "location": "Access Review → Changes → Detail column: an account with elevated rights has gained a critical one."
+      },
+      "role_now_elevated": {
+        "value": "{entitlement} donne désormais des droits élevés ({source}).",
+        "location": "Access Review → Changes → Detail column: the role {entitlement} became stronger because it now includes {source}."
+      },
+      "role_now_critical": {
+        "value": "{entitlement} donne désormais des droits critiques ({source}).",
+        "location": "Access Review → Changes → Detail column: the role {entitlement} became critical because it now includes {source}."
+      },
+      "right_now_elevated": {
+        "value": "{entitlement} est désormais considéré comme élevé.",
+        "location": "Access Review → Changes → Detail column: the right or role {entitlement} itself now counts as elevated."
+      },
+      "right_now_critical": {
+        "value": "{entitlement} est désormais considéré comme critique.",
+        "location": "Access Review → Changes → Detail column: the right or role {entitlement} itself now counts as critical."
+      },
+      "can_now_grant": {
+        "value": "Peut désormais transmettre ce droit à d’autres.",
+        "location": "Access Review → Changes → Detail column: the account gained the option to grant this right to others."
+      },
+      "was_disabled": {
+        "value": "Était désactivé, peut maintenant se connecter.",
+        "location": "Access Review → Changes → Detail column: an account that was disabled is enabled again."
+      },
+      "was_expired": {
+        "value": "Avait expiré, peut maintenant se connecter.",
+        "location": "Access Review → Changes → Detail column: an account that had expired is valid again."
+      },
+      "could_not_connect": {
+        "value": "Ne pouvait pas se connecter auparavant, le peut maintenant.",
+        "location": "Access Review → Changes → Detail column: an account that lacked permission to connect has it now."
+      },
+      "database_gone": {
+        "value": "La base de données n’est plus listée sur le serveur.",
+        "location": "Access Review → Changes → Detail column: why access was removed when its whole database disappeared."
+      },
+      "deny_removed": {
+        "value": "Un DENY a été supprimé ; l’accès qu’il bloquait peut maintenant fonctionner.",
+        "location": "Access Review → Changes → Detail column: why a removed DENY counts as more access."
+      },
+      "exception_removed": {
+        "value": "Une colonne fermée à ce compte lui est peut-être de nouveau accessible.",
+        "location": "Access Review → Changes → Detail column: why a column that is no longer closed to the account counts as more access."
+      },
+      "member_through": {
+        "value": "Via {path}.",
+        "location": "Access Review → Changes → Detail column: the chain of nested groups {path} through which a person belongs to the group."
+      },
+      "earlier_group_unread": {
+        "value": "La revue précédente n’a pas pu lire entièrement ce groupe.",
+        "location": "Access Review → Changes → Detail column: why a new group member may not be new."
+      },
+      "current_group_unread": {
+        "value": "Ce groupe n’a pas pu être lu entièrement cette fois.",
+        "location": "Access Review → Changes → Detail column: why a missing group member may still belong to the group."
+      },
+      "server_added": {
+        "value": "{server} n’était pas dans la revue précédente.",
+        "location": "Access Review → Changes → Notes above the list: the server {server} is new in this review."
+      },
+      "server_missing": {
+        "value": "{server} figurait dans la revue précédente et manque dans celle-ci.",
+        "location": "Access Review → Changes → Notes above the list: the server {server} was reviewed before but not this time."
+      },
+      "server_answers_differently": {
+        "value": "{server} répond maintenant sous le nom {now} ; dans la revue précédente, c’était {before}. Il peut s’agir d’un autre serveur, mais aussi d’un basculement ou d’un conteneur recréé. La comparaison n’est pas confirmée.",
+        "location": "Access Review → Changes → Notes above the list: the address {server} now reports the server name {now} instead of {before}."
+      },
+      "server_change_accepted": {
+        "value": "Autre serveur accepté pour cette revue par {name}, {time} : {server} a répondu sous le nom {now}, auparavant {before}. Motif : {because}",
+        "location": "Access Review tab → Changes page: note and row detail after someone accepted that another server answered; {name} accepted it, {time} is a UTC timestamp, {now} and {before} are server names, {because} is the reason they typed."
+      },
+      "elsewhere_unread": {
+        "value": "{place} n’a pas été lu en entier, et l’accès peut s’y trouver maintenant.",
+        "location": "Access Review → Changes → Detail column: why access that is gone does not count as removed. {place} is a server, or a server and a database."
+      },
+      "collector_changed": {
+        "value": "{server} a été lu avec {now} ; la revue précédente utilisait {before}. Les deux comptes peuvent ne pas voir la même chose.",
+        "location": "Access Review → Changes → Notes above the list: the account used to read {server} was {before} and is now {now}."
+      },
+      "group_now_from_file": {
+        "value": "Les membres de {group} proviennent cette fois d’un fichier importé, et du serveur la fois précédente.",
+        "location": "Access Review → Changes → Notes above the list: members of {group} were read from the server before and from an imported file now."
+      },
+      "group_now_from_server": {
+        "value": "Les membres de {group} proviennent cette fois du serveur, et d’un fichier importé la fois précédente.",
+        "location": "Access Review → Changes → Notes above the list: members of {group} were read from an imported file before and from the server now."
+      },
+      "earlier_is_later": {
+        "value": "La revue précédente a été collectée après celle-ci ; vérifiez qu’elles sont dans le bon ordre.",
+        "location": "Access Review → Changes → Notes above the list: warning that the two reviews may be swapped."
+      },
+      "database_list_partial": {
+        "value": "Le serveur ne montre à ce compte qu’une partie de ses bases de données ; d’autres peuvent donc manquer dans cette revue.",
+        "location": "Access Review → Evidence → What could not be read: the server hides some of its databases from the signed-in account."
+      },
+      "database_owner_unknown": {
+        "value": "Le propriétaire de cette base de données n’a pas pu être lu.",
+        "location": "Access Review → Evidence → What could not be read: reason for a database whose owner the server did not return."
+      },
+      "database_filter_ignored": {
+        "value": "MySQL, MariaDB et Oracle gèrent les comptes pour tout le serveur ; le choix des bases de données n’a donc pas été appliqué ici.",
+        "location": "Access Review → Evidence → Limits of this review: databases were chosen by name for an engine whose accounts belong to the whole server."
+      },
+      "group_member_unnamed": {
+        "value": "SQL Server a renvoyé un membre de {name} sans nom.",
+        "location": "Access Review → People → Group members: the server listed someone in the group {name} but sent no account name."
+      },
+      "current_incomplete": {
+        "value": "Cette revue est incomplète ; certaines différences peuvent donc manquer.",
+        "location": "Access Review → Changes → Notes above the list: the review being looked at has gaps."
+      },
+      "earlier_incomplete": {
+        "value": "La revue précédente est incomplète ; certaines différences peuvent donc manquer.",
+        "location": "Access Review → Changes → Notes above the list: the review being compared with has gaps."
+      },
+      "oracle_pdbs_unread": {
+        "value": "Cette connexion ne lit que le conteneur racine. Ces bases de données enfichables n’ont pas été lues : {names}. Ajoutez une connexion pour chacune.",
+        "location": "Access Review → Evidence → What could not be read: the connection is to the root of an Oracle container database; {names} are pluggable databases nothing in this review read."
+      },
+      "oracle_pdbs_unknown": {
+        "value": "Cette connexion ne lit que le conteneur racine, et le compte utilisé pour la collecte ne voit pas quelles bases de données enfichables existent ; il peut donc en manquer.",
+        "location": "Access Review → Evidence → What could not be read: the connection is to the root of an Oracle container database and the account cannot list what is in it."
+      },
+      "oracle_one_pdb": {
+        "value": "Seule la base de données enfichable {name} a été lue. Les autres bases du même conteneur nécessitent leur propre connexion.",
+        "location": "Access Review → Evidence → Limits of this review: the connection is to one Oracle pluggable database, {name}, so its neighbours are outside the review."
+      },
+      "ambiguous_name": {
+        "value": "Le nom de compte {name} se lit comme l’identifiant d’un autre compte ; les lignes des deux peuvent être mélangées.",
+        "location": "Access Review → Evidence → What could not be read: reason when an account is named so that it cannot be told apart from another; {name} is that account."
+      },
+      "current_group_unverified": {
+        "value": "SQL Server a peut-être omis ce membre de sa liste ; vérifiez dans l’annuaire.",
+        "location": "Access Review → Changes → Detail column: why a missing group member may still belong to a group whose member list came from SQL Server."
+      },
+      "mariadb_role_admin_omitted": {
+        "value": "MariaDB n’affiche pas, pour les rôles, les droits d’administration ajoutés à partir de la version 10.5, comme READ_ONLY ADMIN, et ce serveur a des rôles ({count}). Pour les comptes, ils sont listés.",
+        "location": "Access Review → Evidence → Limits that may hide access: the server has {count} roles whose newer administrative rights cannot be read; READ_ONLY ADMIN is a privilege name."
+      },
+      "possibly_same_server": {
+        "value": "{connection} et {other} mènent peut-être au même serveur. Rien ne le prouve : les deux ont donc été lus, et le même accès peut apparaître deux fois.",
+        "location": "Access Review → Evidence → Limits of this review: two connections share an address; {connection} and {other} are connection names."
+      },
+      "other_rights_unread": {
+        "value": "Les droits sur les objets intégrés et d’autres droits moins courants, comme les comptes proxy, n’ont pas pu être lus : {error}",
+        "location": "Access Review → Evidence → Limits that may hide access: a read of less common rights failed; {error} is the cause."
+      },
+      "way_out_groups": {
+        "value": "Relancez la collecte avec un fichier de membres exporté depuis l’annuaire.",
+        "location": "Access Review → Evidence → Limits that may hide access, line under a limit saying how to close it: about directory groups listed by SQL Server."
+      },
+      "way_out_unread_groups": {
+        "value": "Recherchez les membres dans l’annuaire ou dans le système d’exploitation du serveur, puis relancez la collecte avec un fichier de membres de groupes qui les contient.",
+        "location": "Access Review → Evidence → Limits that may hide access: line under a group whose members could not be read, saying how to close the limit."
+      },
+      "unread_group": {
+        "value": "On ne sait pas qui fait partie de {group} : ce peut être n’importe qui.",
+        "location": "Access Review → Evidence → Limits that may hide access: first line about the directory group {group} whose members could not be read at all."
+      },
+      "unread_group_partly": {
+        "value": "Seuls certains membres de {group} ont pu être lus ; il peut donc y en avoir d’autres.",
+        "location": "Access Review → Evidence → Limits that may hide access: first line about the directory group {group} when only part of its members could be read."
+      },
+      "unread_group_full_control": {
+        "value": "Ses membres auraient le contrôle total de {server}.",
+        "location": "Access Review → Evidence → Limits that may hide access: added for an unread group that is an administrator of the server {server}; “its” refers to the group named just before."
+      },
+      "unread_group_shut_out": {
+        "value": "{group} est désactivé ou sa connexion est refusée ; pour l’instant, ses membres ne peuvent donc pas entrer par ce groupe.",
+        "location": "Access Review → Evidence → Limits that may hide access: added when the unread group {group} has a disabled login or a DENY on connecting."
+      },
+      "group_not_compared": {
+        "value": "{group} sur {server} n’a pas pu être lu entièrement dans les deux revues ; on ne sait donc pas qui l’a rejoint ou quitté.",
+        "location": "Access Review → Changes → note above the list: the members of the directory group {group} on the server {server} cannot be compared."
+      },
+      "way_out_system_databases": {
+        "value": "Relancez la collecte en incluant les bases de données système.",
+        "location": "Access Review → Evidence → Limits that may hide access, line under a limit saying how to close it: about system databases that were skipped."
+      },
+      "way_out_azure": {
+        "value": "Vérifiez dans Azure l’administrateur du serveur, les connexions du serveur et les attributions de rôles.",
+        "location": "Access Review → Evidence → Limits that may hide access, line under a limit saying how to close it: about Azure SQL Database server logins and the server admin."
+      },
+      "way_out_rights": {
+        "value": "Vérifiez ces droits sur le serveur avec un compte capable de les lire.",
+        "location": "Access Review → Evidence → Limits that may hide access, line under a limit saying how to close it: about kinds of rights this review does not list."
+      },
+      "way_out_other_server": {
+        "value": "Vérifiez que ce serveur remplace le précédent, par exemple en tant qu’autre nœud après un basculement. Sinon, comparez avec une revue de ce serveur.",
+        "location": "Access Review tab → Evidence page → Limits: what to do instead of accepting that another server answered at this address."
+      },
+      "built_in_rights": {
+        "value": "Les droits fournis avec le serveur ({count}), comme ceux de PUBLIC sur les objets système, sont conservés dans une liste à part et ne sont pas examinés un par un. Le serveur n’indique pas si quelqu’un en a ajouté un avant cette revue ; un droit ajouté plus tard apparaît comme un changement à la prochaine comparaison.",
+        "location": "Access Review → Evidence → What this review does not cover: {count} is a number; PUBLIC is a role name."
+      },
+      "oracle_os_groups": {
+        "value": "Les membres des groupes OSDBA et OSOPER du système d’exploitation peuvent se connecter en tant qu’administrateurs, et aucune requête n’indique qui ils sont. Vérifiez ces groupes sur l’hôte de la base de données.",
+        "location": "Access Review → Evidence → What this review does not cover: Oracle administrators defined in the operating system; OSDBA and OSOPER are group names."
+      },
+      "sql_server_owners": {
+        "value": "Les propriétaires sont indiqués pour les bases de données, schémas, tables, vues, séquences, procédures et fonctions. Le propriétaire d’un autre élément, par exemple un rôle, un certificat, un assembly, un synonyme ou un point de terminaison, le contrôle aussi et n’est pas indiqué comme tel.",
+        "location": "Access Review → Evidence → What this review does not cover: SQL Server objects whose owner is not read."
+      },
+      "postgres_owners": {
+        "value": "Les propriétaires sont indiqués pour les bases de données, schémas, tables, vues, séquences, procédures et fonctions. Le propriétaire d’un autre élément, par exemple un type, un agrégat, un tablespace, un serveur distant ou une extension avec ses fonctions, le contrôle aussi et n’est pas indiqué comme tel.",
+        "location": "Access Review → Evidence → What this review does not cover: PostgreSQL objects whose owner is not read."
+      },
+      "oracle_owners": {
+        "value": "Chaque utilisateur Oracle possède le schéma qui porte son nom ; aucune ligne supplémentaire ne l’indique. Ne sont pas indiqués non plus les droits des comptes et rôles propres à Oracle sur les objets propres à Oracle, ni ceux de PUBLIC sur des colonnes précises de ces objets.",
+        "location": "Access Review → Evidence → What this review does not cover: Oracle rights that are left out; PUBLIC is a keyword."
+      },
+      "postgres_sign_in_rules": {
+        "value": "L’accès dépend aussi de pg_hba.conf ou des règles de connexion du fournisseur cloud, qu’une requête ne montre pas en entier. Vérifiez-les sur le serveur ou auprès du fournisseur.",
+        "location": "Access Review → Evidence → What this review does not cover: pg_hba.conf is a file name."
+      },
+      "provider_databases": {
+        "value": "Le fournisseur cloud se réserve ces bases de données et n’y laisse entrer aucun compte client ; elles n’ont donc pas été lues : {names}.",
+        "location": "Access Review → Evidence → What this review does not cover: databases a cloud provider keeps for itself; {names} are database names."
+      },
+      "built_in_changed": {
+        "value": "Un droit d’un rôle ou d’un compte fourni avec le serveur ; il ne fait pas partie des accès sur lesquels il faut se prononcer.",
+        "location": "Access Review → Changes → Detail column: a right of a built-in role or account, such as PUBLIC, appeared or disappeared since the earlier review."
+      },
+      "access_reduced": {
+        "value": "Cela retire un accès.",
+        "location": "Access Review → Changes → Detail column: a new DENY, a column taken out of a right, or a role that only takes access away; listed as Removed."
+      },
+      "restriction_left": {
+        "value": "Ce rôle ou ce groupe bloquait aussi des accès ; davantage peut donc être accessible maintenant.",
+        "location": "Access Review → Changes → Detail column: why leaving a role or group that had a DENY counts as more access."
+      },
+      "older_format": {
+        "value": "La revue {name} est dans un ancien format. Elle n’enregistre ni les colonnes exclues d’un droit SQL Server, ni les cas où un rôle s’applique ; des changements peuvent donc manquer. Collectez une nouvelle revue pour les comparer.",
+        "location": "Access Review → Changes → Notes above the list: one of the two reviews was saved by an older version; {name} is the review's name."
+      },
+      "other_match_applies": {
+        "value": "Le serveur n’utilise que la meilleure correspondance. Une autre autorisation ou un autre compte qui correspond aussi peut s’appliquer maintenant et donner davantage.",
+        "location": "Access Review → Changes → Detail column: a MySQL grant or account is gone, and another one that also matches takes its place."
+      },
+      "earlier_restrictions_unknown": {
+        "value": "La revue précédente n’a pas lu {place} en entier. Un DENY ou une autre restriction a pu s’y trouver et avoir disparu, sans apparaître comme changement.",
+        "location": "Access Review → Changes → Notes above the list: the earlier review could not read this place; {place} is a server, or a server and database or group."
+      },
+      "role_now_applies": {
+        "value": "Le rôle ne s’appliquait pas de lui-même auparavant ; maintenant, si.",
+        "location": "Access Review → Changes → Detail column: a role membership that had to be switched on now works in every session."
+      },
+      "role_can_be_switched_on": {
+        "value": "Ne pouvait pas passer à ce rôle auparavant ; maintenant, si.",
+        "location": "Access Review → Changes → Detail column: the member may now use SET ROLE to switch to this role."
+      },
+      "login_changed": {
+        "value": "Appartenait à {before}, appartient maintenant à {now}, qui obtient cet accès.",
+        "location": "Access Review → Changes → Detail column: a database user now belongs to another login; {before} and {now} are login names."
+      },
+      "created_again": {
+        "value": "Créé le {before} dans la revue précédente et le {now} dans celle-ci : il peut s’agir d’un autre compte du même nom.",
+        "location": "Access Review → Changes → Detail column: the creation date of the account differs; {before} and {now} are dates."
+      },
+      "kind_changed": {
+        "value": "Était du type {before}, maintenant {now}. D’autres personnes peuvent avoir cet accès.",
+        "location": "Access Review → Changes → Detail column: the account is of another type; {before} and {now} are type codes such as login or group."
+      },
+      "also_granted_by": {
+        "value": "Maintenant aussi accordé par {grantors}. Cette autorisation peut inclure une colonne qui était exclue auparavant.",
+        "location": "Access Review → Changes → Detail column: someone else granted the same right as well; {grantors} is a list of account names."
+      },
+      "now_for_everyone": {
+        "value": "S’applique maintenant à tout le monde.",
+        "location": "Access Review → Changes → Detail column: the account now stands for everyone."
+      },
+      "also_includes": {
+        "value": "Inclut maintenant aussi {rights}.",
+        "location": "Access Review → Changes → Detail column: the MySQL ALL PRIVILEGES row stands for more rights than before; {rights} is a list of privilege names."
+      },
+      "access_stays": {
+        "value": "Cette autorisation a disparu, mais le compte garde le même accès, ou une partie, par un autre chemin : {ways}.",
+        "location": "Access Review → Changes → Detail column: a grant is gone but the review shows the same or a wider right another way; {ways} is a list such as SELECT on hr.pay (staff)."
+      },
+      "another_way_in": {
+        "value": "Ce compte a disparu, mais la même personne peut peut-être entrer maintenant en tant que {ways}.",
+        "location": "Access Review → Changes → Detail column: an account is gone, but the person may sign in as a group or as guest; {ways} is a list of account names."
+      },
+      "row_policies_may_open": {
+        "value": "Les stratégies de sécurité des lignes peuvent vérifier les rôles et les droits ; davantage de lignes sont peut-être visibles maintenant : {policies}.",
+        "location": "Access Review → Changes → Detail column: a grant is gone, and row security policies exist there; {policies} is a list of policy names."
+      },
+      "row_policies_unread": {
+        "value": "Les stratégies de sécurité des lignes peuvent vérifier les rôles et les droits, et celles de {places} n’ont pas été lues. Davantage de lignes sont peut-être visibles maintenant.",
+        "location": "Access Review → Changes → Detail column: a grant is gone, and row security policies could not be read; {places} is a list of databases."
+      },
+      "may_be_taken_over": {
+        "value": "Ces comptes peuvent peut-être modifier celui-ci maintenant, par exemple son mot de passe : {accounts}.",
+        "location": "Access Review → Changes → Detail column: an account lost a powerful right that kept others from changing it; {accounts} is a list of account names."
+      },
+      "removed_means_grant": {
+        "value": "« Supprimé » signifie que cette ligne a disparu. Le compte peut encore avoir accès par un autre moyen.",
+        "location": "Access Review → Changes → Notes above the list: shown when something was removed. The quoted word is the label access_review.change.removed."
+      },
+      "sign_in_rules_may_open": {
+        "value": "Les règles de connexion de pg_hba.conf mentionnent {names}. Une autre règle s’applique maintenant ; elle peut laisser entrer le compte ou en demander moins.",
+        "location": "Access Review → Changes → Detail column: someone left a PostgreSQL role that pg_hba.conf names; {names} is a list of role names."
+      },
+      "row_policies_changed": {
+        "value": "Les stratégies de sécurité des lignes ne sont pas les mêmes qu’avant, sont trop nombreuses pour être comparées ou n’ont pas été lues, dans {places}. Quelqu’un voit peut-être plus de lignes maintenant.",
+        "location": "Access Review → Changes → Notes above the list: row security policies differ between the two reviews, the list may be cut, or they were not read; {places} is a list of servers and databases."
+      },
+      "fixed_role_gone": {
+        "value": "SQLly ne connaît pas tout ce que donne le rôle {role} et ne peut donc pas dire ce que cela a changé.",
+        "location": "Access Review → Changes → Detail column: someone left a role that came with the server; {role} is the name of the role."
+      },
+      "sign_in_rules_unread": {
+        "value": "Les règles de connexion de pg_hba.conf n’ont pas été lues. Une autre règle s’applique peut-être maintenant et peut laisser entrer le compte ou exiger moins.",
+        "location": "Access Review → Changes → Detail column: someone left a PostgreSQL role and the rules in pg_hba.conf could not be read."
+      },
+      "no_changes_in_what_was_read": {
+        "value": "Aucun changement dans ce qui a été lu.",
+        "location": "Access Review → Changes → Below the notes: shown in place of the list when the reviews are the same but something was not read or is unclear."
+      },
+      "only_row_policies": {
+        "value": "Aucun accès n’a été ajouté ni retiré dans les lignes comparées. Voir la note sur les stratégies de sécurité des lignes.",
+        "location": "Access Review → Changes → Below the notes: shown in place of the list when only the row security policies changed or were not read."
+      }
     }
   },
   "settings": {
@@ -61847,7 +62685,7 @@
       },
       "hint": {
         "agent_read_only_safeguards": {
-          "value": "Les requêtes de l'agent sont protégées en lecture seule à double titre : SQLLY vérifie que chacune est un SELECT, et la base de données l'exécute dans une transaction en lecture seule toujours annulée (mode query_only sur SQLite ; sur SQL Server, une transaction annulée plus un filtrage des instructions, car il n'a pas de transaction en lecture seule).",
+          "value": "Les requêtes de l'agent sont protégées en lecture seule à double titre : SQLLY vérifie que chacune est un SELECT, et la base de données l'exécute dans une transaction en lecture seule toujours annulée (mode query_only sur SQLite ; sur SQL Server, une transaction annulée plus un filtrage des instructions, car il n'a pas de transaction en lecture seule). Sur ClickHouse, Snowflake, BigQuery et Databricks, la vérification de l'instruction par SQLLY est la seule protection.",
           "location": "Settings → AI → On device → Agent mode section: help text under Max agent turns explaining the two safeguards that keep the AI agent's database lookups read-only, with per-engine caveats."
         },
         "app_backend_help": {
@@ -65231,7 +66069,7 @@
           "location": "Settings → AI → MCP → External MCP servers → Server row test result: failure text after “✗” when the server's reply to the initialize request is not valid JSON."
         },
         "server_intro": {
-          "value": "Permet à Claude Code, Cursor et aux autres clients MCP d'utiliser vos connexions enregistrées en lecture seule. Les secrets restent dans le trousseau système. Les connexions de production sont refusées tant que vous ne les déverrouillez pas avec l'accès d'urgence ou ne leur donnez pas un accès complet ci-dessous. La lecture seule est appliquée directement par la base de données elle-même, pas seulement par la vérification SQL de SQLLY : chaque requête s'exécute dans une transaction en lecture seule qui est toujours annulée (PostgreSQL, MySQL, MariaDB), en mode query-only sur SQLite, et sur SQL Server — qui n'a pas de transaction en lecture seule — dans une transaction annulée, doublée d'un filtrage des instructions.",
+          "value": "Permet à Claude Code, Cursor et aux autres clients MCP d'utiliser vos connexions enregistrées en lecture seule. Les secrets restent dans le trousseau système. Les connexions de production sont refusées tant que vous ne les déverrouillez pas avec l'accès d'urgence ou ne leur donnez pas un accès complet ci-dessous. La lecture seule est appliquée directement par la base de données elle-même, pas seulement par la vérification SQL de SQLLY : chaque requête s'exécute dans une transaction en lecture seule qui est toujours annulée (PostgreSQL, MySQL, MariaDB), en mode query-only sur SQLite, et sur SQL Server — qui n'a pas de transaction en lecture seule — dans une transaction annulée, doublée d'un filtrage des instructions. Sur ClickHouse, Snowflake, BigQuery et Databricks, la vérification de l'instruction par SQLLY est la seule protection.",
           "location": "Settings → AI → MCP → SQLLY as an MCP server: introductory paragraph under the section title explaining that external AI tools can use saved connections read-only, production is refused, and how each database enforces read-only."
         },
         "server_s_answer_has_no_result": {
@@ -65425,16 +66263,28 @@
           "location": "Settings → AI → MCP → SQLLY as an MCP server: section heading for exposing saved queries and history as MCP resources."
         },
         "table_access_rules": {
-          "value": "Règles d'autorisation/refus des schémas et tables",
-          "location": "Settings → AI → MCP → SQLLY as an MCP server: section heading for global schema and table allow/deny glob rules."
+          "value": "Tables que l’IA peut lire",
+          "location": "Settings → AI → MCP, below SQLLY as an MCP server: heading of the lists of allowed and denied tables, which agents over MCP, agent mode and AI cells in notebooks follow."
         },
         "table_allow_patterns": {
           "value": "Motifs autorisés (séparés par des virgules, facultatif)",
-          "location": "Settings → AI → MCP → SQLLY as an MCP server → Schema & table rules: label above the comma-separated allow patterns input."
+          "location": "Settings → AI → MCP → Which tables AI may read: label above the comma-separated allow patterns input."
         },
         "table_deny_patterns": {
           "value": "Motifs refusés (séparés par des virgules, toujours prioritaires)",
-          "location": "Settings → AI → MCP → SQLLY as an MCP server → Schema & table rules: label above the comma-separated deny patterns input."
+          "location": "Settings → AI → MCP → Which tables AI may read: label above the comma-separated deny patterns input."
+        },
+        "table_rules_hint": {
+          "value": "Un motif refusé sans point, comme hr, couvre les tables de ce nom et tout ce que contient un schéma ou une base de données de ce nom. *.hr ne couvre que les tables. SQLLY refuse une vue si sa définition cite une table refusée. Si la base de données n’affiche pas la définition, ajoutez aussi la vue aux motifs refusés. SQLLY refuse aussi une requête si la recherche dans la base de données échoue, et peut refuser une vue qu’il ne peut pas lire. Il ne vérifie pas ce que lisent les fonctions, ni les liens de base de données, ni les partitions appelées par leur propre nom. Pour les partitions, un motif comme salaries* est utile.",
+          "location": "Settings → AI → MCP → Which tables AI may read: small hint below the deny patterns input that says what a pattern without a dot covers and what happens with views. hr and *.hr are example patterns and stay as they are."
+        },
+        "table_rules_scope": {
+          "value": "Les motifs s’appliquent aux agents connectés via MCP, au mode agent du panneau d’IA et aux cellules d’IA des notebooks. Les questions de discussion, la génération de SQL et la complétion peuvent toujours utiliser les noms des tables refusées. Le mode agent et les notebooks suivent les règles de cette page, mais pas celles d’un fichier .sqlly-mcp.json.",
+          "location": "Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. .sqlly-mcp.json is a file name and stays as it is."
+        },
+        "table_rules_scope_app_store": {
+          "value": "Les motifs s’appliquent au mode agent du panneau d’IA et aux cellules d’IA des notebooks. Les questions de discussion, la génération de SQL et la complétion peuvent toujours utiliser les noms des tables refusées.",
+          "location": "Mac App Store edition → Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. Other apps can't connect to this edition over MCP, so it doesn't mention them."
         },
         "http_access": {
           "value": "Accès HTTP",
@@ -68451,11 +69301,11 @@
       },
       "delete_all_confirm": {
         "value": "Oui, supprimer toutes les données",
-        "location": "Delete all SQLLY data confirmation (system alert) → Confirm button: destructive confirm button that wipes every SQLLY setting, connection, credential and unsaved query and then closes the app."
+        "location": "Delete all SQLLY data confirmation (system alert) → Confirm button: destructive confirm button that deletes SQLLY's settings, connections, history and unsaved queries and then closes the app; some saved passwords stay, as the message says."
       },
       "delete_all_description": {
-        "value": "Nous supprimerons définitivement toutes les données liées à cette application, puis SQLLY se fermera. Toutes les requêtes non enregistrées seront supprimées. Au prochain démarrage, SQLLY sera exactement dans son état d'origine. Cette action est irréversible.",
-        "location": "Delete all SQLLY data confirmation (system alert) → Message body: explanatory body text opened from Settings → Advanced → Clear all data, warning that the reset is permanent, deletes unsaved queries and quits the app."
+        "value": "Sont supprimés : les paramètres, connexions, historique, requêtes non enregistrées, notebooks planifiés, revues des accès et instantanés de SQLLY sur cet ordinateur, les connexions Microsoft Entra et les mots de passe des comptes SQL enregistrés. Ouvrez SQLLY une nouvelle fois pour terminer. Cette action est irréversible.\n\nCertains éléments sont conservés, comme la connexion à votre compte SQLLY, les autres mots de passe et clés, et les entrées des notebooks planifiés dans le planificateur du système. Comment les supprimer, pour certains avant de continuer : « Clear all data » sur sqlly.app/docs.",
+        "location": "Delete all SQLLY data confirmation (system alert) → Message body: opened from Settings → Workspace → Advanced → Clear all data. Says what is deleted, that the app has to be opened once more, and that some things stay. Keep it short, the alert has to fit a small screen. “Clear all data” is the title of a page in the English docs; keep it in English."
       },
       "delete_all_failed": {
         "value": "Impossible de supprimer toutes les données de l'application : {error}",
@@ -68464,6 +69314,26 @@
       "delete_all_title": {
         "value": "Supprimer toutes les données SQLLY ?",
         "location": "Delete all SQLLY data confirmation (system alert) → Alert title: title of the critical alert opened from Settings → Advanced → Clear all data, asking whether to erase all app data."
+      },
+      "clear_blocked_title": {
+        "location": "Clear all data refused (dialog with one button) → Title: shown in place of the deletion while a transaction, a data change, a masked copy or another tool that writes to a server is open. Nothing has been deleted.",
+        "value": "Terminez d'abord le travail en cours"
+      },
+      "clear_blocked_jobs": {
+        "location": "Clear all data refused (dialog with one button) → Body text, line about running tools: {job} lists the titles of the tools at work, e.g. Data Transfer, Run SQL File.",
+        "value": "Toujours en cours : {job}."
+      },
+      "clear_blocked_description": {
+        "location": "Clear all data refused (dialog with one button) → Body text, last paragraph: says why nothing was deleted and what to do first. It stands below one line for each kind of open work.",
+        "value": "SQLLY ne peut pas effacer ses données tant qu'un travail est ouvert. Validez ou annulez les modifications ouvertes, puis attendez la fin des tâches en cours ou arrêtez-les. Réessayez ensuite."
+      },
+      "clear_blocked_close": {
+        "location": "Clear all data refused (dialog with one button) → The only button: closes the dialog. The app stays open.",
+        "value": "OK"
+      },
+      "delete_all_with_bridge": {
+        "value": "La configuration du pont SQLLY sur cet ordinateur est aussi supprimée.",
+        "location": "Delete all SQLLY data confirmation (system alert) → Message body: paragraph added on macOS and Windows, where the bridge (the separate sqlly-bridge program for remote connections) keeps its setup in the same folder as the app."
       },
       "deploy_cart_unavailable": {
         "value": "Le panier de déploiement n'est pas disponible",
@@ -68553,6 +69423,46 @@
         "value": "La réinitialisation des données de l'application n'est pas disponible",
         "location": "Delete all SQLLY data → Status bar (browser build): clause saying the app-data reset is unavailable, inserted as {feature} into the browser-preview notice that becomes {notice} in the reset error."
       },
+      "reset_elsewhere_message": {
+        "value": "« Effacer toutes les données » a été choisi dans un autre SQLLY ouvert. Quittez aussi celui-ci, puis ouvrez SQLLY une fois pour terminer. Ce que vous enregistrez ici d'ici là peut être supprimé.",
+        "location": "Message in a running app after Delete all SQLLY data was confirmed in another running copy (system alert) → Message body: text of the native alert. Clear all data is the red button in Settings → Workspace → Advanced."
+      },
+      "reset_elsewhere_title": {
+        "value": "Quittez aussi ce SQLLY",
+        "location": "Message in a running app after Delete all SQLLY data was confirmed in another running copy (system alert) → Alert title: headline of the native alert."
+      },
+      "reset_unfinished_close": {
+        "value": "OK",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Button: the only button, closes the alert."
+      },
+      "reset_unfinished_files": {
+        "value": "Ces fichiers sont toujours présents, probablement parce qu'un autre programme les utilise :\n\n{files}\n\nFermez toutes les autres fenêtres SQLLY et tous les programmes qui utilisent SQLLY, comme sqlly-cli ou un assistant IA. Choisissez ensuite à nouveau « Effacer toutes les données » dans les paramètres.",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Message body: {files} is a list of full file paths, one per line; Clear all data is the red button in Settings → Workspace → Advanced."
+      },
+      "reset_unfinished_marker": {
+        "value": "SQLLY n'a pas pu marquer la suppression comme terminée. Au prochain démarrage, SQLLY supprimera à nouveau toutes les données, y compris ce que vous configurez maintenant. Pour l'éviter, quittez SQLLY et supprimez ce fichier :\n\n{path}",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Message body: paragraph shown when the app could not record that the deletion is over; {path} is the full path of the file to delete."
+      },
+      "reset_unfinished_more": {
+        "value": "… et {count} de plus",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Message body: last line of the list of file paths; {count} is how many further files are not listed."
+      },
+      "reset_unfinished_running": {
+        "value": "Ce que SQLLY a supprimé lorsque vous avez choisi « Effacer toutes les données » a disparu, mais il reste peut-être des fichiers. À ce démarrage, un autre SQLLY était ouvert et a peut-être de nouveau enregistré des données ; rien de plus n'a donc été supprimé. Quittez-le, puis choisissez à nouveau « Effacer toutes les données » dans les paramètres.",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Message body: paragraph shown when a second copy of the app was running, so the last cleanup was left out; Clear all data is the red button in Settings → Workspace → Advanced."
+      },
+      "reset_unfinished_title": {
+        "value": "Toutes les données SQLLY n'ont pas pu être supprimées",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Alert title: shown when some of the app's files could not be deleted."
+      },
+      "reset_unknown_files": {
+        "value": "SQLLY n'a pas touché à ces fichiers ou dossiers de votre dossier de catalogues, car il ne peut pas savoir s'ils lui appartiennent :\n\n{files}\n\nSi vous n'en avez pas besoin, supprimez-les vous-même.",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Message body: paragraph about files or folders in a schema catalog folder the user chose that may belong to another program; {files} is a list of full paths, one per line."
+      },
+      "reset_unknown_title": {
+        "value": "Certains fichiers de votre dossier de catalogues ont été conservés",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Alert title: shown when everything of SQLLY's own is deleted and only files that may belong to another program are named."
+      },
       "results_window_failed": {
         "value": "Impossible d'ouvrir une fenêtre de résultats",
         "location": "Workbench → Status bar: error shown when Detach Results to Window could not create the separate results window; the results stay in the query tab."
@@ -68588,6 +69498,46 @@
       "unlocked_one_minute": {
         "value": "Écritures en production déverrouillées pendant 1 minute",
         "location": "Workbench → Status bar: confirmation shown after Unlock Production Writes for 1 Minute; writes on the production connection run without the extra confirmation for one minute."
+      },
+      "transaction_quit_title": {
+        "value": "Une transaction est encore ouverte",
+        "location": "Quit or close-window confirmation dialog → open manual transaction: dialog title."
+      },
+      "transaction_quit_description": {
+        "value": "Si vous quittez maintenant, les modifications non validées de vos onglets de requête seront annulées.",
+        "location": "Quit confirmation dialog → open manual transaction: body text shown when the user quits SQLLY while a query tab has uncommitted changes."
+      },
+      "transaction_close_description": {
+        "value": "Si vous fermez cette fenêtre maintenant, les modifications non validées de ses onglets de requête seront annulées.",
+        "location": "Close-window confirmation dialog → open manual transaction: body text shown when the user closes a window whose query tabs have uncommitted changes."
+      },
+      "transaction_close_confirm": {
+        "value": "Annuler les modifications et fermer",
+        "location": "Close-window confirmation dialog → open manual transaction: button that closes the window and rolls back."
+      },
+      "transaction_quit_cancel": {
+        "value": "Annuler",
+        "location": "Quit or close-window confirmation dialog → open manual transaction: button that closes the dialog and keeps everything open."
+      },
+      "job_quit_title": {
+        "value": "SQLLY écrit encore sur un serveur",
+        "location": "Quit confirmation dialog → running tool: dialog title when a tool such as Data Transfer or Run SQL File is still writing to a database or server."
+      },
+      "job_quit_description": {
+        "value": "Toujours en cours : {job}. Si vous quittez maintenant, le travail s'arrête en cours de route. Ce qui est déjà écrit peut rester, et le reste manquera.",
+        "location": "Quit confirmation dialog → running tool: body text; {job} lists the titles of the tools at work, e.g. Data Transfer, Run SQL File."
+      },
+      "commit_quit_title": {
+        "value": "Le serveur n'a pas encore répondu à la validation",
+        "location": "Quit or close-window confirmation dialog → unanswered commit: dialog title while the server has not answered the COMMIT of a query tab."
+      },
+      "commit_quit_description": {
+        "value": "Si vous cessez d'attendre maintenant, SQLLY ne pourra pas savoir si les modifications ont été enregistrées. Vérifiez ensuite les données.",
+        "location": "Quit or close-window confirmation dialog → unanswered commit: body text while the server has not answered the COMMIT of a query tab."
+      },
+      "commit_close_confirm": {
+        "value": "Fermer quand même",
+        "location": "Close-window confirmation dialog → unanswered commit: button that closes the window without waiting for the server's answer."
       }
     },
     "connections": {
@@ -68850,6 +69800,10 @@
       "query_opened": {
         "value": "Requête ouverte depuis un lien — vérifiez-la avant de l'exécuter",
         "location": "Workbench → Status bar: message shown after a sqlly:// query link from outside the app opens its SQL in a new query tab on the named connection."
+      },
+      "other_file": {
+        "value": "Cette connexion correspond à un seul fichier et la demande en nomme un autre. Créez d'abord une connexion pour l'autre fichier.",
+        "location": "Workbench → Status bar: error when a link or the header of a SQL file names another database file than the connection it is for."
       }
     },
     "delete_connection": {
@@ -68957,6 +69911,18 @@
       }
     },
     "execute": {
+      "actual_plan_only_reads": {
+        "location": "Workbench → Status bar: error shown when an actual execution plan is requested for a data-changing statement on a connection that allows only SELECT or only approved changes, where neither Run nor an estimated plan would work.",
+        "value": "Rien n'a été exécuté. Un plan réel exécute vraiment l'instruction, et cette connexion est protégée contre cela."
+      },
+      "actual_plan_runs_statement": {
+        "location": "Workbench → Status bar: error shown when an actual execution plan is requested for a data-changing statement on a connection that asks before data changes or is locked for production.",
+        "value": "Rien n'a été exécuté. Un plan réel exécute vraiment l'instruction, et cette connexion est protégée contre cela. Utilisez le plan estimé ou « Exécuter »."
+      },
+      "agent_grant_database": {
+        "location": "Workbench → Status bar: error shown when a change that an AI agent proposed is for another database than the one open on that connection, so it was not run. {approved} is the database the change is for, {open} the open one.",
+        "value": "Rien n'a été exécuté. Vous avez approuvé cette modification pour la base de données {approved}, mais c'est {open} qui est maintenant ouverte."
+      },
       "agent_grant_mismatch": {
         "value": "L'autorisation d'écriture accordée à l'agent ne correspond pas — rien n'a été exécuté",
         "location": "Workbench → Status bar: error shown when SQL proposed by the AI assistant or an MCP agent no longer matches the write approval it was granted (edited text or different connection), so the run was refused and nothing executed."
@@ -68981,9 +69947,25 @@
         "value": "L'actualisation automatique ne fonctionne pas sur plusieurs cibles",
         "location": "Workbench → Status bar: error shown when a query tab with auto-refresh turned on is run on several connections at once; auto-refresh only works with a single connection."
       },
+      "changed_while_connecting": {
+        "location": "Editor → Status bar: info after Run waited for the sign-in of the tab's own connection and the text or selection was changed meanwhile; {tab} is that connection, e.g. Shop / sales.",
+        "value": "Rien n'a été exécuté. La fenêtre est maintenant connectée à {tab}, auquel cet onglet appartient, mais l'onglet a été modifié entre-temps. Vérifiez le texte, puis exécutez à nouveau."
+      },
       "confirm_mutation": {
         "value": "Confirmer la mutation",
         "location": "Workbench → Status bar: short info prompt shown when a single-connection query that changes data opens the data-change review dialog (no AI review required); asks the user to confirm or cancel the change."
+      },
+      "confirmed_for_other_connection": {
+        "location": "Editor → data-change review dialog → Execute → Status bar: error when the connection or database changed while the dialog was open; {tab} and {window} are places such as Shop / sales.",
+        "value": "Rien n'a été exécuté. Vous avez confirmé ceci pour {tab}, mais l'exécution se ferait maintenant sur {window}. Connectez-vous à {tab}, exécutez à nouveau et confirmez là-bas."
+      },
+      "connection_changed_before_run": {
+        "location": "Editor → notification at the bottom right and Status bar: shown when Run waited for the sign-in of the tab's connection and that connection was changed, disconnected or deleted meanwhile.",
+        "value": "Rien n'a été exécuté. La connexion de cet onglet a été changée pendant que l'exécution attendait l'authentification. Vérifiez la connexion, puis exécutez à nouveau."
+      },
+      "connected_run_again": {
+        "location": "Editor → notification at the bottom right and Status bar: shown after Run or a plan in a tab that belongs to another server or database than the window was on; {place} is that place, e.g. Shop / sales.",
+        "value": "Cet onglet appartient à {place}. SQLly y a basculé, mais rien n'a été exécuté. Appuyez de nouveau sur Exécuter pour l'exécuter à cet endroit."
       },
       "count_cte_unsupported": {
         "value": "Le décompte total ne peut pas englober une CTE",
@@ -69141,6 +70123,18 @@
         "value": "{count} lignes affectées",
         "location": "AI assistant / MCP agent → write proposal record and audit log: plural note saved when an approved agent write runs and zero or several rows were changed; {rows} is the affected row count."
       },
+      "rows_from_other_connection": {
+        "location": "Results grid → editing, pasting, inserting, deleting or saving rows → Status bar and notification at the bottom right: shown when the rows came from another connection or database than the window is on; {tab} and {window} are places such as Shop / sales.",
+        "value": "Rien n'a été modifié. Ces lignes proviennent de {tab}, mais la fenêtre est connectée à {window}. Connectez-vous à {tab}, puis réessayez."
+      },
+      "rows_of_earlier_run": {
+        "location": "Results grid → editing, pasting, inserting, deleting or saving rows → Status bar and notification at the bottom right: shown for the results of an earlier run or from history.",
+        "value": "Les lignes d'une exécution précédente ne peuvent pas être modifiées ici, car SQLly ne sait pas de quelle base de données elles proviennent. Exécutez à nouveau la requête pour les modifier."
+      },
+      "rows_read_before_use": {
+        "location": "Results grid → editing, pasting, inserting, deleting or saving rows → Status bar and notification at the bottom right: shown when the script had a USE after the statement that read the rows.",
+        "value": "Ces lignes ne peuvent pas être modifiées, car le script est passé à une autre base de données après les avoir lues. Exécutez la requête séparément pour les modifier."
+      },
       "snapshot_read_only": {
         "value": "Les onglets d'exportation SQLLY sont des instantanés en lecture seule et ne peuvent pas exécuter de requêtes",
         "location": "Workbench → Status bar: info message shown when the user tries to run a query in a tab opened from a saved SQLLY result export, which only displays a frozen snapshot and has no connection to execute on."
@@ -69204,6 +70198,10 @@
       "tab_closed_before_token": {
         "value": "L’onglet de requête a été fermé avant l’arrivée du jeton",
         "location": "Workbench → Status bar: info message shown when a query was waiting for a sign-in access token (Microsoft Entra ID or cloud IAM) and its tab was closed before the token arrived, so the run is dropped."
+      },
+      "tab_on_other_connection": {
+        "location": "Editor → Status bar: error after Run when the tab's own connection could not be opened and the window is on another; {tab} and {window} are places such as Shop / sales.",
+        "value": "Rien n'a été exécuté. Cet onglet appartient à {tab}, mais la fenêtre est connectée à {window}. Connectez-vous à {tab} ou choisissez une autre connexion pour cet onglet, puis exécutez à nouveau."
       },
       "target_cancelled": {
         "value": "[{name}] annulé",
@@ -70199,6 +71197,14 @@
       }
     },
     "mcp": {
+      "already_handled": {
+        "location": "Workbench → Status bar: info message when an approved change of an external AI agent is not sent, because it was already sent, declined or expired, perhaps in another SQLly window.",
+        "value": "Cette modification a déjà été traitée. SQLly ne l'a pas envoyée."
+      },
+      "claim_failed": {
+        "location": "Workbench → Status bar: error when an approved change of an external AI agent is not sent, because SQLly could not first write to disk that it is being sent; {error} is the reason, for example a full disk.",
+        "value": "SQLly n'a pas envoyé la modification, car il n'a pas pu l'enregistrer au préalable : {error}"
+      },
       "command_run": {
         "location": "Workbench → Status bar: info message after an external AI agent asked, through the MCP server, to open one of the app's tools.",
         "value": "Commande exécutée depuis un client MCP"
@@ -70206,6 +71212,10 @@
       "diagram_opened": {
         "location": "Workbench → Status bar: info message after an external AI agent asked, through the MCP server, for a database diagram and it opened in a new tab.",
         "value": "Diagramme ouvert depuis un client MCP"
+      },
+      "one_at_a_time": {
+        "location": "Workbench → Status bar: info message when the user opens or approves a change of an external AI agent while another change still runs or waits for an answer.",
+        "value": "Une autre modification est en cours ou attend votre réponse. Terminez-la d'abord."
       },
       "production_rejected": {
         "location": "Workbench → Status bar: error shown when a request from an external AI agent through the MCP server targeted a production connection it may not use, and was rejected.",
@@ -70883,6 +71893,18 @@
       }
     },
     "staged_save": {
+      "made_elsewhere": {
+        "location": "Results grid → staged edits → adding one or Save Changes → Status bar and notification at the bottom right: shown when they were made on another server or database than the tab is on now; {tab} and {window} are places such as Shop / sales.",
+        "value": "Ces modifications ont été faites sur {tab}, mais cet onglet est maintenant sur {window}. Rien n'a été enregistré. Revenez à {tab} pour les enregistrer, ou abandonnez-les."
+      },
+      "connection_deleted": {
+        "location": "Results grid → staged edits → adding one or Save Changes → Status bar and notification at the bottom right: shown when the connection they were made on was deleted; {tab} is a place such as Shop / sales.",
+        "value": "Ces modifications ont été faites sur {tab}, mais cette connexion n'existe plus. Rien n'a été enregistré. Vous pouvez seulement les abandonner."
+      },
+      "other_table": {
+        "location": "Results grid → staged edits → adding one → Status bar and notification at the bottom right: shown when it is in another table than the staged ones; {table} is their table, e.g. [dbo].[orders].",
+        "value": "Il reste des modifications non enregistrées dans {table}. Enregistrez-les ou abandonnez-les avant de modifier une autre table."
+      },
       "ai_pending": {
         "value": "En attente de l'examen par l'IA…",
         "location": "Confirm Staged Changes dialog → AI review pending note: dimmed note under the SQL preview while the required AI review of the pending changes is still running; Save stays disabled until it finishes."
@@ -71526,8 +72548,8 @@
         "location": "Settings → Scheduled Dumps → Query export task: failure reason shown when the saved query is not a read-only SELECT and so will not run unattended; {query} is the query name, {reason} why it was refused."
       },
       "schedule_result_cancelled": {
-        "value": "Annulé — sortie partielle dans {path}",
-        "location": "Settings → Scheduled Dumps → Last result column: result recorded when a scheduled run was cancelled before it finished; {path} is the partial output file."
+        "value": "Annulé, aucun fichier n'a été écrit",
+        "location": "Settings → Scheduled Dumps → Last result column: result recorded when a scheduled run was cancelled before it finished; it wrote no file."
       },
       "schedule_result_error": {
         "value": "Erreur : {error}",
@@ -71642,12 +72664,12 @@
         "location": "Tools → Tenant Scoping → Status bar: info message shown when Tenant Scoping is opened with no active connection; asks the user to connect to a database first."
       },
       "schedule_result_incomplete": {
-        "value": "Incomplet — certaines lignes de {tables} n'ont pas pu être lues ; les anciens fichiers ont été conservés. Sortie dans {path}",
-        "location": "Settings → Scheduled Dumps → Last result column: result when the rows of some tables could not be read to the end; {tables} lists them, {path} is the output file. Older files are kept."
+        "value": "Incomplet : les lignes ou la définition de {objects} n'ont pas pu être lues. Les anciens fichiers ont été conservés. Ce qui a pu être lu se trouve dans {path}",
+        "location": "Settings → Scheduled Dumps → Last result column: result when rows of some tables, or the definitions of some views or procedures, could not be read; {objects} lists them, {path} is the file or folder with what was read. Older files are kept."
       },
       "schedule_incomplete": {
-        "value": "La tâche planifiée ({kind}) pour {database} est incomplète : certaines lignes de {tables} n'ont pas pu être lues",
-        "location": "Workbench → Status bar: error shown when a scheduled task finished but could not read some tables to the end; {kind} is the task kind (dump, backup, or export), {database} the database, {tables} the tables."
+        "value": "La tâche planifiée ({kind}) pour {database} est incomplète : les lignes ou la définition de {objects} n'ont pas pu être lues",
+        "location": "Workbench → Status bar and bell: error shown when a scheduled task finished but could not read rows of some tables or the definitions of some views or procedures; {kind} is the task kind (dump, backup, or export), {database} the database, {objects} lists them."
       },
       "schedule_result_with_warnings": {
         "value": "{result} · Avertissements ({count}) : {warnings}",
@@ -71670,6 +72692,10 @@
       "uncommitted_prompt": {
         "value": "L'onglet « {tab_name} » contient {count} instruction(s) non validée(s).",
         "location": "Uncommitted transaction dialog → Message body: body text asking what to do with the open transaction; {tab_name} is the editor tab’s name and {count} the number of uncommitted statements."
+      },
+      "cancel_button": {
+        "value": "Annuler",
+        "location": "Uncommitted transaction dialog → Footer buttons (cancel): leaves the dialog without doing anything; the tab, its transaction and any unsaved connection settings stay as they are."
       }
     },
     "transactions": {
@@ -71681,13 +72707,21 @@
         "value": "Échec du démarrage de la transaction manuelle",
         "location": "Editor → Manual commit mode → Status bar: error shown when SQLLY could not start the manual transaction on the server before running the statement."
       },
+      "cancel_kept_transaction": {
+        "value": "Annulation envoyée. La transaction est toujours ouverte avec ses modifications précédentes ; l'instruction elle-même a pu se terminer avant.",
+        "location": "Editor → Manual commit mode → Status bar: after Cancel, when the tab's transaction is still open. The cancelled statement may have finished before the cancel reached the server."
+      },
       "cancel_lost_transaction": {
-        "value": "Transaction perdue — la connexion a été interrompue ; le serveur l'a annulée",
-        "location": "Workbench → cancelled manual-transaction query: error shown when cancellation leaves the server transaction in the Lost state."
+        "value": "Annulé. Cela a aussi mis fin à la transaction de l'onglet : ses modifications non validées sont perdues.",
+        "location": "Workbench → cancelled manual-transaction query: error shown when cancelling the statement also ended the tab's transaction on the server."
       },
       "committed": {
         "value": "{count} instruction(s) validée(s)",
         "location": "Editor → Manual commit mode → Status bar: success message shown after Transaction: Commit; {count} is the number of statements committed. Also the last count line of the Run SQL File summary after a script that ran as a single transaction."
+      },
+      "committed_in_doubt": {
+        "value": "Ce qui était encore ouvert a été validé. Une exécution précédente a échoué et a peut-être déjà enregistré ou abandonné des modifications. Vérifiez les données.",
+        "location": "Editor → Manual commit mode → Status bar: info after Commit when an earlier failed run contained a statement that may have ended the transaction."
       },
       "connect_manual": {
         "value": "Connectez-vous à une base de données pour utiliser le mode de validation manuelle",
@@ -71696,6 +72730,10 @@
       "end_failed": {
         "value": "Impossible de terminer la transaction manuelle",
         "location": "Editor → Manual commit mode → Status bar: error shown when the commit or rollback request to the server could not be completed."
+      },
+      "ended_by_statement": {
+        "value": "Cette exécution a mis fin à la transaction de l'onglet et une nouvelle a commencé. Sous MySQL et MariaDB, les modifications de schéma valident tout ce qui précède.",
+        "location": "Editor → Manual commit mode → Toast notification: warning after a run that ended the tab's transaction although it did not start with COMMIT or ROLLBACK, e.g. CREATE TABLE on MySQL, or a script with its own COMMIT."
       },
       "forced_rollback": {
         "value": "L'environnement de cette connexion force chaque exécution à être annulée",
@@ -71706,8 +72744,20 @@
         "location": "Workbench → Toast notification: warning shown when an idle manual transaction is rolled back automatically; {tab} is the editor tab’s name and {minutes} how long it was idle."
       },
       "lost": {
-        "value": "Transaction perdue — la connexion a été interrompue ; le serveur l'a annulée",
-        "location": "Editor → Manual commit mode → Status bar: error shown when the connection dropped during an open manual transaction, so the server has rolled the transaction back."
+        "value": "La transaction de l'onglet a pris fin sur le serveur. Ses modifications non validées sont perdues.",
+        "location": "Editor → Manual commit mode → Status bar: error shown when the tab's open transaction no longer exists on the server (the connection dropped, an error such as a deadlock ended it, or the connection was edited)."
+      },
+      "lost_before_run": {
+        "value": "La transaction n'existe plus et ses modifications non validées sont perdues. Refaites-les si vous en avez encore besoin. Rien n'a été exécuté ; relancez l'exécution pour démarrer une nouvelle transaction.",
+        "location": "Editor → Manual commit mode → Status bar: error when a run was held back because the tab's transaction no longer exists on the server."
+      },
+      "lost_unsure": {
+        "value": "La transaction de l'onglet est terminée et SQLLY ne peut pas savoir si ses modifications ont été enregistrées. Vérifiez les données avant de les refaire.",
+        "location": "Editor → Manual commit mode → Status bar: error when the tab's transaction ended in a run that may have committed it, or when a run was held back because of that."
+      },
+      "manual_browser_unavailable": {
+        "location": "Editor toolbar → Transaction mode badge: tooltip and status-bar reason shown when manual commit mode is unavailable because SQLly runs in a web browser (the browser version or SQLly Embedded).",
+        "value": "Le mode de validation manuelle n'est pas disponible dans le navigateur"
       },
       "manual_enabled": {
         "value": "Mode de validation manuelle",
@@ -71717,6 +72767,10 @@
         "value": "Le mode de validation manuelle n'est pas disponible via un relais",
         "location": "Editor toolbar → Transaction mode badge: tooltip and status-bar reason shown when manual commit mode is unavailable because the connection goes through a relay bridge."
       },
+      "maybe_ended": {
+        "value": "Cette exécution a échoué, mais elle contenait une instruction qui met fin à la transaction. Les modifications précédentes sont peut-être déjà enregistrées ou abandonnées. Vérifiez les données avant de continuer.",
+        "location": "Editor → Manual commit mode → Toast notification: warning after a failed run that contained a COMMIT, a ROLLBACK or, on MySQL and MariaDB, a schema change; SQLLY cannot tell whether the run got that far."
+      },
       "no_active_connection": {
         "value": "Aucune connexion active",
         "location": "Workbench → Status bar → Read-only chip → Unlock: info message shown when the user tries to unlock writes but no connection is active."
@@ -71724,6 +72778,34 @@
       "not_read_only": {
         "value": "La connexion active n'est pas en lecture seule",
         "location": "Workbench → Status bar → Read-only chip → Unlock: info message shown when unlocking writes is requested but the active connection is not a read-only connection."
+      },
+      "nothing_open": {
+        "value": "Aucune transaction n'était ouverte, donc rien n'a été validé ni annulé maintenant. Une instruction exécutée plus tôt y avait déjà mis fin et avait enregistré ou abandonné ses modifications.",
+        "location": "Editor → Manual commit mode → Status bar: info after Commit or Rollback when the server had no open transaction, for example after a schema change on MySQL or the user's own COMMIT or ROLLBACK."
+      },
+      "open_elsewhere": {
+        "value": "La transaction de cet onglet est toujours ouverte sur {place}. Validez-la ou annulez-la d'abord.",
+        "location": "Editor → Manual commit mode → Status bar: error when the tab now points to another connection or database than its open transaction; {place} is where the transaction is open, e.g. Shop / sales. Nothing was run."
+      },
+      "plan_outside": {
+        "value": "Le plan réel exécute l'instruction sur une autre connexion et la valide aussitôt, hors de la transaction de cet onglet. Rien n'a été exécuté. Utilisez le plan estimé ou passez l'onglet en validation automatique (A).",
+        "location": "Editor → Manual commit mode → Status bar: error when asking for the actual execution plan of a statement that changes data in a tab in manual commit mode. A = the badge for auto commit in the toolbar."
+      },
+      "unstopped": {
+        "location": "Query run → Cancel → Notification: a cancelled SQL Server statement may still be running because the server was not told or did not confirm. {connection} = name of the connection.",
+        "value": "Annulée ici, mais « {connection} » ne l'a pas confirmé. Le serveur peut encore terminer l'instruction. Vérifiez les données avant de l'exécuter à nouveau."
+      },
+      "unstopped_in_transaction": {
+        "location": "Query run in manual commit mode → Cancel → Notification: a cancelled SQL Server statement may still be running; another message tells what became of the transaction. {connection} = name of the connection.",
+        "value": "Annulée ici, mais « {connection} » ne l'a pas confirmé. Le serveur annule ce qui n'était pas validé, ce qui peut prendre un moment. Il garde les verrous jusque-là."
+      },
+      "cell_read_only": {
+        "location": "SQL notebook → Manual commit mode → Status bar and cell: error when a read-only cell is run in a tab in manual commit mode. A = the badge for auto commit in the toolbar.",
+        "value": "Cette cellule est en lecture seule et ne peut pas s'exécuter dans une transaction. Rien n'a été exécuté. Autorisez les écritures pour la cellule ou passez l'onglet en validation automatique (A)."
+      },
+      "procedure_outside": {
+        "value": "Le volet de procédure valide de lui-même, hors de la transaction de cet onglet. Rien n'a été exécuté. Validez ou annulez, puis passez l'onglet en validation automatique (A).",
+        "location": "Editor → Manual commit mode → Status bar: error when running a procedure with the procedure panel in a tab in manual commit mode. A = the badge for auto commit in the toolbar."
       },
       "production_commit_locked": {
         "value": "La production est en lecture seule — déverrouillez les écritures avant de valider",
@@ -71745,6 +72827,14 @@
         "value": "Annulé",
         "location": "Editor → Manual commit mode → Status bar: short success message shown after Transaction: Rollback discards the tab’s uncommitted statements."
       },
+      "rolled_back_in_doubt": {
+        "value": "Ce qui était encore ouvert a été annulé. Une exécution précédente a échoué et a peut-être déjà enregistré des modifications. Vérifiez les données.",
+        "location": "Editor → Manual commit mode → Status bar: info after Rollback when an earlier failed run contained a statement that may have ended the transaction."
+      },
+      "row_edit_outside": {
+        "value": "Les modifications de lignes sont enregistrées sur une autre connexion et validées aussitôt, hors de la transaction de cet onglet. Rien n'a été enregistré. Validez ou annulez, puis passez l'onglet en validation automatique (A) pour les enregistrer.",
+        "location": "Results grid → editing a row or saving staged edits in a tab in manual commit mode → Status bar: error. Staged edits stay in the grid. A = the badge for auto commit in the toolbar."
+      },
       "select_only": {
         "value": "Cette connexion n'autorise que les requêtes SELECT",
         "location": "Editor toolbar → Transaction mode badge: tooltip and status-bar reason shown when manual commit mode is unavailable because the connection only allows SELECT statements."
@@ -71756,6 +72846,18 @@
       "wait_for_statement": {
         "value": "Attendez la fin de l'instruction en cours",
         "location": "Editor → Manual commit mode → Status bar: error shown when Commit or Rollback is requested while a statement is still running in the tab; the user must wait for it to finish."
+      },
+      "workspace_blocked": {
+        "value": "Un onglet a une transaction ouverte avec des modifications non validées. Validez-la ou annulez-la avant d'ouvrir un autre espace de travail.",
+        "location": "Workspaces dialog → Open: error in the dialog when a query tab still has uncommitted changes in manual commit mode; opening a workspace closes all tabs."
+      },
+      "ended_by_run": {
+        "value": "Cette exécution a mis fin à la transaction de l’onglet et une nouvelle a commencé. Les modifications précédentes sont peut-être déjà enregistrées ou abandonnées. Vérifiez les données avant de continuer.",
+        "location": "Editor → Manual commit mode → Toast notification: warning on SQL Server and PostgreSQL after a run that ended the tab's transaction although it did not start with COMMIT or ROLLBACK, e.g. a procedure with its own COMMIT."
+      },
+      "committed_uncounted": {
+        "value": "Transaction validée",
+        "location": "Editor → Manual commit mode → Status bar: success message after Transaction: Commit when the number of statements is not known, because one of them failed or was cancelled, or a run held several."
       }
     },
     "validation": {
@@ -72556,6 +73658,14 @@
       "pending": {
         "value": "Manuel · {count} en attente",
         "location": "Workbench → status bar → manual-commit chip: transaction mode followed by the number of uncommitted statements in {count}."
+      },
+      "pending_earlier_server": {
+        "value": "Manuel · {count} en attente sur le serveur précédent",
+        "location": "Workbench → status bar → manual-commit chip after the connection's tunnel was edited: the open transaction is still on the server from before the edit; {count} is the number of uncommitted statements. Keep it short."
+      },
+      "pending_elsewhere": {
+        "value": "Manuel · {count} en attente sur {place}",
+        "location": "Workbench → Status bar → Manual-commit chip: text when the tab points to another connection or database than its open transaction; {count} is the number of uncommitted statements, {place} where it is open, e.g. Shop / sales. Keep it short."
       }
     },
     "update": {
@@ -73440,8 +74550,8 @@
         "location": "Workbench → Query toolbar: tooltip on the Commit button shown in manual commit mode, which commits the tab's open transaction to the database."
       },
       "lost_tooltip": {
-        "value": "Transaction perdue — réexécuter pour en démarrer une nouvelle",
-        "location": "Workbench → Query toolbar: tooltip on the transaction-mode badge when the tab's manual transaction was lost (e.g. the session dropped); running again starts a new one."
+        "value": "La transaction de cet onglet est terminée, et ses modifications précédentes devront peut-être être refaites. La prochaine exécution est retenue une fois ; relancer l'exécution démarre une nouvelle transaction.",
+        "location": "Workbench → Query toolbar: tooltip on the transaction-mode badge when the tab's manual transaction no longer exists on the server."
       },
       "manual_tooltip": {
         "value": "Mode de validation manuelle — cliquer pour Auto",
@@ -73454,6 +74564,10 @@
       "rollback_tooltip": {
         "value": "Annuler la transaction",
         "location": "Workbench → Query toolbar: tooltip on the Rollback button in manual commit mode, which rolls back (discards) the tab's open transaction."
+      },
+      "committing_label": {
+        "value": "Validation…",
+        "location": "Workbench → Query toolbar: text on the disabled Commit button in manual commit mode while the server has not answered the commit yet. Keep it short."
       }
     },
     "sqlcmd": {
@@ -84305,6 +85419,10 @@
         "value": "Deux voies s’appellent {lane}.",
         "location": "Lance Studio → Index Autopsy → Setup tab → validation warning: shown when two approximate lanes share a name; {lane} is the repeated name."
       },
+      "validation_lane_name_reserved": {
+        "value": "{lane} ne peut pas servir de nom de voie. Évitez les barres obliques et choisissez un nom que SQLly n’utilise pas lui-même.",
+        "location": "Lance Studio → Index Autopsy → Setup tab → validation warning: shown when a typed lane name contains a slash or is one of the app’s own internal lane names; {lane} is the typed name."
+      },
       "validation_lane_id_empty": {
         "value": "Chaque voie approximative doit avoir un nom.",
         "location": "Lance Studio → Index Autopsy → Setup tab → validation warning: shown when an approximate lane has no name."
@@ -84883,7 +86001,7 @@
       },
       "lane_id_column": {
         "value": "Voie",
-        "location": "Lance Studio → Index Autopsy → Setup tab → Approximate lanes row: label above the read-only lane name such as ann_nprobes_4."
+        "location": "Lance Studio → Index Autopsy → Setup tab → Approximate lanes row: label above the editable lane name, whose placeholder is the built-in name."
       },
       "lanes_label": {
         "value": "Voies approximatives",
@@ -85132,6 +86250,10 @@
       "context_sdk_not_built": {
         "value": "non compilé",
         "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: fallback shown in the SDK versions row when the LanceDB library was not built into this binary."
+      },
+      "queries_for_label": {
+        "value": "Requêtes · {configuration}",
+        "location": "Lance Studio → Index Autopsy → Results tab: title above the grid with one row per sampled query, naming the selected index configuration."
       }
     },
     "import": {
@@ -90333,6 +91455,18 @@
         "result_reranked": {
           "value": "Reclassé avec `{model}` (`_rerank_score` : plus il est élevé, mieux c'est).",
           "location": "Lance table tab → Search section → search playground: provenance line shown above hybrid results when post-fusion cross-encoder reranking ran; {model} is the reranker model name."
+        },
+        "metric_binary_column": {
+          "value": "Cette colonne contient des vecteurs binaires, que seule la distance de Hamming peut comparer.",
+          "location": "Lance table tab → Search section → search playground: note under the metric dropdown when the chosen column stores binary vectors."
+        },
+        "error_reranker_top_n": {
+          "value": "Saisissez un nombre entier supérieur à zéro pour le Top N du reranker, ou laissez le champ vide.",
+          "location": "Lance table tab → Search section → search playground: validation error when the reranker's Top N input is not a whole number above zero."
+        },
+        "error_reranker_endpoint_secret": {
+          "value": "Le point de terminaison du reranker contient un mot de passe ou une clé. Déplacez-le dans le champ de clé API avant d'enregistrer ou de copier.",
+          "location": "Lance table tab → Search section → search playground: validation error when saving a search or copying code while the reranker endpoint address holds a password or key."
         }
       },
       "execution_hybrid_rrf": {
@@ -90622,10 +91756,6 @@
         "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the dropdown of saved embedding provider profiles."
       },
       "hybrid": {
-        "custom_summary": {
-          "value": "La recherche hybride a renvoyé {rows} lignes en {ms} ms.",
-          "location": "Lance Search tab → Hybrid search results: summary line shown above results when custom hybrid fusion completes without reranking."
-        },
         "fusion_linear": {
           "value": "Linéaire pondérée",
           "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting weighted linear fusion of vector and full-text scores."
@@ -90637,10 +91767,6 @@
         "fusion_strategy_label": {
           "value": "Fusion",
           "location": "Lance Search tab & Search Lab → Hybrid options: label above the fusion strategy dropdown (RRF vs Linear)."
-        },
-        "reranked_summary": {
-          "value": "La recherche hybride réordonnancée a renvoyé {rows} lignes en {ms} ms.",
-          "location": "Lance Search tab → Hybrid search results: summary line shown above results when hybrid search with a reranker completes."
         },
         "reranker_api_key_label": {
           "value": "Clé API du réordonnanceur",
@@ -90698,26 +91824,10 @@
           "value": "10",
           "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the optional reranker top-N cutoff input."
         },
-        "rrf_k_label": {
-          "value": "RRF k",
-          "location": "Lance Search tab → Hybrid options: label above the Reciprocal Rank Fusion k constant input."
-        },
-        "running": {
-          "value": "Exécution de la recherche hybride…",
-          "location": "Lance Search tab → Hybrid search results: progress note shown while a custom hybrid or reranked search is executing."
-        },
-        "text_query_required": {
-          "value": "Saisissez une requête plein texte et sélectionnez une colonne de texte pour la recherche hybride.",
-          "location": "Lance Search tab → Hybrid search validation: error shown when running custom hybrid search without a text query or FTS column."
-        },
         "vector_weight_label": {
           "value": "Poids vectoriel (0–1)",
           "location": "Lance Search tab & Search Lab → Hybrid options: label above the linear fusion vector weight input."
         }
-      },
-      "metric_selector_label": {
-        "value": "Métrique",
-        "location": "Lance Search tab → Options: label above the distance metric button group (L2, Cosine, Dot, Hamming)."
       },
       "vector_hint_binary": {
         "value": "Vecteur binaire ({bytes} octets) : saisissez [0..255], des octets séparés par des virgules ou de l’hexadécimal (ex. 0x0102ff).",
@@ -90742,6 +91852,14 @@
       "adhoc_model_placeholder": {
         "value": "text-embedding-3-small",
         "location": "Lance Search → Question bar: placeholder inside the model name input used with an ad-hoc query embedder."
+      },
+      "metric_cosine": {
+        "value": "Cosinus",
+        "location": "Lance Studio → Vector search controls, Search Playground, Search Lab and Retrieval Detective → Distance metric selectors and messages: name of the cosine distance metric."
+      },
+      "metric_dot": {
+        "value": "Produit scalaire",
+        "location": "Lance Studio → Vector search controls, Search Playground, Search Lab and Retrieval Detective → Distance metric selectors and messages: name of the dot-product metric."
       }
     },
     "detective": {
@@ -107848,6 +108966,800 @@
       "finished_check": {
         "value": "{row_count} lignes copiées, avec des points à vérifier",
         "location": "Tools → Masked Copy → Result: status and heading when no original was found but something needs a look"
+      }
+    }
+  },
+  "access_review": {
+    "tab_title": {
+      "value": "Revue des accès",
+      "location": "Workbench → Query tab strip: title of the Access Review tab."
+    },
+    "nav": {
+      "setup": {
+        "value": "Revues",
+        "location": "Access Review tab → Left navigation: button that opens the page where a review is started or a saved one is opened."
+      },
+      "access": {
+        "value": "Accès",
+        "location": "Access Review tab → Left navigation: button that opens the page listing every access assignment to decide on."
+      },
+      "changes": {
+        "value": "Changements",
+        "location": "Access Review tab → Left navigation: button that opens the page listing what changed since an earlier review; a count in brackets may follow."
+      },
+      "people": {
+        "value": "Personnes",
+        "location": "Access Review tab → Left navigation: button that opens the page for looking up a person and the members of directory groups."
+      },
+      "evidence": {
+        "value": "Preuves",
+        "location": "Access Review tab → Left navigation: button that opens the page with gaps, exported files and the revoke script."
+      }
+    },
+    "header": {
+      "signing_in": {
+        "value": "Connexion en cours. Si rien n’avance, la raison figure dans la barre d’état.",
+        "location": "Access Review tab → Header strip above the page: shown while passwords and sign-ins are loaded before reading starts."
+      },
+      "starting": {
+        "value": "Démarrage…",
+        "location": "Access Review tab → Header strip above the page: shown after sign-in, before the first server has been read."
+      },
+      "collecting": {
+        "value": "Lecture {done} sur {total} : {server} {database}",
+        "location": "Access Review tab → Header strip above the page: progress while access is read; {done} of {total} steps, then the {server} and {database} being read."
+      },
+      "collected_at": {
+        "value": "Collectée le {time}",
+        "location": "Access Review tab → Header strip above the page: when the open review was collected; {time} is a UTC timestamp."
+      },
+      "decided": {
+        "value": "{decided} sur {total} décidés",
+        "location": "Access Review tab → Header strip above the page: how many access assignments have a decision."
+      },
+      "incomplete": {
+        "value": "Incomplète : voir ce qui manque",
+        "location": "Access Review tab → Header strip above the page: warning button that opens the list of what could not be read."
+      },
+      "unsaved": {
+        "value": "Pas encore enregistré : {reviews}. {error}",
+        "location": "Access Review tab → Header strip above the page: warning that stays until the reviews are written to disk; {reviews} is a list of review names."
+      },
+      "retry": {
+        "value": "Réessayer",
+        "location": "Access Review tab → Header strip above the page: button beside the warning about unsaved reviews; saves them again."
+      },
+      "none_open": {
+        "value": "Aucune revue ouverte",
+        "location": "Access Review tab → Header strip above the page: shown when no review is open."
+      },
+      "cancel": {
+        "value": "Annuler",
+        "location": "Access Review tab → Header strip above the page: button that stops the sign-in or reading in progress."
+      }
+    },
+    "setup": {
+      "new_heading": {
+        "value": "Nouvelle revue",
+        "location": "Access Review tab → Reviews page → New review: heading above the form."
+      },
+      "new_intro": {
+        "value": "Lit les connexions, rôles, membres de groupes et autorisations. Rien n’est modifié sur les serveurs.",
+        "location": "Access Review tab → Reviews page → New review: explanation under the heading."
+      },
+      "name_label": {
+        "value": "Nom",
+        "location": "Access Review tab → Reviews page → New review: label of the review name field."
+      },
+      "name_placeholder": {
+        "value": "Par exemple, 2026 T4",
+        "location": "Access Review tab → Reviews page → New review: example in the empty review name field."
+      },
+      "connections_label": {
+        "value": "Connexions à lire",
+        "location": "Access Review tab → Reviews page → New review: label above the list of saved connections with check boxes."
+      },
+      "no_connections": {
+        "value": "Aucune connexion SQL Server, PostgreSQL, MySQL ou Oracle enregistrée. Ajoutez-en une d’abord.",
+        "location": "Access Review tab → Reviews page → New review: shown in place of the connection list when none can be reviewed."
+      },
+      "databases_label": {
+        "value": "Bases de données",
+        "location": "Access Review tab → Reviews page → New review: label of the optional database list field."
+      },
+      "databases_placeholder": {
+        "value": "Toutes, ou des noms séparés par des virgules",
+        "location": "Access Review tab → Reviews page → New review: hint in the empty database list field."
+      },
+      "skip_system": {
+        "value": "Exclure les bases de données système",
+        "location": "Access Review tab → Reviews page → New review: check box to not read the server's own databases such as master or postgres."
+      },
+      "groups_file_label": {
+        "value": "Membres de groupes depuis un fichier (CSV : group, member, member_type)",
+        "location": "Access Review tab → Reviews page → New review: label above the choice of an optional CSV file with directory group members."
+      },
+      "groups_file_choose": {
+        "value": "Choisir un fichier…",
+        "location": "Access Review tab → Reviews page → New review: button that opens the file picker for the group members file."
+      },
+      "groups_file_clear": {
+        "value": "Retirer",
+        "location": "Access Review tab → Reviews page → New review: button that stops using the chosen group members file."
+      },
+      "groups_file_loaded": {
+        "value": "{file}, groupes : {count}",
+        "location": "Access Review tab → Reviews page → New review: the chosen group members file and how many groups it holds."
+      },
+      "collect": {
+        "value": "Collecter les accès",
+        "location": "Access Review tab → Reviews page → New review: button that starts reading access."
+      },
+      "saved_heading": {
+        "value": "Revues enregistrées",
+        "location": "Access Review tab → Reviews page → Saved reviews: heading above the list."
+      },
+      "saved_empty": {
+        "value": "Les revues collectées sont enregistrées ici, chiffrées sur cet ordinateur.",
+        "location": "Access Review tab → Reviews page → Saved reviews: shown when the list is empty."
+      },
+      "saved_unreadable": {
+        "value": "Revues enregistrées impossibles à ouvrir : {count}",
+        "location": "Access Review tab → Reviews page → Saved reviews: warning about files in the library that cannot be opened."
+      },
+      "saved_details": {
+        "value": "{time} · {servers} · {decided} sur {total} décidés",
+        "location": "Access Review tab → Reviews page → Saved reviews: details after the review name; {time} is a UTC timestamp, {servers} a list of addresses."
+      },
+      "saved_open": {
+        "value": "Ouvrir",
+        "location": "Access Review tab → Reviews page → Saved reviews: button that opens the review on its row."
+      },
+      "saved_delete": {
+        "value": "Supprimer",
+        "location": "Access Review tab → Reviews page → Saved reviews: button that asks to delete the review on its row."
+      },
+      "saved_delete_confirm": {
+        "value": "Supprimer définitivement ?",
+        "location": "Access Review tab → Reviews page → Saved reviews: the same button after the first click; a second click deletes."
+      },
+      "open_file": {
+        "value": "Ouvrir un fichier de revue…",
+        "location": "Access Review tab → Reviews page → Saved reviews: button that opens a review file made by the command line or another computer."
+      }
+    },
+    "access": {
+      "search_placeholder": {
+        "value": "Rechercher un compte, un droit ou une base",
+        "location": "Access Review tab → Access page: hint in the search field above the grid."
+      },
+      "filter_all": {
+        "value": "Tous",
+        "location": "Access Review tab → Access page: filter button above the grid that shows every assignment."
+      },
+      "filter_undecided": {
+        "value": "Non décidés",
+        "location": "Access Review tab → Access page: filter button above the grid that shows only assignments without a decision."
+      },
+      "filter_elevated": {
+        "value": "Élevés",
+        "location": "Access Review tab → Access page: filter button above the grid that shows only powerful rights."
+      },
+      "filter_flagged": {
+        "value": "Problèmes de comptes",
+        "location": "Access Review tab → Access page: filter button above the grid that shows only disabled, expired, orphaned or unused accounts."
+      },
+      "show_builtin": {
+        "value": "Afficher les comptes intégrés ({count})",
+        "location": "Access Review tab → Access page → Filter row: check box that also lists accounts the database creates for itself; {count} is how many rows they have."
+      },
+      "filter_new": {
+        "value": "Nouveaux depuis la dernière revue",
+        "location": "Access Review tab → Access page: filter button above the grid that shows only rights added since the earlier review."
+      },
+      "shown": {
+        "value": "{shown} sur {total} affichés",
+        "location": "Access Review tab → Access page: how many rows the filters leave."
+      },
+      "nothing_shown": {
+        "value": "Rien ne correspond à ces filtres.",
+        "location": "Access Review tab → Access page: shown in place of the grid when no row matches the filters."
+      },
+      "server_wide": {
+        "value": "Serveur entier",
+        "location": "Access Review tab → Access page: value of the Database column for rights that apply to the whole server."
+      },
+      "column_decision": {
+        "value": "Décision",
+        "location": "Access Review tab → Access page: grid column header for keep, revoke or follow-up."
+      },
+      "column_account": {
+        "value": "Compte",
+        "location": "Access Review tab → Access page: grid column header for the login, user, role or group that holds the right."
+      },
+      "column_access": {
+        "value": "Accès",
+        "location": "Access Review tab → Access page: grid column header for the right or role membership."
+      },
+      "column_elevated": {
+        "value": "Niveau",
+        "location": "Access Review tab → Access page: grid column header for how powerful the right is."
+      },
+      "column_people": {
+        "value": "Personnes",
+        "location": "Access Review tab → Access page: grid column header for how many people are in a directory group."
+      },
+      "column_flags": {
+        "value": "Remarques sur le compte",
+        "location": "Access Review tab → Access page: grid column header for facts about the account such as disabled."
+      },
+      "column_server": {
+        "value": "Serveur",
+        "location": "Access Review tab → Access page: grid column header for the server address."
+      },
+      "column_database": {
+        "value": "Base de données",
+        "location": "Access Review tab → Access page: grid column header for the database name."
+      },
+      "column_reviewer": {
+        "value": "Réviseur",
+        "location": "Access Review tab → Access page: grid column header for who decided."
+      },
+      "column_note": {
+        "value": "Note",
+        "location": "Access Review tab → Access page: grid column header for the reviewer’s note."
+      },
+      "column_last_time": {
+        "value": "La dernière fois",
+        "location": "Access Review tab → Access page: grid column header for the decision in the earlier review."
+      },
+      "selected": {
+        "value": "Sélection : {count}",
+        "location": "Access Review tab → Access page → Decision bar under the grid: how many grid rows are selected."
+      },
+      "reviewer_placeholder": {
+        "value": "Votre nom",
+        "location": "Access Review tab → Access page → Decision bar under the grid: hint in the field for the name of the person deciding."
+      },
+      "note_placeholder": {
+        "value": "Note (facultatif)",
+        "location": "Access Review tab → Access page → Decision bar under the grid: hint in the optional note field."
+      },
+      "keep_button": {
+        "value": "Conserver",
+        "location": "Access Review tab → Access page → Decision bar under the grid: button that records Keep for the selected rows."
+      },
+      "revoke_button": {
+        "value": "Marquer à révoquer",
+        "location": "Access Review tab → Access page → Decision bar under the grid: button that marks the selected rows for revoking; it changes nothing on the server."
+      },
+      "follow_up_button": {
+        "value": "À suivre",
+        "location": "Access Review tab → Access page → Decision bar under the grid: button that marks the selected rows as needing follow-up."
+      },
+      "right_except": {
+        "value": "{right} sauf ({columns})",
+        "location": "Access Review tab → Access, Changes and People pages: a right that leaves out some columns; {right} is a permission and table such as SELECT on dbo.pay, {columns} the column names."
+      }
+    },
+    "decision": {
+      "keep": {
+        "value": "Conserver",
+        "location": "Access Review tab → Access page: value shown for a decision that was to keep the access."
+      },
+      "revoke": {
+        "value": "Révoquer",
+        "location": "Access Review tab → Access page: value shown for a decision that was to revoke the access."
+      },
+      "follow_up": {
+        "value": "À suivre",
+        "location": "Access Review tab → Access page: value shown for a decision that was to look into the access further."
+      }
+    },
+    "elevation": {
+      "none": {
+        "value": "Normal",
+        "location": "Access Review tab → Access and Changes pages: value of the Level column for ordinary rights."
+      },
+      "elevated": {
+        "value": "Élevé",
+        "location": "Access Review tab → Access and Changes pages: value of the Level column for broad rights over one database."
+      },
+      "critical": {
+        "value": "Critique",
+        "location": "Access Review tab → Access and Changes pages: value of the Level column for control of the whole server."
+      }
+    },
+    "flags": {
+      "disabled": {
+        "value": "Désactivé",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that is disabled."
+      },
+      "expired": {
+        "value": "Expiré",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that has expired."
+      },
+      "orphaned": {
+        "value": "Aucune connexion correspondante",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that is a database user without a matching login."
+      },
+      "cannot_connect": {
+        "value": "Connexion impossible",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that has no right to connect."
+      },
+      "temporarily_locked": {
+        "value": "Verrouillé temporairement",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that locked after too many failed sign-ins; the lock ends by itself."
+      },
+      "stale": {
+        "value": "Pas utilisé récemment",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that has not signed in for a long time."
+      },
+      "system": {
+        "value": "Intégré",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that ships with the database engine."
+      },
+      "public": {
+        "value": "Tout le monde",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that stands for everyone."
+      },
+      "directory_group": {
+        "value": "Groupe d’annuaire",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that is a Windows or Entra group."
+      }
+    },
+    "detail": {
+      "elevated_by": {
+        "value": "Élevé en raison de {source}",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: why the right is powerful; {source} is a role or permission name."
+      },
+      "created": {
+        "value": "Créé le {time}",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: when the account was created."
+      },
+      "last_login": {
+        "value": "Dernière connexion {time}",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: when the account last signed in."
+      },
+      "password_changed": {
+        "value": "Mot de passe modifié le {time}",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: when the password last changed."
+      },
+      "expires": {
+        "value": "Expire le {time}",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: when the account expires."
+      },
+      "history_heading": {
+        "value": "Décisions",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: heading above every decision made on this row, newest first."
+      },
+      "history_line": {
+        "value": "{decision} : {reviewer}, {time}",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: one decision; {decision} is Keep, Revoke or Follow up."
+      }
+    },
+    "changes": {
+      "choose_intro": {
+        "value": "Comparer avec une revue antérieure :",
+        "location": "Access Review tab → Changes page: explanation above the buttons for choosing an earlier review."
+      },
+      "no_earlier": {
+        "value": "Il n’y a pas encore d’autre revue enregistrée. Collectez-en une autre plus tard pour voir ce qui a changé.",
+        "location": "Access Review tab → Changes page: shown when there is no other saved review."
+      },
+      "none": {
+        "value": "Rien n’a changé.",
+        "location": "Access Review tab → Changes page: shown when the two reviews are the same."
+      },
+      "unchanged": {
+        "value": "Attributions inchangées : {count}",
+        "location": "Access Review tab → Changes page: how many assignments are the same in both reviews."
+      },
+      "outstanding": {
+        "value": "Marqués à révoquer la dernière fois et toujours présents : {count}",
+        "location": "Access Review tab → Changes page: warning about rights marked for revoking last time that still exist."
+      },
+      "unconfirmed_note": {
+        "value": "« Non confirmé » signifie que l’une des deux revues n’a pas pu lire cet emplacement ; le changement n’est donc peut-être pas réel.",
+        "location": "Access Review tab → Changes page: explains rows marked Not confirmed."
+      },
+      "server_wide": {
+        "value": "Serveur entier",
+        "location": "Access Review tab → Changes page: value of the Database column for changes that apply to the whole server."
+      },
+      "column_change": {
+        "value": "Changement",
+        "location": "Access Review tab → Changes page: grid column header for the kind of change."
+      },
+      "column_account": {
+        "value": "Compte",
+        "location": "Access Review tab → Changes page: grid column header for the account or person that changed."
+      },
+      "column_right": {
+        "value": "Droit ou groupe",
+        "location": "Access Review tab → Changes page: grid column header for the right, or the group someone joined or left."
+      },
+      "column_resource": {
+        "value": "Sur",
+        "location": "Access Review tab → Changes page: grid column header for the object the right applies to."
+      },
+      "column_elevated": {
+        "value": "Niveau",
+        "location": "Access Review tab → Changes page: grid column header for how powerful the right is."
+      },
+      "column_server": {
+        "value": "Serveur",
+        "location": "Access Review tab → Changes page: grid column header for the server address."
+      },
+      "column_database": {
+        "value": "Base de données",
+        "location": "Access Review tab → Changes page: grid column header for the database name."
+      },
+      "column_detail": {
+        "value": "Détail",
+        "location": "Access Review tab → Changes page: grid column header for an explanation of the change."
+      }
+    },
+    "change": {
+      "escalated": {
+        "value": "Droits accrus",
+        "location": "Access Review tab → Changes page: value of the Change column when an existing account gained stronger rights."
+      },
+      "added": {
+        "value": "Ajouté",
+        "location": "Access Review tab → Changes page: value of the Change column when access is new."
+      },
+      "member_added": {
+        "value": "A rejoint le groupe",
+        "location": "Access Review tab → Changes page: value of the Change column when a person joined a directory group."
+      },
+      "removed": {
+        "value": "Supprimé",
+        "location": "Access Review tab → Changes page: value of the Change column when a grant is gone."
+      },
+      "member_removed": {
+        "value": "A quitté le groupe",
+        "location": "Access Review tab → Changes page: value of the Change column when a person left a directory group."
+      },
+      "unconfirmed_addition": {
+        "value": "Ajouté, non confirmé",
+        "location": "Access Review tab → Changes page: value of the Change column when access looks new but the earlier review was incomplete there."
+      },
+      "unconfirmed_removal": {
+        "value": "Non vu, non confirmé",
+        "location": "Access Review tab → Changes page: value of the Change column when access was not seen but this review is incomplete there."
+      },
+      "access_stays": {
+        "value": "A toujours accès",
+        "location": "Access Review → Changes → Change column: the grant is gone, but the account still has the access another way."
+      },
+      "effect_unknown": {
+        "value": "Supprimé, effet inconnu",
+        "location": "Access Review → Changes → Change column: the grant is gone, and SQLly cannot tell whether that gave more access."
+      }
+    },
+    "people": {
+      "lookup_heading": {
+        "value": "À quoi une personne a-t-elle accès ?",
+        "location": "Access Review tab → People page: heading above the field for a person’s account name."
+      },
+      "person_placeholder": {
+        "value": "Nom du compte, comme CORP\\lee",
+        "location": "Access Review tab → People page: hint in the field for a person’s account name."
+      },
+      "no_access": {
+        "value": "Aucun accès trouvé pour {person}.",
+        "location": "Access Review tab → People page: shown when the review holds nothing for the person."
+      },
+      "unread_groups": {
+        "value": "Il peut y en avoir d’autres, via des groupes qui n’ont pas pu être lus entièrement : {groups}",
+        "location": "Access Review tab → People page: warning that the person may be in groups nobody could read; {groups} is a list of names."
+      },
+      "incomplete": {
+        "value": "Cette revue est incomplète ; il peut donc y en avoir d’autres.",
+        "location": "Access Review tab → People page: warning under what one person can reach, when parts of the review could not be read."
+      },
+      "more_access": {
+        "value": "Et {count} de plus. Les fichiers de preuves contiennent tout.",
+        "location": "Access Review tab → People page: how many rights of the person are not listed."
+      },
+      "groups_heading": {
+        "value": "Personnes dans les groupes d’annuaire",
+        "location": "Access Review tab → People page: heading above the directory groups and their members."
+      },
+      "no_groups": {
+        "value": "Aucun groupe d’annuaire n’a d’accès dans cette revue.",
+        "location": "Access Review tab → People page: shown when no directory group holds access."
+      },
+      "count": {
+        "value": "{count}",
+        "location": "Access Review tab → Access and People pages: number of people in a directory group, when the whole group was read."
+      },
+      "at_least": {
+        "value": "Au moins {count}",
+        "location": "Access Review tab → Access and People pages: number of people in a directory group, when only part of the group was read."
+      },
+      "not_known": {
+        "value": "Lecture impossible",
+        "location": "Access Review tab → Access and People pages: number of people in a directory group, when the group could not be read at all."
+      },
+      "more": {
+        "value": "Et {count} de plus",
+        "location": "Access Review tab → Access and People pages: how many members of a group are not listed."
+      },
+      "unverified": {
+        "value": "{count} répertoriés, peut-être plus",
+        "location": "Access Review tab → Access and People pages: number of people SQL Server listed for a directory group; it may have left some out."
+      }
+    },
+    "evidence": {
+      "gaps_heading": {
+        "value": "Ce qui n’a pas pu être lu",
+        "location": "Access Review tab → Evidence page → What could not be read: heading above this section."
+      },
+      "gaps_none": {
+        "value": "Tous les serveurs, bases de données et groupes d’annuaire du périmètre ont été lus.",
+        "location": "Access Review tab → Evidence page → What could not be read: shown when nothing is missing."
+      },
+      "scope_failed": {
+        "value": "{place} : non lu",
+        "location": "Access Review tab → Evidence page → What could not be read: a server or database that could not be read; {place} names it."
+      },
+      "scope_partial": {
+        "value": "{place} : lu en partie",
+        "location": "Access Review tab → Evidence page → What could not be read: a server or database that was read only in part; {place} names it."
+      },
+      "export_heading": {
+        "value": "Fichiers de preuves",
+        "location": "Access Review tab → Evidence page → Evidence files: heading above this section."
+      },
+      "export_intro": {
+        "value": "Crée un dossier avec un rapport, des feuilles de calcul, les requêtes exécutées et un hachage par fichier.",
+        "location": "Access Review tab → Evidence page → Evidence files: what the folder holds."
+      },
+      "write": {
+        "value": "Créer le dossier de preuves…",
+        "location": "Access Review tab → Evidence page → Evidence files: button that asks for a place and writes the folder."
+      },
+      "export_review": {
+        "value": "Enregistrer le fichier de revue…",
+        "location": "Access Review tab → Evidence page → Evidence files: button that saves the review as one file."
+      },
+      "not_certification": {
+        "value": "Le rapport consigne ce que les bases ont renvoyé et ce que les réviseurs ont décidé. Ce n’est pas une certification.",
+        "location": "Access Review tab → Evidence page → Evidence files: limit stated under the buttons."
+      },
+      "sheet_heading": {
+        "value": "Réviseurs sans SQLly",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: heading above this section."
+      },
+      "sheet_intro": {
+        "value": "Envoyez la feuille, faites-y saisir keep, revoke ou follow_up, puis importez-la.",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: how the spreadsheet is used; keep, revoke and follow_up are literal values."
+      },
+      "sheet_export": {
+        "value": "Enregistrer la feuille…",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: button that saves the spreadsheet."
+      },
+      "sheet_import": {
+        "value": "Importer les décisions…",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: button that reads a filled-in spreadsheet."
+      },
+      "revoke_heading": {
+        "value": "Script de révocation",
+        "location": "Access Review tab → Evidence page → Revoke script: heading above this section."
+      },
+      "revoke_intro": {
+        "value": "SQLly écrit ce script et ne l’exécute jamais. Lisez-le, testez-le et exécutez-le vous-même.",
+        "location": "Access Review tab → Evidence page → Revoke script: states that the script is never run by the app."
+      },
+      "revoke_none": {
+        "value": "Rien n’est marqué à révoquer.",
+        "location": "Access Review tab → Evidence page → Revoke script: shown when no row is marked for revoking."
+      },
+      "revoke_copy": {
+        "value": "Copier le script",
+        "location": "Access Review tab → Evidence page → Revoke script: button that copies the script."
+      },
+      "revoke_save": {
+        "value": "Enregistrer le script…",
+        "location": "Access Review tab → Evidence page → Revoke script: button that saves the script to a file."
+      },
+      "may_hide_heading": {
+        "value": "Limites pouvant masquer des accès",
+        "location": "Access Review tab → Evidence page → Limits: heading above limits that may hide access and need a decision."
+      },
+      "accept_intro": {
+        "value": "Levez-les ou acceptez-les pour cette revue. Votre nom et le motif figureront dans le rapport.",
+        "location": "Access Review tab → Evidence page → Limits: explanation above the name and reason fields."
+      },
+      "accept_reason_placeholder": {
+        "value": "Motif (facultatif)",
+        "location": "Access Review tab → Evidence page → Limits: hint in the optional field for why the limits are acceptable."
+      },
+      "accept": {
+        "value": "Accepter pour cette revue",
+        "location": "Access Review tab → Evidence page → Limits: button that accepts the limit above it for this review."
+      },
+      "accepted": {
+        "value": "Accepté par {name}, {time}",
+        "location": "Access Review tab → Evidence page → Limits: shown in place of the button once accepted; {time} is a UTC timestamp."
+      },
+      "not_covered_heading": {
+        "value": "Ce que cette revue ne couvre pas",
+        "location": "Access Review tab → Evidence page → Not covered: heading above what no such review can show for these servers."
+      },
+      "built_in_rights": {
+        "value": "Afficher les droits fournis avec le serveur ({count})",
+        "location": "Access Review tab → Evidence page → Not covered: check box that unfolds the list of rights that came with the server; {count} is how many."
+      },
+      "built_in_more": {
+        "value": "{count} de plus ; le dossier de preuves les liste tous dans built-in-rights.csv",
+        "location": "Access Review tab → Evidence page → Not covered: last line of the list when it is cut; built-in-rights.csv is a file name."
+      },
+      "sheet_questions": {
+        "value": "Non enregistré : le tableur a peut-être modifié ces noms ou ces notes.",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: warning above a list of rows after importing a spreadsheet."
+      },
+      "sheet_question": {
+        "value": "{account}, {access} : enregistré « {recorded} », dans la feuille « {sheet} »",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: one row of that list; {recorded} and {sheet} are a name, or a name and a note."
+      },
+      "sheet_questions_keep": {
+        "value": "Conserver ce qui est enregistré",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: button that leaves the recorded names and notes as they are."
+      },
+      "sheet_questions_take": {
+        "value": "Enregistrer la version de la feuille",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: button that records the names and notes from the spreadsheet."
+      },
+      "notes_heading": {
+        "value": "Notes sur cette revue",
+        "location": "Access Review tab → Evidence page → Notes: heading above remarks that do not affect the result."
+      },
+      "hash_heading": {
+        "value": "SHA-256 des données collectées",
+        "location": "Access Review tab → Evidence page → Hash: heading above the SHA-256 of the collected data."
+      },
+      "hash_note": {
+        "value": "Gardez-en une copie ailleurs. Il montre si les données ont changé, pas qui les a collectées.",
+        "location": "Access Review tab → Evidence page → Hash: what the hash does and does not prove."
+      },
+      "gaps_none_databases": {
+        "value": "Tous les serveurs et bases de données du périmètre ont été lus.",
+        "location": "Access Review tab → Evidence page → What could not be read: shown when every database was read; says nothing about directory groups."
+      }
+    },
+    "status": {
+      "cancelled": {
+        "value": "Annulé. Rien n’a été enregistré.",
+        "location": "Access Review tab → Status line under the header: after Cancel or Escape during collection."
+      },
+      "collected": {
+        "value": "Attributions d’accès collectées : {count}",
+        "location": "Access Review tab → Status line under the header: after a collection that read everything."
+      },
+      "collected_incomplete": {
+        "value": "Attributions d’accès collectées : {count}. Un élément manque ou demande une décision ; voir Preuves.",
+        "location": "Access Review tab → Status line under the header: after a collection that missed something or has a limit to decide on; Evidence is the page name."
+      },
+      "decided": {
+        "value": "Décision enregistrée pour {count}",
+        "location": "Access Review tab → Status line under the header: after a decision on the selected rows."
+      },
+      "limit_accepted": {
+        "value": "Accepté pour cette revue uniquement.",
+        "location": "Access Review tab → Status line under the header: after accepting a limit that may hide access."
+      },
+      "sheet_imported": {
+        "value": "Décisions importées : {count}",
+        "location": "Access Review tab → Status line under the header: after importing a filled-in spreadsheet."
+      },
+      "groups_loaded": {
+        "value": "{file} chargé, groupes : {count}",
+        "location": "Access Review tab → Status line under the header: after choosing a group members file."
+      },
+      "file_already_saved": {
+        "value": "Cette revue fait déjà partie de vos revues enregistrées. La copie enregistrée est ouverte ; attributions avec décision : {count}",
+        "location": "Access Review tab → Status line under the header: after opening a review file that is already in the library, when the saved copy has every decision the file has. {count} is the number of access assignments with a decision."
+      },
+      "file_newer": {
+        "value": "{file} contient des décisions absentes de votre copie enregistrée. La copie enregistrée est à jour.",
+        "location": "Access Review tab → Status line under the header: after opening a review file that is already in the library, when the file has everything the saved copy had, and more."
+      },
+      "file_kept_both": {
+        "value": "Votre copie enregistrée et {file} contiennent des décisions différentes. Les deux sont maintenant enregistrées, et celle du fichier est ouverte.",
+        "location": "Access Review tab → Status line under the header: after opening a review file that is already in the library, when each of the two has decisions the other does not have."
+      },
+      "file_unchecked": {
+        "value": "SQLly n’a pas pu vérifier si cette revue est déjà enregistrée. {file} a été ajouté comme copie distincte ; rien n’a été remplacé.",
+        "location": "Access Review tab → Status line under the header: after opening a review file that is already in the library, or may be: the library or the saved copy could not be read."
+      },
+      "decisions_merged": {
+        "value": "Cette revue a aussi été modifiée ailleurs. Ces décisions figurent maintenant ici aussi.",
+        "location": "Access Review tab → Status line under the header: after a save found decisions or accepted limits from another window or another running SQLly and added them to the review on screen."
+      },
+      "decisions_kept_both": {
+        "value": "Ailleurs, une autre décision a été prise sur le même accès. Les deux versions sont enregistrées. La vôtre est ouverte sous le nom {name}.",
+        "location": "Access Review tab → Status line under the header: after a save when another window or another running SQLly decided differently on the same access; {name} is the review's name with the reviewer and time after it."
+      },
+      "saved_copy_unread": {
+        "value": "La copie enregistrée de cette revue n’a pas pu être lue ; elle n’a donc pas été remplacée. La vôtre est enregistrée sous le nom {name}.",
+        "location": "Access Review tab → Status line under the header: after a save when the copy that was saved before is damaged or from a newer SQLly; {name} is the review's name with the reviewer and time after it."
+      },
+      "open_in_other_window": {
+        "value": "Cette revue est déjà ouverte dans une autre fenêtre, maintenant au premier plan.",
+        "location": "Access Review tab → Status line under the header: after opening a review that another window already shows; that window is brought to the front."
+      },
+      "file_saved": {
+        "value": "{path} enregistré",
+        "location": "Access Review tab → Status line under the header: after saving a file."
+      },
+      "evidence_written": {
+        "value": "Écrit dans {path}. Conservez ailleurs ce SHA-256 de manifest.json : {hash}",
+        "location": "Access Review tab → Status line under the header: after writing the evidence folder; {hash} is a SHA-256 value."
+      },
+      "script_copied": {
+        "value": "Script copié. Rien n’a été exécuté.",
+        "location": "Access Review tab → Status line under the header: after copying the revoke script."
+      }
+    },
+    "errors": {
+      "name_required": {
+        "value": "Donnez un nom à la revue.",
+        "location": "Access Review tab → Status line under the header: error when the review has no name."
+      },
+      "connection_required": {
+        "value": "Choisissez au moins une connexion.",
+        "location": "Access Review tab → Status line under the header: error when no connection is checked."
+      },
+      "reviewer_required": {
+        "value": "Saisissez votre nom avant de décider.",
+        "location": "Access Review tab → Status line under the header: error when a decision is made without a reviewer name."
+      },
+      "accept_name_required": {
+        "value": "Saisissez votre nom avant d’accepter.",
+        "location": "Access Review tab → Status line under the header: error when a limit is accepted without a name."
+      },
+      "accept_reason_required": {
+        "value": "Saisissez un motif. Il figurera dans le rapport avec votre nom.",
+        "location": "Access Review tab → Status line under the header: error when another server is accepted without a reason."
+      },
+      "accept_tick_group": {
+        "value": "Cochez les groupes que vous acceptez.",
+        "location": "Access Review tab → Status line under the header: error when the accept button for unread directory groups is clicked with no group ticked."
+      },
+      "selection_required": {
+        "value": "Sélectionnez d’abord une ou plusieurs lignes.",
+        "location": "Access Review tab → Status line under the header: error when a decision is made with no rows selected."
+      },
+      "decision_failed": {
+        "value": "La décision n’a pas été enregistrée : {error}",
+        "location": "Access Review tab → Status line under the header: error when a decision could not be recorded."
+      },
+      "collect_failed": {
+        "value": "Impossible de collecter les accès : {error}",
+        "location": "Access Review tab → Status line under the header: error when the collection could not start."
+      },
+      "library_failed": {
+        "value": "Les revues enregistrées ne sont pas disponibles : {error}",
+        "location": "Access Review tab → Status line under the header: error when the saved reviews on this computer cannot be read or changed."
+      },
+      "file_failed": {
+        "value": "{file} : {error}",
+        "location": "Access Review tab → Status line under the header: error when a chosen file cannot be read or written."
+      },
+      "file_altered": {
+        "value": "Cette revue a été modifiée après son enregistrement ; elle n’a donc pas été ouverte.",
+        "location": "Access Review tab → Status line under the header: error when a review no longer matches its own hash."
+      },
+      "sheet_failed": {
+        "value": "Rien n’a été importé de {file} : {error}",
+        "location": "Access Review tab → Status line under the header: error when a filled-in spreadsheet has bad rows."
+      },
+      "evidence_failed": {
+        "value": "Le dossier de preuves n’a pas été terminé : {error}",
+        "location": "Access Review tab → Status line under the header: error when the evidence folder could not be written."
       }
     }
   },

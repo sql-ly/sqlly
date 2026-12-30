@@ -56,7 +56,9 @@ pub struct PersistedDataModel {
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::*;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+
+    const FOLDER: &str = "DataModels";
 
     /// Replace anything that isn't a safe filename byte with `_` — same rule
     /// the SQLite catalog files use, so both artifacts of one connection sit
@@ -88,11 +90,64 @@ mod native {
 
     /// On-disk path for a (connection, database) data model.
     pub fn cache_path(profile: &ConnectionProfile, database: &str) -> PathBuf {
-        let raw = format!("{}.{}", profile.catalog_identity(), database);
-        let stem = format!("{}.{}", sanitize(&raw), identity_hash(&raw));
-        crate::catalog::catalog_root()
-            .join("DataModels")
-            .join(format!("{stem}.json"))
+        cache_dir().join(file_name(&profile.catalog_identity(), database))
+    }
+
+    fn file_name(identity: &str, database: &str) -> String {
+        let raw = format!("{identity}.{database}");
+        format!("{}.{}.json", sanitize(&raw), identity_hash(&raw))
+    }
+
+    /// The cache files below `root`, for a folder that may hold someone
+    /// else's files too. A file counts only when its name is the one [`save`]
+    /// gives to the connection and database written inside it, or that of an
+    /// unfinished write. Links are not followed.
+    pub fn stored_cache_files(root: &Path) -> Vec<PathBuf> {
+        let folder = root.join(FOLDER);
+        let is_folder = std::fs::symlink_metadata(&folder).is_ok_and(|found| found.is_dir());
+        let Some(entries) = is_folder.then(|| std::fs::read_dir(&folder).ok()).flatten() else {
+            return Vec::new();
+        };
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| is_unfinished(name) || is_named_by_us(&entry.path(), name))
+            })
+            .map(|entry| entry.path())
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn is_named_by_us(path: &Path, name: &str) -> bool {
+        name.ends_with(".json")
+            && std::fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<CacheHeader>(&bytes).ok())
+                .is_some_and(|header| {
+                    !header.identity.is_empty()
+                        && file_name(&header.identity, &header.database) == name
+                })
+    }
+
+    /// `<stem>.<hash>.<process>.<nanoseconds>.json.tmp`
+    fn is_unfinished(name: &str) -> bool {
+        let Some(rest) = name.strip_suffix(".json.tmp") else {
+            return false;
+        };
+        let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        let mut parts = rest.rsplit('.');
+        parts.next().is_some_and(digits)
+            && parts.next().is_some_and(digits)
+            && parts
+                .next()
+                .is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            && parts.next().is_some()
+            && sanitize(name) == name
     }
 
     /// Load the persisted data model for a (connection, database), if one
@@ -160,7 +215,7 @@ mod native {
     /// The directory that holds every data-model cache file. Handed to the
     /// settings "reveal in file manager" button and to [`list_entries`].
     pub fn cache_dir() -> PathBuf {
-        crate::catalog::catalog_root().join("DataModels")
+        crate::catalog::catalog_root().join(FOLDER)
     }
 
     /// Only the small header fields of a cache file, so [`list_entries`] can
@@ -264,7 +319,7 @@ pub struct CachedModelEntry {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{cache_dir, cache_path, delete, list_entries, load, save};
+pub use native::{cache_dir, cache_path, delete, list_entries, load, save, stored_cache_files};
 
 // The browser build has no filesystem; the persistent cache is a no-op there
 // and IntelliSense keeps its in-memory-only behavior.
@@ -402,6 +457,31 @@ mod tests {
         assert_eq!(entries[0].database, "Legacy");
         assert_eq!(entries[0].server, "");
         assert_eq!(entries[0].identity, "");
+    }
+
+    #[test]
+    fn stored_files_are_the_ones_save_names() {
+        let mut env = EnvGuard::acquire();
+        let temp = tempfile::tempdir().unwrap();
+        env.set("SQLLY_CATALOG_DIR", temp.path().to_str().unwrap());
+        let profile = sql_profile("prod-sql");
+        save(&profile, "Sales", &ModelSnapshot::empty(), &[], 1).unwrap();
+        let ours = cache_path(&profile, "Sales");
+        let folder = ours.parent().unwrap();
+        let unfinished = ours.with_extension("4242.1766900000000000000.json.tmp");
+        std::fs::write(&unfinished, "{").unwrap();
+
+        // The same content under another name, and files of other programs.
+        std::fs::copy(&ours, folder.join("my-copy.json")).unwrap();
+        std::fs::write(folder.join("package.json"), "{}").unwrap();
+        std::fs::write(folder.join("half.json.tmp"), "{").unwrap();
+        std::fs::write(folder.join("1.2.json.tmp"), "{").unwrap();
+        std::fs::write(temp.path().join("notes.txt"), "x").unwrap();
+
+        let mut expected = vec![ours, unfinished];
+        expected.sort();
+        assert_eq!(stored_cache_files(temp.path()), expected);
+        assert!(stored_cache_files(&temp.path().join("missing")).is_empty());
     }
 
     #[test]

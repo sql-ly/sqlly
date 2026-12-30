@@ -325,7 +325,8 @@ async fn live_server_side_cancel_kills_running_batch() {
     });
 
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    cancel.cancel().await.expect("cancel request sends");
+    let kill = cancel.fire().expect("the batch is still running");
+    kill.send().await.expect("cancel request sends");
 
     let result = tokio::time::timeout(std::time::Duration::from_secs(10), run)
         .await

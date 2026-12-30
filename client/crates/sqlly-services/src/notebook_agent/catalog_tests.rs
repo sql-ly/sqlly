@@ -172,6 +172,7 @@ fn review_findings() -> Vec<Finding> {
         },
     );
     let ctx = NotebookContext {
+        held_back: Default::default(),
         masked: Default::default(),
         trust: TrustDecision::untrusted(&doc),
         doc,
@@ -249,6 +250,7 @@ fn explain_findings() -> Vec<Finding> {
     ));
     let doc = NotebookDoc::new("t", &mut SeededIds(4));
     let ctx = NotebookContext {
+        held_back: Default::default(),
         masked: Default::default(),
         trust: TrustDecision::untrusted(&doc),
         doc,
@@ -266,6 +268,12 @@ fn explain_findings() -> Vec<Finding> {
         &ctx,
         &super::explain::RecordedRun::default(),
         None,
+    ));
+    let mut ctx = ctx;
+    ctx.hold_back(["denied".to_string()].into());
+    out.extend(explain_since(
+        &ctx,
+        &BTreeMap::from([("denied".to_string(), observed(&a, None))]),
     ));
     out
 }
@@ -287,6 +295,7 @@ fn stored_messages_match_the_english_catalog() {
     for refusal in [
         Refusal::WriteStatement { cell: Some(x()) },
         Refusal::WriteStatement { cell: None },
+        Refusal::ReachesOutside,
         Refusal::WriteCell { cell: x() },
         Refusal::UnknownCell { cell: x() },
         Refusal::UnknownConnection { connection: x() },

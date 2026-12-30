@@ -360,6 +360,7 @@ pub fn apply_hypothetical_overlay(
                     .memberships
                     .retain(|m| !(m.member == *member && m.role == *role));
                 overlay.memberships.push(Membership {
+                    grantor: None,
                     member: member.clone(),
                     role: role.clone(),
                     options: *options,

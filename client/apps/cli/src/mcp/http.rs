@@ -452,7 +452,13 @@ pub async fn run_http(
     let socket_addr: SocketAddr = addr
         .parse()
         .map_err(|err| anyhow::anyhow!("invalid --http bind address `{addr}`: {err}"))?;
-    if !is_local(socket_addr.ip()) && FilePolicy.load().http_local_only {
+    let policy = FilePolicy.load();
+    if !is_local(socket_addr.ip())
+        && let Err(why) = policy.readable()
+    {
+        anyhow::bail!("refusing to listen on {socket_addr}: {why}");
+    }
+    if !is_local(socket_addr.ip()) && policy.http_local_only {
         anyhow::bail!(
             "refusing to listen on {socket_addr}: Settings ▸ AI ▸ MCP only allows HTTP connections from this computer"
         );

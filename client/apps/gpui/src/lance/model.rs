@@ -174,7 +174,7 @@ impl LanceAccessChip {
         }
         if profile.selects_only()
             || profile.enforce_read_only
-            || crate::mutation_review::requires_approved_changes(profile)
+            || crate::mutation_review::direct_write_refusal(profile).is_some()
         {
             Self::ReadOnly
         } else {

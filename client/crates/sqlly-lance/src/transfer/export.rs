@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow_array::builder::LargeStringBuilder;
+use arrow_array::cast::AsArray;
+use arrow_array::types::Float64Type;
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BinaryViewArray, FixedSizeBinaryArray, LargeBinaryArray,
     RecordBatch,
@@ -818,6 +820,10 @@ impl CsvAdapter {
                             text.append_null();
                             continue;
                         }
+                        if let Some(vector) = non_finite_vector(column.as_ref(), row) {
+                            text.append_value(vector);
+                            continue;
+                        }
                         self.json_buf.clear();
                         encoder.encode(row, &mut self.json_buf);
                         match std::str::from_utf8(&self.json_buf) {
@@ -836,6 +842,40 @@ impl CsvAdapter {
         RecordBatch::try_new(self.target_schema.clone(), columns)
             .map_err(arrow_error("encode nested or binary CSV cells"))
     }
+}
+
+/// The text of a vector that holds NaN or an infinity. JSON has no word for
+/// those, so the encoder writes them as null, and an import could not tell
+/// that a number was there. These are the words Python's `json` uses.
+fn non_finite_vector(column: &dyn Array, row: usize) -> Option<String> {
+    let vector = column.as_fixed_size_list_opt()?.value(row);
+    if !vector.data_type().is_floating() {
+        return None;
+    }
+    let is_finite = |numbers: &ArrayRef| {
+        let numbers = arrow::compute::cast(numbers, &DataType::Float64).ok()?;
+        let numbers = numbers.as_primitive_opt::<Float64Type>()?;
+        Some(numbers.iter().flatten().all(f64::is_finite))
+    };
+    if is_finite(&vector)? {
+        return None;
+    }
+    // Numbers keep the shortest text of their own precision.
+    let single = vector.data_type() != &DataType::Float64;
+    let numbers = arrow::compute::cast(&vector, &DataType::Float64).ok()?;
+    let words = numbers
+        .as_primitive_opt::<Float64Type>()?
+        .iter()
+        .map(|number| match number {
+            None => "null".to_owned(),
+            Some(number) if number.is_nan() => "NaN".to_owned(),
+            Some(f64::INFINITY) => "Infinity".to_owned(),
+            Some(f64::NEG_INFINITY) => "-Infinity".to_owned(),
+            Some(number) if single => (number as f32).to_string(),
+            Some(number) => number.to_string(),
+        })
+        .collect::<Vec<_>>();
+    Some(format!("[{}]", words.join(",")))
 }
 
 fn encode_binary_column_hex(column: &dyn Array, hex_buf: &mut String) -> Result<ArrayRef> {

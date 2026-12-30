@@ -9,6 +9,7 @@ use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
+use super::csv_nested::{CellErrors, VectorDetector, is_nested, parse_cells};
 use super::paths::{FileFingerprint, canonical_root, fingerprint, input_path};
 use super::reader::SourceReader;
 use super::schema::{validate_schema, validate_table, validate_vector_mapping};
@@ -73,6 +74,51 @@ impl ImportInspection {
                 target: field.name().clone(),
             })
             .collect()
+    }
+
+    /// The suggested schema with vector columns for a new table: CSV text
+    /// columns where every cell is empty or a number array of one length. A
+    /// column that is empty in the sample but not in the file becomes text.
+    /// The whole file is read, because a guess from the sample would reject
+    /// or lose later rows that hold something else.
+    pub fn schema_with_vectors(&self, cancellation: &CancellationToken) -> Result<SchemaRef> {
+        if self.format != TransferFormat::Csv {
+            return Ok(self.suggested_schema.clone());
+        }
+        let mut detector = VectorDetector::new(&self.source_schema);
+        for batch in &self.sample {
+            detector.observe(batch);
+        }
+        if !detector.is_undecided() {
+            return Ok(self.suggested_schema.clone());
+        }
+        let text = self
+            .source_schema
+            .fields()
+            .iter()
+            .map(|field| Field::new(field.name(), DataType::Utf8, true))
+            .collect::<Vec<_>>();
+        let mut reader = SourceReader::open_configured(
+            &self.path,
+            self.format,
+            Arc::new(Schema::new(text)),
+            self.options.batch_rows,
+            self.options,
+            None,
+            0,
+        )?;
+        while detector.is_undecided() {
+            if cancellation.is_cancelled() {
+                return Err(LanceError::Cancelled);
+            }
+            match reader.next() {
+                Ok(Some(batch)) => detector.observe(&batch),
+                Ok(None) => return Ok(detector.apply(&self.suggested_schema)),
+                // The import stops at the same row and reports it.
+                Err(_) => return Ok(self.suggested_schema.clone()),
+            }
+        }
+        Ok(detector.apply(&self.suggested_schema))
     }
 
     pub fn review(self, review: ImportReview) -> Result<ReviewedImport> {
@@ -430,8 +476,8 @@ where
             abort_import(&mut report, format!("invalid Arrow input: {error}"));
             break;
         }
-        let projected = match projector.project(&batch) {
-            Ok(batch) => batch,
+        let (projected, cell_errors) = match projector.project(&batch) {
+            Ok(projected) => projected,
             Err(error) => {
                 abort_import(&mut report, error.to_string());
                 break;
@@ -478,6 +524,8 @@ where
             let validation = match validate_import_rows(
                 &chunk,
                 &reviewed.review.schema,
+                &cell_errors,
+                offset,
                 first_row,
                 reviewed.review.rejection_policy,
                 options.rejection_detail_limit,
@@ -611,6 +659,13 @@ fn decode_schema(reviewed: &ReviewedImport) -> Result<SchemaRef> {
         .iter()
         .map(|source| {
             if let Some(target) = target_by_source.get(source.name().as_str()) {
+                // CSV cells hold vectors and other nested values as JSON
+                // text, which the projector parses row by row.
+                if reviewed.inspection.format == TransferFormat::Csv
+                    && is_nested(target.data_type())
+                {
+                    return Arc::new(Field::new(source.name(), DataType::Utf8, true));
+                }
                 Arc::new(
                     Field::new(source.name(), target.data_type().clone(), true)
                         .with_metadata(target.metadata().clone()),
@@ -643,6 +698,8 @@ struct ColumnProjection {
 pub(super) struct ImportProjector {
     columns: Vec<ColumnProjection>,
     relaxed_schema: SchemaRef,
+    /// Nested columns arrive as JSON text in CSV cells.
+    csv: bool,
 }
 
 impl ImportProjector {
@@ -755,13 +812,17 @@ impl ImportProjector {
             Self {
                 columns,
                 relaxed_schema,
+                csv: reviewed.inspection.format == TransferFormat::Csv,
             },
             full_decode_schema,
             source_projection,
         ))
     }
 
-    pub(super) fn project(&self, batch: &RecordBatch) -> Result<RecordBatch> {
+    /// The batch in the reviewed column order and types, with the CSV cells
+    /// that could not be read as their column's type.
+    pub(super) fn project(&self, batch: &RecordBatch) -> Result<(RecordBatch, CellErrors)> {
+        let mut cell_errors = CellErrors::new();
         let mut columns: Vec<ArrayRef> = Vec::with_capacity(self.columns.len());
         for plan in &self.columns {
             let source = match &plan.source {
@@ -812,6 +873,13 @@ impl ImportProjector {
             };
             let array = if source.data_type() == &plan.target_type {
                 source
+            } else if self.csv && is_nested(&plan.target_type) {
+                parse_cells(
+                    &plan.target_name,
+                    &source,
+                    &plan.target_type,
+                    &mut cell_errors,
+                )?
             } else {
                 arrow::compute::cast(&source, &plan.target_type)
                     .map_err(arrow_error("cast imported column"))?
@@ -828,7 +896,8 @@ impl ImportProjector {
             }
             columns.push(array);
         }
-        RecordBatch::try_new(self.relaxed_schema.clone(), columns)
-            .map_err(arrow_error("construct projected import batch"))
+        let projected = RecordBatch::try_new(self.relaxed_schema.clone(), columns)
+            .map_err(arrow_error("construct projected import batch"))?;
+        Ok((projected, cell_errors))
     }
 }

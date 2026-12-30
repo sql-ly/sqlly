@@ -242,7 +242,7 @@ impl WritePermission {
     pub fn from_profile(profile: &ConnectionProfile, historical_checkout: Option<u64>) -> Self {
         Self {
             profile_write_opt_in: !profile.selects_only()
-                && !crate::mutation_review::requires_approved_changes(profile),
+                && crate::mutation_review::direct_write_refusal(profile).is_none(),
             runtime_read_only: profile.enforce_read_only,
             historical_checkout,
         }

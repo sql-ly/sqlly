@@ -539,7 +539,13 @@ fn mapping_statuses(
             let status = match (source, target) {
                 (None, _) => MappingStatus::MissingSource,
                 (_, None) => MappingStatus::MissingTarget,
-                (Some(source), Some(target)) if source.data_type() != target.data_type() => {
+                // CSV holds vectors and lists as text by design; the import
+                // reads that text back, so it is a lossy match, not a clash.
+                (Some(source), Some(target))
+                    if source.data_type() != target.data_type()
+                        && !(format == TransferFormat::Csv
+                            && csv_reads_back(target.data_type())) =>
+                {
                     MappingStatus::TypeMismatch
                 }
                 (_, Some(target))
@@ -580,6 +586,28 @@ fn csv_may_lose(data_type: &sqlly_lance::DataType) -> bool {
             | DataType::Map(_, _)
             | DataType::Union(_, _)
     )
+}
+
+/// Whether an import reads this nested type back from the JSON text CSV
+/// holds it as. Whole binary columns are written as hex and not read back, and
+/// the JSON reader has no dictionaries, sorted maps or exported durations.
+fn csv_reads_back(data_type: &sqlly_lance::DataType) -> bool {
+    use sqlly_lance::DataType;
+    fn is_readable(data_type: &DataType) -> bool {
+        match data_type {
+            DataType::Dictionary(_, _) | DataType::Duration(_) | DataType::Union(_, _) => false,
+            nested if nested.is_nested() => csv_reads_back(nested),
+            _ => true,
+        }
+    }
+    match data_type {
+        DataType::List(item) | DataType::LargeList(item) | DataType::FixedSizeList(item, _) => {
+            is_readable(item.data_type())
+        }
+        DataType::Struct(fields) => fields.iter().all(|field| is_readable(field.data_type())),
+        DataType::Map(entries, sorted) => !sorted && is_readable(entries.data_type()),
+        _ => false,
+    }
 }
 
 fn import_format(format: ImportFormat) -> TransferFormat {
@@ -640,6 +668,23 @@ mod import_warning_tests {
         let item = Arc::new(Field::new("item", DataType::Float32, true));
         assert!(csv_may_lose(&DataType::FixedSizeList(item.clone(), 8)));
         assert!(csv_may_lose(&DataType::List(item)));
+    }
+
+    #[test]
+    fn only_types_the_json_reader_knows_come_back_from_csv() {
+        use sqlly_lance::{DataType, Field};
+        use std::sync::Arc;
+        let list = |item: DataType| DataType::List(Arc::new(Field::new("item", item, true)));
+        assert!(csv_reads_back(&list(DataType::Float32)));
+        assert!(csv_reads_back(&list(list(DataType::Utf8))));
+        assert!(!csv_reads_back(&DataType::Binary));
+        // Inside a list, the JSON reader takes the hex itself.
+        assert!(csv_reads_back(&list(DataType::Binary)));
+        let words = DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+        assert!(!csv_reads_back(&list(words.clone())));
+        let pair = |kind| DataType::Struct(vec![Field::new("a", kind, true)].into());
+        assert!(csv_reads_back(&pair(DataType::Utf8)));
+        assert!(!csv_reads_back(&list(pair(words))));
     }
 
     #[test]

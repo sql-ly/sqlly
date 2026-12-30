@@ -14,6 +14,9 @@ pub enum BackendMessage {
     Normal {
         messages: BackendMessages,
         request_complete: bool,
+        /// SQLLY patch: the status byte of the `ReadyForQuery` that completed
+        /// the request.
+        transaction_status: Option<u8>,
     },
     Async(backend::Message),
 }
@@ -57,6 +60,7 @@ impl Decoder for PostgresCodec {
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<BackendMessage>, io::Error> {
         let mut idx = 0;
         let mut request_complete = false;
+        let mut transaction_status = None;
 
         while let Some(header) = backend::Header::parse(&src[idx..])? {
             let len = header.len() as usize + 1;
@@ -82,6 +86,7 @@ impl Decoder for PostgresCodec {
 
             if header.tag() == backend::READY_FOR_QUERY_TAG {
                 request_complete = true;
+                transaction_status = src.get(idx - 1).copied();
                 break;
             }
         }
@@ -92,6 +97,7 @@ impl Decoder for PostgresCodec {
             Ok(Some(BackendMessage::Normal {
                 messages: BackendMessages(src.split_to(idx)),
                 request_complete,
+                transaction_status,
             }))
         }
     }

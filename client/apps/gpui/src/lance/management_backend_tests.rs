@@ -242,3 +242,50 @@ fn engine_connection_failures_keep_their_class() {
         ManagementError::Failed(_)
     ));
 }
+
+#[test]
+fn tables_of_a_select_only_connection_are_not_opened_for_writing() {
+    let db = sqlly_core::DatabaseType::LanceDb;
+    let (dir, _store, cases) = crate::mutation_review::select_only_cases(db);
+    let token = CancellationToken::new();
+    let path = dir.path().to_str().unwrap();
+    for (from, case, select_only) in cases {
+        if from == "switched on since" {
+            continue; // Has a test of its own below.
+        }
+        let mut profile = ConnectionProfile::lance_local("db", path, db).unwrap();
+        profile.enforce_read_only = false;
+        profile.block_all_but_select = case.block_all_but_select;
+        profile.client = case.client;
+        profile.project = case.project;
+        profile.environment = case.environment;
+        let opened = crate::tokio_handle().block_on(open_writable_adapter(&profile, &token));
+        let refused = matches!(opened, Err(ManagementError::PermissionDenied(_)));
+        assert_eq!(refused, select_only, "{from}: {:?}", opened.as_ref().err());
+        assert_eq!(opened.is_ok(), !select_only, "{from}");
+        let shown = crate::schema_tree::lance_menu::profile_writable(&profile);
+        assert_eq!(shown, !select_only, "{from}");
+        let form = crate::lance::management_model::WritePermission::from_profile(&profile, None);
+        assert_eq!(form.profile_write_opt_in, !select_only, "{from}");
+    }
+}
+
+#[test]
+fn an_open_table_is_not_written_once_its_connection_allows_select_only() {
+    let db = sqlly_core::DatabaseType::LanceDb;
+    let (dir, _store, _) = crate::mutation_review::select_only_cases(db);
+    let path = dir.path().to_str().unwrap();
+    let mut profile = ConnectionProfile::lance_local("db", path, db).unwrap();
+    profile.enforce_read_only = false;
+    profile.block_all_but_select = false;
+    let store = crate::connection::ConnectionStore::global();
+    store.add(profile.clone());
+    let slot = tokio::sync::Mutex::new(None);
+    let token = CancellationToken::new();
+    let open = || crate::tokio_handle().block_on(cached_writable_adapter(&slot, &profile, &token));
+    assert!(open().is_ok() && open().is_ok());
+    let mut saved = profile.clone();
+    saved.block_all_but_select = true;
+    store.update(saved.id.0, saved);
+    assert!(matches!(open(), Err(ManagementError::PermissionDenied(_))));
+}

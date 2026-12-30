@@ -211,23 +211,44 @@ impl LabInputs {
                 }
             },
         ));
-        subscriptions.push(lab_select_subscription(
+        subscriptions.push(cx.subscribe_in(
             &reranker_select,
             window,
-            cx,
-            |this, index, _cx| {
-                if let Some(kind) = RerankerKind::from_index(index) {
-                    this.query_draft.reranker_kind = kind;
-                    if kind != RerankerKind::None {
-                        if this.query_draft.reranker_endpoint.trim().is_empty() {
-                            this.query_draft.reranker_endpoint = kind.default_endpoint().to_owned();
-                        }
-                        if this.query_draft.reranker_model.trim().is_empty() {
-                            this.query_draft.reranker_model = kind.default_model().to_owned();
-                        }
-                    }
-                    this.validation = None;
+            |this, select, event: &SelectEvent<Vec<String>>, window, cx| {
+                if this.syncing_controls {
+                    return;
                 }
+                let SelectEvent::Confirm(Some(_)) = event else {
+                    return;
+                };
+                let Some(kind) = select
+                    .read(cx)
+                    .selected_index(cx)
+                    .and_then(|index| RerankerKind::from_index(index.row))
+                else {
+                    return;
+                };
+                if this.query_draft.reranker_kind == kind {
+                    return;
+                }
+                this.query_draft.reranker_kind = kind;
+                // A typed key belongs to the provider it was typed for.
+                this.query_draft.reranker_api_key.clear();
+                let (endpoint, model) = kind.target_after_switch();
+                this.query_draft.reranker_endpoint.clone_from(&endpoint);
+                this.query_draft.reranker_model.clone_from(&model);
+                let shown = [
+                    (this.inputs.reranker_api_key_input.clone(), String::new()),
+                    (this.inputs.reranker_endpoint_input.clone(), endpoint),
+                    (this.inputs.reranker_model_input.clone(), model),
+                ];
+                this.syncing_controls = true;
+                for (input, value) in shown {
+                    input.update(cx, |input, cx| input.set_value(value, window, cx));
+                }
+                this.syncing_controls = false;
+                this.validation = None;
+                cx.notify();
             },
         ));
         for (input, slot) in [
@@ -637,35 +658,13 @@ impl SearchLabView {
             }
             return;
         }
+        let controls = &self.lane_hybrid;
+        let model_input = controls.reranker_model_input.clone();
+        let endpoint_input = controls.reranker_endpoint_input.clone();
+        let (endpoint, model) = kind.target_after_switch();
         self.syncing_controls = true;
-        if self
-            .lane_hybrid
-            .reranker_model_input
-            .read(cx)
-            .value()
-            .trim()
-            .is_empty()
-        {
-            self.lane_hybrid
-                .reranker_model_input
-                .update(cx, |input, cx| {
-                    input.set_value(kind.default_model().to_owned(), window, cx);
-                });
-        }
-        if self
-            .lane_hybrid
-            .reranker_endpoint_input
-            .read(cx)
-            .value()
-            .trim()
-            .is_empty()
-        {
-            self.lane_hybrid
-                .reranker_endpoint_input
-                .update(cx, |input, cx| {
-                    input.set_value(kind.default_endpoint().to_owned(), window, cx);
-                });
-        }
+        model_input.update(cx, |input, cx| input.set_value(model, window, cx));
+        endpoint_input.update(cx, |input, cx| input.set_value(endpoint, window, cx));
         self.syncing_controls = false;
         self.apply_lane_reranker_fields(cx);
     }

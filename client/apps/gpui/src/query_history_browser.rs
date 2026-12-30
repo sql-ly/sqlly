@@ -1462,9 +1462,10 @@ mod tests {
                     ToolDialogEvent::Close => "close".to_string(),
                     ToolDialogEvent::Status { .. } => "status".to_string(),
                     ToolDialogEvent::DumpCompleted { .. } => "dump_completed".to_string(),
+                    ToolDialogEvent::RestoreCompleted { .. } => "restore_completed".to_string(),
                     ToolDialogEvent::DumpStarted { .. } => "dump_started".to_string(),
-                    ToolDialogEvent::TransferStarted => "transfer_started".to_string(),
-                    ToolDialogEvent::TransferFinished { .. } => "transfer_finished".to_string(),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    ToolDialogEvent::TransferStarted(_) => "transfer_started".to_string(),
                     ToolDialogEvent::SaveDumpSchedule { .. } => "save_dump_schedule".to_string(),
                     ToolDialogEvent::AnalyzeWithAi { .. } => "analyze".to_string(),
                     ToolDialogEvent::OpenTool(_) => "open_tool".to_string(),

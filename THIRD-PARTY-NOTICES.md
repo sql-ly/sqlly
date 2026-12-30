@@ -1416,14 +1416,14 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | yeslogic-fontconfig-sys | 6.0.1 | MIT | https://github.com/yeslogic/fontconfig-rs |
 | yoke | 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | yoke-derive | 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| zbus | 5.19.0 | MIT | https://github.com/z-galaxy/zbus/ |
-| zbus | 6.9.0 | MIT | https://github.com/z-galaxy/zbus/ |
+| zbus | 5.19.2 | MIT | https://github.com/z-galaxy/zbus/ |
+| zbus | 6.10.0 | MIT | https://github.com/z-galaxy/zbus/ |
 | zbus-lockstep | 0.5.2 | MIT | https://github.com/luukvanderduim/zbus-lockstep |
 | zbus-lockstep-macros | 0.5.2 | MIT | https://github.com/luukvanderduim/zbus-lockstep |
-| zbus_macros | 5.19.0 | MIT | https://github.com/z-galaxy/zbus/ |
-| zbus_macros | 6.9.0 | MIT | https://github.com/z-galaxy/zbus/ |
+| zbus_macros | 5.19.2 | MIT | https://github.com/z-galaxy/zbus/ |
+| zbus_macros | 6.10.0 | MIT | https://github.com/z-galaxy/zbus/ |
 | zbus_names | 4.3.5 | MIT | https://github.com/z-galaxy/zbus/ |
-| zbus_utils | 6.2.0 | MIT | https://github.com/z-galaxy/zbus/ |
+| zbus_utils | 6.2.1 | MIT | https://github.com/z-galaxy/zbus/ |
 | zbus_xml | 5.2.1 | MIT | https://github.com/z-galaxy/zbus/ |
 | zcheapstr | 1.4.0 | MIT | https://github.com/z-galaxy/zcheapstr/ |
 | zed-font-kit | 0.14.1-zed | MIT OR Apache-2.0 | https://github.com/servo/font-kit |
@@ -1444,7 +1444,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | zmij | 1.0.23 | MIT | https://github.com/dtolnay/zmij |
 | zocket | 0.2.2 | MIT | https://github.com/z-galaxy/zocket |
 | zopfli | 0.8.4 | Apache-2.0 | https://github.com/zopfli-rs/zopfli |
-| zruntime | 0.2.5 | MIT | https://github.com/z-galaxy/zruntime |
+| zruntime | 0.3.0 | MIT | https://github.com/z-galaxy/zruntime |
 | zstd | 0.13.6 | BSD-3-Clause | https://github.com/gyscos/zstd-rs |
 | zstd | 0.14.5 | BSD-3-Clause | https://github.com/gyscos/zstd-rs |
 | zstd-safe | 7.4.2 | BSD-3-Clause | https://github.com/gyscos/zstd-rs |
@@ -1455,9 +1455,9 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | zune-inflate | 0.2.54 | MIT OR Apache-2.0 OR Zlib |  |
 | zune-jpeg | 0.4.21 | MIT OR Apache-2.0 OR Zlib | https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib | https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg |
-| zvariant | 5.15.1 | MIT | https://github.com/z-galaxy/zbus/ |
+| zvariant | 5.15.2 | MIT | https://github.com/z-galaxy/zbus/ |
 | zvariant_derive | 5.15.1 | MIT | https://github.com/z-galaxy/zbus/ |
-| zvariant_utils | 4.2.0 | MIT | https://github.com/z-galaxy/zbus/ |
+| zvariant_utils | 4.2.1 | MIT | https://github.com/z-galaxy/zbus/ |
 
 ## Icons, fonts and other assets
 
@@ -1469,6 +1469,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | Fira Code | `client/apps/gpui/resources/fonts/` | SIL Open Font License 1.1 (`FiraCode-OFL.txt`) | The Fira Code Project Authors | https://github.com/tonsky/FiraCode |
 | Noto Sans (subset) | `client/apps/browser/fonts/` | SIL Open Font License 1.1 (`NotoSans-OFL.txt`) | The Noto Project Authors | https://github.com/notofonts/latin-greek-cyrillic |
 | Noto Sans SC (subset) | `client/apps/browser/fonts/` | SIL Open Font License 1.1 (`NotoSansSC-OFL.txt`); Reserved Font Name "Source" | Adobe | https://github.com/notofonts/noto-cjk |
+| Unicode data (CLDR 48, UCD 17, time zones from IANA 2026f) | built into DuckDB: the source in the `libduckdb-sys` crate, and the shared library for Windows | Unicode License v3 (text in `client/apps/gpui/resources/licenses/Unicode-3.0.txt`) | Unicode, Inc. | https://github.com/unicode-org/cldr |
 | Microsoft Entra ID icon | `assets/3rd-party/`, `client/apps/gpui/resources/icons/entra-id@2x.png` | Not covered by this repository's licenses | Microsoft Corporation (trademark) | https://learn.microsoft.com/azure/architecture/icons/ |
 | GitHub mark | `client/apps/browser/assets/icons/github.svg` | Not covered by this repository's licenses | GitHub, Inc. (trademark) | https://github.com/logos |
 

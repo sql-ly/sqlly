@@ -1147,6 +1147,29 @@ mod tests {
         key.rsplit('.').next().unwrap().to_string()
     }
 
+    /// A request shows the rows of one change. A second one in parentheses
+    /// would run without being shown.
+    #[test]
+    fn a_change_inside_a_with_is_no_request() {
+        for db in [
+            DatabaseType::Postgres,
+            DatabaseType::SqlServer,
+            DatabaseType::Sqlite,
+            DatabaseType::DuckDb,
+            DatabaseType::MySql,
+        ] {
+            for sql in [
+                "WITH a AS (UPDATE t SET x = 1 WHERE id = 2 RETURNING id) UPDATE t SET x = 2 WHERE id = 1",
+                "WITH a AS (DELETE FROM t RETURNING *) DELETE FROM u WHERE id = 1",
+                "WITH a AS (DELETE FROM t RETURNING *) SELECT count(*) FROM a",
+                "INSERT INTO log SELECT id FROM (DELETE FROM t OUTPUT deleted.id) AS x",
+            ] {
+                assert!(parse_change(db, sql).is_err(), "{db:?}: {sql}");
+            }
+            assert!(parse_change(db, "UPDATE t SET x = 2 WHERE id = 1").is_ok());
+        }
+    }
+
     #[test]
     fn reads_the_parts_of_an_update() {
         let s = ok(

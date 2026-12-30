@@ -31,7 +31,7 @@ pub(super) fn map_validation_result(
             crate::editor::ValidationDiagnostic {
                 severity,
                 source: crate::editor::DiagnosticSource::Validation,
-                message: issue.message.clone(),
+                message: crate::sql_validation_formatting::message(issue),
                 line,
                 identifier: issue.identifier.clone(),
                 start_byte,

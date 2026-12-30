@@ -185,6 +185,25 @@ pub(crate) fn severity_rank(severity: FindingSeverity) -> u8 {
     }
 }
 
+fn engine_of(dialect: sqlly_services::plans::PlanDialect) -> sqlly_core::DatabaseType {
+    use sqlly_core::DatabaseType as Engine;
+    use sqlly_services::plans::PlanDialect;
+    match dialect {
+        PlanDialect::SqlServer => Engine::SqlServer,
+        PlanDialect::Postgres => Engine::Postgres,
+        PlanDialect::MySql => Engine::MySql,
+        PlanDialect::MariaDb => Engine::MariaDb,
+        PlanDialect::Sqlite => Engine::Sqlite,
+        PlanDialect::DuckDb => Engine::DuckDb,
+        PlanDialect::ClickHouse => Engine::ClickHouse,
+        PlanDialect::Oracle => Engine::Oracle,
+        PlanDialect::Snowflake => Engine::Snowflake,
+        PlanDialect::BigQuery => Engine::BigQuery,
+        PlanDialect::Databricks => Engine::Databricks,
+        PlanDialect::Redshift => Engine::Redshift,
+    }
+}
+
 /// Build the bounded AI prompt for a set of captured statement plans. Pure so
 /// the digest (headline, ranked findings, heaviest steps, all capped) is unit
 /// tested without a window. Returns `None` when there are no statements. The
@@ -192,6 +211,7 @@ pub(crate) fn severity_rank(severity: FindingSeverity) -> u8 {
 pub(crate) fn ai_explain_prompt_for(
     statements: &[StatementPlans],
     masking: &sqlly_core::MaskingOverrides,
+    engine: Option<sqlly_core::DatabaseType>,
 ) -> Option<crate::ai_history_prompt::AiPrompt> {
     if statements.is_empty() {
         return None;
@@ -267,8 +287,13 @@ pub(crate) fn ai_explain_prompt_for(
         .flatten()
         .map(|value| value.trim())
         .collect();
+    // Without a connection, as for an imported plan, it is what the plans say.
+    let mut engines = statements.iter().map(|own| own.plan.dialect.map(engine_of));
+    let first = engines.next().flatten();
+    let engine = engine.or(first.filter(|_| engines.all(|own| own == first)));
     Some(crate::ai_history_prompt::AiPrompt::plan_digest(
         masking,
+        engine,
         &sql.join(";\n"),
         &values,
         &out,

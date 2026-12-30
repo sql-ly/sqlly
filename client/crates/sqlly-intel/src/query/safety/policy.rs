@@ -358,6 +358,11 @@ pub fn apply_connection_policy_for(profile: &ConnectionProfile, sql: &str) -> St
 const SELECT_ONLY_REFUSAL: &str = "connection policy allows SELECT statements only";
 
 fn select_only_gate(profile: &ConnectionProfile, sql: &str, dest: Destination) -> StudioResult<()> {
+    if matches!(dest, Destination::Engine(db) if db.connection_kind() == ConnectionKind::MySqlWire)
+        && only_shows(sql)
+    {
+        return Ok(());
+    }
     let classification = classify(sql, dest, 0);
     if classification.select_only {
         return Ok(());
@@ -366,6 +371,68 @@ fn select_only_gate(profile: &ConnectionProfile, sql: &str, dest: Destination) -
         profile,
         classification.reason,
     )))
+}
+
+/// Whether `sql` is one MySQL `SHOW CREATE …` with a name, or `SHOW DATABASES`,
+/// and nothing else, not even a comment. Read from the text itself: every
+/// server mode reads bare words and names in backticks the same way.
+fn only_shows(sql: &str) -> bool {
+    fn word<'a>(rest: &mut &'a str) -> &'a str {
+        let text = rest.trim_ascii_start();
+        let end = text
+            .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .unwrap_or(text.len());
+        let (word, after) = text.split_at(end);
+        *rest = after;
+        word
+    }
+    fn name(rest: &mut &str) -> bool {
+        let Some(mut quoted) = rest.trim_ascii_start().strip_prefix('`') else {
+            return !word(rest).is_empty();
+        };
+        let mut length = 0;
+        while let Some(end) = quoted.find('`') {
+            length += end;
+            quoted = &quoted[end + 1..];
+            match quoted.strip_prefix('`') {
+                Some(after) => (quoted, length) = (after, length + 1),
+                None => {
+                    *rest = quoted;
+                    return length > 0;
+                }
+            }
+        }
+        false
+    }
+    fn ends(rest: &str) -> bool {
+        matches!(rest.trim_ascii(), "" | ";")
+    }
+    const KINDS: [&str; 6] = ["TABLE", "VIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "EVENT"];
+    if sql.contains('\0') {
+        return false;
+    }
+    let mut rest = sql;
+    if !word(&mut rest).eq_ignore_ascii_case("SHOW") {
+        return false;
+    }
+    let what = word(&mut rest);
+    if what.eq_ignore_ascii_case("DATABASES") {
+        return ends(rest);
+    }
+    if !what.eq_ignore_ascii_case("CREATE") {
+        return false;
+    }
+    let kind = word(&mut rest);
+    if !KINDS.iter().any(|k| k.eq_ignore_ascii_case(kind)) || !name(&mut rest) {
+        return false;
+    }
+    if let Some(after) = rest.trim_ascii_start().strip_prefix('.') {
+        rest = after;
+        if !name(&mut rest) {
+            return false;
+        }
+    }
+    ends(rest)
 }
 
 fn select_only_refusal(profile: &ConnectionProfile, reason: Option<String>) -> String {
@@ -624,6 +691,67 @@ mod tests {
                 key: "password".to_string(),
             },
         )
+    }
+
+    #[test]
+    fn a_connection_that_only_reads_shows_stored_definitions_on_mysql() {
+        let allowed = |db, sql: &str| {
+            [(true, false), (false, true)].map(|(selects, approved)| {
+                let mut p = profile();
+                p.database_type = db;
+                p.block_all_but_select = selects;
+                p.require_approved_changes = approved;
+                apply_connection_policy_for(&p, sql).is_ok()
+            })
+        };
+        let shown = [
+            "SHOW CREATE TABLE t",
+            "show create table `shop`.`a``b; DROP`;",
+            " SHOW\n CREATE\tVIEW shop . v ; ",
+            "SHOW CREATE PROCEDURE `p`",
+            "SHOW CREATE FUNCTION f",
+            "SHOW CREATE TRIGGER `tr`",
+            "SHOW CREATE EVENT `größe`",
+            "SHOW DATABASES",
+        ];
+        let refused = [
+            "SHOW CREATE TABLE t; DELETE FROM t",
+            "SHOW CREATE TABLE t;;",
+            "SHOW CREATE TABLE t DELETE FROM t",
+            "SHOW CREATE TABLE `t`; DROP TABLE `t`",
+            "SHOW CREATE TABLE t /*! ; DELETE FROM t */",
+            "SHOW CREATE TABLE /*!50000 t; DELETE FROM */ t",
+            "/*! DELETE FROM t; */ SHOW CREATE TABLE t",
+            "SHOW CREATE TABLE t /*M! ; DELETE FROM t */",
+            "SHOW CREATE TABLE t -- x\n; DELETE FROM t",
+            "SHOW CREATE TABLE t # x\n; DELETE FROM t",
+            "SHOW CREATE TABLE `t",
+            "SHOW CREATE TABLE ``",
+            "SHOW CREATE TABLE `a`b`",
+            "SHOW CREATE TABLE a.b.c",
+            "SHOW CREATE TABLE a.",
+            "SHOW CREATE TABLE t\0; DELETE FROM t",
+            "SHOW CREATE TABLE 't'",
+            "SHOW CREATE TABLE",
+            "SHOW CREATE USER root",
+            "SHOW DATABASES; DELETE FROM t",
+            "SHOW DATABASES /*! ; DELETE FROM t */",
+            "SHOWCREATE TABLE t",
+            "SHOW CREATETABLE t",
+            "CREATE TABLE t (a int)",
+            "SELECT 1; SHOW CREATE TABLE t",
+        ];
+        for db in [DatabaseType::MySql, DatabaseType::MariaDb] {
+            for sql in shown {
+                assert_eq!(allowed(db, sql), [true, true], "{db:?} {sql}");
+            }
+            for sql in refused {
+                assert_eq!(allowed(db, sql), [false, false], "{db:?} {sql}");
+            }
+        }
+        for db in [DatabaseType::SqlServer, DatabaseType::Postgres] {
+            assert_eq!(allowed(db, shown[0]), [false, false], "{db:?}");
+        }
     }
 
     // Regression (DBeaver #42523, https://github.com/dbeaver/dbeaver/issues/42523):

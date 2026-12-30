@@ -4,7 +4,7 @@ use crate::agent::connections::{
 use crate::agent::{CliError, ExitCode};
 use serde_json::{Value, json};
 use sqlly_lang::sqlcmd::{self, SqlcmdOptions};
-use sqlly_lang::sqlmodel::Dialect;
+use sqlly_lang::sqlmodel::{ConnectionKind, Dialect};
 use sqlly_services::mysql_definer::DefinerMode;
 use sqlly_services::{
     ChunkReader, OnError, ScriptCancel, ScriptOutcome, ScriptProgress, ScriptRunOptions,
@@ -95,6 +95,22 @@ async fn run_inner(args: RunFileArgs) -> Result<ScriptOutcome, CliError> {
             ),
         ));
     }
+
+    // Statements that only read still run; the driver refuses the others.
+    if super::connections::inherits_select_only(&store, &profile) {
+        eprintln!("note: {}", super::connections::INHERITED_SELECT_ONLY);
+    }
+    super::connections::carry_select_only(&store, &mut profile);
+    if !profile.auto_wrap_rollback
+        && profile.database_type.connection_kind() == ConnectionKind::ClickHouseHttp
+        && super::connections::inherited_rollback(&store, &profile)
+    {
+        return Err(CliError::policy(
+            "this connection inherits \"always roll back\", but ClickHouse has no transactions to roll back",
+            Some("change the rule in the app, or use another connection".into()),
+        ));
+    }
+    super::connections::carry_rollback(&store, &mut profile);
 
     let on_error = parse_on_error(&args.on_error)?;
     let transaction = parse_transaction(&args.transaction)?;
@@ -431,6 +447,39 @@ fn print_json(value: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failed statement fails the run, also when the script went on, and the
+    /// output says why.
+    #[test]
+    fn a_run_with_a_failed_statement_is_no_success() {
+        let mut outcome = ScriptOutcome {
+            units_total: 4,
+            units_done: 2,
+            units_failed: 2,
+            units_skipped: 2,
+            rows_affected: 1,
+            elapsed_ms: 1,
+            failures: vec![sqlly_services::ScriptUnitFailure {
+                ordinal: 4,
+                start_line: 4,
+                message: "Nothing was committed".into(),
+                decision: sqlly_services::ErrorDecision::Skip,
+            }],
+            messages: Vec::new(),
+            notices: Vec::new(),
+            cancelled: false,
+            stopped_on_error: false,
+            database_changed_to: None,
+            transaction: sqlly_services::ScriptTransaction::None,
+        };
+        let shown = outcome_to_json(&outcome).to_string();
+        assert!(shown.contains("Nothing was committed"), "{shown}");
+        for json in [false, true] {
+            assert_eq!(finish_outcome(json, outcome.clone()), ExitCode::Error);
+        }
+        outcome.units_failed = 0;
+        assert_eq!(finish_outcome(false, outcome), ExitCode::Ok);
+    }
 
     #[test]
     fn parse_on_error_values() {

@@ -23,7 +23,7 @@
 use async_trait::async_trait;
 use sqlly_core::{CellValue, DatabaseType, MaterializedResultSet, SqlParam, StudioResult};
 use sqlly_intel::query::column_provenance::StatementProvenance;
-use sqlly_lang::sqllex::split_statements;
+use sqlly_lang::sqllex::{nested_changes, split_statements};
 use sqlly_lang::sqlmodel::Dialect;
 
 use crate::row_editing::{
@@ -144,6 +144,9 @@ fn single_statement(sql: &str) -> Result<String, sqlly_core::DisplayMessage> {
         .filter(|text| !text.is_empty() && !is_only_comments(text))
         .collect();
     match statements.as_slice() {
+        [one] if !nested_changes(one, Dialect::Postgres).is_empty() => {
+            Err(crate::row_editing::not_editable::not_select())
+        }
         [one] => Ok((*one).to_string()),
         [] => Err(crate::row_editing::not_editable::empty_statement()),
         _ => Err(crate::row_editing::not_editable::several_statements()),
@@ -1137,6 +1140,7 @@ mod tests {
     fn single_statement_guard_and_source_table_resolution() {
         assert!(single_statement("SELECT 1; SELECT 2").is_err());
         assert!(single_statement("-- only a comment").is_err());
+        assert!(single_statement("WITH a AS (DELETE FROM t RETURNING *) SELECT * FROM a").is_err());
         assert_eq!(
             single_statement("  SELECT 1;  ").unwrap(),
             "SELECT 1".to_string()

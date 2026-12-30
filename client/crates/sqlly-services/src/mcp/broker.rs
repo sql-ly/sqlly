@@ -145,6 +145,7 @@ pub fn authorize(
     let profile = store
         .profile(request.connection)
         .ok_or("unknown connection; call list_connections")?;
+    policy.readable()?;
     if !policy.allows_connection(request.connection) {
         return Err("refused: this connection is not open to MCP in Settings ▸ AI ▸ MCP".into());
     }
@@ -158,7 +159,8 @@ pub fn authorize(
     if rules.touch_id_to_connect {
         return Err("refused: this connection asks for Touch ID before connecting".into());
     }
-    super::host::check_read_only(profile, &request.sql)
+    super::host::check_read_only(profile, &request.sql)?;
+    sqlly_intel::query::safety::check_ai_stays_inside(profile, &request.sql)
 }
 
 /// Run one request read-only on an already opened connection.
@@ -174,6 +176,7 @@ pub async fn serve(
     profile.enforce_read_only = true;
     sqlly_intel::query::safety::check_connection_policy_for(&profile, &request.sql)
         .map_err(|error| error.to_string())?;
+    sqlly_intel::query::safety::check_ai_stays_inside(&profile, &request.sql)?;
     let work = async {
         let mut handle = services
             .queries
@@ -431,6 +434,14 @@ mod tests {
         allowed.production_full_access.insert(production.id.0);
         assert!(authorize(&store(production), &allowed, &read).is_ok());
 
+        let mut lake = profile.clone();
+        lake.database_type = sqlly_core::DatabaseType::DuckDb;
+        lake.database = Some("app".into());
+        let scan = request(&lake, "SELECT * FROM read_csv('a.csv')");
+        assert!(authorize(&store(lake.clone()), &policy, &scan).is_err());
+        lake.ai_may_read_files = true;
+        assert!(authorize(&store(lake), &policy, &scan).is_ok());
+
         let mut file = profile.clone();
         file.database_type = sqlly_core::DatabaseType::Sqlite;
         file.database = Some("/data/shop.db".into());
@@ -445,7 +456,12 @@ mod tests {
         locked
             .connection_modes
             .insert(profile.id.0, crate::mcp::policy::ConnectionMode::Locked);
-        assert!(authorize(&store(profile), &locked, &read).is_err());
+        assert!(authorize(&store(profile.clone()), &locked, &read).is_err());
+        let mut unreadable = policy.clone();
+        unreadable.global_table_policy =
+            crate::mcp::table_policy::TablePolicy::of_unreadable(std::path::Path::new("p.json"));
+        let why = authorize(&store(profile), &unreadable, &read).unwrap_err();
+        assert!(why.contains("p.json"), "{why}");
     }
 
     #[tokio::test]

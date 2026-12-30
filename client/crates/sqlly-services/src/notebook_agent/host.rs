@@ -437,6 +437,11 @@ impl NotebookToolHost {
                     return Outcome::Err(format!("There is no cell '{cell}'."));
                 };
                 let id = found.id.clone();
+                if self.ctx.held_back.contains(&id) {
+                    return Outcome::Err(format!(
+                        "Refused: the result of cell '{cell}' is not shared with AI. The table list in Settings > AI > MCP does not allow a table that it reads, or SQLLY cannot tell which tables it reads. Say so to the user, and do not look for the same data in another way."
+                    ));
+                }
                 let Some(output) = self.ctx.outputs.get(&id) else {
                     return Outcome::Err(format!(
                         "Cell '{cell}' has no result in this session. Propose running it instead of guessing its data."

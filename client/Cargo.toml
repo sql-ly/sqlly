@@ -40,7 +40,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.74.0"
+version = "1.75.3"
 edition = "2024"
 license = "PolyForm-Small-Business-1.0.0 OR LicenseRef-SQLly-Commercial"
 rust-version = "1.96"
@@ -137,20 +137,20 @@ miniz_oxide = "0.9"
 calamine = { version = "0.39", default-features = false, features = ["dates"] }
 lopdf = { version = "0.47", default-features = false }
 
-sqlly-core = { path = "crates/sqlly-core", version = "1.46.0" }
-sqlly-lance = { path = "crates/sqlly-lance", version = "0.4.0" }
-sqlly-retrieval = { path = "crates/sqlly-retrieval", version = "0.3.0" }
-sqlly-ai = { path = "crates/sqlly-ai", version = "1.20.0" }
-sqlly-engines = { path = "crates/sqlly-engines", version = "1.58.0" }
-sqlly-intel = { path = "crates/sqlly-intel", version = "1.57.0" }
-sqlly-lang = { path = "crates/sqlly-lang", version = "1.41.0" }
+sqlly-core = { path = "crates/sqlly-core", version = "1.47.0" }
+sqlly-lance = { path = "crates/sqlly-lance", version = "0.5.0" }
+sqlly-retrieval = { path = "crates/sqlly-retrieval", version = "0.4.0" }
+sqlly-ai = { path = "crates/sqlly-ai", version = "1.21.0" }
+sqlly-engines = { path = "crates/sqlly-engines", version = "1.59.0" }
+sqlly-intel = { path = "crates/sqlly-intel", version = "1.58.0" }
+sqlly-lang = { path = "crates/sqlly-lang", version = "1.42.0" }
 sqlly-testkit = { path = "crates/sqlly-testkit", version = "1.6.0" }
-sqlly-services = { path = "crates/sqlly-services", version = "1.81.0" }
-sqlly-lsp = { path = "crates/sqlly-lsp", version = "1.22.0" }
+sqlly-services = { path = "crates/sqlly-services", version = "1.84.0" }
+sqlly-lsp = { path = "crates/sqlly-lsp", version = "1.23.0" }
 sqlly-wire = { path = "crates/sqlly-wire", version = "1.5.0" }
 sqlly-remote = { path = "crates/sqlly-remote", version = "1.15.0" }
 sqlly-fabric = { path = "crates/sqlly-fabric", version = "0.7.0" }
-sqlly-ssrs = { path = "crates/sqlly-ssrs", version = "0.2.0" }
+sqlly-ssrs = { path = "crates/sqlly-ssrs", version = "0.3.0" }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 rustls-pki-types = "1"

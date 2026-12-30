@@ -4,6 +4,78 @@ use crate::command_palette::ObjectAction;
 use crate::lance::model::LanceSection;
 use gpui_component::WindowExt as _;
 
+/// Deletes the sign-ins, the saved passwords and then the files. The app has to
+/// quit afterwards.
+async fn delete_all_data(
+    token_cache: crate::azure_keyring::KeyringTokenCacheStore,
+    token_refs: Vec<sqlly_services::security::azure::EntraTokenCacheRef>,
+    sql_account_ids: Vec<uuid::Uuid>,
+) -> Result<(), String> {
+    // Never the data of whoever runs the tests.
+    #[cfg(test)]
+    if let Some(done) = crate::app_data_reset::stand_in::delete() {
+        return done;
+    }
+    // Worker threads return raw error text; this UI-thread task words
+    // it, since translation state is per thread.
+    let credential_result = crate::tokio_handle()
+        .spawn(async move {
+            token_cache
+                .delete_all(&token_refs)
+                .await
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| {
+            crate::localization::format(
+                "shell.commands.cleanup_task_failed",
+                &[("error", &error.to_string())],
+            )
+        })
+        .and_then(|result| {
+            result.map_err(|error| {
+                crate::localization::format(
+                    "shell.commands.clear_entra_credentials_failed",
+                    &[("error", &error)],
+                )
+            })
+        });
+
+    crate::tokio_handle()
+        .spawn_blocking(move || {
+            // `true` marks a SQL-credential failure, worded below.
+            if credential_result.is_ok()
+                && let Err(error) = crate::sql_credentials::delete_all(&sql_account_ids)
+            {
+                return Err((true, error.to_string()));
+            }
+            crate::app_data_reset::schedule_reset(credential_result).map_err(|error| (false, error))
+        })
+        .await
+        .map_err(|error| {
+            crate::localization::format(
+                "shell.commands.cleanup_start_failed",
+                &[("error", &error.to_string())],
+            )
+        })
+        .and_then(|result| {
+            result.map_err(|(sql_credentials_failed, error)| {
+                let error = if sql_credentials_failed {
+                    crate::localization::format(
+                        "shell.commands.clear_sql_credentials_failed",
+                        &[("error", &error)],
+                    )
+                } else {
+                    error
+                };
+                crate::localization::format(
+                    "shell.commands.delete_all_failed",
+                    &[("error", &error)],
+                )
+            })
+        })
+}
+
 impl AppView {
     fn reject_lance_sql_action(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.active_tab().is_some_and(|tab| tab.is_lance()) {
@@ -669,6 +741,7 @@ impl AppView {
                 // flag is consumed at dispatch, never left armed.
                 self.execute_rollback_bypass_once = true;
                 self.execute_query(self.active_tab, cx);
+                self.end_rollback_bypass();
             }
             "safety.unlockWrites1m" => self
                 .unlock_production_writes(sqlly_intel::query::safety::UnlockWindow::OneMinute, cx),
@@ -1100,6 +1173,8 @@ impl AppView {
                 self.handle_export_schema_docs(&ExportSchemaDocs, window, cx)
             }
             "tools.tenantScoping" => self.handle_tenant_scoping(&TenantScoping, window, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "tools.accessReview" => self.handle_access_review(&AccessReview, window, cx),
             "tools.securitySimulator" => {
                 self.handle_security_simulator(&SecuritySimulator, window, cx)
             }
@@ -1557,6 +1632,8 @@ impl AppView {
         "tools.serverDashboard",
         "tools.sqlAgent",
         "tools.security",
+        #[cfg(not(target_arch = "wasm32"))]
+        "tools.accessReview",
         "tools.securitySimulator",
         "tools.fabricStudio",
         #[cfg(not(target_arch = "wasm32"))]
@@ -1747,6 +1824,37 @@ impl AppView {
         self.handle_run_all_notebook_cells_inner(cx);
     }
 
+    /// Whether the app ends with its last window. Not on macOS, where it goes
+    /// on with the menu bar alone.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) const QUITS_WITHOUT_WINDOWS: bool = cfg!(not(target_os = "macos"));
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn nothing_to_ask_before_quitting(&self, cx: &gpui::App) -> bool {
+        crate::quit_question::questions(cx).is_empty() && !self.ai_panel.read(cx).is_run_in_flight()
+    }
+
+    /// After any window has closed. A tool or result window can be the last
+    /// one and has no place for the question, so a workbench window opens for
+    /// it; the work itself goes on meanwhile.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn window_has_closed(quits: bool, services: &Services, cx: &mut gpui::App) {
+        if !quits || !cx.windows().is_empty() {
+            return;
+        }
+        if crate::quit_question::questions(cx).is_empty() {
+            cx.quit();
+            return;
+        }
+        let services = services.clone();
+        cx.defer(move |cx| {
+            let _ = Self::open_window(services, cx);
+            if !Self::asks_before_quitting(cx) {
+                cx.quit();
+            }
+        });
+    }
+
     /// For a Quit that no workbench window took: has one ask, if something is
     /// running that quitting would cut off.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1788,20 +1896,17 @@ impl AppView {
         }
         // One question, however much is running and however often Quit comes.
         if let Some(&first) = running.first() {
-            if let Some(asked) = crate::quit_question::already_asked(cx) {
-                if asked == window.window_handle() {
-                    window.activate_window();
-                } else {
-                    let _ = asked.update(cx, |_, window, _| window.activate_window());
-                }
+            if Self::quit_question_comes_to_the_front(window, cx) {
                 return;
             }
             let open = crate::quit_question::asking(window.window_handle(), cx);
             let app_view = cx.weak_entity();
+            let jobs = crate::quit_question::job_names(cx);
             window.open_alert_dialog(cx, move |dialog, _window, _cx| {
                 let _open = &open;
                 let app_view = app_view.clone();
-                let told: Vec<String> = running.iter().map(|work| work.description()).collect();
+                let told: Vec<String> =
+                    running.iter().map(|work| work.description(&jobs)).collect();
                 dialog
                     .title(first.title())
                     .description(told.join("\n\n"))
@@ -1824,14 +1929,76 @@ impl AppView {
         exit_app(window, cx);
     }
 
+    /// Whether a quit question is on screen already.
+    fn quit_question_comes_to_the_front(window: &mut Window, cx: &mut gpui::App) -> bool {
+        let Some(asked) = crate::quit_question::already_asked(cx) else {
+            return false;
+        };
+        if asked == window.window_handle() {
+            window.activate_window();
+        } else {
+            let _ = asked.update(cx, |_, window, _| window.activate_window());
+        }
+        true
+    }
+
+    /// Clearing all data ends the app, so nothing is deleted while work is
+    /// open that quitting would cut off. Says so, and what is open. An AI
+    /// answer alone is no reason.
+    fn refuses_to_clear_data(window: &mut Window, cx: &mut gpui::App) -> bool {
+        use crate::quit_question::{Question, Work, job_names, questions};
+        let open = questions(cx);
+        if open.is_empty() {
+            return false;
+        }
+        if Self::quit_question_comes_to_the_front(window, cx) {
+            return true;
+        }
+        let jobs = job_names(cx);
+        let mut told: Vec<String> = open
+            .into_iter()
+            .map(|work| match work {
+                Question::Work(Work::ServerJob) => crate::localization::format(
+                    "shell.commands.clear_blocked_jobs",
+                    &[("job", &jobs)],
+                ),
+                work => work.title(),
+            })
+            .collect();
+        told.push(crate::localization::text(
+            "shell.commands.clear_blocked_description",
+        ));
+        let told = told.join("\n\n");
+        window.open_alert_dialog(cx, move |dialog, _window, _cx| {
+            dialog
+                .title(crate::localization::text(
+                    "shell.commands.clear_blocked_title",
+                ))
+                .description(told.clone())
+                .ok_text(crate::localization::text(
+                    "shell.commands.clear_blocked_close",
+                ))
+        });
+        true
+    }
+
     pub(super) fn handle_clear_all_data(
         &mut self,
         _action: &ClearAllData,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if Self::refuses_to_clear_data(window, cx) {
+            return;
+        }
         let title = crate::localization::text("shell.commands.delete_all_title");
-        let description = crate::localization::text("shell.commands.delete_all_description");
+        let mut description = crate::localization::text("shell.commands.delete_all_description");
+        if crate::app_data_reset::takes_the_bridge() {
+            description.push_str("\n\n");
+            description.push_str(&crate::localization::text(
+                "shell.commands.delete_all_with_bridge",
+            ));
+        }
         let cancel = crate::localization::text("shell.commands.delete_all_cancel");
         let confirm = crate::localization::text("shell.commands.delete_all_confirm");
         let answer = window.prompt(
@@ -1856,73 +2023,19 @@ impl AppView {
             .into_iter()
             .map(|account| account.id)
             .collect::<Vec<_>>();
-        let weak = cx.weak_entity();
         let async_cx = cx.to_async();
 
-        cx.spawn(async move |_this, _cx| {
+        cx.spawn_in(window, async move |weak, cx| {
             if answer.await != Ok(1) {
                 return;
             }
+            // Work can have started while the question was open.
+            let refused = cx.update(Self::refuses_to_clear_data);
+            if !matches!(refused, Ok(false)) {
+                return;
+            }
 
-            // Worker threads return raw error text; this UI-thread task words
-            // it, since translation state is per thread.
-            let credential_result = crate::tokio_handle()
-                .spawn(async move {
-                    token_cache
-                        .delete_all(&token_refs)
-                        .await
-                        .map_err(|error| error.to_string())
-                })
-                .await
-                .map_err(|error| {
-                    crate::localization::format(
-                        "shell.commands.cleanup_task_failed",
-                        &[("error", &error.to_string())],
-                    )
-                })
-                .and_then(|result| {
-                    result.map_err(|error| {
-                        crate::localization::format(
-                            "shell.commands.clear_entra_credentials_failed",
-                            &[("error", &error)],
-                        )
-                    })
-                });
-
-            let reset_result = crate::tokio_handle()
-                .spawn_blocking(move || {
-                    // `true` marks a SQL-credential failure, worded below.
-                    if credential_result.is_ok()
-                        && let Err(error) = crate::sql_credentials::delete_all(&sql_account_ids)
-                    {
-                        return Err((true, error.to_string()));
-                    }
-                    crate::app_data_reset::schedule_reset(credential_result)
-                        .map_err(|error| (false, error))
-                })
-                .await
-                .map_err(|error| {
-                    crate::localization::format(
-                        "shell.commands.cleanup_start_failed",
-                        &[("error", &error.to_string())],
-                    )
-                })
-                .and_then(|result| {
-                    result.map_err(|(sql_credentials_failed, error)| {
-                        let error = if sql_credentials_failed {
-                            crate::localization::format(
-                                "shell.commands.clear_sql_credentials_failed",
-                                &[("error", &error)],
-                            )
-                        } else {
-                            error
-                        };
-                        crate::localization::format(
-                            "shell.commands.delete_all_failed",
-                            &[("error", &error)],
-                        )
-                    })
-                });
+            let reset_result = delete_all_data(token_cache, token_refs, sql_account_ids).await;
 
             let mut cx = async_cx.clone();
             let _ = weak.update(&mut cx, |this, cx| match reset_result {
@@ -3271,6 +3384,7 @@ mod menu_gating_tests {
             "tools.addFirewallRule", // Azure flow with its own gating
             "tools.entraAccounts", // account management dialog
             "tools.scheduleTask", // schedule editor reports a missing connection itself
+            "tools.accessReview", // picks its own saved connections
             // Every engine gets a verdict (Not applicable or Unknown where it has no
             // rules), and without a connection the tab still offers demo data.
             "tools.securitySimulator",

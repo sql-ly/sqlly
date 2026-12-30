@@ -420,7 +420,7 @@ fn explain_changes_compares_recorded_runs(cx: &mut TestAppContext) {
     let ctx = view.read_with(cx, |nb, cx| {
         nb.ai_run_inputs(&why, cx)
             .unwrap()
-            .context(Default::default())
+            .context(Default::default(), Default::default())
     });
     let findings =
         sqlly_services::notebook_agent::explain::explain_runs(&ctx, &before, Some(&after));

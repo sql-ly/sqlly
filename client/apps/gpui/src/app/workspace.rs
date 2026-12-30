@@ -49,7 +49,7 @@ impl gpui::Global for SavesOnQuit {}
 
 /// Set after "Delete all data", until the app has quit.
 #[cfg(not(target_arch = "wasm32"))]
-struct SessionDeleted;
+pub(super) struct SessionDeleted;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl gpui::Global for SessionDeleted {}
@@ -479,6 +479,8 @@ impl AppView {
                 views.push(front.clone());
                 Self::save_before_closing(&front, &views, cx);
             }
+            // Last, because it can wait for a few seconds.
+            sqlly_services::safe_output::finish_copies();
             async {}
         })
         .detach();
@@ -597,6 +599,8 @@ impl AppView {
         self.ai_panel
             .update(cx, |panel, cx| panel.set_profile(None, cx));
         self.clear_completion_catalogs(cx);
+        self.silent_rollback_all_tabs(cx);
+        self.forget_connections_asked(cx);
         self.tabs.clear();
         self.active_tab = 0;
         self.tab_counter = 0;
@@ -826,6 +830,15 @@ impl AppView {
                 self.named_workspace_store
                     .save(&mut self.named_workspace_index, None, name, &session, now)
                     .map(|_| crate::localization::text("workspace.status.saved"))
+            }
+            WorkspaceDialogEvent::Open(_) if self.has_pending_transactions() => {
+                dialog.update(cx, |dialog, cx| {
+                    dialog.set_error(
+                        crate::localization::text("shell.transactions.workspace_blocked"),
+                        cx,
+                    )
+                });
+                return;
             }
             WorkspaceDialogEvent::Open(id) => {
                 let Some(session) = self.named_workspace_store.load(id) else {

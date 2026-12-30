@@ -308,10 +308,12 @@ impl AppView {
                                 if this.overlays.schema_compare_deploy_dialog.is_some() {
                                     return;
                                 }
+                                let production = this.production_lock(&context.profile, cx);
                                 let dialog = cx.new(|cx| {
                                     crate::schema_compare_deploy::SchemaCompareDeployDialog::new(
                                         context,
                                         deploy_request,
+                                        production,
                                         window,
                                         cx,
                                     )
@@ -1730,11 +1732,7 @@ impl AppView {
             .flatten();
         let app = cx.weak_entity();
         let refusal: crate::query_profiler::StartRefusal = std::rc::Rc::new(move |profile, cx| {
-            let safety = crate::mutation_review::SafetyFeatures::effective_for_profile(
-                profile,
-                crate::connection::ConnectionStore::global(),
-            );
-            if safety.only_allow_select {
+            if crate::mutation_review::allows_select_only(profile) {
                 return Some(crate::localization::text(
                     "explorer.query_profiler.read_only_connection",
                 ));
@@ -2146,9 +2144,11 @@ impl AppView {
                     profile.clone(),
                     self.services_for_profile(&profile),
                 );
+                let production = self.production_lock(&profile, cx);
                 let d = cx.new(|cx| {
                     crate::run_sql_file_dialog::RunSqlFileDialog::new(
                         context,
+                        production,
                         self.overlays.pending_run_sql_file_path.take(),
                         window,
                         cx,
@@ -2427,47 +2427,68 @@ impl AppView {
                     };
                     self.background_tasks.finish(id, state);
                 }
-                #[cfg(target_arch = "wasm32")]
-                let _ = cancelled;
                 self.set_status(*level, message.clone());
-                if *level == StatusLevel::Success || *level == StatusLevel::Info {
+                if *cancelled {
+                    // The person who cancelled it knows, and nothing was saved.
+                } else if *level == StatusLevel::Success || *level == StatusLevel::Info {
                     self.record_export_saved(message.clone(), cx);
+                } else {
+                    self.notifications.push(
+                        crate::notification_center::NotificationKind::ExportFailed,
+                        message.clone(),
+                        chrono::Utc::now(),
+                    );
                 }
                 cx.notify();
                 false
             }
-            crate::tool_dialog::ToolDialogEvent::TransferStarted => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let (id, progress) = self.background_tasks.start(
-                        crate::background_tasks::TaskKind::Transfer,
-                        crate::localization::text("shell.tools.data_transfer_task_label"),
-                        None,
-                    );
-                    self.transfer_task_id = Some(id);
-                    if let Some(pane) = self.overlays.data_transfer_pane.as_ref() {
-                        pane.update(cx, |p, _| p.attach_task(progress));
+            crate::tool_dialog::ToolDialogEvent::RestoreCompleted {
+                message,
+                level,
+                cancelled,
+            } => {
+                self.set_status(*level, message.clone());
+                if !*cancelled {
+                    let kind = if *level == StatusLevel::Error {
+                        crate::notification_center::NotificationKind::RestoreFailed
+                    } else {
+                        crate::notification_center::NotificationKind::RestoreFinished
+                    };
+                    self.notifications
+                        .push(kind, message.clone(), chrono::Utc::now());
+                    if !self.window_is_active && self.os_notify.enabled {
+                        crate::notification_center::notify_system(
+                            &kind.label(),
+                            kind.system_body(message),
+                            cx,
+                        );
                     }
-                    cx.notify();
                 }
+                cx.notify();
                 false
             }
-            crate::tool_dialog::ToolDialogEvent::TransferFinished { cancelled, failed } => {
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Some(id) = self.transfer_task_id.take() {
-                    let state = if *failed {
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::tool_dialog::ToolDialogEvent::TransferStarted(task) => {
+                let id = self.background_tasks.follow(
+                    crate::background_tasks::TaskKind::Transfer,
+                    crate::localization::text("shell.tools.data_transfer_task_label"),
+                    None,
+                    task.progress.clone(),
+                );
+                let task = task.clone();
+                cx.spawn(async move |this, cx| {
+                    let state = task.ended().await.unwrap_or_else(|| {
                         crate::background_tasks::TaskState::Failed(crate::localization::text(
                             "shell.tools.data_transfer_failed",
                         ))
-                    } else if *cancelled {
-                        crate::background_tasks::TaskState::Cancelled
-                    } else {
-                        crate::background_tasks::TaskState::Finished
-                    };
-                    self.background_tasks.finish(id, state);
-                }
-                #[cfg(target_arch = "wasm32")]
-                let _ = (cancelled, failed);
+                    });
+                    let _ = this.update(cx, |this, cx| {
+                        this.background_tasks.finish(id, state);
+                        cx.notify();
+                    });
+                })
+                .detach();
+                cx.notify();
                 false
             }
             crate::tool_dialog::ToolDialogEvent::SaveDumpSchedule { schedule } => {
@@ -3049,6 +3070,16 @@ impl AppView {
             )
         });
         (now, check)
+    }
+
+    /// [`Self::production_check`] as the lock a tool keeps while it is open.
+    pub(super) fn production_lock(
+        &self,
+        profile: &ConnectionProfile,
+        cx: &mut Context<Self>,
+    ) -> crate::tool_dialog::ProductionLock {
+        let (now, check) = self.production_check(profile, cx);
+        crate::tool_dialog::ProductionLock::new(now, check)
     }
 
     /// Open one of the Redis key browser's prompts on the node's own
@@ -3674,6 +3705,38 @@ impl AppView {
         self.persist_dump_schedules();
     }
 
+    /// A scheduled run that could not start: in the status bar and, as nobody
+    /// may be looking, under the bell.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn scheduled_run_failed(&mut self, database: &str, reason: &str) {
+        let message = crate::localization::format(
+            "shell.tools.schedule_failed",
+            &[("database", database), ("error", reason)],
+        );
+        self.set_status(StatusLevel::Error, message.clone());
+        self.notifications.push(
+            crate::notification_center::NotificationKind::ExportFailed,
+            message,
+            chrono::Utc::now(),
+        );
+    }
+
+    /// A task on a production connection never runs. Whoever counts on the file
+    /// has to find out, so this is under the bell as well.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn scheduled_run_skipped(&mut self, database: &str) {
+        let message = crate::localization::format(
+            "shell.tools.schedule_production_skipped_database",
+            &[("database", database)],
+        );
+        self.set_status(StatusLevel::Info, message.clone());
+        self.notifications.push(
+            crate::notification_center::NotificationKind::ExportFailed,
+            message,
+            chrono::Utc::now(),
+        );
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn disable_dump_schedule(&mut self, id: uuid::Uuid, reason: &str, cx: &mut Context<Self>) {
         if let Some(schedule) = self
@@ -3684,6 +3747,8 @@ impl AppView {
         {
             schedule.enabled = false;
             schedule.last_result = Some(reason.to_string());
+            let database = schedule.database.clone();
+            self.scheduled_run_failed(&database, reason);
         }
         self.persist_dump_schedules();
         cx.notify();
@@ -3742,14 +3807,8 @@ impl AppView {
         let safety = crate::mutation_review::SafetyFeatures::effective_for_profile(&profile, store);
         if safety.is_production {
             let reason = crate::localization::text("shell.tools.schedule_production_skipped");
-            self.record_schedule_result(schedule_id, reason.clone());
-            self.set_status(
-                StatusLevel::Info,
-                crate::localization::format(
-                    "shell.tools.schedule_production_skipped_database",
-                    &[("database", &schedule.database)],
-                ),
-            );
+            self.record_schedule_result(schedule_id, reason);
+            self.scheduled_run_skipped(&schedule.database);
             cx.notify();
             return;
         }
@@ -3915,13 +3974,7 @@ impl AppView {
                         &[("error", &reason)],
                     ),
                 );
-                self.set_status(
-                    StatusLevel::Error,
-                    crate::localization::format(
-                        "shell.tools.schedule_failed",
-                        &[("database", &schedule.database), ("error", &reason)],
-                    ),
-                );
+                self.scheduled_run_failed(&schedule.database, &reason);
                 cx.notify();
                 return;
             }
@@ -3997,12 +4050,14 @@ impl AppView {
                     {
                         Ok(rows) => Ok(sqlly_services::DumpReport {
                             files: vec![output.clone()],
+                            saved_to: Some(output.clone()),
                             rows_written: rows,
                             bytes_written: std::fs::metadata(&output)
                                 .map(|meta| meta.len())
                                 .unwrap_or(0),
                             warnings: Vec::new(),
                             incomplete: Vec::new(),
+                            missing_definitions: Vec::new(),
                             elapsed_ms: started.elapsed().as_millis(),
                             cancelled: false,
                         }),
@@ -4019,16 +4074,16 @@ impl AppView {
                 match result {
                     Ok(report) => {
                         crate::dump_schedule::prune_after_run(&schedule_for_retention, &report);
-                        let outcome = crate::dump_schedule::run_outcome(
-                            &report,
-                            &output,
-                            &kind_label,
-                            &database,
-                        );
+                        let outcome =
+                            crate::dump_schedule::run_outcome(&report, &kind_label, &database);
                         app.record_schedule_result(schedule_id, outcome.result);
                         app.set_status(outcome.level, outcome.message.clone());
+                        if report.cancelled {
+                            cx.notify();
+                            return;
+                        }
                         let kind = if outcome.level == StatusLevel::Error {
-                            crate::notification_center::NotificationKind::QueryFailed
+                            crate::notification_center::NotificationKind::ExportFailed
                         } else {
                             crate::notification_center::NotificationKind::ExportSaved
                         };
@@ -4052,7 +4107,7 @@ impl AppView {
                         );
                         app.set_status(StatusLevel::Error, message.clone());
                         app.notifications.push(
-                            crate::notification_center::NotificationKind::QueryFailed,
+                            crate::notification_center::NotificationKind::ExportFailed,
                             message,
                             now,
                         );
@@ -4502,19 +4557,10 @@ impl AppView {
             // The dialog runs live security queries against `profile`, so it
             // must use that profile's route (relay or direct).
             let services = self.services_for_profile(&profile);
-            let store = crate::connection::ConnectionStore::global();
-            let now = sqlly_intel::query::safety::Instant::now();
-            let production_read_only =
-                crate::mutation_review::SafetyFeatures::effective_for_profile(&profile, store)
-                    .production_guard()
-                    .forces_select_only(self.production_unlock.as_ref(), now);
+            let production = self.production_lock(&profile, cx);
             let d = cx.new(|cx| {
                 crate::security_dialog::SecurityDialog::new(
-                    services,
-                    profile,
-                    production_read_only,
-                    window,
-                    cx,
+                    services, profile, production, window, cx,
                 )
             });
             cx.subscribe(&d, Self::handle_security_dialog_event)

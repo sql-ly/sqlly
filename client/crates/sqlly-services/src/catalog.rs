@@ -849,12 +849,44 @@ fn legacy_mac_style_catalog_root() -> Option<PathBuf> {
         .map(|home| PathBuf::from(home).join("Library/Application Support/SQLLY/Catalogs"))
 }
 
+/// The folder those builds may have left on this computer. On macOS that is
+/// simply the usual folder.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn former_catalog_root() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        None
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        legacy_mac_style_catalog_root()
+    }
+}
+
+/// The folder that `$SQLLY_CATALOG_DIR` names. It may hold other things too,
+/// so nobody may remove it as a whole.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn chosen_catalog_root() -> Option<PathBuf> {
+    std::env::var_os(CATALOG_DIR_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The files SQLLY wrote below a catalog folder, and the catalogs there that
+/// may be anyone's.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn stored_files(root: &std::path::Path) -> sqlly_ai::catalog::CatalogFiles {
+    let mut files = sqlly_ai::catalog::stored_catalog_files(root);
+    files
+        .ours
+        .extend(crate::datamodel_cache::stored_cache_files(root));
+    files
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn catalog_root() -> PathBuf {
-    if let Some(value) = std::env::var_os(CATALOG_DIR_ENV)
-        && !value.is_empty()
-    {
-        return PathBuf::from(value);
+    if let Some(chosen) = chosen_catalog_root() {
+        return chosen;
     }
 
     let platform = dirs::data_dir().map(|data| data.join("SQLLY/Catalogs"));

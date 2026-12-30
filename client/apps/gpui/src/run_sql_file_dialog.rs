@@ -227,6 +227,8 @@ impl EventEmitter<ToolDialogEvent> for RunSqlFileDialog {}
 
 pub struct RunSqlFileDialog {
     context: ToolDialogContext,
+    /// Asked again when the run starts: an unlock can end meanwhile.
+    production: crate::tool_dialog::ProductionLock,
     page: Page,
     model: RunSqlFileModel,
     path_input: Entity<InputState>,
@@ -256,6 +258,7 @@ pub struct RunSqlFileDialog {
 impl RunSqlFileDialog {
     pub fn new(
         context: ToolDialogContext,
+        production: crate::tool_dialog::ProductionLock,
         preselected_path: Option<PathBuf>,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
@@ -365,6 +368,7 @@ impl RunSqlFileDialog {
 
         let this = Self {
             context,
+            production,
             page: Page::Setup,
             model,
             path_input,
@@ -445,7 +449,7 @@ impl RunSqlFileDialog {
         }
         self.begin_scan();
         let path = PathBuf::from(self.model.path.trim());
-        let profile = self.context.profile.clone();
+        let profile = self.run_profile();
         let weak = cx.weak_entity();
         let async_cx = cx.to_async();
 
@@ -523,8 +527,23 @@ impl RunSqlFileDialog {
         self.scan = Some(scan);
     }
 
+    /// The connection the script runs on, with the rules it inherits.
+    fn run_profile(&self) -> ConnectionProfile {
+        let held = self.context.profile.clone();
+        let mut profile = crate::mutation_review::with_write_rules(held);
+        profile.auto_wrap_rollback = crate::mutation_review::rolls_back(&profile);
+        profile
+    }
+
     fn start_run(&mut self, cx: &mut gpui::Context<Self>) {
         if self.run_blocked_reason.is_some() {
+            return;
+        }
+        if self.production.is_locked(cx) {
+            cx.emit(ToolDialogEvent::Status {
+                level: StatusLevel::Error,
+                message: crate::localization::text("shell.tools.run_file_production_locked"),
+            });
             return;
         }
         if let Err(reason) = self.model.validate() {
@@ -546,7 +565,7 @@ impl RunSqlFileDialog {
         self.cancel = Some(cancel.clone());
         self.cancel_flag = Some(cancel_flag);
 
-        let profile = self.context.profile.clone();
+        let profile = self.run_profile();
         let services = self.context.services.clone();
         let path = PathBuf::from(self.model.path.trim());
         let dialect = profile.database_type.family();
@@ -578,7 +597,9 @@ impl RunSqlFileDialog {
         let async_cx_run = async_cx.clone();
         let error_tx_run = error_tx.clone();
 
+        let running = crate::quit_question::begin_job("tools.run_sql_file.dialog_title", cx);
         cx.spawn(async move |_this, _cx| {
+            let _running = running;
             let (reader, total_bytes) = match open_script_file(&path) {
                 Ok(pair) => pair,
                 Err(err) => {
@@ -627,7 +648,7 @@ impl RunSqlFileDialog {
                     this.cancel = None;
                     this.cancel_flag = None;
                     match outcome {
-                        Ok(outcome) => this.finish_run(outcome, cx),
+                        Ok(outcome) => this.finish_run(outcome, &profile, cx),
                         Err(err) => this.fail(
                             crate::localization::format(
                                 "tools.run_sql_file.run_failed",
@@ -671,8 +692,14 @@ impl RunSqlFileDialog {
         cx.notify();
     }
 
-    fn finish_run(&mut self, outcome: ScriptOutcome, cx: &mut gpui::Context<Self>) {
-        let summary = format_summary(&outcome);
+    fn finish_run(
+        &mut self,
+        outcome: ScriptOutcome,
+        ran_on: &ConnectionProfile,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let rollback = rollback_note(ran_on, &outcome);
+        let summary = format_summary(&outcome, rollback.as_deref());
         self.last_summary = Some(summary);
         let level = if outcome.cancelled || outcome.stopped_on_error || outcome.units_failed > 0 {
             StatusLevel::Error
@@ -705,6 +732,10 @@ impl RunSqlFileDialog {
                     ("elapsed_ms", &outcome.elapsed_ms.to_string()),
                 ],
             )
+        };
+        let message = match rollback {
+            Some(rollback) => format!("{message} · {rollback}"),
+            None => message,
         };
         cx.emit(ToolDialogEvent::Status { level, message });
     }
@@ -805,7 +836,15 @@ fn failure_line(failure: &ScriptUnitFailure) -> String {
     )
 }
 
-fn format_summary(outcome: &ScriptOutcome) -> String {
+/// Names the connection's rollback rule after a run, as the row count alone
+/// reads as if the changes were kept. It names the rule and not a result,
+/// which the summary can't vouch for.
+fn rollback_note(ran_on: &ConnectionProfile, outcome: &ScriptOutcome) -> Option<String> {
+    (ran_on.auto_wrap_rollback && outcome.units_done > 0)
+        .then(|| crate::localization::text("connections.management.rollback_label"))
+}
+
+fn format_summary(outcome: &ScriptOutcome, rollback: Option<&str>) -> String {
     let mut text = crate::localization::format(
         "tools.run_sql_file.detailed_summary",
         &[
@@ -829,6 +868,10 @@ fn format_summary(outcome: &ScriptOutcome) -> String {
             "shell.transactions.committed",
             &[("count", &outcome.units_done.to_string())],
         ));
+    }
+    if let Some(rollback) = rollback {
+        text.push('\n');
+        text.push_str(rollback);
     }
     for notice in &outcome.notices {
         text.push('\n');
@@ -1386,7 +1429,10 @@ mod tests {
             }
         });
         let context = crate::tool_dialog::unreachable_tool_context(DatabaseType::Sqlite);
-        cx.add_window_view(|window, cx| RunSqlFileDialog::new(context, None, window, cx))
+        cx.add_window_view(|window, cx| {
+            let (production, _) = crate::tool_dialog::test_production_lock();
+            RunSqlFileDialog::new(context, production, None, window, cx)
+        })
     }
 
     fn failure(ordinal: usize, start_line: u32, message: &str) -> ScriptUnitFailure {
@@ -1525,7 +1571,7 @@ mod tests {
             transaction: ScriptTransaction::RolledBack,
         };
         assert_eq!(
-            format_summary(&outcome),
+            format_summary(&outcome, None),
             "Statements: 4 total, 2 done, 1 failed, 0 skipped\nRows affected: 2\n\
              Elapsed: 12 ms\nDatabase changed to: shop\nFirst.\nSecond.\n\n\
              Failures:\n  #3 line 3: no such table: shipments (Stop)"
@@ -1534,8 +1580,95 @@ mod tests {
         outcome.failures.clear();
         outcome.database_changed_to = None;
         outcome.transaction = ScriptTransaction::Committed;
-        assert!(format_summary(&outcome).ends_with("12 ms\nCommitted 2 statement(s)"));
+        assert!(format_summary(&outcome, None).ends_with("12 ms\nCommitted 2 statement(s)"));
         outcome.transaction = ScriptTransaction::None;
-        assert!(format_summary(&outcome).ends_with("12 ms"));
+        assert!(format_summary(&outcome, None).ends_with("12 ms"));
+        let note = "Wrap execution in transaction + rollback";
+        for db in [DatabaseType::Postgres, DatabaseType::MySql] {
+            let mut ran_on = profile(db);
+            assert_eq!(rollback_note(&ran_on, &outcome), None);
+            ran_on.auto_wrap_rollback = true;
+            let rollback = rollback_note(&ran_on, &outcome);
+            assert_eq!(rollback.as_deref(), Some(note));
+            let summary = format_summary(&outcome, rollback.as_deref());
+            assert!(summary.ends_with(&format!("12 ms\n{note}")), "{summary}");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn a_script_runs_under_an_inherited_select_only_rule(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_dialog(cx);
+        let (_dir, _store, cases) = crate::mutation_review::select_only_cases(DatabaseType::Sqlite);
+        for (from, profile, select_only) in cases {
+            view.update(cx, |view, _| {
+                view.context.profile = profile.clone();
+                let run = view.run_profile();
+                let policy = sqlly_intel::query::safety::apply_connection_policy_for;
+                assert_eq!(
+                    policy(&run, "DELETE FROM t").is_err(),
+                    select_only,
+                    "{from}"
+                );
+                assert!(policy(&run, "SELECT 1").is_ok(), "{from}");
+                assert!(view.context.profile == profile, "{from}");
+            });
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn a_script_does_not_start_once_production_is_locked_again(cx: &mut gpui::TestAppContext) {
+        use sqlly_intel::query::safety::ProductionDecision;
+        cx.dispatcher.allow_parking();
+        let (view, cx) = open_dialog(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sql");
+        std::fs::write(&path, "SELECT 1;").unwrap();
+        let (production, now) = crate::tool_dialog::test_production_lock();
+        view.update(cx, |view, cx| {
+            view.production = production;
+            view.model.path = path.display().to_string();
+            for (decision, refused) in [
+                (ProductionDecision::ReadOnly, true),
+                (ProductionDecision::WritesUnlocked, false),
+                (ProductionDecision::NotProduction, false),
+            ] {
+                now.set(decision);
+                view.running = false;
+                view.start_run(cx);
+                assert_eq!(view.running, !refused, "{decision:?}");
+                view.cancel.iter().for_each(|cancel| cancel.cancel());
+            }
+        });
+    }
+
+    /// As with the connection's own rule: every statement is rolled back, and
+    /// the review refuses to run the file as one transaction.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn a_script_is_rolled_back_under_an_inherited_rule(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_dialog(cx);
+        let safety = crate::connection::SafetyFeatures {
+            use_outer_transaction_rollback_scope: true,
+            ..Default::default()
+        };
+        let db = DatabaseType::Sqlite;
+        let (dir, _store, cases) =
+            crate::mutation_review::rule_cases(db, safety, |p| p.auto_wrap_rollback = true);
+        let path = dir.path().join("a.sql");
+        std::fs::write(&path, "DELETE FROM t;").unwrap();
+        let sql = "DELETE FROM t";
+        for (from, profile, rolled_back) in cases {
+            view.update(cx, |view, _| {
+                view.context.profile = profile.clone();
+                let run = view.run_profile();
+                let sent = sqlly_intel::query::safety::apply_connection_policy_for(&run, sql);
+                assert_eq!(sent.unwrap().contains("ROLLBACK"), rolled_back, "{from}");
+                let scan = scan_file(&path, &run).unwrap();
+                assert_eq!(scan.single_refusal.is_some(), rolled_back, "{from}");
+                assert!(view.context.profile == profile, "{from}");
+            });
+        }
     }
 }

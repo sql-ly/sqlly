@@ -163,14 +163,16 @@ WHERE VARIABLE_NAME LIKE 'Threads_%' \
 ORDER BY VARIABLE_NAME";
 
 const CLICKHOUSE_ACTIVE_QUERIES: &str = "\
-SELECT query_id, user, ROUND(elapsed * 1000, 2) AS elapsed_ms, \
+SELECT query_id, user, current_database AS database_name, \
+ROUND(elapsed * 1000, 2) AS elapsed_ms, \
 read_rows, memory_usage, substring(query, 1, 300) AS query \
 FROM system.processes \
 ORDER BY elapsed DESC \
 LIMIT 50";
 
 const CLICKHOUSE_SLOW_QUERIES: &str = "\
-SELECT query_id, user, query_duration_ms, read_rows, memory_usage, \
+SELECT query_id, user, current_database AS database_name, \
+query_duration_ms, read_rows, memory_usage, \
 substring(query, 1, 300) AS query \
 FROM system.query_log \
 WHERE type = 'QueryFinish' \
@@ -328,6 +330,54 @@ pub fn activity_queries_for(db_type: DatabaseType) -> ServerActivityQueries {
     }
 }
 
+/// The columns that hold what somebody ran.
+const QUERY_TEXT: [&str; 4] = ["query", "blocked_query", "blocking_query", "waiting_query"];
+
+/// The columns that say in which database that was. Not every query above can.
+const QUERY_DATABASE: [&str; 2] = ["database_name", "schema_name"];
+
+/// The queries above keep this many characters of a text.
+const QUERY_TEXT_CHARS: usize = 300;
+
+/// What stands for a query that is not shown.
+pub(crate) const QUERY_HELD_BACK: &str = "[not shown because of the MCP table policy]";
+
+/// Leave out the text of queries that `may_show` does not accept: it names
+/// tables and quotes values of other people's work. A text that was cut may
+/// name more tables than can be seen. `may_show` gets the database of the row,
+/// if it has one, and the text. Returns how many were left out.
+pub(crate) fn hold_back_queries(
+    rows: &mut [serde_json::Value],
+    may_show: impl Fn(Option<&str>, &str) -> bool,
+) -> usize {
+    let mut held_back = 0;
+    let is =
+        |column: &str, names: &[&str]| names.iter().any(|own| column.eq_ignore_ascii_case(own));
+    for row in rows.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+        let database = row
+            .iter()
+            .find(|(column, _)| is(column, &QUERY_DATABASE))
+            .and_then(|(_, value)| value.as_str())
+            .filter(|name| !name.trim().is_empty() && *name != "NULL")
+            .map(str::to_string);
+        for (column, value) in row.iter_mut() {
+            if !is(column, &QUERY_TEXT) {
+                continue;
+            }
+            let shown = value.as_str().is_some_and(|text| {
+                text.trim().is_empty()
+                    || (text.chars().count() < QUERY_TEXT_CHARS
+                        && may_show(database.as_deref(), text))
+            });
+            if !shown {
+                *value = QUERY_HELD_BACK.into();
+                held_back += 1;
+            }
+        }
+    }
+    held_back
+}
+
 /// Render a [`ServerActivityReport`] as concise GitHub-flavored Markdown.
 pub fn format_server_activity_markdown(report: &ServerActivityReport) -> String {
     let mut out = String::new();
@@ -427,6 +477,64 @@ fn escape_md_cell(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every query of an engine that returns somebody's SQL is known to the
+    /// table lists by the name of its column.
+    #[test]
+    fn a_query_outside_the_table_lists_is_not_shown() {
+        let row = |column: &str, text: &str| serde_json::json!({ "pid": "7", column: text });
+        for column in [
+            "query",
+            "QUERY",
+            "blocked_query",
+            "blocking_query",
+            "waiting_query",
+        ] {
+            let long = format!("SELECT 1 {}", " ".repeat(QUERY_TEXT_CHARS));
+            let mut rows = vec![
+                row(column, "SELECT * FROM orders"),
+                row(column, "SELECT * FROM salaries WHERE name = 'Ada'"),
+                row(column, &long),
+                row(column, ""),
+            ];
+            let held_back = hold_back_queries(&mut rows, |_, sql| !sql.contains("salaries"));
+            assert_eq!(held_back, 2, "{column}");
+            assert_eq!(rows[0][column], "SELECT * FROM orders");
+            assert_eq!(rows[1][column], QUERY_HELD_BACK);
+            assert_eq!(rows[2][column], QUERY_HELD_BACK);
+            assert_eq!(rows[1]["pid"], "7");
+        }
+    }
+
+    #[test]
+    fn every_text_that_is_read_has_a_known_column() {
+        for engine in DatabaseType::ALL {
+            let queries = activity_queries_for(engine);
+            for sql in [
+                queries.active_queries_sql,
+                queries.lock_waits_sql,
+                queries.slow_queries_sql,
+                queries.pool_stats_sql,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                // Each text is cut to the same length, then named.
+                for (at, _) in sql
+                    .match_indices(" 300) AS ")
+                    .chain(sql.match_indices(", 300) AS "))
+                {
+                    let name = sql[at..].split(" AS ").nth(1).unwrap_or_default();
+                    let name = name.split([' ', ',']).next().unwrap_or_default();
+                    assert!(QUERY_TEXT.contains(&name), "{engine:?}: {name}");
+                }
+                let texts = ["sql_text", "DIGEST_TEXT", "INFO,", "trx_query", "query,"];
+                if texts.iter().any(|own| sql.contains(own)) {
+                    assert!(sql.contains("300) AS "), "{engine:?}: {sql}");
+                }
+            }
+        }
+    }
     use serde_json::json;
     use sqlly_intel::query::safety::classify_select_only_for;
 

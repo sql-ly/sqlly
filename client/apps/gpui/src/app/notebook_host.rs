@@ -198,20 +198,9 @@ impl AppView {
     /// The connection a notebook tab's cells inherit: the tab's pinned
     /// connection when it has one, else the active connection.
     pub(super) fn notebook_tab_choice(&self, tab_idx: usize) -> Option<ConnectionChoice> {
-        let pinned = self
-            .tabs
-            .get(tab_idx)
-            .and_then(|t| t.connection_target.as_ref())
-            .map(|target| target.profile_id);
-        match (pinned, self.active_profile.as_ref()) {
-            (Some(id), Some(active)) if active.id.0 == id => {
-                Some(ConnectionChoice::from_profile(active))
-            }
-            (Some(id), _) => ConnectionStore::global()
-                .get(id)
-                .map(|p| ConnectionChoice::from_profile(&p)),
-            (None, active) => active.map(ConnectionChoice::from_profile),
-        }
+        self.notebook_tab_profile(tab_idx)
+            .as_ref()
+            .map(ConnectionChoice::from_profile)
     }
 
     /// Push the workbench state a notebook view renders with: the inherited
@@ -463,11 +452,6 @@ impl AppView {
         target: &CellRunTarget,
         cx: &App,
     ) -> Result<ConnectionProfile, sqlly_core::DisplayMessage> {
-        let pinned = self
-            .tabs
-            .get(tab_idx)
-            .and_then(|t| t.connection_target.as_ref())
-            .map(|t| t.profile_id);
         if target.local {
             let mut profile = self
                 .tabs
@@ -480,12 +464,7 @@ impl AppView {
             crate::notebook::connection::apply_policy(&mut profile, target);
             return Ok(profile);
         }
-        let tab_profile = match pinned {
-            Some(id) if self.active_profile.as_ref().is_none_or(|p| p.id.0 != id) => {
-                ConnectionStore::global().get(id)
-            }
-            _ => self.active_profile.clone(),
-        };
+        let tab_profile = self.notebook_tab_profile(tab_idx);
         crate::notebook::connection::profile_for_target(
             target,
             |id| ConnectionStore::global().get(id),
@@ -575,7 +554,7 @@ impl AppView {
             cx.subscribe(&results, Self::handle_results_event).detach();
             nb.update(cx, |nb, cx| nb.attach_results(&cell_id, results, cx));
         }
-        self.execute_query_with_origin(
+        let refused = self.execute_or_refusal(
             tab_idx,
             super::execute::ExecuteOrigin::NotebookCell {
                 cell_id: cell_id.clone(),
@@ -598,17 +577,13 @@ impl AppView {
                     .cell_run_targets(&cell_id, &fallback_editor)
                     .map(|(_, r)| r)
             })
-            .is_some_and(|results| results.read(cx).is_running());
+            .is_some_and(|results| self.is_under_way(tab_idx, &results, cx));
         let outcome = if awaiting {
             DispatchOutcome::AwaitingApproval
         } else if running {
             DispatchOutcome::Started
         } else {
-            DispatchOutcome::NotStarted(if self.status_level == StatusLevel::Error {
-                sqlly_core::DisplayMessage::raw(self.status_message.clone())
-            } else {
-                crate::localization::deferred_text("notebook.shell.run.not_started")
-            })
+            DispatchOutcome::NotStarted(super::held_run::why_not_started(refused))
         };
         nb.update(cx, |nb, cx| nb.dispatch_result(&cell_id, outcome, cx));
     }
@@ -651,6 +626,7 @@ impl AppView {
             }
             NotebookEvent::ConvertToScriptRequested => self.convert_notebook_to_script(tab_idx, cx),
             NotebookEvent::ReloadRequested => self.reload_notebook_from_disk(tab_idx, cx),
+            NotebookEvent::CellRemoved(results) => self.cell_removed(tab_idx, results, cx),
             NotebookEvent::AiRunRequested { cell_id, consented } => {
                 self.run_notebook_ai(tab_idx, cell_id.clone(), *consented, cx)
             }
@@ -836,8 +812,15 @@ impl AppView {
                         nb.show_scan_warnings(warnings, cx);
                     }
                 });
+                // The cells shown until now do not come back.
+                #[cfg(not(target_arch = "wasm32"))]
+                self.stop_beginning_run(tab_idx);
+                if let Some(tab) = self.tabs.get_mut(tab_idx) {
+                    tab.stop_waiting_runs(|_| true);
+                }
                 if let Some(tab) = self.tabs.get_mut(tab_idx) {
                     tab.notebook = Some(view);
+                    tab.set_transaction_mode(tab.transaction_mode, cx);
                     tab.dirty = false;
                 }
                 self.sync_notebook_view(tab_idx, cx);

@@ -349,6 +349,52 @@ pub(super) enum Emptying {
     Changes(String),
 }
 
+/// The engine by its own version text: CockroachDB, YugabyteDB and Redshift can
+/// be saved as PostgreSQL connections too. What it doesn't say stays as saved.
+pub(super) async fn real_engine(sink: &mut dyn TransferSink, plan: &TransferPlan) -> DatabaseType {
+    let creates = plan.mode == TransferMode::CreateTable;
+    let matters = creates || plan.mode == TransferMode::TruncateThenInsert;
+    if !matters || plan.target.connection_kind() != ConnectionKind::PostgresWire {
+        return plan.target;
+    }
+    let rows = sink.query("SELECT version()").await.unwrap_or_default();
+    let version = rows.first().and_then(|row| row.first()).and_then(text);
+    let version = version.unwrap_or_default();
+    if version.starts_with("CockroachDB") {
+        DatabaseType::CockroachDb
+    } else if version.contains("-YB-") {
+        DatabaseType::YugabyteDb
+    } else if version.contains("Redshift") {
+        DatabaseType::Redshift
+    } else {
+        plan.target
+    }
+}
+
+/// 1 when the storage engine of a MySQL table keeps transactions.
+fn has_transactions(schema: &str, table: &str) -> String {
+    format!(
+        "(SELECT COUNT(*) FROM information_schema.TABLES t JOIN information_schema.ENGINES e \
+         ON e.ENGINE = t.ENGINE WHERE t.TABLE_SCHEMA = {schema} AND t.TABLE_NAME = {table} \
+         AND e.TRANSACTIONS = 'YES')"
+    )
+}
+
+/// Whether a rollback surely takes rows out of this MySQL table again. Not
+/// for a view, or for a table that the server doesn't show.
+pub(super) async fn takes_rows_back(
+    sink: &mut dyn TransferSink,
+    schema: Option<&str>,
+    table: &str,
+) -> bool {
+    let literal = |text: &str| DatabaseType::MySql.string_literal(text);
+    let schema = schema.map_or("DATABASE()".to_string(), literal);
+    let sql = format!("SELECT {}", has_transactions(&schema, &literal(table)));
+    let rows = sink.query(&sql).await.unwrap_or_default();
+    let found = rows.first().and_then(|row| row.first()).and_then(text);
+    found.as_deref() == Some("1")
+}
+
 /// `DELETE` follows foreign keys and fires triggers, which `TRUNCATE` does
 /// not. It is only used where the login sees that there are none. A key to the
 /// table itself would refuse the `DELETE`, depending on the order of the rows.
@@ -371,11 +417,10 @@ pub(super) async fn emptying(
     if let Some(child) = children.first().and_then(|row| row.first()).and_then(text) {
         return Ok(Emptying::Changes(child));
     }
+    let transactions = has_transactions(&schema, &table);
     let safe = sink
         .query(&format!(
-            "SELECT (SELECT COUNT(*) FROM information_schema.TABLES t JOIN information_schema.ENGINES e \
-             ON e.ENGINE = t.ENGINE WHERE t.TABLE_SCHEMA = {schema} AND t.TABLE_NAME = {table} \
-             AND e.TRANSACTIONS = 'YES') = 1 \
+            "SELECT {transactions} = 1 \
              AND NOT EXISTS (SELECT 1 FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA = {schema} \
              AND EVENT_OBJECT_TABLE = {table} AND EVENT_MANIPULATION = 'DELETE') \
              AND NOT EXISTS (SELECT 1 FROM information_schema.REFERENTIAL_CONSTRAINTS \

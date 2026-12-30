@@ -10,9 +10,23 @@ fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_sqlly-cli"))
 }
 
+/// The provisioned connections of whoever runs the tests must not take part. Changing HOME or
+/// APPDATA is no way to do that: on Windows it does not move the folder they are in.
+fn without_own_connections(cmd: &mut Command) {
+    use sqlly_core::provisioning::{CONNECTION_ENV_PREFIX, PROVISIONED_FILE_ENV};
+    let none = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/no-connections.json");
+    cmd.env(PROVISIONED_FILE_ENV, none);
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with(CONNECTION_ENV_PREFIX) {
+            cmd.env_remove(key);
+        }
+    }
+}
+
 fn run(args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
     let mut cmd = Command::new(bin());
     cmd.args(args);
+    without_own_connections(&mut cmd);
     for (key, value) in env {
         cmd.env(key, value);
     }
@@ -93,6 +107,49 @@ fn help_matches_snapshot() {
 fn usage_error_exits_2() {
     let (status, _, _) = run(&["query"], &[]);
     assert_eq!(status, 2);
+}
+
+/// On Windows the environment does not move the folder the marker is in.
+#[cfg(unix)]
+#[test]
+fn an_unfinished_reset_refuses_to_save_and_still_reads() {
+    let home = tempfile::tempdir().unwrap();
+    let home_path = home.path().to_string_lossy().to_string();
+    let data = if cfg!(target_os = "macos") {
+        home.path().join("Library/Application Support")
+    } else {
+        home.path().join("data")
+    };
+    let data_path = data.to_string_lossy().to_string();
+    let env = [
+        ("HOME", home_path.as_str()),
+        ("XDG_DATA_HOME", data_path.as_str()),
+        ("XDG_CONFIG_HOME", data_path.as_str()),
+        ("SQLLY_REPORT_SERVERS_DIR", ""),
+    ];
+    fs::create_dir_all(&data).unwrap();
+    let marker = data.join(".sqlly-reset-pending");
+    fs::write(&marker, "reset pending").unwrap();
+
+    let remove = ["--json", "ssrs", "servers", "remove", "none"];
+    let (status, stdout, _) = run(&remove, &env);
+    let value: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(status, 1);
+    assert_eq!(value["error"]["code"], "reset_pending");
+
+    let (status, stdout, stderr) = run(&["mcp"], &env);
+    assert_eq!((status, stdout.as_str()), (1, ""));
+    assert!(stderr.contains("Clear all data"), "{stderr}");
+
+    let (status, _, stderr) = run(&["ssrs", "servers", "list"], &env);
+    assert_eq!(status, 0, "{stderr}");
+    assert_eq!(fs::read(&marker).unwrap(), b"reset pending");
+
+    // What a finished cleanup leaves when it could not remove the marker.
+    fs::write(&marker, "reset done").unwrap();
+    let (_, stdout, _) = run(&remove, &env);
+    let value: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(value["error"]["code"], "usage");
 }
 
 #[test]
@@ -201,6 +258,94 @@ fn write_on_production_refused_even_with_allow_writes() {
     assert_eq!(status, 3);
     let value: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(value["error"]["code"], "policy_refused");
+}
+
+/// A client, project or environment that allows SELECT only hands that to its
+/// connections: nothing is written to them, and reading works as before.
+#[test]
+fn an_inherited_select_only_rule_stops_every_write() {
+    let on = serde_json::json!({ "only_allow_select": true });
+    for rule in ["none", "clients", "projects", "environments"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        let (kept, open) = (dir.path().join("kept.db"), dir.path().join("open.db"));
+        seed_sqlite_db(&kept);
+        seed_sqlite_db(&open);
+        let mut guarded = sqlite_profile("guarded", &kept, ConnectionEnvironment::Staging);
+        guarded.client = Some("Acme".into());
+        guarded.project = Some("Acme".into());
+        let mut store = serde_json::json!({
+            "version": 1,
+            "profiles": [guarded, sqlite_profile("open", &open, ConnectionEnvironment::Dev)],
+        });
+        let name = if rule == "environments" {
+            "Staging"
+        } else {
+            "Acme"
+        };
+        if rule != "none" {
+            let id = uuid::Uuid::new_v4();
+            store[rule] = serde_json::json!([{ "id": id, "name": name, "safety": on }]);
+        }
+        fs::write(path("connections.json"), store.to_string()).unwrap();
+        fs::write(path("add.sql"), "INSERT INTO t VALUES (3, 'x');").unwrap();
+        fs::write(path("read.sql"), "SELECT a FROM t;").unwrap();
+        fs::write(path("shop.dump"), "PGDMP").unwrap();
+        let file = path("connections.json");
+        let env = [("SQLLY_CONNECTIONS_FILE", file.as_str())];
+        let rows = |db: &Path, table: &str| -> i64 {
+            let conn = rusqlite::Connection::open(db).unwrap();
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        let transfer = |from: &str, to: &str| {
+            let args = ["transfer", from, "--target-profile", to];
+            let what = ["--mode", "append", "--table", "main.t"];
+            run(&[&args[..], &what[..]].concat(), &env)
+        };
+        let guarded = rule != "none";
+        let named = |(status, stdout, stderr): (i32, String, String), code: i32| {
+            let said = format!("{stdout}{stderr}");
+            let refused = said.contains("SELECT only") && said.contains("client, project or");
+            assert_eq!(refused, guarded, "{rule}: {said}");
+            assert!(!guarded || status == code, "{rule}: {status} {said}");
+        };
+
+        let (add, read) = (path("add.sql"), path("read.sql"));
+        named(run(&["run-file", "guarded", "--file", &add], &env), 1);
+        assert_eq!(rows(&kept, "t"), if guarded { 2 } else { 3 }, "{rule}");
+        let delete = ["--sql", "DELETE FROM t WHERE a = 3", "--allow-writes"];
+        named(run(&[&["query", "guarded"], &delete[..]].concat(), &env), 3);
+        assert_eq!(rows(&kept, "t"), 2, "{rule}");
+        named(transfer("open", "guarded"), 3);
+        assert_eq!(rows(&kept, "t"), if guarded { 2 } else { 4 }, "{rule}");
+        let dump = path("shop.dump");
+        named(run(&["restore-file", "guarded", "main", &dump], &env), 3);
+        let import = ["bacpac", "import", &dump, "--connection", "guarded"];
+        let import = [&import[..], &["--database", "Shop"]].concat();
+        named(run(&import, &env), 3);
+
+        for args in [
+            vec!["run-file", "guarded", "--file", &read],
+            vec!["query", "guarded", "--sql", "SELECT a FROM t"],
+            vec![
+                "query",
+                "guarded",
+                "--sql",
+                "SELECT a FROM t",
+                "--allow-writes",
+            ],
+            vec!["dump-database", "guarded", "main", &path("out.sql")],
+        ] {
+            let (status, stdout, stderr) = run(&args, &env);
+            assert_eq!(status, 0, "{rule} {args:?}: {stdout}{stderr}");
+        }
+        let (status, stdout, stderr) = transfer("guarded", "open");
+        assert_eq!(status, 0, "{rule}: {stdout}{stderr}");
+        assert!(rows(&open, "t") > 2, "{rule}");
+    }
 }
 
 #[test]
@@ -492,6 +637,290 @@ fn publish_profiles_round_trip_without_secrets() {
     assert_eq!(status, 0);
     assert!(!dir.join("Nightly.publish.xml").exists());
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Through a tunnel or a relay, an address is another server than without one.
+#[test]
+fn access_review_goes_through_the_tunnel_or_not_at_all() {
+    use sqlly_core::connection::{ConnectionRoute, TunnelProfile};
+    let dir = std::env::temp_dir().join(format!("sqlly-review-{}", uuid::Uuid::new_v4()));
+    let store = dir.join("connections.json");
+    let tunnel = uuid::Uuid::new_v4();
+    let connection = |name: &str| {
+        let mut p = sqlite_profile(name, Path::new("127.0.0.1"), ConnectionEnvironment::Local);
+        p.database_type = DatabaseType::Postgres;
+        p.port = 1;
+        p
+    };
+    let mut good = connection("good");
+    good.tunnel_profile = Some(tunnel);
+    let mut lost = connection("lost");
+    lost.tunnel_profile = Some(uuid::Uuid::new_v4());
+    let mut relayed = connection("relayed");
+    relayed.route = ConnectionRoute::ViaRelay {
+        relay_device_id: "device".to_string(),
+        pair_id: "pair".to_string(),
+        relay_hint: None,
+    };
+    let chain = serde_json::from_value(serde_json::json!({
+        "ssh": {
+            "target": { "host": "127.0.0.1", "port": 1, "username": "u", "auth": "Agent" },
+        },
+    }))
+    .expect("tunnel shape");
+    let tunnels = vec![TunnelProfile {
+        id: tunnel,
+        name: "bastion".to_string(),
+        chain,
+    }];
+    fs::create_dir_all(&dir).unwrap();
+    let json = serde_json::json!({
+        "version": 1, "profiles": [good, lost, relayed], "tunnel_profiles": tunnels,
+    });
+    fs::write(&store, json.to_string()).unwrap();
+    let store = store.to_string_lossy().to_string();
+    let env = [("SQLLY_CONNECTIONS_FILE", store.as_str())];
+    let collect = |name: &str| {
+        let output = dir.join(format!("{name}.json"));
+        let path = output.to_string_lossy().to_string();
+        let args = [
+            "access-review",
+            "collect",
+            "--connection",
+            name,
+            "--name",
+            "Q4",
+            "--output",
+            &path,
+        ];
+        let (status, _, stderr) = run(&args, &env);
+        (status, fs::read_to_string(&output).ok(), stderr)
+    };
+    let results = (collect("lost"), collect("relayed"), collect("good"));
+    let _ = fs::remove_dir_all(&dir);
+    for (status, written, stderr) in [&results.0, &results.1] {
+        assert_eq!(*status, 2, "{stderr}");
+        assert!(written.is_none());
+    }
+    let (status, written, stderr) = results.2;
+    assert_eq!(status, 5, "{stderr}");
+    let written = written.expect("a review that says what failed");
+    assert!(written.contains("127.0.0.1:1 via ssh 127.0.0.1:1"));
+}
+
+/// A saved "always roll back", on the connection or handed down to it.
+struct RollbackStore {
+    dir: tempfile::TempDir,
+    file: String,
+}
+
+impl RollbackStore {
+    fn new(rule: &str, database_type: DatabaseType) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("shop.db");
+        seed_sqlite_db(&db);
+        let mut profile = sqlite_profile("shop", &db, ConnectionEnvironment::Staging);
+        profile.database_type = database_type;
+        if database_type != DatabaseType::Sqlite {
+            profile.server = "127.0.0.1".into();
+            profile.port = 1;
+        }
+        profile.client = Some("Acme".into());
+        profile.project = Some("Acme".into());
+        profile.auto_wrap_rollback = rule == "own";
+        let mut store = serde_json::json!({ "version": 1, "profiles": [profile] });
+        if ["clients", "projects", "environments"].contains(&rule) {
+            let name = if rule == "environments" {
+                "Staging"
+            } else {
+                "Acme"
+            };
+            let safety = serde_json::json!({ "use_outer_transaction_rollback_scope": true });
+            let id = uuid::Uuid::new_v4();
+            store[rule] = serde_json::json!([{ "id": id, "name": name, "safety": safety }]);
+        }
+        let file = dir.path().join("connections.json");
+        fs::write(&file, store.to_string()).unwrap();
+        let file = file.to_string_lossy().into_owned();
+        Self { dir, file }
+    }
+
+    fn run(&self, args: &[&str]) -> (i32, String, String) {
+        run(args, &[("SQLLY_CONNECTIONS_FILE", self.file.as_str())])
+    }
+
+    fn run_file(&self, sql: &str, more: &[&str]) -> (i32, String, String) {
+        let script = self.dir.path().join("script.sql");
+        fs::write(&script, sql).unwrap();
+        let script = script.to_string_lossy().into_owned();
+        self.run(&[&["--json", "run-file", "shop", "--file", &script], more].concat())
+    }
+
+    /// The rows of `t`: how many, and the sum of `a`.
+    fn rows(&self) -> (i64, i64) {
+        let conn = rusqlite::Connection::open(self.dir.path().join("shop.db")).unwrap();
+        conn.query_row("SELECT count(*), sum(a) FROM t", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap()
+    }
+}
+
+fn json_of(stdout: &str) -> serde_json::Value {
+    serde_json::from_str(stdout.trim()).unwrap_or_else(|error| panic!("{error}: {stdout}"))
+}
+
+const ROLLBACK_NOTE: &str = "\"always roll back\"";
+
+/// "Always roll back" counts for `query --allow-writes` the same way from the
+/// connection, its client, its project or its environment.
+#[test]
+fn query_follows_always_roll_back_from_every_level() {
+    let update = "UPDATE t SET a = a + 10";
+    for rule in ["none", "clients", "projects", "environments", "own"] {
+        let on = rule != "none";
+        let whole: &[&str] = &["--json"];
+        let streamed: &[&str] = &["--format", "csv"];
+        for format in [whole, streamed] {
+            let store = RollbackStore::new(rule, DatabaseType::Sqlite);
+            let saved = fs::read(&store.file).unwrap();
+            let query = |sql: &str| {
+                let args = ["query", "shop", "--sql", sql, "--allow-writes"];
+                store.run(&[&args[..], format].concat())
+            };
+            let (status, stdout, stderr) = query(update);
+            assert_eq!(status, 0, "{rule} {format:?}: {stdout}{stderr}");
+            assert_eq!(store.rows(), if on { (2, 3) } else { (2, 23) }, "{rule}");
+            assert_eq!(stderr.contains(ROLLBACK_NOTE), on, "{rule}: {stderr}");
+            assert!(!stdout.contains(ROLLBACK_NOTE), "{rule}: {stdout}");
+
+            let (status, stdout, stderr) = query("SELECT count(*) AS n FROM t");
+            assert_eq!(status, 0, "{rule} {format:?}: {stdout}{stderr}");
+            assert_eq!(stderr.contains(ROLLBACK_NOTE), on, "{rule}: {stderr}");
+
+            let before = store.rows();
+            let (status, stdout, stderr) = query("DELETE FROM t; COMMIT");
+            assert_ne!(status, 0, "{rule} {format:?}: {stdout}{stderr}");
+            if on {
+                assert_eq!(store.rows(), before, "{rule}");
+                let said = format!("{stdout}{stderr}");
+                assert!(said.contains("contains COMMIT"), "{rule}: {said}");
+            }
+            assert_eq!(fs::read(&store.file).unwrap(), saved, "{rule}");
+        }
+    }
+}
+
+/// `run-file` rolls every statement back by itself under the rule, whichever
+/// level it is set on.
+#[test]
+fn run_file_follows_always_roll_back_from_every_level() {
+    for rule in ["none", "clients", "projects", "environments", "own"] {
+        let on = rule != "none";
+        let store = RollbackStore::new(rule, DatabaseType::Sqlite);
+        let saved = fs::read(&store.file).unwrap();
+        let rows = |changed| if on { (2, 3) } else { changed };
+
+        let (status, stdout, stderr) = store.run_file("UPDATE t SET a = a + 10;", &[]);
+        assert_eq!(status, 0, "{rule}: {stdout}{stderr}");
+        assert_eq!(json_of(&stdout)["data"]["units_done"], 1, "{rule}");
+        assert_eq!(store.rows(), rows((2, 23)), "{rule}");
+        assert_eq!(stderr.contains(ROLLBACK_NOTE), on, "{rule}: {stderr}");
+        assert!(!stdout.contains(ROLLBACK_NOTE), "{rule}: {stdout}");
+
+        let (status, stdout, stderr) = store.run_file("SELECT a FROM t;", &[]);
+        assert_eq!(status, 0, "{rule}: {stdout}{stderr}");
+
+        // After a failed statement SQLite's transaction stays open until the
+        // run ends: a good one after it fails under the rule, and is not kept.
+        let script = "INSERT INTO nowhere VALUES (1);\nINSERT INTO t VALUES (7, 'x');";
+        let (status, stdout, stderr) = store.run_file(script, &["--on-error", "continue"]);
+        assert_eq!(status, 1, "{rule}: {stdout}{stderr}");
+        let data = &json_of(&stdout)["data"];
+        let failed = if on { 2 } else { 1 };
+        assert_eq!(data["units_failed"], failed, "{rule}: {stdout}");
+        assert_eq!(data["units_done"], 2 - failed, "{rule}: {stdout}");
+        assert_eq!(store.rows(), rows((3, 30)), "{rule}");
+
+        let script = "CREATE TABLE later(a INTEGER);\nINSERT INTO later VALUES (1);";
+        let (status, stdout, stderr) = store.run_file(script, &[]);
+        assert_eq!(status, i32::from(on), "{rule}: {stdout}{stderr}");
+        assert_eq!(
+            json_of(&stdout)["data"]["units_done"],
+            if on { 1 } else { 2 }
+        );
+
+        if on {
+            let script = "INSERT INTO t VALUES (8, 'y');\nCOMMIT;";
+            let (status, stdout, stderr) = store.run_file(script, &["--on-error", "continue"]);
+            assert_eq!(status, 1, "{rule}: {stdout}{stderr}");
+            assert_eq!(json_of(&stdout)["data"]["units_failed"], 1, "{rule}");
+            assert!(stdout.contains("contains COMMIT"), "{rule}: {stdout}");
+            assert_eq!(store.rows(), (2, 3), "{rule}");
+        }
+
+        let single = ["--transaction", "single"];
+        let (status, stdout, stderr) = store.run_file("DELETE FROM t;", &single);
+        assert_eq!(status != 0, on, "{rule}: {stdout}{stderr}");
+        let said = format!("{stdout}{stderr}");
+        assert_eq!(said.contains("rolls back every statement"), on, "{said}");
+        assert_eq!(fs::read(&store.file).unwrap(), saved, "{rule}");
+    }
+}
+
+/// An inherited rule gives what the connection's own gives: exit code, output
+/// and data afterwards.
+#[test]
+fn an_inherited_always_roll_back_does_what_the_own_rule_does() {
+    let outcomes = ["own", "clients", "projects", "environments"].map(|rule| {
+        let store = RollbackStore::new(rule, DatabaseType::Sqlite);
+        let mut seen = Vec::new();
+        for sql in [
+            "UPDATE t SET a = a + 10",
+            "SELECT a, b FROM t ORDER BY a",
+            "INSERT INTO nowhere VALUES (1)",
+            "CREATE TABLE later(a INTEGER)",
+            "DELETE FROM t; COMMIT",
+        ] {
+            let query = ["query", "shop", "--format", "csv", "--allow-writes"];
+            let (status, stdout, stderr) = store.run(&[&query[..], &["--sql", sql]].concat());
+            seen.push((sql, status, stdout, stderr, store.rows()));
+            let (status, stdout, stderr) = store.run_file(sql, &[]);
+            let mut result = json_of(&stdout);
+            result["data"]["elapsed_ms"] = 0.into();
+            assert!(stderr.contains(ROLLBACK_NOTE), "{rule}: {stderr}");
+            seen.push((sql, status, result.to_string(), String::new(), store.rows()));
+        }
+        seen
+    });
+    for inherited in &outcomes[1..] {
+        assert_eq!(inherited, &outcomes[0]);
+    }
+}
+
+/// ClickHouse has no transactions: under an inherited rule a read goes to the
+/// server without it, a write goes with it, and `run-file` does not start.
+#[test]
+fn clickhouse_reads_under_an_inherited_always_roll_back() {
+    for rule in ["clients", "projects", "environments"] {
+        let store = RollbackStore::new(rule, DatabaseType::ClickHouse);
+        let query = |sql: &str| {
+            let (status, stdout, stderr) =
+                store.run(&["--json", "query", "shop", "--sql", sql, "--allow-writes"]);
+            assert_ne!(status, 0, "nothing listens there: {stdout}{stderr}");
+            format!("{stdout}{stderr}")
+        };
+        let said = query("SELECT 1");
+        assert!(said.contains("cannot reach"), "{rule}: {said}");
+        assert!(!said.contains(ROLLBACK_NOTE), "{rule}: {said}");
+        let said = query("ALTER TABLE t DELETE WHERE a = 1");
+        assert!(said.contains(ROLLBACK_NOTE), "{rule}: {said}");
+
+        let (status, stdout, stderr) = store.run_file("SELECT 1;", &[]);
+        assert_eq!(status, 3, "{rule}: {stdout}{stderr}");
+        assert_eq!(json_of(&stdout)["error"]["code"], "policy_refused");
+        assert!(stdout.contains("no transactions"), "{rule}: {stdout}");
+    }
 }
 
 /// DDL commits at once, so "rolled back" would not be true of it.

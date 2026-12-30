@@ -4,6 +4,7 @@ use arrow_array::{
 };
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 
+use super::csv_nested::CellErrors;
 use super::export::ExportOptions;
 use super::import::{
     ImportInspectionOptions, ImportOptions, ImportRejection, RejectionPolicy, RejectionReason,
@@ -134,9 +135,16 @@ pub(super) fn validate_limits(rows: u64, bytes: u64, batch_rows: usize) -> Resul
 /// single pass with zero per-row allocations. Only columns that actually
 /// contain a violation are visited row-by-row to emit exact row-ordered
 /// rejections.
+///
+/// `cell_errors` holds the cells that could not be read, by row of the batch
+/// this one starts at row `cell_offset` of. Their rows are rejected first,
+/// with the reading error rather than as a null.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn validate_import_rows(
     batch: &RecordBatch,
     schema: &Schema,
+    cell_errors: &CellErrors,
+    cell_offset: usize,
     first_row: u64,
     policy: RejectionPolicy,
     detail_limit: usize,
@@ -161,7 +169,11 @@ pub(super) fn validate_import_rows(
         }
     }
 
-    if failing_columns.is_empty() {
+    let has_cell_errors = cell_errors
+        .range(cell_offset..cell_offset + num_rows)
+        .next()
+        .is_some();
+    if failing_columns.is_empty() && !has_cell_errors {
         return Ok(Some(BatchValidation::AllValid));
     }
 
@@ -169,8 +181,13 @@ pub(super) fn validate_import_rows(
     let mut valid_count = num_rows;
     let mut rejected_any = false;
     for (row, row_is_valid) in valid.iter_mut().enumerate() {
-        let mut rejection = None;
+        let mut rejection = cell_errors
+            .get(&(cell_offset + row))
+            .map(|error| (error.column.clone(), error.reason, error.message.clone()));
         for &(_, field, array, ref vector_validator) in &failing_columns {
+            if rejection.is_some() {
+                break;
+            }
             if !field.is_nullable() && array.is_null(row) {
                 rejection = Some((
                     field.name().clone(),
@@ -456,7 +473,7 @@ mod tests {
     };
     use arrow_schema::{DataType, Field, Fields, Schema};
 
-    use super::{RejectionLog, validate_import_rows};
+    use super::{CellErrors, RejectionLog, validate_import_rows};
     use crate::transfer::import::{RejectionPolicy, RejectionReason};
 
     #[test]
@@ -507,6 +524,8 @@ mod tests {
         let outcome = validate_import_rows(
             &batch,
             &reviewed_schema,
+            &Default::default(),
+            0,
             0,
             RejectionPolicy::RejectImport,
             10,
@@ -516,5 +535,48 @@ mod tests {
         assert!(outcome.is_none());
         assert_eq!(details.len(), 1);
         assert_eq!(details[0].reason, RejectionReason::VectorDimension);
+    }
+
+    /// Cell errors are counted from the start of the projected batch, so a
+    /// later slice of it must look them up at its own offset.
+    #[test]
+    fn cell_errors_reject_the_right_row_of_a_later_slice() {
+        let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, true)]));
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![Arc::new(arrow_array::Int32Array::from(vec![7, 8, 9])) as ArrayRef],
+        )
+        .unwrap();
+        let error = |message: &str| crate::transfer::csv_nested::CellError {
+            column: "v".to_owned(),
+            reason: RejectionReason::InvalidValue,
+            message: message.to_owned(),
+        };
+        // Rows 2 to 4 of the parent batch: only the error at 3 is in range.
+        let errors = CellErrors::from([(1, error("before")), (3, error("inside"))]);
+        let mut rejected_rows = 0;
+        let mut details = Vec::new();
+        let mut truncated = false;
+        let mut log = RejectionLog {
+            rejected_rows: &mut rejected_rows,
+            quarantined_rows: None,
+            rejections: &mut details,
+            truncated: &mut truncated,
+        };
+        validate_import_rows(
+            &batch,
+            &schema,
+            &errors,
+            2,
+            102,
+            RejectionPolicy::QuarantineRows,
+            10,
+            &mut log,
+        )
+        .unwrap();
+        assert_eq!(rejected_rows, 1);
+        assert_eq!(details.len(), 1);
+        assert_eq!(details[0].message, "inside");
+        assert_eq!(details[0].row, 103);
     }
 }

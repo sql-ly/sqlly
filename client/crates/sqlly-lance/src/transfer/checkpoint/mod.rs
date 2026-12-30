@@ -189,6 +189,13 @@ where
     .await
 }
 
+/// Whether run `run_id` was started with this same review.
+pub fn review_matches_run(reviewed: &ReviewedImport, run_id: &str) -> Result<bool> {
+    let paths = RunPaths::new(reviewed, run_id)?;
+    let checkpoint = read_checkpoint(&paths.checkpoint)?;
+    Ok(checkpoint.review_fingerprint == review_fingerprint(reviewed))
+}
+
 /// Resumes run `run_id` from its last checkpoint. `reviewed` must come from a
 /// fresh inspection of the same unchanged source with the same review.
 pub async fn resume_chunked_import<F>(
@@ -452,7 +459,7 @@ where
             report.failure = Some(format!("invalid Arrow input: {error}"));
             return Ok(());
         }
-        let projected = match projector.project(&batch) {
+        let (projected, cell_errors) = match projector.project(&batch) {
             Ok(projected) => projected,
             Err(error) => {
                 report.status = ChunkedImportStatus::Aborted;
@@ -480,6 +487,8 @@ where
         let validation = validate_import_rows(
             &projected,
             &reviewed.review.schema,
+            &cell_errors,
+            0,
             first_row,
             reviewed.review.rejection_policy,
             options.rejection_detail_limit,

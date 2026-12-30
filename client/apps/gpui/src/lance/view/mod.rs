@@ -230,7 +230,6 @@ pub struct LanceTableView {
     distance_max_input: Entity<InputState>,
     copied_code_status: Option<String>,
     vector_select: Entity<SelectState<Vec<String>>>,
-    metric_select: Entity<SelectState<Vec<String>>>,
     mode_select: Entity<SelectState<Vec<String>>>,
     selects_dirty: bool,
     syncing_selects: bool,
@@ -412,14 +411,6 @@ impl LanceTableView {
             ))
         });
         let vector_select = cx.new(|cx| SelectState::new(Vec::<String>::new(), None, window, cx));
-        let metric_select = cx.new(|cx| {
-            SelectState::new(
-                vec!["L2".to_string(), "Cosine".to_string(), "Dot".to_string()],
-                Some(IndexPath::new(0)),
-                window,
-                cx,
-            )
-        });
         let mode_select = cx.new(|cx| {
             SelectState::new(
                 crate::localization::select_labels(window, cx, || {
@@ -555,29 +546,6 @@ impl LanceTableView {
                 };
                 if this.form.vector_column.as_ref() != Some(&column) {
                     this.form.vector_column = Some(column);
-                    this.invalidate_search(cx);
-                }
-            },
-        ));
-        subscriptions.push(cx.subscribe_in(
-            &metric_select,
-            window,
-            |this, select, event: &SelectEvent<Vec<String>>, _window, cx| {
-                let SelectEvent::Confirm(Some(_)) = event else {
-                    return;
-                };
-                if this.syncing_selects {
-                    return;
-                }
-                let Some(metric) = select
-                    .read(cx)
-                    .selected_index(cx)
-                    .and_then(|index| super::view_support::metric_at(index.row))
-                else {
-                    return;
-                };
-                if this.form.metric != metric {
-                    this.form.metric = metric;
                     this.invalidate_search(cx);
                 }
             },
@@ -729,7 +697,6 @@ impl LanceTableView {
             distance_max_input,
             copied_code_status: None,
             vector_select,
-            metric_select,
             mode_select,
             selects_dirty: true,
             syncing_selects: false,
@@ -754,8 +721,9 @@ impl LanceTableView {
         };
         this.role_overrides = roles::semantic_role_overrides(this.profile.id.0, &this.table);
         let localization_sub =
-            op_host::observe_localization_changed(window, cx, |this: &mut Self, _window, cx| {
+            op_host::observe_localization_changed(window, cx, |this: &mut Self, window, cx| {
                 this.relocalize_grids(cx);
+                this.relocalize_saved_profiles(window, cx);
             });
         this._subscriptions.push(localization_sub);
         this

@@ -284,6 +284,8 @@ fn connection_facts(choice: Option<&ConnectionChoice>) -> ConnectionFacts {
         allow_local_materialize: false,
         // The production guard decides when the query runs.
         writes_unlocked: true,
+        // Only asked about what an AI proposes.
+        ai_may_read_files: false,
     }
 }
 
@@ -629,7 +631,7 @@ impl NotebookView {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub(super) fn recent_audit(limit: usize) -> Vec<AuditEvent> {
+pub(crate) fn recent_audit(limit: usize) -> Vec<AuditEvent> {
     sqlly_services::notebook_security::audit::AuditLog::new(audit_dir()).recent(limit)
 }
 

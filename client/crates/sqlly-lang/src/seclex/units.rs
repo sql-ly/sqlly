@@ -154,6 +154,18 @@ pub fn split_top_level(sql: &str, engine: LexEngine) -> Vec<(usize, usize)> {
     out
 }
 
+/// Whether `sql` holds a data change in parentheses, for the two engines whose
+/// units are cut by statement: `WITH a AS (DELETE …) SELECT …` is one unit
+/// there, but more than one change. Always `false` for the others.
+pub fn unit_holds_nested_change(sql: &str, db: DatabaseType) -> bool {
+    let dialect = match db.connection_kind() {
+        ConnectionKind::DuckDbFile => Dialect::Postgres,
+        ConnectionKind::HranaHttp => Dialect::Sqlite,
+        _ => return false,
+    };
+    !crate::sqllex::nested_changes(sql, dialect).is_empty()
+}
+
 /// libSQL: `;`-separated statements (SQLite reading), with a `CREATE
 /// TRIGGER` body's inner statements kept with their trigger — Hrana refuses a
 /// request holding two statements, so the body must travel whole.

@@ -671,3 +671,185 @@ fn option_overrides_reflect_linear_weight_and_reranker_in_hybrid_mode() {
     assert_eq!(vector.linear_weight, None);
     assert_eq!(vector.reranker, None);
 }
+
+#[test]
+fn a_binary_column_offers_only_hamming_in_every_vector_mode() {
+    let indexes = list(vec![index(
+        "bits_idx",
+        "IVF_FLAT",
+        "bits",
+        serde_json::json!({"metric_type": "HAMMING"}),
+    )]);
+    for execution in [SearchMode::Exact, SearchMode::Approximate] {
+        let choice = column_metrics(
+            true,
+            Some(&indexes),
+            Some("bits"),
+            execution,
+            PlaygroundMode::Vector,
+        );
+        assert_eq!(choice.allowed, [DistanceMetric::Hamming]);
+        assert_eq!(choice.note, MetricNote::BinaryColumn);
+        // The form's Hamming default stays; a float metric moves to it.
+        for current in [DistanceMetric::Hamming, DistanceMetric::L2] {
+            assert_eq!(choice.resolve(current), Some(DistanceMetric::Hamming));
+        }
+    }
+    let float = column_metrics(
+        false,
+        None,
+        Some("embedding"),
+        SearchMode::Exact,
+        PlaygroundMode::Vector,
+    );
+    assert!(!float.allowed.contains(&DistanceMetric::Hamming));
+    let text = column_metrics(
+        true,
+        None,
+        None,
+        SearchMode::Exact,
+        PlaygroundMode::FullText,
+    );
+    assert_eq!(text.note, MetricNote::NotUsed);
+}
+
+#[test]
+fn a_saved_hybrid_search_keeps_its_fusion_and_reranker_but_no_key() {
+    let draft = PlaygroundDraft {
+        mode: PlaygroundMode::Hybrid,
+        text_query: "coffee".into(),
+        text_column: Some("body".into()),
+        fusion_strategy: PlaygroundFusionStrategy::Linear,
+        vector_weight: "0.7".into(),
+        reranker_provider: PlaygroundRerankerProvider::BgeLocal,
+        reranker_model: "my-model".into(),
+        reranker_endpoint: "http://127.0.0.1:9000/rerank".into(),
+        reranker_top_n: "3".into(),
+        reranker_api_key: "secret".into(),
+        ..PlaygroundDraft::default()
+    };
+    let saved = SavedSearch::new(
+        "tuned",
+        "c",
+        "chunks",
+        Some(3),
+        saved_config(&draft, &snapshot()),
+        saved_inputs(&draft, &snapshot()),
+        true,
+    )
+    .unwrap();
+    let json = serde_json::to_string(&saved).unwrap();
+    assert!(!json.contains("secret"));
+    let loaded = load_saved(&serde_json::from_str(&json).unwrap(), RerunVersion::Pinned).draft;
+    assert_eq!(
+        loaded,
+        PlaygroundDraft {
+            reranker_api_key: String::new(),
+            ..draft
+        }
+    );
+}
+
+#[test]
+fn every_reranker_provider_survives_being_stored() {
+    for provider in PLAYGROUND_RERANKER_PROVIDERS {
+        let restored = provider
+            .stored_name()
+            .and_then(PlaygroundRerankerProvider::from_stored_name);
+        assert_eq!(
+            restored.unwrap_or(PlaygroundRerankerProvider::None),
+            provider
+        );
+    }
+}
+
+#[test]
+fn reranker_top_n_is_optional_and_must_be_positive() {
+    let mut draft = PlaygroundDraft {
+        reranker_provider: PlaygroundRerankerProvider::Cohere,
+        ..PlaygroundDraft::default()
+    };
+    // Copied code never needs the key, so a missing one is no error.
+    let metadata = draft.reranker_metadata().unwrap().unwrap();
+    assert_eq!(
+        (metadata.provider.as_str(), metadata.top_n),
+        ("cohere", None)
+    );
+    draft.reranker_top_n = " 5 ".into();
+    assert_eq!(draft.reranker_top_n(), Ok(Some(5)));
+    for bad in ["0", "-1", "2.5", "five"] {
+        draft.reranker_top_n = bad.into();
+        assert_eq!(
+            draft.reranker_metadata(),
+            Err(PlaygroundError::RerankerTopN)
+        );
+    }
+}
+
+#[test]
+fn switching_reranker_never_keeps_anything_of_the_old_provider() {
+    for to in PLAYGROUND_RERANKER_PROVIDERS {
+        let mut draft = PlaygroundDraft {
+            reranker_provider: PlaygroundRerankerProvider::Cohere,
+            reranker_endpoint: "https://cohere-proxy.example/rerank".into(),
+            reranker_model: "mine".into(),
+            reranker_api_key: "typed-key".into(),
+            ..PlaygroundDraft::default()
+        };
+        draft.switch_reranker(to);
+        assert_eq!(draft.reranker_provider, to);
+        assert_eq!(draft.reranker_api_key, "");
+        assert_eq!(draft.reranker_endpoint, to.default_endpoint());
+        assert_eq!(draft.reranker_model, to.default_model());
+    }
+}
+
+#[test]
+fn hybrid_settings_that_cannot_be_kept_block_saving() {
+    let valid = PlaygroundDraft {
+        mode: PlaygroundMode::Hybrid,
+        reranker_provider: PlaygroundRerankerProvider::BgeLocal,
+        ..PlaygroundDraft::default()
+    };
+    assert_eq!(valid.check_saveable(), Ok(()));
+    let with = |change: fn(&mut PlaygroundDraft)| {
+        let mut draft = valid.clone();
+        change(&mut draft);
+        draft.check_saveable()
+    };
+    assert_eq!(
+        with(|draft| {
+            draft.fusion_strategy = PlaygroundFusionStrategy::Linear;
+            draft.vector_weight = "1.5".into();
+        }),
+        Err(PlaygroundError::LinearWeight)
+    );
+    assert_eq!(
+        with(|draft| draft.reranker_top_n = "0".into()),
+        Err(PlaygroundError::RerankerTopN)
+    );
+    for secret in [
+        "https://me:pw@host/rerank",
+        "https://host/rerank?api_key=abc",
+    ] {
+        let mut draft = valid.clone();
+        draft.reranker_endpoint = secret.into();
+        assert_eq!(
+            draft.check_saveable(),
+            Err(PlaygroundError::RerankerEndpointSecret)
+        );
+        // The search itself still runs.
+        assert!(draft.rerank_config().is_ok());
+    }
+    assert_eq!(
+        with(|draft| draft.reranker_endpoint = "https://host/rerank?api-version=2".into()),
+        Ok(())
+    );
+    assert_eq!(
+        with(|draft| {
+            draft.mode = PlaygroundMode::Vector;
+            draft.reranker_top_n = "0".into();
+        }),
+        Ok(())
+    );
+}

@@ -10,6 +10,30 @@
 
 use super::batch_lead::tsql_batch_must_lead;
 
+/// The T-SQL sentinel: this session's cumulative work counters, reshaped to
+/// the same `Variable_name`/`Value` rows the filter of Include Statistics
+/// consumes. The engine knows it by this text: it only reads, so it may run after
+/// the end of a tab's transaction.
+pub fn session_counters_sql() -> String {
+    let counters = [
+        ("cpu_time", "cpu_time"),
+        ("reads", "reads"),
+        ("writes", "writes"),
+        ("logical_reads", "logical_reads"),
+        ("row_count", "row_count"),
+        ("memory_usage_pages", "memory_usage"),
+    ];
+    counters
+        .iter()
+        .map(|(label, column)| {
+            format!(
+                "SELECT '{label}' AS [Variable_name], CAST({column} AS NVARCHAR(32)) AS [Value] FROM sys.dm_exec_sessions WHERE session_id = @@SPID"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\nUNION ALL\n")
+}
+
 /// Whether Include Statistics should leave the batch untouched (T-SQL batches
 /// that must lead their batch cannot be prefixed with sentinel batches).
 pub fn should_skip_statistics_wrap(sql: &str) -> bool {

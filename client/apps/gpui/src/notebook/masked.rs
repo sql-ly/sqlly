@@ -25,7 +25,8 @@ use sqlly_services::analytics::diff::OutputDiff;
 use sqlly_services::analytics::kpi::{ColumnRead, Comparison};
 use sqlly_services::analytics::profile::ResultProfile;
 use sqlly_services::masking::{
-    columns_for_ai_from, identifiers, mask_error_values_from, same_name, table_column_is_masked,
+    columns_for_people_from, identifiers, mask_error_values_for_people, same_name,
+    table_column_is_masked,
 };
 use sqlly_services::notebook::cells::assertion::{AssertionCellSpec, FailingSample};
 use sqlly_services::notebook::cells::diff::{DiffCellSpec, DiffSide, SideSource};
@@ -464,7 +465,7 @@ fn traced(
             .collect(),
         exclude: Vec::new(),
     };
-    let flags = columns_for_ai_from(engine, &rules, &overrides, sql, columns).hidden;
+    let flags = columns_for_people_from(engine, &rules, &overrides, sql, columns).hidden;
     if flags.len() == columns.len() {
         flags
     } else {
@@ -1681,7 +1682,8 @@ impl NotebookView {
         };
         let text = crate::localization::message(&message);
         // `*`: it reads every column of its inputs.
-        let hidden = mask_error_values_from(&rules, &MaskingOverrides::default(), "*", "", &text);
+        let own = MaskingOverrides::default();
+        let hidden = mask_error_values_for_people(None, &rules, &own, "*", "", &text);
         if hidden == text {
             message
         } else {
@@ -2182,4 +2184,28 @@ fn hide_diff(
         }
     }
     shown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AI sees nothing of a file, but whose notebook it is does.
+    #[test]
+    fn a_person_sees_what_a_cell_reads_from_a_file() {
+        let columns = ["email", "note"].map(String::from);
+        let hidden = ["email".to_string()];
+        for sql in [
+            "SELECT c.email, f.note FROM customers c JOIN '/data/x.csv' f ON f.id = c.id",
+            "SELECT c.email, f.note FROM customers c JOIN \"x.csv\" f ON f.id = c.id",
+            "SELECT c.email, f.note FROM customers c JOIN raw.json f ON f.id = c.id",
+            // A transform of a cell that is called like a file.
+            "SELECT email, note FROM \"sales.csv\"",
+        ] {
+            for engine in [Some(DatabaseType::DuckDb), None] {
+                let flags = traced(engine, sql, &hidden, &columns);
+                assert_eq!(flags, [true, false], "{engine:?}: {sql}");
+            }
+        }
+    }
 }

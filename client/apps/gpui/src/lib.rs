@@ -275,6 +275,8 @@ mod ssh_challenge_dialog;
 mod view_designer_model;
 // The pure half of SQLly Embedded's launch context; only the browser build
 // opens launch tabs, native builds compile it for its tests.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod access_review;
 mod clickhouse_health_doctor;
 mod clickhouse_storage_studio;
 pub mod fabric_studio;
@@ -707,11 +709,41 @@ pub fn run_native() {
     TOKIO_RT.set(rt.handle().clone()).ok();
 
     // A reset requested by the previous process is completed before services
-    // or views can reopen and rewrite any persisted state.
-    if let Err(error) = app_data_reset::finish_pending_reset() {
-        tracing::error!(%error, "could not complete pending fresh-install reset");
-        return;
-    }
+    // or views can reopen and rewrite any persisted state. The first window
+    // says what could not be deleted.
+    //
+    // Links for an app that is already running go to that one before anything
+    // is deleted or read here.
+    #[cfg(not(target_arch = "wasm32"))]
+    let startup_links = {
+        use crate::app::deep_links::{deep_link_candidate, hand_off_form, prepare_startup_arg};
+        use sqlly_services::{open_requests, pending_reset};
+
+        let startup_links: Vec<String> = std::env::args()
+            .skip(1)
+            .filter(|arg| deep_link_candidate(arg))
+            .map(|arg| prepare_startup_arg(&arg))
+            .collect();
+        // The app that asked for the reset has only just ended.
+        let other_running = if let Some(cleared) = pending_reset::written(&pending_reset::marker())
+        {
+            open_requests::instance_keeps_running(cleared)
+        } else {
+            !startup_links.is_empty()
+                && open_requests::instance_is_alive(
+                    std::time::SystemTime::now(),
+                    open_requests::INSTANCE_MAX_AGE,
+                )
+        };
+        if other_running && !startup_links.is_empty() {
+            for raw in &startup_links {
+                let _ = open_requests::write_request(&hand_off_form(raw));
+            }
+            return;
+        }
+        app_data_reset::finish_pending_reset(other_running);
+        startup_links
+    };
     // Bring older settings files up to the current config version before
     // anything loads them.
     config_version::migrate_settings_files();
@@ -758,27 +790,8 @@ pub fn run_native() {
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use crate::app::deep_links::{
-            STARTUP_DEEP_LINKS, deep_link_candidate, prepare_startup_arg,
-        };
-        use sqlly_services::open_requests;
+        use crate::app::deep_links::STARTUP_DEEP_LINKS;
 
-        let startup_links: Vec<String> = std::env::args()
-            .skip(1)
-            .filter(|arg| deep_link_candidate(arg))
-            .map(|arg| prepare_startup_arg(&arg))
-            .collect();
-        if !startup_links.is_empty()
-            && open_requests::instance_is_alive(
-                std::time::SystemTime::now(),
-                std::time::Duration::from_secs(9),
-            )
-        {
-            for raw in &startup_links {
-                let _ = open_requests::write_request(&crate::app::deep_links::hand_off_form(raw));
-            }
-            return;
-        }
         if let Ok(mut pending) = STARTUP_DEEP_LINKS.lock() {
             *pending = Some(startup_links);
         }
@@ -1022,6 +1035,9 @@ pub fn init_ui(services: Services, cx: &mut App) {
         keybindings::register_app_keybindings(cx);
 
         #[cfg(not(target_arch = "wasm32"))]
+        crate::app::AppView::warn_of_unstopped_statements(cx);
+
+        #[cfg(not(target_arch = "wasm32"))]
         cx.on_app_quit(|_cx| {
             sqlly_engines::ssh::TunnelManager::global().close_all();
             async {}
@@ -1114,6 +1130,17 @@ pub fn init_ui(services: Services, cx: &mut App) {
         ]);
 
         let _ = AppView::open_window(services.clone(), cx);
+
+        // gpui would end the app with its last window, whatever is running.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let services = services.clone();
+            cx.set_quit_mode(gpui::QuitMode::Explicit);
+            cx.on_window_closed(move |cx, _| {
+                AppView::window_has_closed(AppView::QUITS_WITHOUT_WINDOWS, &services, cx);
+            })
+            .detach();
+        }
 
         // Global fallbacks for menu items and app-wide shortcuts. Routed to
         // the active AppView window at dispatch time (see

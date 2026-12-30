@@ -332,7 +332,17 @@ impl SearchLabView {
         });
         let lane_metric_select = cx.new(|cx| {
             SelectState::new(
-                vec!["L2".into(), "Cosine".into(), "Dot".into(), "Hamming".into()],
+                crate::localization::select_labels(window, cx, || {
+                    [
+                        VectorMetric::Euclidean,
+                        VectorMetric::Cosine,
+                        VectorMetric::DotProduct,
+                        VectorMetric::Hamming,
+                    ]
+                    .into_iter()
+                    .map(crate::lance::view_support::vector_metric_label)
+                    .collect()
+                }),
                 Some(IndexPath::new(0)),
                 window,
                 cx,

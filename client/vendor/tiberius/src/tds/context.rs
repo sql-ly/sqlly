@@ -10,6 +10,10 @@ pub(crate) struct Context {
     packet_size: u32,
     packet_id: u8,
     transaction_desc: [u8; 8],
+    /// SQLLY patch: how many transactions this session has committed.
+    transaction_commits: u64,
+    /// SQLLY patch: how many it has rolled back.
+    transaction_rollbacks: u64,
     last_meta: Option<Arc<TokenColMetaData<'static>>>,
     /// Metadata for COMPUTE (BY) result sets (`ALTMETADATA`), keyed by the
     /// COMPUTE clause id that the matching `ALTROW` rows refer back to.
@@ -45,6 +49,8 @@ impl Context {
             packet_size: 4096,
             packet_id: 0,
             transaction_desc: [0; 8],
+            transaction_commits: 0,
+            transaction_rollbacks: 0,
             last_meta: None,
             alt_metas: HashMap::new(),
             spn: None,
@@ -120,6 +126,26 @@ impl Context {
 
     pub fn set_transaction_descriptor(&mut self, desc: [u8; 8]) {
         self.transaction_desc = desc;
+    }
+
+    /// SQLLY patch: the server reported a commit.
+    pub(crate) fn count_transaction_commit(&mut self) {
+        self.transaction_commits = self.transaction_commits.wrapping_add(1);
+    }
+
+    /// SQLLY patch
+    pub(crate) fn transaction_commits(&self) -> u64 {
+        self.transaction_commits
+    }
+
+    /// SQLLY patch: the server reported a rollback.
+    pub(crate) fn count_transaction_rollback(&mut self) {
+        self.transaction_rollbacks = self.transaction_rollbacks.wrapping_add(1);
+    }
+
+    /// SQLLY patch
+    pub(crate) fn transaction_rollbacks(&self) -> u64 {
+        self.transaction_rollbacks
     }
 
     /// Records the protocol version negotiated with the server (from the

@@ -138,7 +138,9 @@ impl CopyEngine {
 
     /// Whether masked text in this column can be written back at all.
     pub fn can_read(self, column: &Column) -> bool {
-        !(self == Self::SqlServer && column.base_type() == "sql_variant")
+        // "clr type" is what the column list says for a type that the login
+        // cannot see.
+        !(self == Self::SqlServer && matches!(column.base_type(), "sql_variant" | "clr type"))
     }
 
     /// Rows per `INSERT`. SQL Server allows 1,000 in one `VALUES` list.

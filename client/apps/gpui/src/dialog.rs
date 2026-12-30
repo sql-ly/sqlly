@@ -463,6 +463,7 @@ pub struct Dialog<V: 'static> {
     show_close: bool,
     modal: bool,
     default_close: bool,
+    close_label: Option<SharedString>,
     confirm: Option<(SharedString, SharedString)>,
     danger: bool,
     padded_body: bool,
@@ -503,6 +504,7 @@ impl<V: 'static> Dialog<V> {
             show_close: true,
             modal: true,
             default_close: true,
+            close_label: None,
             confirm: None,
             danger: false,
             padded_body: true,
@@ -572,6 +574,13 @@ impl<V: 'static> Dialog<V> {
     /// is the close control there.
     pub fn use_default_close(mut self, use_default: bool) -> Self {
         self.default_close = use_default;
+        self
+    }
+
+    /// The label of the default Close button, for a dialog where closing means
+    /// that nothing happens.
+    pub fn close_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.close_label = Some(label.into());
         self
     }
 
@@ -910,9 +919,13 @@ impl<V: 'static> Dialog<V> {
                 .children(leading_buttons)
                 .child(div().flex_1());
             if default_close && let Some(on_close) = self.on_close.clone() {
+                let label = self
+                    .close_label
+                    .clone()
+                    .unwrap_or_else(|| crate::localization::text("dialog.footer.close").into());
                 footer = footer.child(
                     Button::new(SharedString::from(format!("{}-default-close", self.id)))
-                        .label(crate::localization::text("dialog.footer.close"))
+                        .label(label)
                         .on_click(Self::callback_click(on_close, cx)),
                 );
             }

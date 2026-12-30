@@ -125,6 +125,55 @@ pub fn load_json_store<T: serde::de::DeserializeOwned>(path: &Path) -> StoreLoad
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use sqlly_services::safe_output::StagedFile;
+
+/// The browser has no files; this only keeps the export code whole.
+#[cfg(target_arch = "wasm32")]
+pub struct StagedFile(PathBuf);
+
+#[cfg(target_arch = "wasm32")]
+impl StagedFile {
+    pub fn create(target: &Path) -> std::io::Result<Self> {
+        Ok(Self(target.to_path_buf()))
+    }
+
+    pub fn open(&self) -> std::io::Result<std::fs::File> {
+        std::fs::File::create(&self.0)
+    }
+
+    pub fn commit_written(self, _: std::fs::File) -> Result<PathBuf, WriteError> {
+        Ok(self.0)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub struct WriteError(std::io::Error);
+
+#[cfg(target_arch = "wasm32")]
+impl WriteError {
+    pub fn message(&self) -> sqlly_core::DisplayMessage {
+        sqlly_core::DisplayMessage::raw(self.0.to_string())
+    }
+}
+
+/// Writes a file the person chose, for example an export: an earlier one
+/// stays as it is unless `write` and everything after it succeeds.
+pub fn write_chosen_file(
+    target: &Path,
+    write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>,
+) -> Result<(), sqlly_core::DisplayMessage> {
+    let raw = |error: std::io::Error| sqlly_core::DisplayMessage::raw(error.to_string());
+    let staged = StagedFile::create(target).map_err(raw)?;
+    let mut out = std::io::BufWriter::with_capacity(256 * 1024, staged.open().map_err(raw)?);
+    write(&mut out).map_err(raw)?;
+    let file = out.into_inner().map_err(|error| raw(error.into_error()))?;
+    staged
+        .commit_written(file)
+        .map_err(|error| error.message())?;
+    Ok(())
+}
+
 /// Create a new, exclusively-opened temp file under the OS temp dir (inside a
 /// `sqlly-<purpose>` subdirectory) named `<stem>-<random><suffix>`. On Unix
 /// the file is mode 0600 and the subdirectory 0700. The file is kept (not

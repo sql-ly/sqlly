@@ -146,6 +146,11 @@ pub fn collect_report() -> McpDoctorReport {
     let policy = load_policy();
     let store = FileStore;
     let mut warnings = Vec::new();
+    if let Some(file) = policy.unreadable() {
+        warnings.push(format!(
+            "SQLLY can't read its MCP settings file {file}. Agents get no tables until it is repaired, or replaced under Settings ▸ AI ▸ MCP. The limits, masking and other settings in this report are not those of the file."
+        ));
+    }
     let expected_cli = default_cli_path();
 
     let (

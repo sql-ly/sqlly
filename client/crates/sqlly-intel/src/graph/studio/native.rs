@@ -38,7 +38,7 @@ pub fn sqlserver_catalog_queries(caps: &StudioCapabilities) -> Vec<CatalogQuery>
         CatalogQuery::new(
             SQLSERVER_COLUMNS_ID,
             "SELECT s.name AS schema_name, t.name AS table_name, t.is_node, t.is_edge, \
-             c.name AS column_name, c.column_id, ty.name AS type_name, c.max_length, c.is_nullable, \
+             c.name AS column_name, c.column_id, COALESCE(ty.name, TYPE_NAME(c.system_type_id)) AS type_name, c.max_length, c.is_nullable, \
              CAST(CASE WHEN c.graph_type IS NULL THEN 0 ELSE 1 END AS bit) AS is_graph_column, \
              CAST(CASE WHEN EXISTS (SELECT 1 FROM sys.index_columns ic \
                WHERE ic.object_id = t.object_id AND ic.column_id = c.column_id AND ic.key_ordinal = 1) \
@@ -48,7 +48,7 @@ pub fn sqlserver_catalog_queries(caps: &StudioCapabilities) -> Vec<CatalogQuery>
              FROM sys.tables t \
              JOIN sys.schemas s ON s.schema_id = t.schema_id \
              JOIN sys.columns c ON c.object_id = t.object_id \
-             JOIN sys.types ty ON ty.user_type_id = c.user_type_id \
+             LEFT JOIN sys.types ty ON ty.user_type_id = c.user_type_id \
              WHERE t.is_node = 1 OR t.is_edge = 1 \
              ORDER BY s.name, t.name, c.column_id",
         ),

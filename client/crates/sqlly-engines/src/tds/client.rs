@@ -2,48 +2,90 @@
 //! LOGIN7 config, authentication (SQL login, Microsoft Entra, Azure SQL
 //! gateway login routing) — plus server-side cancellation of a running query.
 
+use std::sync::Arc;
+
 use crate::ssh::DialPoint;
 use sqlly_core::{AuthenticationType, ConnectionProfile, StudioError, StudioResult};
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
+use crate::tds::cancel::{Gate, IDENTITY_SQL, Killable, LOGIN_TIME_SQL, TdsCancelHandle};
 use crate::tds::execute::execute_batch_on_client;
+
+/// The driver's client.
+pub(super) type Wire = Client<Compat<TcpStream>>;
 
 /// Concrete `tiberius` client wrapper used throughout this crate. Public so
 /// long-running hosts (the persistent engine) can hold and reuse a warm client
 /// across queries via [`open_client`] / [`crate::tds::execute_on_client`].
 ///
-/// Tracks the session's cached `@@SPID` (immutable for the lifetime of a TDS
+/// Tracks what the session told about itself (immutable for the lifetime of a TDS
 /// physical connection) and last live activity timestamp so warm-pool checkouts
-/// can build a [`TdsCancelHandle`] without paying an extra `SELECT @@SPID`
-/// round-trip on every query while the connection is already known-fresh.
+/// can build a [`TdsCancelHandle`] without an extra round trip on every query while the connection is already known-fresh.
 pub struct TdsClient {
-    inner: Client<Compat<TcpStream>>,
-    cached_spid: Option<i16>,
+    /// Gone only while this is being dropped.
+    connection: Option<Wire>,
+    session: Killable,
+    /// Shared with the cancel handle of the statement that runs now.
+    gate: Arc<Gate<Wire>>,
     last_activity: std::time::Instant,
     /// Where this session was dialed, for a cancel.
     dial: DialPoint,
 }
 
 impl TdsClient {
-    fn new(inner: Client<Compat<TcpStream>>, dial: DialPoint) -> Self {
+    /// Whether a transaction is open, as the server last reported it.
+    pub fn transaction_open(&self) -> bool {
+        self.wire().transaction_open()
+    }
+
+    /// How many transactions the server has reported as committed here.
+    pub fn transactions_committed(&self) -> u64 {
+        self.wire().transactions_committed()
+    }
+
+    /// How many it has reported as rolled back.
+    pub fn transactions_rolled_back(&self) -> u64 {
+        self.wire().transactions_rolled_back()
+    }
+
+    pub(super) fn new(connection: Wire, dial: DialPoint) -> Self {
         Self {
-            inner,
-            cached_spid: None,
+            connection: Some(connection),
+            session: Killable::Unknown,
+            gate: Gate::armed(),
             last_activity: std::time::Instant::now(),
             dial,
         }
     }
 
-    /// Build a cancellation handle from the session's cached `@@SPID` without
-    /// hitting the server, if an earlier probe already recorded it.
-    pub fn cached_cancel_handle(&self, profile: &ConnectionProfile) -> Option<TdsCancelHandle> {
-        self.cached_spid.map(|spid| TdsCancelHandle {
+    fn wire(&self) -> &Wire {
+        self.connection.as_ref().expect("open until dropped")
+    }
+
+    /// The cancel handle for the next statement. Whatever ran before can no
+    /// longer be cancelled. `None` once a cancel ended the session.
+    pub fn cached_cancel_handle(&mut self, profile: &ConnectionProfile) -> Option<TdsCancelHandle> {
+        // With a KILL on its way there is nothing left to cancel.
+        if !self.gate.end() {
+            return None;
+        }
+        self.gate = Gate::armed();
+        Some(TdsCancelHandle {
             profile: profile.clone(),
             dial: self.dial.clone(),
-            spid,
+            session: self.session.clone(),
+            gate: self.gate.clone(),
         })
+    }
+
+    /// The statement is over: from now on its cancel handle does nothing.
+    /// `false` when a cancel came first; the session is lost then, and the
+    /// client must not be used again.
+    #[must_use]
+    pub fn outlived_cancel(&self) -> bool {
+        self.gate.end()
     }
 
     /// How long this client has sat idle since connect or its last live query
@@ -62,15 +104,28 @@ impl std::ops::Deref for TdsClient {
     type Target = Client<Compat<TcpStream>>;
 
     fn deref(&self) -> &Self::Target {
-        &self.inner
+        self.wire()
     }
 }
 
 impl std::ops::DerefMut for TdsClient {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
+        self.connection.as_mut().expect("open until dropped")
     }
 }
+
+impl Drop for TdsClient {
+    /// While a KILL is on its way, the connection outlives the client: its
+    /// session number must not go to somebody else.
+    fn drop(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            drop(self.gate.retire(connection));
+        }
+    }
+}
+
+/// How long a new session may take to say who it is.
+const SESSION_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Establish a warm `tiberius` client for a profile without running a query.
 ///
@@ -80,6 +135,21 @@ impl std::ops::DerefMut for TdsClient {
 /// so connection reuse is the single largest latency win.
 pub async fn open_client(profile: &ConnectionProfile) -> StudioResult<TdsClient> {
     let mut client = connect(profile).await?;
+    let limit = profile.timeout().min(SESSION_LIMIT);
+    let answer = tokio::time::timeout(limit, read_session(&mut client)).await;
+    match answer {
+        Ok(Ok(session)) => client.session = session,
+        // An answer may still be outstanding on this connection, or a setting
+        // not be back. The next one asks nothing, and nothing in it is killed.
+        // If the server is gone, that one fails too.
+        failed => {
+            tracing::warn!(
+                ?failed,
+                "sql server did not say which session this is; connecting again"
+            );
+            client = connect(profile).await?;
+        }
+    }
     apply_startup_sql(&mut client, profile).await?;
     Ok(client)
 }
@@ -99,73 +169,96 @@ async fn apply_startup_sql(
     Ok(())
 }
 
-/// Server-side cancellation handle for a [`TdsClient`]: the session id
-/// (`@@SPID`) captured while the client is idle, plus the profile needed to
-/// open a short side connection that issues `KILL <spid>`.
-///
-/// `tiberius` does not expose the TDS Attention signal, so killing the session
-/// is the connection-aware equivalent. That is stronger than Attention (the
-/// whole session dies, not just the running batch), which matches SQLLY's
-/// existing contract: a client whose stream was abandoned mid-run MUST be
-/// discarded anyway. `KILL` requires the ALTER ANY CONNECTION permission
-/// (sysadmin/processadmin); without it the request fails and cancellation
-/// silently degrades to client-side only — cancel is best-effort by design.
-pub struct TdsCancelHandle {
-    profile: ConnectionProfile,
-    /// The same number is somebody else's session on another server.
-    dial: DialPoint,
-    spid: i16,
-}
-
-impl TdsCancelHandle {
-    /// Ask the server to stop the session's running batch. Best-effort: a
-    /// failure (most commonly missing KILL permission) means the statement
-    /// keeps running server-side.
-    pub async fn cancel(self) -> StudioResult<()> {
-        let mut side = connect_to(&self.dial, &self.profile).await?;
-        side.simple_query(format!("KILL {}", self.spid))
-            .await
-            .map_err(|e| StudioError::QueryExecution(format!("cancel request failed: {e}")))?
-            .into_results()
-            .await
-            .map_err(|e| StudioError::QueryExecution(format!("cancel request failed: {e}")))?;
-        Ok(())
-    }
-}
-
-/// Obtain a cancellation handle for the client's connection. Must be called
-/// while the client is idle (it runs a sub-millisecond `SELECT @@SPID` round
-/// trip on the live connection).
+/// Obtain a cancellation handle for the client's connection, once the server
+/// has answered that the session is still there. Must be called while the
+/// client is idle.
 pub async fn cancel_handle(
     client: &mut TdsClient,
     profile: &ConnectionProfile,
 ) -> StudioResult<TdsCancelHandle> {
-    let row = client
-        .simple_query("SELECT @@SPID")
-        .await
-        .map_err(|e| StudioError::QueryExecution(format!("spid probe failed: {e}")))?
-        .into_row()
-        .await
-        .map_err(|e| StudioError::QueryExecution(format!("spid probe failed: {e}")))?
-        .ok_or_else(|| {
-            StudioError::QueryExecutionMessage(sqlly_core::DisplayMessage::new(
+    probe(client).await?;
+    client.touch();
+    client.cached_cancel_handle(profile).ok_or_else(|| {
+        StudioError::Connection("the session was ended by an earlier cancel".to_string())
+    })
+}
+
+async fn probe(client: &mut TdsClient) -> StudioResult<()> {
+    let failed = |e| StudioError::QueryExecution(format!("spid probe failed: {e}"));
+    let answer = client.simple_query("SELECT @@SPID").await.map_err(failed)?;
+    let Some(row) = answer.into_row().await.map_err(failed)? else {
+        return Err(StudioError::QueryExecutionMessage(
+            sqlly_core::DisplayMessage::new(
                 "services.tds.errors.spid_no_row",
                 "Query execution error: spid probe returned no row",
-            ))
-        })?;
-    let spid: i16 = row.get(0).ok_or_else(|| {
-        StudioError::QueryExecutionMessage(sqlly_core::DisplayMessage::new(
-            "services.tds.errors.spid_no_value",
-            "Query execution error: spid probe returned no value",
-        ))
-    })?;
-    client.cached_spid = Some(spid);
-    client.touch();
-    Ok(TdsCancelHandle {
-        profile: profile.clone(),
-        dial: client.dial.clone(),
-        spid,
-    })
+            ),
+        ));
+    };
+    // Under SHOWPLAN the answer is the text of a plan.
+    if row.try_get::<i16, _>(0).ok().flatten().is_none() {
+        return Err(StudioError::QueryExecutionMessage(
+            sqlly_core::DisplayMessage::new(
+                "services.tds.errors.spid_no_value",
+                "Query execution error: spid probe returned no value",
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Asks the session who it is, before any setting of the user's applies. The
+/// number and the login time stay the same as long as the connection is open:
+/// SQLLY never resets one. An error means that the client cannot be used.
+async fn read_session(client: &mut TdsClient) -> Result<Killable, tiberius::error::Error> {
+    let Some(row) = first_row(client, IDENTITY_SQL).await? else {
+        return Ok(Killable::Unknown);
+    };
+    let implicit: Option<i32> = row.try_get(0).ok().flatten();
+    let spid = row.try_get(1).ok().flatten();
+    let server: Option<&str> = row.try_get(2).ok().flatten();
+    let allowed = row.try_get(3).ok().flatten();
+    let Some(implicit) = implicit.filter(|_| allowed != Some(0)) else {
+        return Ok(Killable::read(spid, server, None, allowed));
+    };
+    // Reading a view would begin a transaction. Whatever becomes of the view,
+    // the setting has to be back before the user's first statement: without
+    // it, that would be saved at once.
+    if implicit != 0 {
+        set(client, "SET IMPLICIT_TRANSACTIONS OFF").await?;
+    }
+    let login = first_row(client, LOGIN_TIME_SQL).await?;
+    if implicit != 0 {
+        set(client, "SET IMPLICIT_TRANSACTIONS ON").await?;
+    }
+    let login_time = login
+        .as_ref()
+        .and_then(|row| row.try_get::<&str, _>(0).ok().flatten());
+    Ok(Killable::read(spid, server, login_time, allowed))
+}
+
+/// `None` also when the server refuses the query: not every service that
+/// speaks TDS has all of it.
+async fn first_row(
+    client: &mut TdsClient,
+    sql: &str,
+) -> Result<Option<tiberius::Row>, tiberius::error::Error> {
+    let rows = match client.simple_query(sql).await {
+        Ok(answer) => answer.into_first_result().await,
+        Err(error) => Err(error),
+    };
+    match rows {
+        Ok(rows) => Ok(rows.into_iter().next()),
+        Err(tiberius::error::Error::Server(error)) => {
+            tracing::debug!(%error, "sql server session cannot be told from others");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn set(client: &mut TdsClient, sql: &str) -> Result<(), tiberius::error::Error> {
+    client.simple_query(sql).await?.into_results().await?;
+    Ok(())
 }
 
 pub(crate) async fn connect(profile: &ConnectionProfile) -> StudioResult<TdsClient> {
@@ -173,7 +266,10 @@ pub(crate) async fn connect(profile: &ConnectionProfile) -> StudioResult<TdsClie
     connect_to(&dial, profile).await
 }
 
-async fn connect_to(dial: &DialPoint, profile: &ConnectionProfile) -> StudioResult<TdsClient> {
+pub(super) async fn connect_to(
+    dial: &DialPoint,
+    profile: &ConnectionProfile,
+) -> StudioResult<TdsClient> {
     let _open = dial.hold()?;
     let (host, port) = (dial.host.as_str(), dial.port);
     // The config names the server (TLS certificate name, LOGIN7 server
@@ -215,7 +311,7 @@ async fn connect_to(dial: &DialPoint, profile: &ConnectionProfile) -> StudioResu
     };
 
     match tokio::time::timeout(timeout, attempt).await {
-        Ok(result) => result.map(|inner| TdsClient::new(inner, dial.clone())),
+        Ok(result) => result.map(|connection| TdsClient::new(connection, dial.clone())),
         Err(_) => Err(StudioError::Connection(format!(
             "connection timed out after {}s",
             timeout.as_secs()
@@ -231,8 +327,8 @@ async fn dial_and_login(
     port: u16,
     config: Config,
     profile: &ConnectionProfile,
-) -> StudioResult<Result<Client<Compat<TcpStream>>, tiberius::error::Error>> {
-    let tcp = TcpStream::connect(dial_address(host, port))
+) -> StudioResult<Result<Wire, tiberius::error::Error>> {
+    let tcp = crate::tcp_dial::connect(&dial_address(host, port))
         .await
         .map_err(|err| connection_error(profile.server.trim(), &err.to_string()))?;
     tcp.set_nodelay(true)
@@ -554,51 +650,6 @@ fn entra_access_token(server: &str) -> StudioResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Between the start and the cancel the connection was edited: KILL goes
-    /// to the server the session is on, or nowhere.
-    #[tokio::test]
-    async fn a_cancel_goes_to_the_server_the_session_is_on() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let listen = async || {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let seen = std::sync::Arc::new(AtomicUsize::new(0));
-            let counter = seen.clone();
-            tokio::spawn(async move {
-                while listener.accept().await.is_ok() {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                }
-            });
-            (port, seen)
-        };
-        let (old_port, old) = listen().await;
-        let (new_port, new) = listen().await;
-        let mut profile = ConnectionProfile::sql_login(
-            "t",
-            "127.0.0.1",
-            "sa",
-            sqlly_core::SecretRef {
-                provider: sqlly_core::SecretProvider::InMemory,
-                key: "pw".into(),
-            },
-        );
-        profile.timeout_seconds = 1;
-        profile.port = old_port;
-        let dial = crate::ssh::TunnelManager::global()
-            .dial(&profile)
-            .await
-            .unwrap();
-        profile.port = new_port;
-        let handle = TdsCancelHandle {
-            profile,
-            dial,
-            spid: 57,
-        };
-        assert!(handle.cancel().await.is_err(), "nobody answers the login");
-        assert_eq!(old.load(Ordering::SeqCst), 1);
-        assert_eq!(new.load(Ordering::SeqCst), 0);
-    }
 
     use sqlly_core::{SecretProvider, SecretRef};
 

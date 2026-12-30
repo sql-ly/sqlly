@@ -1,4 +1,39 @@
+use super::own_connection::AskedFor;
 use super::*;
+
+/// Which tab a new connection or database is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(super) enum ConnectionFor {
+    /// The tab in front, and nothing else follows. If the person leaves it
+    /// during the sign-in, the window stays where they went.
+    ThisTab,
+    /// The tab in front, whose own connection comes back or whose script went
+    /// to another database. What the person chose for it meanwhile counts more.
+    Return,
+    /// The tab in front, and something they asked for opens on it next.
+    TabInFront,
+    /// The tab that opens next. Those already open stay where they are.
+    NextTab,
+}
+
+/// A connection that was asked for, until its sign-in is over.
+pub(super) struct ConnectionRequest {
+    tab: ConnectionFor,
+    /// The tab in front at that time, and the latest choice for it then.
+    asked_by: Option<(String, u64)>,
+    asked: u64,
+    profile_id: uuid::Uuid,
+    saved: Option<super::own_connection::SavedAs>,
+}
+
+/// The saved settings, but for the database, which can get another name, and
+/// for what the toolbar picks.
+fn settings_now(id: uuid::Uuid) -> Option<ConnectionProfile> {
+    let mut saved = ConnectionStore::global().get(id)?;
+    saved.database = None;
+    Some(super::own_connection::without_picks(&saved))
+}
 
 impl AppView {
     /// Connect to a profile from a UI surface other than the sidebar (here:
@@ -7,7 +42,7 @@ impl AppView {
     /// tell the sidebar to mark the connection active + load its databases,
     /// push the profile to the AI panel, and refresh the completion catalog.
     pub(super) fn connect_profile(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
-        self.connect_profile_then(profile, cx, |_, _| {});
+        self.connect_profile_for(ConnectionFor::ThisTab, profile, cx, |_, _| {});
     }
 
     /// Connect and run `then` only once the connection is fully established
@@ -17,6 +52,17 @@ impl AppView {
     /// connection (like opening a query tab bound to the target).
     pub(super) fn connect_profile_then(
         &mut self,
+        profile: ConnectionProfile,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        self.connect_profile_for(ConnectionFor::TabInFront, profile, cx, then);
+    }
+
+    /// [`Self::connect_profile_then`] for the tab that `tab` says.
+    pub(super) fn connect_profile_for(
+        &mut self,
+        tab: ConnectionFor,
         mut profile: ConnectionProfile,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
@@ -25,11 +71,24 @@ impl AppView {
             cx.notify();
             return;
         }
+        profile = super::own_connection::as_saved_now(profile);
         if let Err(message) = ConnectionStore::resolve_tunnel_profile(&mut profile) {
             self.set_status(StatusLevel::Error, message);
             cx.notify();
             return;
         }
+        let request = self.request_connection(tab, profile.id.0, cx);
+        // A run started in the tab during the sign-in waits for it.
+        let slot = matches!(tab, ConnectionFor::ThisTab | ConnectionFor::Return)
+            .then(|| self.begin_return_of_tab(crate::tabs::TabConnectionTarget::of(&profile)));
+        let then = move |app: &mut Self, counts: bool, cx: &mut Context<Self>| {
+            if counts {
+                then(app, cx);
+            }
+            if let Some(slot) = slot {
+                app.end_return_of_tab(slot, counts, cx);
+            }
+        };
         // A Via-Relay profile establishes its relay session first (no Azure SQL
         // token is minted app-side — the on-prem bridge owns the DB credential).
         #[cfg(not(target_arch = "wasm32"))]
@@ -37,7 +96,7 @@ impl AppView {
             profile.route,
             sqlly_core::connection::ConnectionRoute::ViaRelay { .. }
         ) {
-            self.connect_via_relay_then(profile, cx, then);
+            self.connect_via_relay_then(request, profile, cx, then);
             return;
         }
         // Visible immediately; an Entra profile can spend seconds minting a
@@ -48,8 +107,8 @@ impl AppView {
             crate::localization::format("shell.connections.connecting", &[("name", &profile.name)]),
         );
         self.with_entra_sql_token(profile, cx, move |app, profile, cx| {
-            app.mark_connected(profile, cx);
-            then(app, cx);
+            let counts = app.mark_connected(request, profile, cx);
+            then(app, counts, cx);
         });
     }
 
@@ -61,7 +120,7 @@ impl AppView {
             return;
         };
         if let Some(profile) = ConnectionStore::global().get(uuid) {
-            self.connect_profile(profile, cx);
+            self.connect_profile(self.with_tabs_own_database(profile), cx);
         }
         cx.notify();
     }
@@ -155,18 +214,43 @@ impl AppView {
     /// the completion catalog so editor intellisense targets the new database.
     /// Used by the query-bar database dropdown.
     pub(super) fn switch_database(&mut self, database: String, cx: &mut Context<Self>) {
+        self.switch_database_for(ConnectionFor::TabInFront, Some(database), cx);
+    }
+
+    /// [`Self::switch_database`] for the tab that `tab` says. Without a
+    /// `database` the server's own default counts again.
+    pub(super) fn switch_database_for(
+        &mut self,
+        tab: ConnectionFor,
+        database: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(mut profile) = self.active_profile.clone() else {
             return;
         };
-        profile.database = Some(database);
+        profile.database = database;
+        if tab == ConnectionFor::NextTab {
+            self.keep_tabs_on_their_connection(cx);
+        }
+        if matches!(tab, ConnectionFor::ThisTab | ConnectionFor::TabInFront) {
+            self.connection_changed(self.active_tab, cx);
+        }
         self.active_profile = Some(profile.clone());
         // Per-tab pin follows the database picker too.
-        self.stamp_active_tab_connection();
+        if tab != ConnectionFor::NextTab {
+            self.stamp_active_tab_connection();
+        }
         // Re-mint the Azure SQL token if it has expired before the schema
         // reload / completion refresh (both hit the engine). Synchronous fast
         // path when the cached token is still valid or the auth is non-Entra.
+        let asked = AskedFor::of(&profile);
         self.with_entra_sql_token(profile, cx, move |app, profile, cx| {
-            if app.active_profile.as_ref().map(|p| p.id) == Some(profile.id) {
+            let active = app.active_profile.as_ref();
+            if active.is_some_and(|p| p.id == profile.id && AskedFor::of(p) != asked) {
+                // Another database or server was chosen during the sign-in.
+                return;
+            }
+            if active.map(|p| p.id) == Some(profile.id) {
                 app.active_profile = Some(profile.clone());
             }
             app.sidebar
@@ -187,7 +271,7 @@ impl AppView {
             .find(|p| p.name == name)
             .and_then(|p| store.get(p.id.0))
         {
-            self.connect_profile(profile, cx);
+            self.connect_profile(self.with_tabs_own_database(profile), cx);
         }
         cx.notify();
     }
@@ -216,6 +300,7 @@ impl AppView {
         for view in self.tabs.iter().filter_map(|tab| tab.lance_view.clone()) {
             view.update(cx, |view, cx| view.adopt_saved_profile(&saved, cx));
         }
+        self.settings_changed(&saved, cx);
         let Some(active) = self.active_profile.as_ref() else {
             return;
         };
@@ -225,9 +310,11 @@ impl AppView {
         // The profile was edited (credentials, Entra account, TLS, …): warm
         // clients from the pre-edit session must never be reused. Evict both
         // the old and the saved identity — the pool key can move when the
-        // edit changed the database, account binding, or TLS flags.
-        self.services.queries.evict_profile(active);
-        self.services.queries.evict_profile(&saved);
+        // edit changed the database, account binding, or TLS flags. Open
+        // transactions stay: this window asked about its own before the save,
+        // and those of other windows are still theirs to end.
+        self.services.queries.evict_idle_connections(active);
+        self.services.queries.evict_idle_connections(&saved);
         // The edit may have moved the server, credentials, or TLS out from
         // under every database snapshot we cached for this connection, so drop
         // them; the next selection re-pulls fresh.
@@ -235,19 +322,67 @@ impl AppView {
             .retain(|(pid, _), _| *pid != saved.id.0);
         self.datamodel_cache_order
             .retain(|(pid, _)| *pid != saved.id.0);
+        let before = active.clone();
+        self.settings_adopted += 1;
+        let number = self.settings_adopted;
+        let as_saved = settings_now(saved.id.0);
         let mut next = saved;
         // "All databases" (no database on the profile) leaves the query bar's
         // choice as the only statement of context there is; keep it.
         if next.database.as_deref().unwrap_or("").is_empty() {
             next.database = active.database.clone();
         }
+        // So that a later change of a saved tunnel shows. One that is gone
+        // is named when a statement runs.
+        let _ = ConnectionStore::resolve_tunnel_profile(&mut next);
+        let slot = self
+            .other_connection(self.active_tab, cx)
+            .is_none()
+            .then(|| self.begin_return_of_tab(crate::tabs::TabConnectionTarget::of(&next)));
         self.with_entra_sql_token(next, cx, move |app, profile, cx| {
-            app.active_profile = Some(profile.clone());
-            app.ai_panel.update(cx, |p, cx| {
-                p.set_profile(Some(profile), cx);
-            });
-            cx.notify();
+            let counts = app.settings_adopted == number
+                && app.settings_signed_in(profile, as_saved.as_ref(), &before, cx);
+            if let Some(slot) = slot {
+                app.end_return_of_tab(slot, counts, cx);
+            }
         });
+    }
+
+    /// The sign-in with new settings is over. They were saved `as_saved`, when
+    /// the window was on `before`.
+    fn settings_signed_in(
+        &mut self,
+        mut profile: ConnectionProfile,
+        as_saved: Option<&ConnectionProfile>,
+        before: &ConnectionProfile,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if settings_now(profile.id.0).as_ref() != as_saved {
+            // Saved again during the sign-in.
+            return false;
+        }
+        // The window may have gone elsewhere during the sign-in, or to
+        // another database: that later choice stays.
+        let Some(active) = self.active_profile.as_ref().filter(|p| p.id == profile.id) else {
+            return false;
+        };
+        if active.database != before.database {
+            profile.database = active.database.clone();
+        }
+        super::own_connection::keep_later_picks(&mut profile, before, active);
+        self.active_profile = Some(profile.clone());
+        // The edit may name another database: the tab in front follows.
+        if self.tabs.get(self.active_tab).is_some_and(|tab| {
+            let pin = tab.connection_target.as_ref();
+            !tab.restored_connection_inert && pin.is_some_and(|pin| pin.profile_id == profile.id.0)
+        }) {
+            self.stamp_active_tab_connection();
+        }
+        self.ai_panel.update(cx, |p, cx| {
+            p.set_profile(Some(profile), cx);
+        });
+        cx.notify();
+        true
     }
 
     pub(super) fn handle_editor_modal_event(
@@ -283,6 +418,9 @@ impl AppView {
                     crate::localization::text("shell.connections.saved"),
                 );
                 cx.notify();
+            }
+            ConnectionEditorEvent::ReconnectNeeded(profile_id) => {
+                self.save_edited_connection(*profile_id, cx);
             }
             ConnectionEditorEvent::Cancelled => {
                 self.restore_editor_focus(cx);
@@ -371,23 +509,14 @@ impl AppView {
             ConnectionManagementEvent::ConnectRequested(profile) => {
                 self.restore_editor_focus(cx);
                 self.overlays.connection_management = None;
-                #[cfg(not(target_arch = "wasm32"))]
-                if matches!(
-                    profile.route,
-                    sqlly_core::connection::ConnectionRoute::ViaRelay { .. }
-                ) {
-                    self.connect_via_relay(profile.clone(), cx);
-                    return;
-                }
-                self.with_entra_sql_token(profile.clone(), cx, move |app, profile, cx| {
-                    app.mark_connected(profile, cx);
-                });
+                self.connect_profile(self.with_tabs_own_database(profile.clone()), cx);
             }
             ConnectionManagementEvent::Deleted(id) => {
                 self.sidebar.update(cx, |s, cx| s.refresh_connections(cx));
                 // A deleted profile's relay session must die with it — leaving
                 // it cached would keep routing (and holding the bridge open)
                 // for a connection that no longer exists.
+                self.connection_ended(*id, cx);
                 self.clear_remote_services(&sqlly_core::ConnectionId(*id));
                 self.redis_intellisense.forget_profile(*id);
                 if self.active_profile.as_ref().map(|p| p.id.0) == Some(*id) {
@@ -765,17 +894,18 @@ impl AppView {
 
     /// Install a remote-backed [`Services`] for a Via-Relay connection, so
     /// subsequent engine operations on that profile route through the relay.
-    /// Called by [`Self::connect_via_relay`] once the relay session is open.
+    /// Called by [`Self::connect_via_relay_then`] once the relay session is open.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn install_remote_services(
         &mut self,
-        id: sqlly_core::ConnectionId,
+        profile: &ConnectionProfile,
         services: Services,
         route_facts: crate::status_bar::RelayRouteFacts,
         closed: tokio::sync::watch::Receiver<bool>,
         cx: &mut Context<Self>,
     ) {
-        self.service_router.install(id, services);
+        let id = profile.id;
+        self.service_router.install(profile, services);
         self.remote_route_facts.insert(id, route_facts);
         let generation = self.bump_remote_session_generation(id);
         self.watch_remote_session_loss(id, generation, closed, cx);
@@ -882,11 +1012,137 @@ impl AppView {
         }
     }
 
+    /// Notes that the tab in front asked for a connection, unless it is for
+    /// the next one. A later request of the same tab replaces it.
+    pub(super) fn request_connection(
+        &mut self,
+        tab: ConnectionFor,
+        profile_id: uuid::Uuid,
+        cx: &mut Context<Self>,
+    ) -> ConnectionRequest {
+        if matches!(tab, ConnectionFor::ThisTab | ConnectionFor::TabInFront) {
+            let asking = self.tabs.get(self.active_tab);
+            let before = asking.map(|tab| tab.changed_connection);
+            self.connection_changed(self.active_tab, cx);
+            // Two tables opened one after the other both open.
+            if tab == ConnectionFor::TabInFront
+                && let (Some(before), Some(tab)) = (before, self.tabs.get_mut(self.active_tab))
+            {
+                tab.changed_connection = before;
+            }
+        }
+        let asking = self.tabs.get(self.active_tab);
+        ConnectionRequest {
+            tab,
+            asked_by: asking
+                .filter(|_| tab != ConnectionFor::NextTab)
+                .map(|tab| (tab.id.clone(), tab.asked_connection)),
+            asked: self.connections_asked,
+            profile_id,
+            saved: super::own_connection::SavedAs::now(profile_id),
+        }
+    }
+
+    /// Whether nothing changed since `request`: neither the connection of the
+    /// tab that asked, nor the saved connection it is for.
+    pub(super) fn still_asked_for(&self, request: &ConnectionRequest) -> bool {
+        let ended = self.connections_ended.get(&request.profile_id);
+        let as_saved = request.saved.is_none()
+            || super::own_connection::SavedAs::now(request.profile_id) == request.saved;
+        let latest = request.asked_by.as_ref().is_none_or(|(tab_id, asked)| {
+            self.tab_index_by_id(tab_id).is_none_or(|index| {
+                let tab = &self.tabs[index];
+                tab.asked_connection == *asked
+                    || request.tab == ConnectionFor::TabInFront && tab.changed_connection <= *asked
+            })
+        });
+        request.asked >= self.workspace_asks_from
+            && ended.is_none_or(|ended| *ended <= request.asked)
+            && as_saved
+            && latest
+    }
+
+    /// The sign-in for `request`, [still asked for](Self::still_asked_for), is
+    /// over: whether the connection is for the tab in front, or `None` if the
+    /// window stays where it is.
+    pub(super) fn takes_connection(
+        &mut self,
+        request: ConnectionRequest,
+        profile: &ConnectionProfile,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        if request.tab == ConnectionFor::NextTab {
+            self.keep_tabs_on_their_connection(cx);
+            return Some(false);
+        }
+        let Some((tab_id, asked)) = request.asked_by else {
+            return Some(true);
+        };
+        let asking = self.tab_index_by_id(&tab_id);
+        let latest = asking.is_some_and(|index| self.tabs[index].asked_connection == asked);
+        if let Some(index) = asking.filter(|_| latest && request.tab != ConnectionFor::Return) {
+            // Its own connection may still be on its way back.
+            self.connections_asked += 1;
+            self.tabs[index].asked_connection = self.connections_asked;
+        }
+        let in_front = asking == Some(self.active_tab);
+        if in_front && latest {
+            return Some(true);
+        }
+        if request.tab == ConnectionFor::TabInFront {
+            // What opens next needs it; the tab in front keeps its own.
+            self.keep_tabs_on_their_connection(cx);
+            return Some(false);
+        }
+        if let Some(index) = asking
+            && let tab = &mut self.tabs[index]
+            && !tab.is_tool_tab()
+            && !tab.is_lance()
+        {
+            tab.connection_target = Some(crate::tabs::TabConnectionTarget::of(profile));
+            tab.restored_connection_inert = false;
+        }
+        if self.active_profile.is_none() {
+            return Some(false);
+        }
+        self.end_busy_status(cx);
+        None
+    }
+
+    /// Nothing follows on "Connecting…".
+    pub(super) fn end_busy_status(&mut self, cx: &mut Context<Self>) {
+        let running = self.active_tab().is_some_and(|tab| tab.can_cancel());
+        if self.status_level == StatusLevel::Busy && !running {
+            self.set_ready_status();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_ready_status(&mut self) {
+        self.set_status(
+            StatusLevel::Info,
+            crate::localization::text("shell.status.ready"),
+        );
+    }
+
     /// Shared "connection is live" finish: adopt `profile` as active, route
     /// every subsystem's services to it, load its databases, prime completion,
     /// and report success. Both the Direct and Via-Relay connect paths funnel
     /// through here so the two behave identically once a session exists.
-    pub(super) fn mark_connected(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
+    /// False if it is not wanted any more, and nothing changed.
+    pub(super) fn mark_connected(
+        &mut self,
+        request: ConnectionRequest,
+        profile: ConnectionProfile,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.still_asked_for(&request) {
+            self.end_busy_status(cx);
+            return false;
+        }
+        let Some(for_tab_in_front) = self.takes_connection(request, &profile, cx) else {
+            return true;
+        };
         let name = profile.name.clone();
         self.active_profile = Some(profile.clone());
         // A fresh attempt is in flight: a leftover red dot from an earlier
@@ -897,7 +1153,9 @@ impl AppView {
         });
         // The focused tab owns this connection now: switching back to it
         // later switches the connection back.
-        self.stamp_active_tab_connection();
+        if for_tab_in_front {
+            self.stamp_active_tab_connection();
+        }
         self.distribute_services(&profile, cx);
         self.sidebar.update(cx, |s, cx| {
             s.set_bound_server(Some(profile.id.0), cx);
@@ -919,8 +1177,11 @@ impl AppView {
                 &[("name", &name)],
             ),
         );
-        self.clear_pending_resume_on_manual_connect();
+        if for_tab_in_front {
+            self.clear_pending_resume_on_manual_connect();
+        }
         cx.notify();
+        true
     }
 
     /// Disconnect one connection profile, wherever it appears: roll back its
@@ -939,6 +1200,7 @@ impl AppView {
             );
             return;
         }
+        self.connection_ended(profile_id, cx);
         self.rollback_all_for_profile(profile_id, cx);
         self.redis_intellisense.disconnected(profile_id);
         let is_active = self
@@ -1043,25 +1305,21 @@ impl AppView {
     /// bridge, and running the Noise handshake) off the UI thread, then finish
     /// the connection through [`Self::mark_connected`]. A failure surfaces
     /// UI-ready copy in the status bar and leaves no half-open session.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn connect_via_relay(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
-        self.connect_via_relay_then(profile, cx, |_, _| {});
-    }
-
-    /// [`Self::connect_via_relay`] with a completion continuation: `then` runs
-    /// only after the relay session is open and [`Self::mark_connected`] has
-    /// made the target the active connection. Every failure path skips it.
+    ///
+    /// `then` runs only after the relay session is open and the connection was
+    /// taken over. Every failure path skips it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn connect_via_relay_then(
         &mut self,
+        request: ConnectionRequest,
         profile: ConnectionProfile,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
     ) {
         // A relay session already established for this profile: just finish.
-        if self.service_router.has_session(&profile.id) {
-            self.mark_connected(profile, cx);
-            then(self, cx);
+        if self.service_router.has_session(&profile) {
+            let counts = self.mark_connected(request, profile, cx);
+            then(self, counts, cx);
             return;
         }
         let Some(session) = crate::store::session::load().filter(|s| !s.is_expired()) else {
@@ -1125,38 +1383,59 @@ impl AppView {
                 )),
             };
             weak_self
-                .update(&mut async_cx, |app, cx| match result {
-                    Ok(opened) => {
-                        app.install_remote_services(
-                            profile.id,
-                            opened.services,
-                            crate::status_bar::RelayRouteFacts {
-                                relay_host: opened.relay_hostname,
-                                bridge_name: opened.bridge_name,
-                            },
-                            opened.closed,
-                            cx,
-                        );
-                        app.mark_connected(profile, cx);
-                        then(app, cx);
-                    }
-                    Err(message) => {
-                        // A failed relay connect is a failed reach attempt:
-                        // mark that server red in the explorer.
-                        app.sidebar.update(cx, |s, cx| {
-                            s.set_connection_state(
-                                profile.id.0,
-                                crate::schema_tree::ConnectionState::Unreachable,
-                                cx,
-                            );
-                        });
-                        app.set_status(StatusLevel::Error, crate::localization::message(message));
-                        cx.notify();
-                    }
+                .update(&mut async_cx, |app, cx| {
+                    app.relay_opened(request, profile, result, cx, then);
                 })
                 .ok();
         })
         .detach();
+    }
+
+    /// The relay session for `request` is open, or could not be opened. If it
+    /// is not wanted any more, it closes again and nothing else changes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn relay_opened(
+        &mut self,
+        request: ConnectionRequest,
+        profile: ConnectionProfile,
+        result: Result<crate::remote_session::OpenedRelaySession, sqlly_core::DisplayMessage>,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, bool, &mut Context<Self>),
+    ) {
+        if !self.still_asked_for(&request) {
+            self.end_busy_status(cx);
+            then(self, false, cx);
+            return;
+        }
+        match result {
+            Ok(opened) => {
+                self.install_remote_services(
+                    &profile,
+                    opened.services,
+                    crate::status_bar::RelayRouteFacts {
+                        relay_host: opened.relay_hostname,
+                        bridge_name: opened.bridge_name,
+                    },
+                    opened.closed,
+                    cx,
+                );
+                let counts = self.mark_connected(request, profile, cx);
+                then(self, counts, cx);
+            }
+            Err(message) => {
+                // A failed relay connect is a failed reach attempt:
+                // mark that server red in the explorer.
+                self.sidebar.update(cx, |s, cx| {
+                    s.set_connection_state(
+                        profile.id.0,
+                        crate::schema_tree::ConnectionState::Unreachable,
+                        cx,
+                    );
+                });
+                self.set_status(StatusLevel::Error, crate::localization::message(message));
+                cx.notify();
+            }
+        }
     }
 
     /// Switch to the tab's remembered connection by looking it up in the
@@ -1209,11 +1488,27 @@ impl AppView {
         };
         // Look up the connection profile by server (database is a soft match).
         let matching = Self::resolve_resume_profile(&conn.server, &conn.database);
-        if let Some(profile) = matching {
+        if let Some(mut profile) = matching {
+            let _ = ConnectionStore::resolve_tunnel_profile(&mut profile);
             let server = conn.server.clone();
             let database = conn.database.clone();
+            let tab_id = self.tabs[tab_idx].id.clone();
+            let request = self.request_connection(ConnectionFor::Return, profile.id.0, cx);
             self.with_entra_sql_token(profile, cx, move |app, profile, cx| {
+                if !app.still_asked_for(&request) {
+                    app.end_busy_status(cx);
+                    return;
+                }
+                let in_front = app.tab_index_by_id(&tab_id) == Some(app.active_tab);
+                if !in_front && app.active_profile.is_some() {
+                    // The person went on elsewhere during the sign-in.
+                    app.end_busy_status(cx);
+                    return;
+                }
                 app.active_profile = Some(profile.clone());
+                if in_front {
+                    app.stamp_active_tab_connection();
+                }
                 app.connect_data_model(profile, cx);
                 app.set_status(
                     StatusLevel::Success,
@@ -1318,6 +1613,7 @@ impl AppView {
         let Some(pending) = self.pending.connection_deletion.take() else {
             return;
         };
+        self.connection_ended(pending.id, cx);
         ConnectionStore::global().remove_with_secrets(pending.id);
         // Same eviction as the management workspace's delete: a deleted
         // profile's relay session must not stay cached.

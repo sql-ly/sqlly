@@ -16,7 +16,7 @@ use sqlly_services::notebook::{ConnectionIdentity, Dialects, ExecClass, Notebook
 
 use crate::agent::CliError;
 use crate::agent::connections::{
-    StoreFile, apply_database_override, is_production, resolve_connection,
+    StoreFile, apply_database_override, carry_select_only, is_production, resolve_connection,
 };
 
 /// The slot id a cell uses to run in the notebook's local DuckDB workspace.
@@ -372,6 +372,12 @@ pub fn resolve(
             },
         );
     }
+    // Cells are someone's SQL, whatever a cell or --allow-writes says.
+    for target in slots.targets.values_mut() {
+        if let SlotTarget::Remote { profile, .. } = target {
+            carry_select_only(store, profile);
+        }
+    }
     Ok(slots)
 }
 
@@ -431,6 +437,28 @@ mod tests {
 
     fn flags(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn cells_run_under_an_inherited_select_only_rule() {
+        let mut sales = profile("Sales", ConnectionEnvironment::Dev);
+        sales.project = Some("Billing".into());
+        let id = sales.id.0.to_string();
+        let doc = doc_with_slots(vec![slot("primary", Some(id))], &[Some("primary")]);
+        for select_only in [true, false] {
+            let mut store = store(vec![sales.clone()]);
+            store.projects = vec![crate::agent::connections::GroupRow {
+                name: "Billing".into(),
+                safety: serde_json::json!({ "only_allow_select": select_only }),
+            }];
+            for mappings in [vec![], parse_mappings(&doc, &flags(&["Sales"])).unwrap()] {
+                let slots = resolve(&doc, &mappings, &store).unwrap();
+                let Some(SlotTarget::Remote { profile, .. }) = slots.targets.get("primary") else {
+                    panic!("mapped");
+                };
+                assert_eq!(profile.block_all_but_select, select_only);
+            }
+        }
     }
 
     #[test]

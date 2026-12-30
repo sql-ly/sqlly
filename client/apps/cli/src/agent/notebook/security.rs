@@ -57,6 +57,7 @@ pub fn facts(slots: &Slots) -> BTreeMap<String, ConnectionFacts> {
                     environment: profile.environment,
                     allow_local_materialize: true,
                     writes_unlocked: false,
+                    ai_may_read_files: profile.ai_may_read_files,
                 },
             )),
             SlotTarget::Local => None,

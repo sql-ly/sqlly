@@ -1,6 +1,6 @@
 [package]
 name = "sqlly-ssrs"
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -49,7 +49,7 @@ rustls-pki-types = { workspace = true }
 rustls-platform-verifier = "0.7"
 
 [dev-dependencies]
-sqlly-ssrs = { path = ".", features = ["mock"], version = "0.2.0" }
+sqlly-ssrs = { path = ".", features = ["mock"], version = "0.3.0" }
 tempfile = "3"
 
 [[example]]

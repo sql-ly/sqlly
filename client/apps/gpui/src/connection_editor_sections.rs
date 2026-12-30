@@ -48,6 +48,7 @@ pub(super) struct SectionSignals {
     pub environment: ConnectionEnvironment,
     pub block_select: bool,
     pub approved_changes: bool,
+    pub ai_files: bool,
     pub rollback: bool,
     pub confirm_changes: bool,
     pub allow_unbounded: bool,
@@ -151,6 +152,7 @@ pub(super) fn summary_parts(
                     s.approved_changes,
                     "connections.editor.summary_approved_changes",
                 ),
+                (s.ai_files, "connections.editor.summary_ai_files"),
                 (s.rollback, "connections.editor.summary_rollback"),
                 (
                     s.confirm_changes,

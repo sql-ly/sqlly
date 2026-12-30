@@ -2910,14 +2910,20 @@ impl AppView {
                         }
                         _ => Vec::new(),
                     };
-                    std::fs::write(&write_path, bytes).map_err(|e| {
-                        TableWorkFailure::Message(crate::localization::deferred(
-                            "shell.files.save_data_write_failed",
-                            &[
-                                ("path", write_path.display().to_string()),
-                                ("error", e.to_string()),
-                            ],
-                        ))
+                    crate::fs_safe::write_chosen_file(&write_path, |out| {
+                        std::io::Write::write_all(out, &bytes)
+                    })
+                    .map_err(|error| {
+                        TableWorkFailure::Message(
+                            crate::localization::deferred(
+                                "shell.files.save_data_write_failed",
+                                &[
+                                    ("path", write_path.display().to_string()),
+                                    ("error", error.fallback().to_string()),
+                                ],
+                            )
+                            .with_message_arg("error", error),
+                        )
                     })?;
                     Ok((row_count, truncated))
                 }
@@ -3205,12 +3211,15 @@ impl AppView {
             cx.notify();
             return;
         };
-        if let Some(database) = fm.database.clone() {
-            profile.database = Some(database);
+        let database = fm.database.clone();
+        if let Err(error) = super::deep_links::use_database_from_outside(&mut profile, database) {
+            self.set_status(StatusLevel::Error, error);
+            cx.notify();
+            return;
         }
         match super::retarget::retarget_decision(self.active_profile.as_ref(), &profile) {
             super::retarget::RetargetDecision::Connect => {
-                self.connect_profile_then(profile, cx, |_app, _cx| {});
+                self.connect_profile(profile, cx);
             }
             super::retarget::RetargetDecision::SwitchDatabase(db) => {
                 self.switch_database(db, cx);

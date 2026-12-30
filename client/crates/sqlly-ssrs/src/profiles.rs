@@ -2,7 +2,7 @@
 //! passwords are only in the OS credential store.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sqlly_core::ConnectionEnvironment;
@@ -365,6 +365,8 @@ fn moved() -> Option<OsString> {
     std::env::var_os("SQLLY_REPORT_SERVERS_DIR")
 }
 
+const STAGING: &str = "report-staging";
+
 /// The saved servers, the runs that did not finish, and the backups.
 pub fn data_folder() -> PathBuf {
     base(moved(), dirs::data_dir())
@@ -375,7 +377,13 @@ pub fn backup_folder() -> PathBuf {
 }
 
 pub fn staging_folder() -> PathBuf {
-    base(moved(), dirs::cache_dir()).join("report-staging")
+    base(moved(), dirs::cache_dir()).join(STAGING)
+}
+
+/// The usual staging folder, wherever the variable points. "Clear all data"
+/// asks here, because a folder someone chose is not ours to remove.
+pub fn staging_folder_in(cache: &Path) -> PathBuf {
+    base(None, Some(cache.to_path_buf())).join(STAGING)
 }
 
 #[cfg(test)]

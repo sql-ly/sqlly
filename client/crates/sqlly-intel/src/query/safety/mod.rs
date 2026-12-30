@@ -18,6 +18,8 @@ mod bypass_tests;
 mod classify;
 pub mod databricks;
 pub mod kusto;
+mod outside;
+mod plain_write;
 mod policy;
 mod production;
 mod read_only;
@@ -35,6 +37,12 @@ pub use classify::{
     find_dangerous_artifact_for, is_session_set_batch, is_single_statement_for,
     statement_kind_hint, statement_kind_hint_for,
 };
+pub use outside::{
+    FILES_SWITCH, FileReads, check_ai_beside_tables, check_ai_sql, check_ai_stays_inside,
+    check_ai_table_stays_inside, duckdb_file_reads, duckdb_may_be_file, reads_duckdb_files,
+    tables_named_like_files,
+};
+pub use plain_write::plain_write_violation;
 pub use policy::{
     EffectiveSql, apply_connection_policy, apply_connection_policy_compile_only,
     apply_connection_policy_for, check_connection_policy_for, preview_effective_sql,
@@ -44,10 +52,11 @@ pub use policy::{
 pub use production::{ProductionDecision, ProductionGuard, UnlockWindow, WriteUnlock};
 pub use read_only::{
     APPROVED_CHANGES_REFUSAL, READ_ONLY_REFUSAL_PREFIX, ReadOnlyViolation,
-    explain_read_only_refusal, is_read_only_refusal, read_only_violation, read_only_wrap_for,
+    explain_read_only_refusal, is_certain_read, is_read_only_refusal, read_only_violation,
+    read_only_wrap_for,
 };
 
-pub use statistics::should_skip_statistics_wrap;
+pub use statistics::{session_counters_sql, should_skip_statistics_wrap};
 /// The clock the production/unlock layer measures against. `std::time::Instant`
 /// on native; `web_time::Instant` in the browser (wasm), where the std clock
 /// panics. Callers threading a `now` into these APIs should use this alias so

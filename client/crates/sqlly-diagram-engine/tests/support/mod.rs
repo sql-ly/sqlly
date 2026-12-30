@@ -399,6 +399,14 @@ struct ConstraintShadow {
     id: ConstraintId,
     columns: Vec<ColumnId>,
     ref_entity: Option<u8>,
+    /// What a foreign key points to in `ref_entity`.
+    ref_column: Option<ColumnId>,
+}
+
+impl ConstraintShadow {
+    fn uses(&self, column: ColumnId) -> bool {
+        self.columns.contains(&column) || self.ref_column == Some(column)
+    }
 }
 
 struct AreaShadow {
@@ -530,7 +538,7 @@ impl World {
         }) || self
             .constraints
             .values()
-            .any(|constraint| constraint.entity == slot && constraint.columns.contains(&column_id))
+            .any(|constraint| constraint.uses(column_id))
             || self.indexes.values().any(|index_shadow| {
                 index_shadow.entity == slot && index_shadow.uses.contains(&column_id)
             })
@@ -550,9 +558,8 @@ impl World {
                 .any(|(source, target)| *source == column_id || *target == column_id);
             !touches_removed
         });
-        self.constraints.retain(|_, constraint| {
-            constraint.entity != slot || !constraint.columns.contains(&column_id)
-        });
+        self.constraints
+            .retain(|_, constraint| !constraint.uses(column_id));
         self.indexes.retain(|_, index_shadow| {
             index_shadow.entity != slot || !index_shadow.uses.contains(&column_id)
         });
@@ -872,6 +879,7 @@ impl World {
                         id,
                         columns: vec![key],
                         ref_entity: None,
+                        ref_column: None,
                     },
                 );
                 RenderedBatch {
@@ -905,6 +913,7 @@ impl World {
                         id,
                         columns: vec![key],
                         ref_entity: Some(target),
+                        ref_column: Some(target_column),
                     },
                 );
                 RenderedBatch {

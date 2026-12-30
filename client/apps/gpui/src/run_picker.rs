@@ -212,6 +212,18 @@ pub fn statement_kind(sql: &str) -> StatementKind {
     }
     let first = first_keyword(trimmed);
     match first.as_deref() {
+        // `WITH a AS (DELETE …) SELECT …` changes data, whatever its main
+        // part does.
+        Some("WITH") => {
+            let dialect = sqlly_lang::sqlmodel::Dialect::Postgres;
+            match sqlly_lang::sqllex::nested_changes(trimmed, dialect).first() {
+                Some(change) => match statement_kind(&trimmed[change.start..change.end]) {
+                    kind if kind.is_write() => kind,
+                    _ => StatementKind::Update,
+                },
+                None => StatementKind::Other,
+            }
+        }
         Some("SELECT") => {
             if sqlly_intel::query::safety::classify_select_only(trimmed).select_only {
                 StatementKind::Select
@@ -303,6 +315,23 @@ mod tests {
         assert!(model.rows[0].checked);
         model.toggle(0);
         assert!(!model.rows[0].checked);
+    }
+
+    #[test]
+    fn a_statement_with_a_change_inside_is_one_row() {
+        let statement = "WITH a AS (\n  UPDATE t SET note = 'first' WHERE id = 2 RETURNING id\n)\n\
+             UPDATE t SET note = 'changed' WHERE id = 1;";
+        let sql = format!("SELECT 1;\n{statement}\nSELECT 2;");
+        for cursor in [
+            sql.find("WITH").unwrap(),
+            sql.find("RETURNING").unwrap(),
+            sql.find("changed").unwrap(),
+        ] {
+            let model = RunPickerModel::from_sql(&sql, Dialect::Postgres, Some(cursor));
+            assert_eq!(model.rows.len(), 3);
+            assert_eq!(model.batch_sql(&sql).unwrap().trim(), statement);
+            assert!(model.rows[1].kind.is_write(), "{:?}", model.rows[1].kind);
+        }
     }
 
     #[test]

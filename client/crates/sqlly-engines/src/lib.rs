@@ -31,5 +31,6 @@ pub(crate) mod sql_text;
 pub use sql_text::may_change_database;
 pub mod sqlite;
 pub mod ssh;
+pub mod tcp_dial;
 pub mod tcp_keepalive;
 pub mod tds;

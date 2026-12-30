@@ -179,7 +179,10 @@ impl KqlDebuggerPanel {
             .as_ref()
             .or(self.profile.as_ref().map(|p| &p.masking))
             .unwrap_or(&none);
-        let words = sqlly_services::masking::identifiers(self.model.source());
+        let words = sqlly_services::masking::identifiers_on(
+            Some(sqlly_core::DatabaseType::Kusto),
+            self.model.source(),
+        );
         crate::tool_dialog::masked_column_indices(columns, rules, overrides, &words)
     }
 

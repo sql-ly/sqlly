@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlly_core::StoredMessage;
+use sqlly_intel::query::safety::check_ai_sql;
 
 use super::context::{NotebookContext, writes};
 use crate::notebook::cells::ai::{
@@ -25,6 +26,8 @@ pub enum Refusal {
     WriteStatement {
         cell: Option<String>,
     },
+    /// The SQL reads files, an address or another server.
+    ReachesOutside,
     /// The cell may write (writes were allowed on it); the agent cannot edit or run it.
     WriteCell {
         cell: String,
@@ -61,6 +64,7 @@ impl Refusal {
         match self {
             Refusal::WriteStatement { cell: Some(_) } => "notebook.ai.refusal.write_statement",
             Refusal::WriteStatement { cell: None } => "notebook.ai.refusal.write_statement_sql",
+            Refusal::ReachesOutside => "notebook.ai.refusal.reaches_outside",
             Refusal::WriteCell { .. } => "notebook.ai.refusal.write_cell",
             Refusal::UnknownCell { .. } => "notebook.ai.refusal.unknown_cell",
             Refusal::UnknownConnection { .. } => "notebook.ai.refusal.unknown_connection",
@@ -86,9 +90,10 @@ impl Refusal {
             Refusal::UnsupportedKind { kind } | Refusal::InvalidKindSpec { kind } => {
                 vec![("kind".into(), kind.clone())]
             }
-            Refusal::WriteStatement { cell: None } | Refusal::SelfEdit | Refusal::InvalidSpec => {
-                vec![]
-            }
+            Refusal::WriteStatement { cell: None }
+            | Refusal::ReachesOutside
+            | Refusal::SelfEdit
+            | Refusal::InvalidSpec => vec![],
         }
     }
 
@@ -101,6 +106,10 @@ impl Refusal {
             Refusal::WriteStatement { cell: None } => {
                 "Refused: this SQL changes data. The notebook agent can only read.".into()
             }
+            Refusal::ReachesOutside => "Refused: this SQL reads files, a web address or another \
+                 server, and AI may not do that on this connection. For DuckDB, you can allow \
+                 local files in the connection's settings, under Safety."
+                .into(),
             Refusal::WriteCell { cell } => format!(
                 "Refused: {cell} is allowed to change data, so the agent cannot edit or run it."
             ),
@@ -143,6 +152,12 @@ fn check_sql(
         return Err(Refusal::WriteStatement {
             cell: cell.map(str::to_string),
         });
+    }
+    let facts = ctx.connections.get(slot);
+    if let Some(engine) = facts.and_then(|own| own.engine)
+        && check_ai_sql(engine, facts.is_some_and(|own| own.ai_may_read_files), sql).is_err()
+    {
+        return Err(Refusal::ReachesOutside);
     }
     Ok(())
 }
@@ -425,7 +440,9 @@ pub fn check_run(ctx: &NotebookContext, cells: &[String]) -> Result<(), Refusal>
                     cell: Some(id.clone()),
                 });
             }
-            CellKind::Sql => {}
+            CellKind::Sql => {
+                check_sql(ctx, &ctx.slot_of(Some(id)), &cell.source, Some(id))?;
+            }
             CellKind::Ai => return Err(Refusal::NotRunnable { cell: id.clone() }),
             ref kind if kind.exec_class() == ExecClass::Local => {}
             _ => return Err(Refusal::NotRunnable { cell: id.clone() }),
@@ -735,6 +752,7 @@ mod tests {
             },
         );
         NotebookContext {
+            held_back: Default::default(),
             masked: Default::default(),
             doc: doc.clone(),
             outputs: BTreeMap::new(),
@@ -775,6 +793,47 @@ mod tests {
         let diff = spec_diff(&doc.cell("c_check").unwrap().spec, &widened);
         assert!(!diff.is_empty(), "a widened threshold is visible");
         assert!(spec_diff(&widened, &widened).is_empty());
+    }
+
+    #[test]
+    fn a_proposed_cell_reads_files_only_with_the_switch() {
+        let doc = doc();
+        let mut ctx = ctx(&doc);
+        for own in ctx.connections.values_mut() {
+            own.engine = Some(DatabaseType::DuckDb);
+        }
+        let (file, table) = ("SELECT * FROM read_csv('x.csv')", "SELECT * FROM orders");
+        let refused = Err(Refusal::ReachesOutside);
+        assert_eq!(check_insert(&ctx, None, &[sql(file)]), refused);
+        assert_eq!(check_edit(&ctx, "c_orders", Some(file)), refused);
+        assert_eq!(check_insert(&ctx, None, &[sql(table)]), Ok(()));
+        for own in ctx.connections.values_mut() {
+            own.ai_may_read_files = true;
+        }
+        assert_eq!(check_insert(&ctx, None, &[sql(file)]), Ok(()));
+        let web = "SELECT * FROM read_csv('https://h.example/x.csv')";
+        assert_eq!(check_insert(&ctx, None, &[sql(web)]), refused);
+    }
+
+    /// The agent may ask to run a cell that a person wrote, and gets to see
+    /// what it returns.
+    #[test]
+    fn a_proposed_run_reads_files_only_with_the_switch() {
+        let mut doc = doc();
+        let mut file = Cell::new("c_file", CellKind::Sql, ExecutionPolicy::default());
+        file.source = "SELECT * FROM read_csv('x.csv')".into();
+        doc.cells.push(file);
+        let mut ctx = ctx(&doc);
+        for own in ctx.connections.values_mut() {
+            own.engine = Some(DatabaseType::DuckDb);
+        }
+        let both = ["c_orders".to_string(), "c_file".to_string()];
+        assert_eq!(check_run(&ctx, &both[..1]), Ok(()));
+        assert_eq!(check_run(&ctx, &both), Err(Refusal::ReachesOutside));
+        for own in ctx.connections.values_mut() {
+            own.ai_may_read_files = true;
+        }
+        assert_eq!(check_run(&ctx, &both), Ok(()));
     }
 
     #[test]

@@ -257,7 +257,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
     /// target may name an alias declared by the statement's FROM clause.
     /// When it does, point the target (and its recorded reference) at the
     /// aliased table so it is not looked up as a table called `p`.
-    fn retarget_tsql_alias(
+    pub(crate) fn retarget_tsql_alias(
         &mut self,
         target: &mut TableSource,
         ref_idx: usize,

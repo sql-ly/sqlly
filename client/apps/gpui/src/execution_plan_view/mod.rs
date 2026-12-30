@@ -310,8 +310,9 @@ impl ExecutionPlanView {
     pub fn ai_explain_prompt(
         &self,
         masking: &sqlly_core::MaskingOverrides,
+        engine: Option<sqlly_core::DatabaseType>,
     ) -> Option<crate::ai_history_prompt::AiPrompt> {
-        ai_explain_prompt_for(&self.statements, masking)
+        ai_explain_prompt_for(&self.statements, masking, engine)
     }
 
     /// Mark a capture as in flight. The previous plan stays visible until the

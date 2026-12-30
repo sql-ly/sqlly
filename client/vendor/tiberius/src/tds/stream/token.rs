@@ -390,6 +390,13 @@ where
             TokenEnvChange::CommitTransaction
             | TokenEnvChange::RollbackTransaction
             | TokenEnvChange::DefectTransaction => {
+                // SQLLY patch: told apart for `Client::transactions_committed`
+                // and `Client::transactions_rolled_back`.
+                if matches!(change, TokenEnvChange::CommitTransaction) {
+                    self.conn.context_mut().count_transaction_commit();
+                } else {
+                    self.conn.context_mut().count_transaction_rollback();
+                }
                 self.conn.context_mut().set_transaction_descriptor([0; 8]);
             }
             _ => (),
@@ -663,6 +670,25 @@ mod tests {
         v
     }
 
+    // SQLLY patch: ENVCHANGE token (0xE3) that begins (8), commits (9) or
+    // rolls back (10) a transaction: new and old descriptor as B_VARBYTE.
+    fn envchange_transaction(ty: u8) -> Vec<u8> {
+        let descriptor = [8u8, 1, 2, 3, 4, 5, 6, 7, 8];
+        let mut body = vec![ty];
+        if ty == 8 {
+            body.extend_from_slice(&descriptor);
+            body.push(0);
+        } else {
+            body.push(0);
+            body.extend_from_slice(&descriptor);
+        }
+
+        let mut v = vec![0xE3u8];
+        v.extend_from_slice(&(body.len() as u16).to_le_bytes());
+        v.extend_from_slice(&body);
+        v
+    }
+
     // Wrap a token-stream payload in a single end-of-message TDS packet, framed
     // exactly like `Packet::encode` (8-byte header with the big-endian total
     // length patched into bytes [2..4]). This is what the mock stream serves.
@@ -678,6 +704,35 @@ mod tests {
 
     fn conn_over(payload: &[u8]) -> Connection<MockStream> {
         Connection::test_over(MockStream::new(packet_bytes(payload)), false)
+    }
+
+    // SQLLY patch: the counts tell a transaction begun anew within one
+    // response from one that stayed open.
+    #[tokio::test]
+    async fn commits_and_rollbacks_are_counted_apart() {
+        for (types, open, commits, rollbacks) in [
+            (&[8u8][..], true, 0, 0),
+            (&[8, 9], false, 1, 0),
+            (&[8, 10], false, 0, 1),
+            (&[8, 10, 8], true, 0, 1),
+            (&[8, 9, 8, 10, 8], true, 1, 1),
+        ] {
+            let mut payload = Vec::new();
+            for ty in types {
+                payload.extend_from_slice(&envchange_transaction(*ty));
+            }
+            payload.extend_from_slice(&done_token(0, 0, 0));
+
+            let mut conn = conn_over(&payload);
+            TokenStream::new(&mut conn)
+                .flush_done()
+                .await
+                .expect("a plain DONE must succeed");
+            let context = conn.context();
+            assert_eq!(context.transaction_descriptor() != [0; 8], open);
+            assert_eq!(context.transaction_commits(), commits, "{types:?}");
+            assert_eq!(context.transaction_rollbacks(), rollbacks, "{types:?}");
+        }
     }
 
     // --- (a) flush_done precedence -----------------------------------------

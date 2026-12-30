@@ -272,7 +272,7 @@ fn tds_parts() -> String {
             "'COLUMN'",
             "c.name",
             "0",
-            "CONCAT(TYPE_NAME(c.user_type_id), ' ', c.max_length, ' ', c.precision, ' ', c.scale, ' ', c.collation_name, ' ', c.is_identity)",
+            "CONCAT(COALESCE(TYPE_NAME(c.user_type_id), TYPE_NAME(c.system_type_id)), ' ', c.max_length, ' ', c.precision, ' ', c.scale, ' ', c.collation_name, ' ', c.is_identity)",
             &format!("{columns} WHERE c.is_computed = 0"),
         ),
         select(

@@ -84,7 +84,32 @@ struct CachedTypeInfo {
     types: HashMap<Oid, Type>,
 }
 
+/// SQLLY patch: the transaction status of the session (`ReadyForQuery`).
+/// It counts only while no request is on its way.
+#[derive(Default)]
+pub(crate) struct SessionStatus {
+    sent: std::sync::atomic::AtomicU64,
+    completed: std::sync::atomic::AtomicU64,
+    last: std::sync::atomic::AtomicU8,
+}
+
+impl SessionStatus {
+    pub(crate) fn complete(&self, status: Option<u8>) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.last.store(status.unwrap_or(0), SeqCst);
+        self.completed.fetch_add(1, SeqCst);
+    }
+
+    fn current(&self) -> Option<u8> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let completed = self.completed.load(SeqCst);
+        let last = self.last.load(SeqCst);
+        (completed == self.sent.load(SeqCst) && last != 0).then_some(last)
+    }
+}
+
 pub struct InnerClient {
+    status: Arc<SessionStatus>,
     sender: mpsc::UnboundedSender<Request>,
     cached_typeinfo: Mutex<CachedTypeInfo>,
 
@@ -96,6 +121,10 @@ impl InnerClient {
     pub fn send(&self, messages: RequestMessages) -> Result<Responses, Error> {
         let (sender, receiver) = mpsc::channel(1);
         let request = Request { messages, sender };
+        // SQLLY patch: before it is sent, so that its answer cannot overtake.
+        self.status
+            .sent
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.sender
             .unbounded_send(request)
             .map_err(|_| Error::closed())?;
@@ -189,7 +218,16 @@ pub struct Client {
 }
 
 impl Client {
+    /// SQLLY patch: the session's transaction status as the server last
+    /// reported it: `b'I'` (no transaction), `b'T'` (open) or `b'E'` (open,
+    /// but a statement failed). `None` while a request is still unanswered,
+    /// and before the first one. Asks the server nothing.
+    pub fn transaction_status(&self) -> Option<u8> {
+        self.inner.status.current()
+    }
+
     pub(crate) fn new(
+        status: Arc<SessionStatus>,
         sender: mpsc::UnboundedSender<Request>,
         ssl_mode: SslMode,
         ssl_negotiation: SslNegotiation,
@@ -198,6 +236,7 @@ impl Client {
     ) -> Client {
         Client {
             inner: Arc::new(InnerClient {
+                status,
                 sender,
                 cached_typeinfo: Default::default(),
                 buffer: Default::default(),

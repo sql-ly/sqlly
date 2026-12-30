@@ -1,5 +1,56 @@
+#[cfg(not(target_arch = "wasm32"))]
+use super::connection::ConnectionFor;
+use super::mcp_files::{self, read_proposal, update_status};
 use super::*;
-use sqlly_services::mcp::proposals::{Proposal, ProposalKind, ProposalStatus};
+use sqlly_services::mcp::proposals::{
+    ClaimError, Proposal, ProposalKind, ProposalStatus, WRITE_UNKNOWN,
+};
+
+/// The one approved change that is on its way. The next one waits until this
+/// has ended, so that neither its question nor its result gets lost.
+pub(super) struct AgentWrite {
+    pub(super) id: uuid::Uuid,
+    /// The text, connection and database that it was approved for.
+    approved: crate::agent_grant::WriteGrant,
+    /// None while its connection opens.
+    pub(super) tab_id: Option<String>,
+    /// Gone with the connect that failed.
+    connecting: std::sync::Weak<()>,
+    /// This app has the right to send it.
+    claimed: bool,
+    sent: bool,
+    /// Someone stopped its run.
+    stopped: bool,
+    /// Polls that found it neither asking nor running.
+    idle: u8,
+}
+
+const WRITE_NOT_APPROVED: &str = "SQLly did not send the change. It was approved for another connection, database or text than the one it would have run with.";
+/// What an agent reads about a change that is not what was approved.
+pub(super) fn not_approved_note(why: &crate::agent_grant::GrantError) -> String {
+    let crate::agent_grant::GrantError::DatabaseMismatch { approved, .. } = why else {
+        return WRITE_NOT_APPROVED.into();
+    };
+    let approved = match approved {
+        Some(database) => format!("database \"{database}\""),
+        None => "the default database".into(),
+    };
+    format!("SQLly did not send the change. It is for {approved}, but another database is open.")
+}
+
+const WRITE_NOT_SENT: &str = "SQLly did not send the change.";
+pub(super) const SETTINGS_CHANGED: &str =
+    "SQLly did not send the change. The settings of its connection were changed meanwhile.";
+
+/// What the person sees when a change is not sent.
+fn not_claimed(why: ClaimError) -> String {
+    match why {
+        ClaimError::Handled => crate::localization::text("shell.mcp.already_handled"),
+        ClaimError::Failed(error) => {
+            crate::localization::format("shell.mcp.claim_failed", &[("error", &error)])
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ProposalAction {
@@ -74,7 +125,7 @@ pub(super) fn write_proposal_audit(
 ) {
     use chrono::Utc;
     use sqlly_core::redact_sql;
-    use sqlly_services::mcp::audit::{AuditOutcome, AuditRecord, append};
+    use sqlly_services::mcp::audit::{AuditOutcome, AuditRecord};
 
     let store = crate::connection::ConnectionStore::global();
     let profile = store.get(proposal.connection);
@@ -96,7 +147,68 @@ pub(super) fn write_proposal_audit(
         approval: Some(approval),
         note,
     };
-    let _ = append(&record);
+    mcp_files::append_audit(&record);
+}
+
+/// What to add after an error that the database answered with.
+fn applied_in_part(sql: &str, engine: sqlly_core::DatabaseType) -> Option<&'static str> {
+    use sqlly_lang::sqlmodel::ConnectionKind::{MySqlWire, Tds};
+    if matches!(engine.connection_kind(), Tds | MySqlWire) {
+        // SQL Server undoes only the statement that failed, and the error can
+        // come from a trigger after it. On MySQL a table without transactions
+        // keeps the rows changed before the error.
+        Some(" This change, or part of it, may have been applied.")
+    } else if !is_one_statement(sql, engine) {
+        Some(" Earlier statements of this change may have been applied.")
+    } else {
+        None
+    }
+}
+
+/// Whether `sql` is surely one statement. T-SQL needs nothing between two, a
+/// command line is one, and a procedure or block has its own in it.
+fn is_one_statement(sql: &str, engine: sqlly_core::DatabaseType) -> bool {
+    const CHANGES: [&str; 18] = [
+        "insert", "update", "delete", "merge", "replace", "truncate", "create", "alter", "drop",
+        "grant", "revoke", "exec", "execute", "call", "do", "begin", "declare", "copy",
+    ];
+    const OWN: [&str; 6] = ["exec", "execute", "call", "do", "begin", "declare"];
+    if crate::editor::statements::statement_spans_for(sql, engine.family()).len() != 1 {
+        return false;
+    }
+    if engine.is_command_engine() {
+        return sql.trim().lines().count() == 1;
+    }
+    let words = sql.split(|c: char| !c.is_alphanumeric() && c != '_');
+    let changes: Vec<String> = words
+        .map(str::to_ascii_lowercase)
+        .filter(|word| CHANGES.contains(&word.as_str()))
+        .collect();
+    changes.len() < 2 && !changes.iter().any(|word| OWN.contains(&word.as_str()))
+}
+
+/// The note on an approved change that ended with `error`, after the words
+/// that say what that means. It goes to the agent and into files, so it has no
+/// masked values in it.
+#[cfg(not(target_arch = "wasm32"))]
+fn failed_write_note(
+    begins: &str,
+    profile: &sqlly_core::ConnectionProfile,
+    sql: &str,
+    error: &str,
+) -> String {
+    use sqlly_services::mcp::rules::{FileRules, error_without_masked_values};
+    // Tests go by the built-in rules, not by the file of whoever runs them.
+    let rules = if cfg!(test) {
+        Some(Default::default())
+    } else {
+        FileRules::readable_masking()
+    };
+    if rules.is_none() && begins != "failed:" {
+        return begins.into();
+    }
+    let told = error_without_masked_values(rules.as_ref(), profile, sql, error);
+    format!("{begins} {told}")
 }
 
 /// Answers even when sign-in fails and the callback is dropped, so the agent
@@ -122,10 +234,27 @@ impl Drop for ReadReply {
     }
 }
 
+/// Give `profile` the database of a stored request, after the check that the
+/// MCP server made as well: the request comes from a file.
+#[cfg(not(target_arch = "wasm32"))]
+fn settle_database(
+    proposal: &mut Proposal,
+    profile: &mut sqlly_core::ConnectionProfile,
+) -> Result<(), String> {
+    let database = proposal.database.take();
+    if let Some(database) = database.filter(|name| !name.trim().is_empty()) {
+        let chosen = sqlly_services::mcp::agent_database::chosen(profile, &database)?;
+        profile.database = Some(chosen.clone());
+        proposal.database = Some(chosen);
+    }
+    Ok(())
+}
+
 impl AppView {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn poll_mcp_proposals(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |app, cx| {
+            let dir = mcp_files::dir();
             let (pending, active_sessions, active_break_glass, recent_activity, connected) = cx
                 .background_executor()
                 .spawn(async move {
@@ -134,9 +263,9 @@ impl AppView {
 
                     let now = Utc::now();
                     let _ = heartbeat::touch();
-                    let _ = proposals::sweep_expired(now);
-                    let pending = proposals::list_pending().unwrap_or_default();
-                    let active_sessions = proposals::list_active_sessions(now).len();
+                    let _ = proposals::sweep_expired_in(&dir, now);
+                    let pending = proposals::list_pending_in(&dir).unwrap_or_default();
+                    let active_sessions = proposals::list_active_sessions_in(&dir, now).len();
                     let active_break_glass = break_glass::list_active_break_glass(now).len();
                     let cutoff = now - Duration::minutes(5);
                     let recent_activity = audit::read_recent(1)
@@ -168,7 +297,7 @@ impl AppView {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn apply_mcp_poll_snapshot(
+    pub(super) fn apply_mcp_poll_snapshot(
         &mut self,
         pending: Vec<Proposal>,
         active_sessions: usize,
@@ -178,8 +307,6 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         use chrono::Utc;
-        use sqlly_services::mcp::audit::AuditApproval;
-        use sqlly_services::mcp::proposals::{session_active, update_status};
 
         let pending_ids: std::collections::HashSet<uuid::Uuid> =
             pending.iter().map(|p| p.id).collect();
@@ -192,19 +319,23 @@ impl AppView {
             sqlly_services::mcp::host::PolicySource::load(&sqlly_services::mcp::host::FilePolicy);
         self.mcp_taken
             .retain(|id| pending.iter().any(|proposal| proposal.id == *id));
-        for proposal in pending {
+        for mut proposal in pending {
             if self.mcp_taken.contains(&proposal.id) {
                 continue;
             }
-            if self
-                .mcp_pending_write
-                .as_ref()
-                .is_some_and(|(id, _)| *id == proposal.id)
-            {
+            let is_on_its_way = self.mcp_pending_write.as_ref().map(|write| write.id);
+            // The list was read a while ago, and it may have ended since.
+            if is_on_its_way == Some(proposal.id) || !mcp_files::is_open(proposal.id) {
                 continue;
             }
 
-            let profile = store.get(proposal.connection);
+            let mut profile = store.get(proposal.connection);
+            if let Some(profile) = profile.as_mut()
+                && let Err(why) = settle_database(&mut proposal, profile)
+            {
+                self.end_proposal_unsent(proposal.id, Some(why));
+                continue;
+            }
             let profile_exists = profile.is_some();
             let is_production = profile.as_ref().is_some_and(|profile| {
                 crate::mutation_review::SafetyFeatures::effective_for_profile(profile, store)
@@ -217,12 +348,7 @@ impl AppView {
                 profile_exists,
             ) {
                 ProposalAction::Reject(reason) => {
-                    let _ = update_status(
-                        proposal.id,
-                        ProposalStatus::Rejected,
-                        Some(reason.to_string()),
-                    );
-                    write_proposal_audit(&proposal, AuditApproval::Rejected, Some(reason.into()));
+                    self.end_proposal_unsent(proposal.id, Some(reason.into()));
                     if is_production {
                         self.set_status(
                             StatusLevel::Error,
@@ -236,15 +362,7 @@ impl AppView {
                         continue;
                     };
                     self.mcp_taken.insert(proposal.id);
-                    self.on_mcp_connection(
-                        profile,
-                        proposal.database.clone(),
-                        cx,
-                        move |app, cx| {
-                            app.new_tab(cx, proposal.sql.clone());
-                            app.finish_mcp_request(&proposal, "shell.mcp.query_opened", cx);
-                        },
-                    );
+                    self.open_mcp_tab(profile, proposal, cx);
                 }
                 ProposalAction::Results => {
                     let Some(profile) = profile else {
@@ -258,31 +376,22 @@ impl AppView {
                         continue;
                     };
                     self.mcp_taken.insert(proposal.id);
-                    self.on_mcp_connection(
-                        profile,
-                        proposal.database.clone(),
-                        cx,
-                        move |app, cx| {
-                            app.mcp_for_window.push(proposal);
-                            cx.notify();
-                        },
-                    );
+                    self.take_mcp_window_request(profile, proposal, cx);
                 }
                 ProposalAction::Write => {
-                    let Some(mut profile) = profile else {
+                    let Some(profile) = profile else {
                         continue;
                     };
-                    if let Some(db) = proposal.database.clone().filter(|d| !d.is_empty()) {
-                        profile.database = Some(db);
-                    }
                     // On production every change is approved by itself.
                     if !is_production
-                        && session_active(
-                            proposal.connection,
-                            proposal.client.as_deref(),
-                            Utc::now(),
-                        )
+                        && mcp_files::is_from_this_run(&proposal)
+                        && !self.mcp_dismissed_proposals.contains(&proposal.id)
+                        && mcp_files::session_active(&proposal, Utc::now())
                     {
+                        if self.agent_write_must_wait() {
+                            remaining_pending_writes += 1;
+                            continue;
+                        }
                         let sql = proposal.sql.clone().unwrap_or_default();
                         let proposal_id = proposal.id;
                         self.execute_mcp_write_proposal(
@@ -307,6 +416,7 @@ impl AppView {
                             .is_some_and(|(p, _)| p.id == proposal.id);
 
                     if !already_open
+                        && !self.agent_write_must_wait()
                         && !self.mcp_dismissed_proposals.contains(&proposal.id)
                         && self.mcp_approval_modal.is_none()
                         && self.pending_mcp_approval.is_none()
@@ -344,6 +454,9 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !mcp_files::is_open(proposal.id) {
+            return;
+        }
         let sql = proposal.sql.clone().unwrap_or_default();
         let is_production = crate::mutation_review::SafetyFeatures::effective_for_profile(
             &profile,
@@ -401,9 +514,13 @@ impl AppView {
             let profile = crate::mutation_review::with_approved_changes_policy(profile);
             let modal_sim = modal.downgrade();
             cx.spawn(async move |_app, cx| {
-                let sim =
+                let mut sim =
                     sqlly_services::mcp::simulate::simulate_write(&services_sim, &profile, &sql, 5)
                         .await;
+                // The reason is written for the agent; the window has its own.
+                if !sim.supported {
+                    sim.error = None;
+                }
                 let _ = modal_sim.update(cx, |view, cx| {
                     view.set_simulation(sim, cx);
                 });
@@ -421,11 +538,6 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         use crate::mcp_approval_modal::McpApprovalModalEvent;
-        use sqlly_services::mcp::audit::AuditApproval;
-        use sqlly_services::mcp::proposals::{
-            grant_session, list_active_sessions, read_proposal, update_status,
-        };
-
         match event {
             McpApprovalModalEvent::ApproveOnce { proposal_id, sql } => {
                 self.mcp_approval_modal = None;
@@ -446,8 +558,13 @@ impl AppView {
                 self.mcp_dismissed_proposals.remove(proposal_id);
                 if let Some((proposal, profile)) = self.resolve_mcp_proposal_profile(*proposal_id) {
                     let minutes = ((*duration_secs).saturating_add(59) / 60).max(1) as u32;
-                    let _ = grant_session(proposal.connection, proposal.client.clone(), minutes);
-                    self.mcp_active_sessions = list_active_sessions(chrono::Utc::now()).len();
+                    mcp_files::grant_session(&proposal, minutes);
+                    self.mcp_active_sessions =
+                        sqlly_services::mcp::proposals::list_active_sessions_in(
+                            &mcp_files::dir(),
+                            chrono::Utc::now(),
+                        )
+                        .len();
                     self.execute_mcp_write_proposal(
                         profile,
                         sql.clone(),
@@ -465,10 +582,7 @@ impl AppView {
             } => {
                 self.mcp_approval_modal = None;
                 self.mcp_dismissed_proposals.remove(proposal_id);
-                let _ = update_status(*proposal_id, ProposalStatus::Rejected, reason.clone());
-                if let Ok(Some(proposal)) = read_proposal(*proposal_id) {
-                    write_proposal_audit(&proposal, AuditApproval::Rejected, reason.clone());
-                }
+                self.end_proposal_unsent(*proposal_id, reason.clone());
                 self.mcp_pending_proposals = self.mcp_pending_proposals.saturating_sub(1);
                 self.restore_editor_focus(cx);
                 cx.notify();
@@ -486,28 +600,33 @@ impl AppView {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn resolve_mcp_proposal_profile(
-        &self,
+        &mut self,
         proposal_id: uuid::Uuid,
     ) -> Option<(Proposal, sqlly_core::ConnectionProfile)> {
-        let proposal = sqlly_services::mcp::proposals::read_proposal(proposal_id).ok()??;
-        let mut profile = crate::connection::ConnectionStore::global().get(proposal.connection)?;
-        if let Some(db) = proposal.database.clone().filter(|d| !d.is_empty()) {
-            profile.database = Some(db);
+        if !mcp_files::is_open(proposal_id) {
+            self.set_status(StatusLevel::Info, not_claimed(ClaimError::Handled));
+            return None;
         }
+        let mut proposal = read_proposal(proposal_id).ok()??;
+        let mut profile = crate::connection::ConnectionStore::global().get(proposal.connection)?;
+        settle_database(&mut proposal, &mut profile).ok()?;
         Some((proposal, profile))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn review_next_pending_mcp_proposal(&mut self, cx: &mut Context<Self>) {
         self.mcp_drawer_open = false;
-        let Ok(pending) = sqlly_services::mcp::proposals::list_pending() else {
+        if self.says_one_change_at_a_time(cx) {
+            return;
+        }
+        let Ok(pending) = mcp_files::list_pending() else {
             cx.notify();
             return;
         };
         let store = crate::connection::ConnectionStore::global();
         let policy =
             sqlly_services::mcp::host::PolicySource::load(&sqlly_services::mcp::host::FilePolicy);
-        for proposal in pending {
+        for mut proposal in pending {
             if proposal.kind != ProposalKind::Write {
                 continue;
             }
@@ -520,8 +639,8 @@ impl AppView {
             if mcp_access(&policy, proposal.connection, is_production) != McpAccess::Full {
                 continue;
             }
-            if let Some(db) = proposal.database.clone().filter(|d| !d.is_empty()) {
-                profile.database = Some(db);
+            if settle_database(&mut proposal, &mut profile).is_err() {
+                continue;
             }
             self.mcp_dismissed_proposals.remove(&proposal.id);
             self.pending_mcp_approval = Some((proposal, profile));
@@ -544,10 +663,12 @@ impl AppView {
         cx.notify();
     }
 
-    /// Make `profile` and `database` the active connection, then run `then`.
+    /// Make `profile` and `database` the active connection, then run `then`,
+    /// which opens a tab of its own if `tab` says so.
     #[cfg(not(target_arch = "wasm32"))]
     fn on_mcp_connection(
         &mut self,
+        tab: ConnectionFor,
         mut profile: sqlly_core::ConnectionProfile,
         database: Option<String>,
         cx: &mut Context<Self>,
@@ -559,15 +680,32 @@ impl AppView {
             if database.is_some() {
                 profile.database = database;
             }
-            self.connect_profile_then(profile, cx, then);
+            self.connect_profile_for(tab, profile, cx, then);
             return;
         }
         if let Some(database) = database
             && active.and_then(|p| p.database.as_deref()) != Some(database.as_str())
         {
-            self.switch_database(database, cx);
+            self.switch_database_for(tab, Some(database), cx);
         }
         then(self, cx);
+    }
+
+    /// Put the text of an agent into a tab of its own. It does not run: that
+    /// is up to the person, and the agent only hears that the tab is open.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn open_mcp_tab(
+        &mut self,
+        profile: sqlly_core::ConnectionProfile,
+        proposal: Proposal,
+        cx: &mut Context<Self>,
+    ) {
+        let database = proposal.database.clone();
+        let next = ConnectionFor::NextTab;
+        self.on_mcp_connection(next, profile, database, cx, move |app, cx| {
+            app.new_tab(cx, proposal.sql.clone());
+            app.finish_mcp_request(&proposal, "shell.mcp.query_opened", cx);
+        });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -577,11 +715,7 @@ impl AppView {
         status_key: &str,
         cx: &mut Context<Self>,
     ) {
-        let _ = sqlly_services::mcp::proposals::update_status(
-            proposal.id,
-            ProposalStatus::Opened,
-            None,
-        );
+        let _ = update_status(proposal.id, ProposalStatus::Opened, None);
         self.set_status(StatusLevel::Info, crate::localization::text(status_key));
         cx.notify();
     }
@@ -610,11 +744,7 @@ impl AppView {
             .load()
             .and_then(|store| authorize(&store, &FilePolicy.load(), &request));
         if let Err(reason) = allowed {
-            let _ = sqlly_services::mcp::proposals::update_status(
-                proposal.id,
-                ProposalStatus::Rejected,
-                Some(reason.clone()),
-            );
+            let _ = update_status(proposal.id, ProposalStatus::Rejected, Some(reason.clone()));
             write_proposal_audit(
                 &proposal,
                 sqlly_services::mcp::audit::AuditApproval::Rejected,
@@ -626,13 +756,15 @@ impl AppView {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn present_mcp_result(
+    pub(super) fn present_mcp_result(
         &mut self,
         profile: sqlly_core::ConnectionProfile,
         proposal: Proposal,
         cx: &mut Context<Self>,
     ) {
-        self.on_mcp_connection(profile, proposal.database.clone(), cx, move |app, cx| {
+        let database = proposal.database.clone();
+        let next = ConnectionFor::NextTab;
+        self.on_mcp_connection(next, profile, database, cx, move |app, cx| {
             app.new_tab(cx, proposal.sql.clone());
             if let Some(tab) = app.tabs.get_mut(app.active_tab) {
                 if let Some(title) = proposal.title.as_deref().map(str::trim)
@@ -654,6 +786,27 @@ impl AppView {
         });
     }
 
+    /// Keep a diagram or app command until the main window draws next.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn take_mcp_window_request(
+        &mut self,
+        profile: sqlly_core::ConnectionProfile,
+        proposal: Proposal,
+        cx: &mut Context<Self>,
+    ) {
+        // A command opens no tab, it acts on the window as it is.
+        let tab = if proposal.kind == ProposalKind::Diagram {
+            ConnectionFor::NextTab
+        } else {
+            ConnectionFor::TabInFront
+        };
+        let database = proposal.database.clone();
+        self.on_mcp_connection(tab, profile, database, cx, move |app, cx| {
+            app.mcp_for_window.push(proposal);
+            cx.notify();
+        });
+    }
+
     /// The requests that need the main window: diagrams and app commands.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn run_mcp_window_request(
@@ -665,7 +818,7 @@ impl AppView {
         match proposal.kind {
             ProposalKind::Diagram => {
                 let Some(profile) = self.active_profile.clone() else {
-                    let _ = sqlly_services::mcp::proposals::update_status(
+                    let _ = update_status(
                         proposal.id,
                         ProposalStatus::Rejected,
                         Some("connection is not active in SQLLY".into()),
@@ -696,7 +849,7 @@ impl AppView {
                     self.finish_mcp_request(&proposal, "shell.mcp.command_run", cx);
                     self.execute_command(&command, window, cx);
                 } else {
-                    let _ = sqlly_services::mcp::proposals::update_status(
+                    let _ = update_status(
                         proposal.id,
                         ProposalStatus::Rejected,
                         Some("not a command agents can run".into()),
@@ -770,9 +923,9 @@ impl AppView {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn execute_mcp_write_proposal(
+    pub(super) fn execute_mcp_write_proposal(
         &mut self,
-        profile: sqlly_core::ConnectionProfile,
+        mut profile: sqlly_core::ConnectionProfile,
         sql: String,
         proposal_id: uuid::Uuid,
         approval_note: Option<String>,
@@ -780,104 +933,391 @@ impl AppView {
     ) {
         use sqlly_services::mcp::audit::AuditApproval;
 
-        self.mcp_pending_write = Some((proposal_id, String::new()));
-        let needs_connect = self.active_profile.as_ref().map(|p| p.id) != Some(profile.id);
+        // A second click on the same one.
+        if self.mcp_pending_write.as_ref().map(|write| write.id) == Some(proposal_id) {
+            return;
+        }
+        if self.says_one_change_at_a_time(cx) {
+            return;
+        }
+        use crate::connection::ConnectionStore;
+        // Connecting says what is wrong with a tunnel that is not there.
+        let _ = ConnectionStore::resolve_tunnel_profile(&mut profile);
+        let connecting = std::sync::Arc::new(());
+        self.mcp_pending_write = Some(AgentWrite {
+            id: proposal_id,
+            approved: crate::agent_grant::WriteGrant::new(&sql, &profile),
+            tab_id: None,
+            connecting: std::sync::Arc::downgrade(&connecting),
+            claimed: false,
+            sent: false,
+            stopped: false,
+            idle: 0,
+        });
+        let needs_connect = !self.is_open_for(&profile);
         let profile_for_grant = profile.clone();
         let run = move |app: &mut Self, cx: &mut Context<Self>| {
-            if let Ok(Some(proposal)) = sqlly_services::mcp::proposals::read_proposal(proposal_id) {
-                write_proposal_audit(&proposal, AuditApproval::Approved, approval_note);
+            let _connecting = connecting;
+            // Given up while its connection opened.
+            if app.mcp_pending_write.as_ref().map(|write| write.id) != Some(proposal_id) {
+                return;
             }
-            app.agent_write_grant = Some(crate::agent_grant::WriteGrant::new(
-                sql.as_str(),
-                &profile_for_grant,
-            ));
+            // Read once more: it may have ended while the connection opened.
+            let proposal = match read_proposal(proposal_id) {
+                Ok(Some(proposal)) if mcp_files::is_open(proposal_id) => proposal,
+                _ => {
+                    app.mcp_pending_write = None;
+                    app.set_status(StatusLevel::Info, not_claimed(ClaimError::Handled));
+                    cx.notify();
+                    return;
+                }
+            };
+            write_proposal_audit(&proposal, AuditApproval::Approved, approval_note);
             app.new_tab(cx, Some(sql.clone()));
             let tab_id = app
                 .tabs
                 .get(app.active_tab)
                 .map(|tab| tab.id.clone())
                 .unwrap_or_default();
-            app.mcp_pending_write = Some((proposal_id, tab_id.clone()));
+            if let Some(write) = app.mcp_pending_write.as_mut() {
+                write.tab_id = Some(tab_id.clone());
+                app.agent_write_grant = Some((tab_id.clone(), write.approved.clone()));
+            }
             app.mcp_production_write = Self::mcp_opens_production(&profile_for_grant).then(|| {
                 (
                     tab_id.clone(),
                     crate::agent_grant::WriteGrant::new(&sql, &profile_for_grant),
                 )
             });
-            app.execute_query_with_origin(
+            let refused = app.execute_or_refusal(
                 app.active_tab,
                 super::execute::ExecuteOrigin::AgentGrant { sql },
                 cx,
             );
-            if app
-                .mcp_pending_write
-                .as_ref()
-                .is_some_and(|(_, id)| id == &tab_id)
-                && app.pending.mutation_review.is_none()
-                && app.agent_write_grant.is_none()
-            {
-                app.reject_mcp_pending_write_if_tab(&tab_id, "could not execute MCP proposal");
+            if !app.agent_write_goes_on(cx) {
+                let why = refused.as_deref().unwrap_or(WRITE_NOT_SENT);
+                app.mcp_write_not_sent(&tab_id, why);
             }
         };
         if needs_connect {
-            self.connect_profile_then(profile, cx, run);
+            self.connect_profile_for(ConnectionFor::NextTab, profile, cx, run);
+            self.end_agent_write_without_connection();
         } else {
             run(self, cx);
         }
     }
 
-    pub(super) fn reject_mcp_pending_write_if_tab(&mut self, tab_id: &str, note: &str) {
-        self.mcp_production_write = None;
-        #[cfg(not(target_arch = "wasm32"))]
+    /// Whether the open connection is `profile` and leads where it does. One
+    /// that is open can still lead to where it was saved before.
+    pub(super) fn is_open_for(&self, profile: &sqlly_core::ConnectionProfile) -> bool {
+        use crate::connection::server_and_login;
+        // A relay session can have ended, or be another device's.
+        if crate::service_router::relay_way(profile).is_some()
+            && !self.service_router.has_session(profile)
         {
-            use sqlly_services::mcp::audit::AuditApproval;
-            use sqlly_services::mcp::proposals::{ProposalStatus, read_proposal, update_status};
-            if self
-                .mcp_pending_write
-                .as_ref()
-                .is_some_and(|(_, id)| id == tab_id)
-                && let Some((proposal_id, _)) = self.mcp_pending_write.take()
-            {
-                let _ = update_status(
-                    proposal_id,
-                    ProposalStatus::Rejected,
-                    Some(note.to_string()),
-                );
-                if let Ok(Some(proposal)) = read_proposal(proposal_id) {
-                    write_proposal_audit(&proposal, AuditApproval::Rejected, Some(note.into()));
-                }
-            }
+            return false;
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (tab_id, note);
-            self.mcp_pending_write = None;
+        let active = self.active_profile.as_ref();
+        active.is_some_and(|active| {
+            active.id == profile.id && server_and_login(active) == server_and_login(profile)
+        })
+    }
+
+    /// One change at a time, and none over a question that is open: the next
+    /// question would take its place.
+    fn agent_write_must_wait(&self) -> bool {
+        self.mcp_pending_write.is_some() || self.pending.mutation_review.is_some()
+    }
+
+    /// `true` when another change has to end first; the status bar says so.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn says_one_change_at_a_time(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.agent_write_must_wait() {
+            return false;
+        }
+        self.set_status(
+            StatusLevel::Info,
+            crate::localization::text("shell.mcp.one_at_a_time"),
+        );
+        cx.notify();
+        true
+    }
+
+    /// Whether the change on its way still asks, waits or runs.
+    fn agent_write_goes_on(&self, cx: &gpui::App) -> bool {
+        let Some(write) = &self.mcp_pending_write else {
+            return false;
+        };
+        let Some(tab_id) = &write.tab_id else {
+            return write.connecting.strong_count() > 0;
+        };
+        let review = self.pending.mutation_review.as_ref();
+        self.tab_index_by_id(tab_id).is_some_and(|index| {
+            let tab = &self.tabs[index];
+            review.is_some_and(|review| review.tab_id == *tab_id)
+                || self.is_under_way(index, &tab.results, cx)
+                || tab.can_cancel()
+        })
+    }
+
+    fn end_agent_write_without_connection(&mut self) {
+        let failed = self
+            .mcp_pending_write
+            .as_ref()
+            .is_some_and(|write| write.tab_id.is_none() && write.connecting.strong_count() == 0);
+        if failed {
+            self.end_agent_write(
+                ProposalStatus::Rejected,
+                Some("SQLly could not connect. The change was not sent.".into()),
+            );
         }
     }
 
-    pub(super) fn complete_mcp_pending_write_if_tab(&mut self, tab_id: &str, note: Option<String>) {
-        self.mcp_production_write = None;
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use sqlly_services::mcp::audit::AuditApproval;
-            use sqlly_services::mcp::proposals::{ProposalStatus, read_proposal, update_status};
-            if self
-                .mcp_pending_write
-                .as_ref()
-                .is_some_and(|(_, id)| id == tab_id)
-                && let Some((proposal_id, _)) = self.mcp_pending_write.take()
-            {
-                let _ = update_status(proposal_id, ProposalStatus::Executed, note.clone());
-                if let Ok(Some(proposal)) = read_proposal(proposal_id) {
-                    write_proposal_audit(&proposal, AuditApproval::Executed, note);
+    /// With every poll: nothing that ended without a word blocks the next
+    /// change, and no question stays open that was answered elsewhere.
+    pub(super) fn tend_agent_writes(&mut self, cx: &mut Context<Self>) {
+        self.end_agent_write_without_connection();
+        // Expired or answered in another window while it asked or waited.
+        let write = self.mcp_pending_write.as_ref();
+        if write.is_some_and(|write| !write.claimed && !mcp_files::is_open(write.id)) {
+            self.forget_agent_write();
+            self.set_status(StatusLevel::Info, not_claimed(ClaimError::Handled));
+            cx.notify();
+        }
+        let goes_on = self.agent_write_goes_on(cx);
+        if let Some(write) = self.mcp_pending_write.as_mut() {
+            write.idle = if goes_on { 0 } else { write.idle + 1 };
+            // Twice, because the end of a run arrives a moment after it.
+            if write.idle >= 2 {
+                if write.sent {
+                    self.end_agent_write_unknown();
+                } else {
+                    self.end_agent_write(ProposalStatus::Rejected, Some(WRITE_NOT_SENT.into()));
                 }
             }
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (tab_id, note);
-            self.mcp_pending_write = None;
+        let modal = self.mcp_approval_modal.as_ref();
+        if modal.is_some_and(|modal| !mcp_files::is_open(modal.read(cx).proposal_id())) {
+            self.mcp_approval_modal = None;
+            self.restore_editor_focus(cx);
+            cx.notify();
         }
+    }
+
+    /// A run in this tab is about to be sent. Answers with the proposal if it
+    /// is the approved change; any other run there takes its place.
+    pub(super) fn agent_write_to_send(
+        &mut self,
+        tab_id: &str,
+        approved: bool,
+    ) -> Option<uuid::Uuid> {
+        let write = self.mcp_pending_write.as_ref()?;
+        if write.tab_id.as_deref() != Some(tab_id) || write.claimed {
+            return None;
+        }
+        if approved {
+            return Some(write.id);
+        }
+        self.mcp_write_not_sent(tab_id, "replaced by another run in its tab");
+        None
+    }
+
+    /// What the change that waits was approved for.
+    pub(super) fn agent_write_approval(
+        &self,
+        id: uuid::Uuid,
+    ) -> Option<&crate::agent_grant::WriteGrant> {
+        let write = self.mcp_pending_write.as_ref();
+        write
+            .filter(|write| write.id == id)
+            .map(|write| &write.approved)
+    }
+
+    /// Whether the change of this tab still waits to be sent.
+    pub(super) fn agent_write_waits(&self, tab_id: &str) -> bool {
+        let write = self.mcp_pending_write.as_ref();
+        write.is_some_and(|w| w.tab_id.as_deref() == Some(tab_id) && !w.claimed)
+    }
+
+    /// Its answer got lost, so it neither worked nor was it declined.
+    fn end_agent_write_unknown(&mut self) {
+        self.end_agent_write(ProposalStatus::Opened, Some(WRITE_UNKNOWN.into()));
+    }
+
+    /// Cancelled on its way to the server or while it ran there.
+    pub(super) fn agent_write_run_lost(&mut self, tab_id: &str) {
+        let write = self.mcp_pending_write.as_ref();
+        if write.is_some_and(|w| w.sent && w.tab_id.as_deref() == Some(tab_id)) {
+            self.end_agent_write_unknown();
+        }
+    }
+
+    /// Takes the right to send it, which there is once for all windows and
+    /// processes. On an error nothing may be sent.
+    pub(super) fn claim_agent_write(&mut self, id: uuid::Uuid) -> Result<(), String> {
+        let write = self.mcp_pending_write.as_mut();
+        let Some(write) = write.filter(|write| write.id == id && !write.claimed) else {
+            return Err(not_claimed(ClaimError::Handled));
+        };
+        match mcp_files::claim(id) {
+            Ok(()) => {
+                write.claimed = true;
+                Ok(())
+            }
+            Err(why) => {
+                // Not by itself again, only if the person asks for it.
+                self.mcp_dismissed_proposals.insert(id);
+                self.forget_agent_write();
+                Err(not_claimed(why))
+            }
+        }
+    }
+
+    /// A run starts in this tab. The first after the claim is the agent's;
+    /// after a second one the result of the first is not heard any more.
+    pub(super) fn agent_write_run_starts(&mut self, tab_id: &str) {
+        let write = self.mcp_pending_write.as_mut();
+        let Some(write) = write.filter(|w| w.tab_id.as_deref() == Some(tab_id) && w.claimed) else {
+            return;
+        };
+        if write.sent {
+            self.end_agent_write_unknown();
+        } else {
+            write.sent = true;
+        }
+    }
+
+    /// The run of this tab is over.
+    pub(super) fn agent_write_run_ended(&mut self, tab_id: &str, note: Option<String>) {
+        let write = self.mcp_pending_write.as_ref();
+        if write.is_some_and(|w| w.sent && w.tab_id.as_deref() == Some(tab_id)) {
+            self.end_agent_write(ProposalStatus::Executed, note);
+        }
+    }
+
+    /// The run of this tab is being stopped.
+    pub(super) fn agent_write_run_stopped(&mut self, tab_id: &str) {
+        let write = self.mcp_pending_write.as_mut();
+        if let Some(write) = write.filter(|w| w.tab_id.as_deref() == Some(tab_id)) {
+            write.stopped = true;
+        }
+    }
+
+    /// What an agent has to know about a change that worked and may not last.
+    pub(super) fn agent_write_is_kept_note(
+        &self,
+        tab_id: &str,
+        profile: &sqlly_core::ConnectionProfile,
+        open: bool,
+    ) -> Option<&'static str> {
+        let tab = self.tabs.get(self.tab_index_by_id(tab_id)?)?;
+        if tab.manual_tx.is_some() || open {
+            Some("Not committed yet: the person still has to commit it.")
+        } else if profile.auto_wrap_rollback {
+            Some(
+                "This connection is set to roll back every run, so the change may not have been kept.",
+            )
+        } else {
+            None
+        }
+    }
+
+    /// The run of this tab ended with `error`.
+    pub(super) fn agent_write_run_failed(
+        &mut self,
+        tab_id: &str,
+        mut failure: Option<sqlly_services::RunFailure>,
+        profile: &sqlly_core::ConnectionProfile,
+        sql: &str,
+        error: &str,
+    ) {
+        use sqlly_services::RunFailure;
+        let write = self.mcp_pending_write.as_ref();
+        let write = write.filter(|w| w.sent && w.tab_id.as_deref() == Some(tab_id));
+        let Some(write) = write else {
+            return;
+        };
+        if write.stopped && failure == Some(RunFailure::Answered) {
+            // The answer to the stop, not to the change.
+            failure = Some(RunFailure::Unknown);
+        }
+        let (status, begins) = match failure {
+            Some(RunFailure::Answered) => (ProposalStatus::Executed, "failed:"),
+            Some(RunFailure::NotSent) => (ProposalStatus::Rejected, WRITE_NOT_SENT),
+            Some(RunFailure::Unknown) | None => (ProposalStatus::Opened, WRITE_UNKNOWN),
+        };
+        let mut note = failed_write_note(begins, profile, sql, error);
+        if failure == Some(RunFailure::Answered)
+            && let Some(part) = applied_in_part(sql, profile.database_type)
+        {
+            if !note.ends_with(['.', '!', '?']) {
+                note.push('.');
+            }
+            note.push_str(part);
+        }
+        self.end_agent_write(status, Some(note));
+    }
+
+    /// A write of this tab was stopped or refused before it was sent.
+    pub(super) fn mcp_write_not_sent(&mut self, tab_id: &str, note: &str) {
+        let write = self.mcp_pending_write.as_ref();
+        if write.is_some_and(|w| !w.sent && w.tab_id.as_deref() == Some(tab_id)) {
+            self.end_agent_write(ProposalStatus::Rejected, Some(note.into()));
+        }
+    }
+
+    pub(super) fn reject_mcp_pending_write_if_tab(&mut self, tab_id: &str, note: &str) {
+        self.mcp_write_not_sent(tab_id, note);
+    }
+
+    /// Its question, its grant and its way into production go with it.
+    fn forget_agent_write(&mut self) -> Option<AgentWrite> {
+        let write = self.mcp_pending_write.take()?;
+        let is_its = |tab: &String| write.tab_id.as_ref() == Some(tab);
+        self.agent_write_grant.take_if(|(tab, _)| is_its(tab));
+        self.mcp_production_write.take_if(|(tab, _)| is_its(tab));
+        let review = self.pending.mutation_review.as_ref();
+        if review.is_some_and(|review| Some(&review.tab_id) == write.tab_id.as_ref()) {
+            self.pending.mutation_review = None;
+        }
+        Some(write)
+    }
+
+    fn end_agent_write(&mut self, status: ProposalStatus, note: Option<String>) {
+        let Some(write) = self.forget_agent_write() else {
+            return;
+        };
+        if !write.claimed {
+            self.end_proposal_unsent(write.id, note);
+            return;
+        }
+        if let Ok(proposal) = mcp_files::end_claimed(write.id, status, note.clone()) {
+            self.record_agent_write_end(&proposal, note);
+        }
+    }
+
+    /// Rejects a proposal, unless it was sent or ended already.
+    fn end_proposal_unsent(&mut self, id: uuid::Uuid, note: Option<String>) {
+        match mcp_files::end_unsent(id, ProposalStatus::Rejected, note.clone()) {
+            Ok(proposal) => self.record_agent_write_end(&proposal, note),
+            Err(why) => self.set_status(StatusLevel::Info, not_claimed(why)),
+        }
+    }
+
+    fn record_agent_write_end(&mut self, proposal: &Proposal, note: Option<String>) {
+        use sqlly_services::mcp::audit::AuditApproval;
+        // One without an answer was sent, and its note says the rest.
+        let executed = proposal.status != ProposalStatus::Rejected;
+        #[cfg(test)]
+        if let Some(ends) = self.mcp_write_ends.as_mut() {
+            ends.push((executed, note.clone().unwrap_or_default()));
+        }
+        let approval = if executed {
+            AuditApproval::Executed
+        } else {
+            AuditApproval::Rejected
+        };
+        write_proposal_audit(proposal, approval, note);
     }
 }
 
@@ -1033,6 +1473,36 @@ mod tests {
         assert_eq!(left, 2);
     }
 
+    /// The table lists do not look at the text of such a tab, because it does
+    /// not run and nothing of it goes back to the agent.
+    #[gpui::test]
+    fn a_tab_that_an_agent_opens_does_not_run(cx: &mut gpui::TestAppContext) {
+        let (dir, app, profile, cx) = connected_app(cx);
+        let tabs = app.read_with(cx, |app, _| app.tabs.len());
+        let sql = "CREATE TABLE it_ran(id INTEGER); SELECT name FROM customers";
+        let proposal = new_proposal(ProposalKind::Open, profile.id.0, None, Some(sql.into()));
+        app.update(cx, |app, cx| app.open_mcp_tab(profile, proposal, cx));
+        for _ in 0..50 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        app.read_with(cx, |app, cx| {
+            assert_eq!(app.tabs.len(), tabs + 1);
+            let tab = &app.tabs[app.active_tab];
+            assert_eq!(tab.editor.read(cx).text().to_string(), sql);
+            assert!(tab.results.read(cx).is_pristine(), "it ran");
+        });
+        let ran: i64 = rusqlite::Connection::open(dir.path().join("shop.sqlite"))
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'it_ran'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(ran, 0);
+    }
+
     #[gpui::test]
     fn the_app_answers_a_read_for_the_mcp_server(cx: &mut gpui::TestAppContext) {
         use sqlly_services::mcp::broker::{ReadAnswer, ReadRequest};
@@ -1131,6 +1601,29 @@ mod tests {
         for (id, _) in sqlly_services::mcp::app_commands::APP_COMMANDS {
             assert!(AppView::PALETTE_DISPATCH_IDS.contains(id), "{id}");
         }
+    }
+
+    /// A stored request is a file, so the app checks its database again.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_stored_request_does_not_open_another_file() {
+        let secret = sqlly_core::SecretRef {
+            provider: sqlly_core::SecretProvider::InMemory,
+            key: "k".into(),
+        };
+        let mut own = sqlly_core::ConnectionProfile::sql_login("shop", "/data/shop.db", "", secret);
+        own.database_type = sqlly_core::DatabaseType::Sqlite;
+        let ask = |database: &str| {
+            let database = Some(database.to_string());
+            let mut proposal = new_proposal(ProposalKind::Open, own.id.0, database, None);
+            let mut profile = own.clone();
+            let said = settle_database(&mut proposal, &mut profile);
+            (said.is_ok(), proposal.database, profile.database)
+        };
+        let main = Some("main".to_string());
+        assert_eq!(ask("main"), (true, main.clone(), main));
+        assert_eq!(ask("  "), (true, None, None));
+        assert_eq!(ask("/data/other.db"), (false, None, None));
     }
 
     #[test]

@@ -51,12 +51,7 @@ pub(super) fn score_heading(meaning: ScoreMeaning) -> String {
             key,
             &[(
                 "metric",
-                match metric {
-                    VectorMetric::Euclidean => "L2",
-                    VectorMetric::Cosine => "Cosine",
-                    VectorMetric::DotProduct => "Dot",
-                    VectorMetric::Hamming => "Hamming",
-                },
+                crate::lance::view_support::vector_metric_label(metric),
             )],
         ),
         None => crate::localization::text(key),

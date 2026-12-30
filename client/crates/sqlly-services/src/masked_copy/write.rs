@@ -30,7 +30,6 @@ pub(super) enum Output {
 pub(super) struct Script {
     engine: CopyEngine,
     file: std::io::BufWriter<Unfinished>,
-    path: PathBuf,
     /// Inside the transaction, where SQL Server needs help to stop.
     guarded: bool,
 }
@@ -42,15 +41,10 @@ fn file_failure(error: impl std::fmt::Display) -> sqlly_core::StudioError {
 impl Script {
     /// Writes beside `path` and only takes its name when complete.
     pub fn create(engine: CopyEngine, path: &Path) -> StudioResult<Self> {
-        let folder = match path.parent() {
-            Some(folder) if !folder.as_os_str().is_empty() => folder,
-            _ => Path::new("."),
-        };
-        let file = Unfinished::create_in(folder).map_err(file_failure)?;
+        let file = Unfinished::create(path).map_err(file_failure)?;
         let mut script = Self {
             engine,
             file: std::io::BufWriter::new(file),
-            path: path.to_path_buf(),
             guarded: false,
         };
         script.line("-- Masked copy written by SQLly. Pseudonymised data: treat it with care.")?;
@@ -128,8 +122,13 @@ impl Script {
 
     pub fn finish(self) -> StudioResult<PathBuf> {
         let file = self.file.into_inner().map_err(file_failure)?;
-        file.finish(&self.path).map_err(file_failure)?;
-        Ok(self.path)
+        file.finish().map_err(|error| {
+            StudioError::QueryExecutionMessage(with_detail(
+                "errors.file_failed",
+                &[],
+                error.message(),
+            ))
+        })
     }
 }
 
@@ -276,6 +275,13 @@ impl Output {
     pub async fn run(&mut self, sql: &str) -> StudioResult<()> {
         match self {
             Self::Database(session) => session.execute(sql).await,
+            Self::Script(script) => script.statement(sql),
+        }
+    }
+
+    pub async fn commit(&mut self, sql: &str) -> StudioResult<()> {
+        match self {
+            Self::Database(session) => session.commit(sql).await,
             Self::Script(script) => script.statement(sql),
         }
     }

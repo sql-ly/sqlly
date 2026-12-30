@@ -1166,6 +1166,11 @@ pub struct ConnectionProfile {
     /// request may still run here. Off by default.
     #[serde(default)]
     pub require_approved_changes: bool,
+    /// Let queries of an AI read files on this computer (DuckDB only): any file
+    /// that the user can read. Only a person turns it on, in the connection
+    /// editor. No export, sync or import carries it, and missing means off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ai_may_read_files: bool,
     /// Show the pre-execution confirmation dialog ("WE WILL MAKE … CHANGES")
     /// for data-changing statements on this connection. Off by default.
     #[serde(default)]
@@ -1762,6 +1767,7 @@ impl ConnectionProfile {
             auto_wrap_rollback: false,
             block_all_but_select: false,
             require_approved_changes: false,
+            ai_may_read_files: false,
             confirm_data_changes: false,
             allow_unbounded_mutations: true,
             confirm_redis_flush_commands: true,
@@ -1884,6 +1890,7 @@ impl ConnectionProfile {
             auto_wrap_rollback: false,
             block_all_but_select: true,
             require_approved_changes: false,
+            ai_may_read_files: false,
             confirm_data_changes: false,
             allow_unbounded_mutations: true,
             confirm_redis_flush_commands: true,
@@ -2016,6 +2023,7 @@ impl ConnectionProfile {
             auto_wrap_rollback: false,
             block_all_but_select: false,
             require_approved_changes: false,
+            ai_may_read_files: false,
             confirm_data_changes: false,
             allow_unbounded_mutations: true,
             confirm_redis_flush_commands: true,
@@ -2790,6 +2798,7 @@ mod tests {
             auto_wrap_rollback: true,
             block_all_but_select: true,
             require_approved_changes: false,
+            ai_may_read_files: true,
             confirm_data_changes: true,
             allow_unbounded_mutations: false,
             confirm_redis_flush_commands: true,

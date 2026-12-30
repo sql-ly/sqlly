@@ -101,7 +101,7 @@ impl Session {
         };
         let client = match engine {
             CopyEngine::SqlServer => Client::Tds(Box::new(
-                tds::open_client(profile).await.map_err(not_opened)?,
+                crate::own_tds::open(profile).await.map_err(not_opened)?,
             )),
             CopyEngine::Postgres => Client::Pg(pg::open_client(profile).await.map_err(not_opened)?),
             CopyEngine::MySql => {
@@ -166,6 +166,15 @@ impl Session {
             Client::Sqlite(client) => sqlite::execute_batch_or_fault(client, sql).await,
         }
         .map_err(refused)
+    }
+
+    /// Ends the transaction with `sql` and says so only when nothing is open.
+    pub async fn commit(&mut self, sql: &str) -> StudioResult<()> {
+        self.execute(sql).await?;
+        match &mut self.client {
+            Client::Tds(client) => crate::own_tds::after_commit(client).await.saved(),
+            _ => Ok(()),
+        }
     }
 
     pub async fn count(&mut self, sql: &str) -> StudioResult<u64> {

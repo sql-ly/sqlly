@@ -393,7 +393,7 @@ impl AppView {
         let running = self
             .tabs
             .get(self.active_tab)
-            .is_some_and(|t| t.active_query_id.is_some());
+            .is_some_and(crate::tabs::QueryTab::can_cancel);
         let (text, tip): (SharedString, SharedString) = if running {
             (
                 crate::localization::text("toolbar.run.cancel_label").into(),
@@ -419,6 +419,7 @@ impl AppView {
         let run_hint: SharedString = crate::keybindings::shortcut_hint("query.execute").into();
         div()
             .id("qbar-run")
+            .debug_selector(|| "qbar-run".into())
             .h(px(Theme::control_height()))
             .min_w(px(Theme::scaled(64.0)))
             .px(px(Theme::scaled(12.0)))
@@ -1096,6 +1097,12 @@ impl AppView {
             );
         }
         if manual_on && manual_tx.is_some() && !lost {
+            let idle = !tab.is_some_and(|tab| tab.manual_tx_changing);
+            let commit_label = if tab.is_some_and(|tab| tab.is_committing()) {
+                crate::localization::text("toolbar.transaction.committing_label")
+            } else {
+                crate::localization::text("toolbar.transaction.commit_label")
+            };
             row = row
                 .child(
                     div()
@@ -1107,14 +1114,13 @@ impl AppView {
                         .items_center()
                         .justify_center()
                         .rounded(px(Theme::scaled(6.0)))
-                        .cursor_pointer()
+                        .when(idle, |d| d.cursor_pointer())
+                        .when(!idle, |d| d.opacity(0.5))
                         .border_1()
                         .border_color(Theme::border())
                         .bg(Theme::panel_bg())
                         .text_color(Theme::text())
-                        .child(crate::localization::text(
-                            "toolbar.transaction.commit_label",
-                        ))
+                        .child(commit_label)
                         .app_tooltip(|_window, cx| {
                             tooltip_view(
                                 crate::localization::text("toolbar.transaction.commit_tooltip"),
@@ -1124,7 +1130,9 @@ impl AppView {
                         .on_mouse_down(
                             gpui::MouseButton::Left,
                             cx.listener(move |this, _ev, _window, cx| {
-                                this.commit_transaction(this.active_tab, cx);
+                                if idle {
+                                    this.commit_transaction(this.active_tab, cx);
+                                }
                             }),
                         ),
                 )
@@ -1138,7 +1146,8 @@ impl AppView {
                         .items_center()
                         .justify_center()
                         .rounded(px(Theme::scaled(6.0)))
-                        .cursor_pointer()
+                        .when(idle, |d| d.cursor_pointer())
+                        .when(!idle, |d| d.opacity(0.5))
                         .border_1()
                         .border_color(Theme::border())
                         .bg(Theme::panel_bg())
@@ -1155,7 +1164,9 @@ impl AppView {
                         .on_mouse_down(
                             gpui::MouseButton::Left,
                             cx.listener(move |this, _ev, _window, cx| {
-                                this.rollback_transaction(this.active_tab, cx);
+                                if idle {
+                                    this.rollback_transaction(this.active_tab, cx);
+                                }
                             }),
                         ),
                 );

@@ -386,7 +386,10 @@ impl ReportServersView {
         // On a thread of its own: these jobs also read and write whole folders,
         // which should not hold up the shared async workers.
         let handed = reporter.clone();
+        let running =
+            writes.then(|| crate::quit_question::begin_job("report_servers.tab_title", cx));
         let work = async move {
+            let _running = running;
             tokio::task::spawn_blocking(move || crate::tokio_handle().block_on(run(handed)))
                 .await
                 .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))

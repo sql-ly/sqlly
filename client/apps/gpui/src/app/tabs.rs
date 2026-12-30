@@ -695,6 +695,9 @@ impl AppView {
             None
         };
         self.cancel_tab_query(index, cx);
+        // With its question still open.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.mcp_write_not_sent(&closing_id, "user declined");
         #[cfg(not(target_arch = "wasm32"))]
         self.remove_cached_results_for_tab(index);
         self.snapshot_closing_tab(index, cx);
@@ -768,6 +771,10 @@ impl AppView {
             .and_then(|t| t.security_simulator.clone())
         {
             sim.update(cx, |view, _| view.cancel_background_work());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(review) = self.tabs.get(index).and_then(|t| t.access_review.clone()) {
+            review.update(cx, |view, cx| view.close(cx));
         }
         self.tabs.remove(index);
         // Closing a tab left of the active one shifts the active tab down a
@@ -1081,10 +1088,7 @@ impl AppView {
                 && self.status_level == StatusLevel::Error
                 && self.status_run_owner.is_none()
             {
-                self.set_status(
-                    StatusLevel::Info,
-                    crate::localization::text("shell.status.ready"),
-                );
+                self.set_ready_status();
             }
             self.active_tab = index;
             self.record_tab_activation(index);
@@ -1159,6 +1163,38 @@ impl AppView {
         }
     }
 
+    /// Pins every tab that only follows the window's connection to the one it
+    /// has now, before the window goes to another for a tab that opens next.
+    pub(super) fn keep_tabs_on_their_connection(&mut self, cx: &Context<Self>) {
+        let Some(current) = self
+            .active_profile
+            .as_ref()
+            .map(crate::tabs::TabConnectionTarget::of)
+        else {
+            return;
+        };
+        for index in 0..self.tabs.len() {
+            let tab = &self.tabs[index];
+            if tab.is_tool_tab() || tab.is_lance() || tab.snapshot_only {
+                continue;
+            }
+            // One whose connection was deleted follows the window's as well,
+            // except a notebook: its cells use its own pin.
+            let follows = match &tab.connection_target {
+                None => true,
+                Some(_) if tab.notebook.is_some() => false,
+                Some(pin) => self
+                    .resolve_explorer_target(Some(&pin.profile_id), None, cx)
+                    .is_none(),
+            };
+            if follows {
+                let tab = &mut self.tabs[index];
+                tab.connection_target = Some(current.clone());
+                tab.restored_connection_inert = false;
+            }
+        }
+    }
+
     /// Make the focused tab's pinned connection the active one. A tab with
     /// no pin adopts the current connection instead — so pre-existing and
     /// restored-legacy tabs keep today's behavior until first focus.
@@ -1187,9 +1223,20 @@ impl AppView {
         // (sidebar's in-memory list, store fallback) and switch to it.
         let profile =
             self.resolve_explorer_target(Some(&target.profile_id), target.database.as_deref(), cx);
-        if profile.is_some() {
-            self.with_explorer_target_active(profile, cx, |_, _| {});
+        let Some(profile) = profile else {
+            return;
+        };
+        // A target without a database means "any" to the explorer, but here
+        // the tab has none and must not stay on another tab's.
+        let same_server = self.active_profile.as_ref().map(|p| p.id) == Some(profile.id);
+        if same_server {
+            let database = profile.database.filter(|d| !d.is_empty());
+            self.switch_database_for(super::connection::ConnectionFor::Return, database, cx);
+            return;
         }
+        // A run started before the sign-in is done waits for it.
+        let back = super::connection::ConnectionFor::Return;
+        self.connect_profile_for(back, profile, cx, |_, _| {});
     }
 
     pub(super) fn active_tab(&self) -> Option<&QueryTab> {

@@ -944,4 +944,35 @@ mod tests {
             );
         }
     }
+
+    /// No rule names what is in a file that DuckDB reads in place of a table.
+    #[test]
+    fn an_inline_run_shows_nothing_of_a_file() {
+        use sqlly_core::DatabaseType::{DuckDb, Postgres};
+        let rules = crate::masking_rules::MaskingRules::default();
+        let masking = sqlly_core::MaskingOverrides::default();
+        let text = || CellValue::String("harmless text".into());
+        for (engine, sql, shown) in [
+            (DuckDb, "SELECT * FROM '/data/x.csv'", false),
+            (DuckDb, "SELECT note FROM \"x.csv\"", false),
+            (DuckDb, "SELECT note FROM notes", true),
+            (Postgres, "SELECT note FROM x.csv", true),
+        ] {
+            let mut outcome = InlineRunOutcome {
+                columns: vec![sqlly_core::ResultColumn {
+                    name: "note".into(),
+                    data_type: "text".into(),
+                    nullable: true,
+                }],
+                rows: vec![vec![text()]],
+                ..failed_outcome("Could not convert string 'harmless text' to INT32".into())
+            };
+            mask_outcome(&mut outcome, engine, &rules, &masking, sql);
+            assert_eq!(outcome.rows[0][0] == text(), shown, "{sql}");
+            let InlineRunStatus::Failed(error) = &outcome.status else {
+                panic!("{sql}");
+            };
+            assert_eq!(error.contains("harmless"), shown, "{sql}: {error}");
+        }
+    }
 }

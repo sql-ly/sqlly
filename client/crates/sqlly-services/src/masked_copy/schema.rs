@@ -424,14 +424,16 @@ fn flag(value: Option<&CellValue>) -> bool {
     }
 }
 
-const TDS_COLUMNS: &str = "SELECT s.name, t.name, c.name, COALESCE(bt.name, ut.name), \
+/// `sys.types` leaves out an alias type that the login has no right to, so its
+/// columns go by the built-in type below it.
+const TDS_COLUMNS: &str = "SELECT s.name, t.name, c.name, COALESCE(bt.name, ut.name, 'clr type'), \
 CASE WHEN COALESCE(bt.name, ut.name) IN ('text', 'ntext', 'image') THEN NULL WHEN COALESCE(bt.name, ut.name) IN ('nchar','nvarchar') AND c.max_length > 0 THEN c.max_length / 2 ELSE c.max_length END, \
 c.is_nullable, c.is_identity, \
 CASE WHEN c.is_computed = 1 OR COALESCE(bt.name, ut.name) = 'timestamp' OR COALESCE(COLUMNPROPERTY(c.object_id, c.name, 'GeneratedAlwaysType'), 0) <> 0 THEN 1 ELSE 0 END, \
 CASE WHEN c.default_object_id <> 0 THEN 1 ELSE 0 END, CAST('' AS nvarchar(10)), COALESCE(c.collation_name, '') \
 FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id \
 JOIN sys.columns c ON c.object_id = t.object_id \
-JOIN sys.types ut ON ut.user_type_id = c.user_type_id \
+LEFT JOIN sys.types ut ON ut.user_type_id = c.user_type_id \
 LEFT JOIN sys.types bt ON bt.user_type_id = c.system_type_id \
 WHERE t.is_ms_shipped = 0 AND COALESCE(OBJECTPROPERTY(t.object_id, 'TableTemporalType'), 0) <> 1 \
 ORDER BY s.name, t.name, c.column_id";
@@ -1288,6 +1290,40 @@ mod tests {
             schema.relationships[0].key(),
             "dbo.Lines(TenantId,OrderNo) -> dbo.Orders(TenantId,OrderNo)"
         );
+    }
+
+    /// The type of `Phone` is an alias that the login is not shown.
+    #[test]
+    fn a_column_of_a_type_that_is_not_listed_needs_a_mask_like_any_other() {
+        assert!(TDS_COLUMNS.contains("LEFT JOIN sys.types ut "));
+        let columns = [
+            column_row("People", "Id", "int", 4),
+            column_row("People", "Phone", "varchar", 20),
+            column_row("People", "Place", "clr type", -1),
+        ];
+        let engine = CopyEngine::SqlServer;
+        let schema = assemble(engine, &columns, &[], &[], &[], &[]);
+        let people = schema.table_named("dbo.People").expect("people");
+        let copied: Vec<&str> = people.copied_columns().map(|c| c.name.as_str()).collect();
+        assert_eq!(copied, ["Id", "Phone", "Place"]);
+        assert_eq!(
+            people.column("Phone").expect("phone").class,
+            TypeClass::Text
+        );
+        // Of a CLR type not even the built-in one is known.
+        let problems = super::super::suggest::new_plan(&schema).check(&schema, None);
+        for (column, expected) in [("Phone", "unplanned_column"), ("Place", "unreadable")] {
+            assert!(
+                problems.iter().any(|problem| {
+                    problem.column.as_deref() == Some(column)
+                        && problem
+                            .message
+                            .key()
+                            .is_some_and(|key| key.ends_with(expected))
+                }),
+                "{problems:?}"
+            );
+        }
     }
 
     #[test]

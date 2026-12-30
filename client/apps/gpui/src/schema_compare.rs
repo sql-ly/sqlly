@@ -98,10 +98,10 @@ fn collect_objects_sql_tds(database: &str) -> String {
          JOIN sys.sql_modules m ON o.object_id = m.object_id \
          ORDER BY s.name, o.name;\n\
          SELECT s.name AS schema_name, t.name AS object_name, 'TABLE' AS kind, \
-         ISNULL((SELECT STRING_AGG(CONCAT(c.name, ' ', ty.name, '(', c.max_length, ') ', \
+         ISNULL((SELECT STRING_AGG(CONCAT(c.name, ' ', COALESCE(ty.name, TYPE_NAME(c.system_type_id)), '(', c.max_length, ') ', \
          CASE c.is_nullable WHEN 1 THEN 'NULL' ELSE 'NOT NULL' END), ', ') \
          WITHIN GROUP (ORDER BY c.column_id) \
-         FROM sys.columns c JOIN sys.types ty ON c.user_type_id = ty.user_type_id \
+         FROM sys.columns c LEFT JOIN sys.types ty ON c.user_type_id = ty.user_type_id \
          WHERE c.object_id = t.object_id), '') AS definition \
          FROM sys.tables t \
          JOIN sys.schemas s ON t.schema_id = s.schema_id \

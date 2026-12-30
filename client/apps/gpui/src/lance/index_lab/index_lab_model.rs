@@ -30,7 +30,10 @@ pub enum AnnLaneParameter {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnnLaneDraft {
+    /// Stable row identity; also the configuration ID until the lane is named.
     pub id: String,
+    /// The user's own name for the lane; blank keeps the built-in one.
+    pub name: String,
     pub nprobes: String,
     pub refine_factor: String,
     pub ef: String,
@@ -40,6 +43,7 @@ impl AnnLaneDraft {
     pub fn current() -> Self {
         Self {
             id: "ann_current".into(),
+            name: String::new(),
             nprobes: String::new(),
             refine_factor: String::new(),
             ef: String::new(),
@@ -49,9 +53,18 @@ impl AnnLaneDraft {
     pub fn nprobes_lane(nprobes: u32) -> Self {
         Self {
             id: format!("ann_nprobes_{nprobes}"),
+            name: String::new(),
             nprobes: nprobes.to_string(),
             refine_factor: String::new(),
             ef: String::new(),
+        }
+    }
+
+    /// The ID this lane runs and reports under: its name when it has one.
+    pub fn configuration_id(&self) -> &str {
+        match self.name.trim() {
+            "" => self.id.trim(),
+            name => name,
         }
     }
 
@@ -126,6 +139,8 @@ pub enum IndexLabValidation {
     Repetitions,
     LaneIdEmpty,
     LaneIdDuplicate(String),
+    /// A name that would be shown as something other than what was typed.
+    LaneNameReserved(String),
     LaneLimit,
     LaneParameter {
         lane: String,
@@ -195,6 +210,7 @@ impl IndexLabForm {
         };
         self.lanes.push(AnnLaneDraft {
             id,
+            name: String::new(),
             nprobes: String::new(),
             refine_factor: String::new(),
             ef: String::new(),
@@ -260,21 +276,28 @@ impl IndexLabForm {
         let seed = parse_u64(&self.seed).ok_or(IndexLabValidation::Seed)?;
         let repetitions = parse_bounded(&self.repetitions, 1, MAX_REPETITIONS)
             .ok_or(IndexLabValidation::Repetitions)?;
-        let mut configurations = vec![IndexLabConfiguration::exact()];
-        let mut ids = Vec::new();
+        let exact = IndexLabConfiguration::exact();
+        let mut labels = vec![super::text::configuration_label(&exact.id).to_lowercase()];
+        let mut configurations = vec![exact];
         for lane in &self.lanes {
-            let id = lane.id.trim();
+            let id = lane.configuration_id();
             if id.is_empty() {
                 return Err(IndexLabValidation::LaneIdEmpty);
             }
-            if ids.contains(&id.to_owned()) {
+            let label = super::text::configuration_label(id);
+            if !lane.name.trim().is_empty() && (label != id || id.contains('/')) {
+                return Err(IndexLabValidation::LaneNameReserved(id.to_owned()));
+            }
+            // Lanes are told apart by what the results show, not by ID.
+            let label = label.to_lowercase();
+            if labels.contains(&label) {
                 return Err(IndexLabValidation::LaneIdDuplicate(id.to_owned()));
             }
-            ids.push(id.to_owned());
+            labels.push(label);
             let ann = lane
                 .parameters()
                 .map_err(|parameter| IndexLabValidation::LaneParameter {
-                    lane: lane.id.clone(),
+                    lane: id.to_owned(),
                     parameter,
                 })?;
             configurations

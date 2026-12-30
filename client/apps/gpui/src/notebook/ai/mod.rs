@@ -9,7 +9,7 @@ pub mod render;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,7 +19,7 @@ use sqlly_ai::catalog::CancelFlag;
 use sqlly_services::notebook::cells::ai::{
     AgentMode, AiCellSpec, AiResult, Budget, BudgetUsage, CompareRef, ProposalStatus, RunStatus,
 };
-use sqlly_services::notebook::{CellKind, CellOutput, NotebookDoc, RandomIds};
+use sqlly_services::notebook::{CellKind, CellOutput, NotebookDoc, Origin, RandomIds};
 use sqlly_services::notebook_agent::explain::RecordedRun;
 use sqlly_services::notebook_agent::log::{LogEntry, LogEvent, decision};
 use sqlly_services::notebook_agent::proposals::{self, AppliedGroup};
@@ -109,11 +109,16 @@ pub struct AiCellSnapshot {
     pub runs: Vec<(String, String)>,
 }
 
+/// By cell, what its result was made from. `None`: that is not known.
+pub type Origins = BTreeMap<String, Option<Arc<Origin>>>;
+
 /// What the host needs to start a run of one AI cell.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub struct AiRunInputs {
     pub doc: NotebookDoc,
     pub outputs: BTreeMap<String, CellOutput>,
+    /// What each result and each error came from, when that is known.
+    pub origins: Origins,
     pub runtime: BTreeMap<String, CellRuntime>,
     pub trust: TrustDecision,
     pub request: AgentRequest,
@@ -128,8 +133,11 @@ impl AiRunInputs {
     pub fn context(
         &self,
         connections: BTreeMap<String, sqlly_services::notebook_security::ConnectionFacts>,
+        held_back: BTreeSet<String>,
     ) -> NotebookContext {
         use crate::preferences::MaskingRulesFile as _;
+        use sqlly_services::masking::{Reads, what_it_reads};
+        use sqlly_services::notebook_agent::context::quoted_references;
         let store = crate::connection::ConnectionStore::global();
         let rules = crate::masking_rules::MaskingRules::load();
         let masked = sqlly_services::notebook_agent::context::columns_masked_by_rules(
@@ -144,33 +152,62 @@ impl AiRunInputs {
         );
         // An error can quote what the cell read from another one, where a masked
         // column may have a new name.
-        let reads: String = self
+        let mut reads: String = self
             .doc
             .cells
             .iter()
             .map(|cell| format!("{}\n", cell.source))
             .collect();
-        let mut runtime = self.runtime.clone();
+        // KQL reads every column of its tables without a `*` that says so.
+        if connections
+            .values()
+            .any(|facts| facts.engine.is_none_or(|own| own.is_kql()))
+        {
+            reads.push('*');
+        }
+        let mut context = NotebookContext {
+            held_back: Default::default(),
+            masked,
+            doc: self.doc.clone(),
+            outputs: self.outputs.clone(),
+            runtime: self.runtime.clone(),
+            trust: self.trust.clone(),
+            connections,
+            ai_cell: self.ai_cell.clone(),
+        };
+        // Nor does a rule name what is in a file.
+        let reads_a_file = |cell: &sqlly_services::notebook::Cell| {
+            let engine = context.engine_of(&context.slot_of(Some(&cell.id)));
+            cell.kind == CellKind::Sql
+                && sqlly_services::masking::reads_a_file(engine, &cell.source)
+        };
+        let has_rules = !rules.patterns.is_empty() || !store.masking_of_any().include.is_empty();
+        if has_rules && self.doc.cells.iter().any(reads_a_file) {
+            reads.push('*');
+        }
+        let mut runtime = std::mem::take(&mut context.runtime);
         for (id, state) in &mut runtime {
             if let (Some(error), Some(cell)) = (&mut state.error, self.doc.cell(id)) {
+                let engine = context.engine_of(&context.slot_of(Some(id)));
+                let engine = engine.filter(|_| cell.kind == CellKind::Sql);
+                let own = store.masking_of_any();
+                // What it reads is not always known from the text.
+                let sql = quoted_references(&cell.source);
+                let reads_more =
+                    engine.is_some_and(|on| what_it_reads(on, &rules, &own, &sql) != Reads::Named);
                 *error = sqlly_services::masking::mask_error_values_from(
+                    engine,
                     &rules,
-                    &store.masking_of_any(),
-                    &reads,
+                    &own,
+                    if reads_more { "*" } else { &reads },
                     &cell.source,
                     error,
                 );
             }
         }
-        NotebookContext {
-            masked,
-            doc: self.doc.clone(),
-            outputs: self.outputs.clone(),
-            runtime,
-            trust: self.trust.clone(),
-            connections,
-            ai_cell: self.ai_cell.clone(),
-        }
+        context.runtime = runtime;
+        context.hold_back(held_back);
+        context
     }
 }
 
@@ -411,6 +448,7 @@ impl NotebookView {
         Some(RecordedRun {
             run_id: run_id.to_string(),
             outputs,
+            held_back: Default::default(),
             parts: details.fingerprints,
         })
     }
@@ -486,6 +524,43 @@ impl NotebookView {
         runtime
     }
 
+    /// What every result and every error that the agent can read came from.
+    /// The masked copy of a result does not say so any more.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn ai_origins(&self) -> Origins {
+        let origin = |id: &str| {
+            if self.doc.status(id) == super::view::CellStatus::Failed {
+                let ran = self.outputs.masks.started(id);
+                let ran = ran.map(|started| started.origin.clone());
+                return ran.or_else(|| self.origin_now(id)).map(Arc::new);
+            }
+            self.outputs.get(id)?.provenance.origin.clone()
+        };
+        let cells = self.doc.cells();
+        cells
+            .filter(|cell| {
+                self.outputs.get(cell.id).is_some()
+                    || self.doc.status(cell.id) == super::view::CellStatus::Failed
+            })
+            .map(|cell| (cell.id.to_string(), origin(cell.id)))
+            .collect()
+    }
+
+    /// The same, of the results that recorded run `run_id` kept.
+    pub fn ai_run_origins(&mut self, run_id: &str) -> Origins {
+        let run = self.recorded_runs().iter().find(|r| r.run_id == run_id);
+        let cells: Vec<String> = run
+            .map(|run| run.cells.iter().map(|cell| cell.cell_id.clone()).collect())
+            .unwrap_or_default();
+        let mut origins = Origins::new();
+        for id in cells {
+            if let Some(output) = self.recorded_output(run_id, &id) {
+                origins.insert(id, output.provenance.origin);
+            }
+        }
+        origins
+    }
+
     /// What the host needs to run `id`, captured now.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn ai_run_inputs(&self, id: &str, cx: &gpui::App) -> Option<AiRunInputs> {
@@ -499,6 +574,7 @@ impl NotebookView {
         Some(AiRunInputs {
             doc: self.doc.model().clone(),
             outputs: inputs::outputs(self, cx),
+            origins: self.ai_origins(),
             runtime: self.shown_runtime(cx),
             trust: self.ai_trust_decision(),
             request: AgentRequest {
@@ -545,6 +621,66 @@ impl NotebookView {
                 .result
                 .map(|r| (r.summary.clone(), r.detail.clone())),
         )
+    }
+
+    /// The host looks up which results the model may see.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn ai_checking(
+        &mut self,
+        id: &str,
+        cancel: CancelFlag,
+        budget: Budget,
+        cx: &mut Context<Self>,
+    ) {
+        let ui = self.ai.cells.entry(id.to_string()).or_default();
+        ui.run = Some(LiveRun {
+            cancel,
+            turn: (0, budget.max_turns),
+            usage: BudgetUsage::default(),
+            budget,
+            tool: None,
+        });
+        ui.consent = None;
+        ui.notice = Some((t("notebook.ai.host.checking_results"), false));
+        self.ai_remeasure(id);
+        cx.notify();
+    }
+
+    /// That is done, or was stopped.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn ai_checked(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(ui) = self.ai.cells.get_mut(id) {
+            ui.run = None;
+            ui.notice = None;
+        }
+        self.ai_remeasure(id);
+        cx.notify();
+    }
+
+    /// Say which results the run goes without, because of the table lists.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn ai_held_back(&mut self, id: &str, cells: &BTreeSet<String>, cx: &mut Context<Self>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let unreadable = crate::mcp_settings::saved_policy()
+            .load()
+            .unreadable()
+            .map(|_| crate::mcp_settings::unreadable_text());
+        #[cfg(target_arch = "wasm32")]
+        let unreadable = None::<String>;
+        if cells.is_empty() && unreadable.is_none() {
+            return;
+        }
+        let names: Vec<String> = cells.iter().map(|cell| self.display_name(cell)).collect();
+        let text = crate::localization::format(
+            "notebook.ai.host.held_back",
+            &[("cells", names.join(", "))],
+        );
+        let text = unreadable.unwrap_or(text);
+        if let Some(ui) = self.ai.cells.get_mut(id) {
+            ui.notice = Some((text, false));
+        }
+        self.ai_remeasure(id);
+        cx.notify();
     }
 
     /// The host refused the run (policy, no connection, no provider).
@@ -664,6 +800,7 @@ impl NotebookView {
     /// then the accepted read-only runs through the normal run path.
     pub(crate) fn ai_apply(&mut self, id: &str, cx: &mut Context<Self>) {
         let ctx = NotebookContext {
+            held_back: Default::default(),
             masked: Default::default(),
             doc: self.doc.model().clone(),
             outputs: BTreeMap::new(),
@@ -801,6 +938,10 @@ impl NotebookView {
                 profile_id: Some(c.profile_id.clone()),
                 engine: Some(c.database_type),
                 environment: c.environment,
+                ai_may_read_files: uuid::Uuid::parse_str(&c.profile_id)
+                    .ok()
+                    .and_then(|id| crate::connection::ConnectionStore::global().get(id))
+                    .is_some_and(|profile| profile.ai_may_read_files),
                 ..Default::default()
             }
         };

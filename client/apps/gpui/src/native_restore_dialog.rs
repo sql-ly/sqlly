@@ -297,6 +297,38 @@ impl NativeRestoreDialog {
         .detach();
     }
 
+    fn current_profile(&self) -> Option<sqlly_core::ConnectionProfile> {
+        crate::connection::ConnectionStore::global().current(&self.context.profile)
+    }
+
+    /// Why the connection takes no restore, if it does not.
+    fn write_refusal(&self) -> Option<String> {
+        // The connection may have been protected or deleted since the form
+        // opened.
+        let Some(profile) = self.current_profile() else {
+            return Some(crate::localization::text(
+                "results.data_transfer.target_gone",
+            ));
+        };
+        crate::mutation_review::direct_write_refusal(&profile).or_else(|| {
+            profile
+                .enforce_read_only
+                .then(|| crate::localization::text("shell.transactions.select_only"))
+        })
+    }
+
+    fn refuse_write(&self, cx: &mut gpui::Context<Self>) -> bool {
+        let refusal = self.write_refusal();
+        let refused = refusal.is_some();
+        if let Some(message) = refusal {
+            cx.emit(ToolDialogEvent::Status {
+                level: StatusLevel::Error,
+                message,
+            });
+        }
+        refused
+    }
+
     fn request_restore(&mut self, cx: &mut gpui::Context<Self>) {
         if let Err(reason) = self.model.validate() {
             cx.emit(ToolDialogEvent::Status {
@@ -318,11 +350,7 @@ impl NativeRestoreDialog {
             });
             return;
         }
-        if self.context.profile.require_approved_changes {
-            cx.emit(ToolDialogEvent::Status {
-                level: StatusLevel::Error,
-                message: crate::mutation_review::approved_changes_refusal(),
-            });
+        if self.refuse_write(cx) {
             return;
         }
         if self.model.kind == Some(RestoreKind::PlainSql) {
@@ -353,6 +381,13 @@ impl NativeRestoreDialog {
 
     fn start_restore(&mut self, cx: &mut gpui::Context<Self>) {
         self.confirm_open = false;
+        if self.refuse_write(cx) {
+            cx.notify();
+            return;
+        }
+        let Some(profile) = self.current_profile() else {
+            return;
+        };
         let Some(loc) = self.tool_location() else {
             cx.emit(ToolDialogEvent::Status {
                 level: StatusLevel::Error,
@@ -365,7 +400,7 @@ impl NativeRestoreDialog {
         self.running = true;
         self.progress_object.clear();
 
-        let profile = self.context.profile.clone();
+        let profile = crate::mutation_review::with_write_rules(profile);
         let services = self.context.services.clone();
         let req = RestoreRequest {
             database: self.model.database.clone(),
@@ -378,7 +413,9 @@ impl NativeRestoreDialog {
         let weak = cx.weak_entity();
         let async_cx = cx.to_async();
         let weak_progress = weak.clone();
+        let running = crate::quit_question::begin_job("explorer.backup_restore.restore_tab", cx);
         cx.spawn(async move |_this, _cx| {
+            let _running = running;
             let async_progress = async_cx.clone();
             let mut progress_fn = move |p: DumpProgress| {
                 let mut cx = async_progress.clone();
@@ -405,10 +442,9 @@ impl NativeRestoreDialog {
                         } else {
                             crate::localization::text("explorer.native_restore.finished")
                         };
-                        cx.emit(ToolDialogEvent::DumpCompleted {
+                        cx.emit(ToolDialogEvent::RestoreCompleted {
                             message,
                             level,
-                            primary_path: None,
                             cancelled: report.cancelled,
                         });
                         if !report.cancelled {
@@ -416,13 +452,12 @@ impl NativeRestoreDialog {
                         }
                     }
                     Err(err) => {
-                        cx.emit(ToolDialogEvent::DumpCompleted {
+                        cx.emit(ToolDialogEvent::RestoreCompleted {
                             message: crate::localization::format(
                                 "explorer.native_restore.failed",
                                 &[("error", &crate::localization::message(err.message()))],
                             ),
                             level: StatusLevel::Error,
-                            primary_path: None,
                             cancelled: false,
                         });
                     }
@@ -674,6 +709,11 @@ impl Render for NativeRestoreDialog {
             ));
         }
 
+        let refusal = self.write_refusal();
+        if let Some(reason) = &refusal {
+            body = body.child(div().text_color(Theme::error()).child(reason.clone()));
+        }
+
         let focus_handle = self.focus_handle.clone();
         let mut dialog = Dialog::new("native-restore-dialog", |this: &mut Self| &mut this.frame)
             .title(crate::localization::format(
@@ -755,7 +795,7 @@ impl Render for NativeRestoreDialog {
                             "explorer.native_restore.restore_button",
                         ))
                         .primary()
-                        .disabled(self.running)
+                        .disabled(self.running || refusal.is_some())
                         .on_click(cx.listener(|this, _, _window, cx| this.request_restore(cx))),
                 );
         }
@@ -831,5 +871,104 @@ mod tests {
             NativeRestoreDialog::new(context, window, cx)
         });
         view.read_with(cx, |v, _| assert!(!v.confirm_open));
+    }
+
+    #[gpui::test]
+    fn a_select_only_connection_is_never_asked_to_restore(cx: &mut gpui::TestAppContext) {
+        // The server doesn't exist: its refusal arrives from a Tokio thread.
+        cx.dispatcher.allow_parking();
+        ensure_components_initialized(cx);
+        let db = sqlly_core::DatabaseType::Postgres;
+        let (dir, _store, mut cases) = crate::mutation_review::select_only_cases(db);
+        let mut granted = cases[1].1.clone();
+        granted.enforce_read_only = true;
+        cases.push(("read-only grant", granted, true));
+        let file = dir.path().join("shop.dump");
+        std::fs::write(&file, "PGDMP").unwrap();
+        let sql = dir.path().join("shop.sql");
+        std::fs::write(&sql, "DELETE FROM t;").unwrap();
+        for (from, profile, select_only) in cases {
+            let context = ToolDialogContext::new(profile, sqlly_services::Services::new());
+            let (view, cx) =
+                cx.add_window_view(|window, cx| NativeRestoreDialog::new(context, window, cx));
+            let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let seen = events.clone();
+            cx.update(|_, cx| {
+                cx.subscribe(&view, move |_, event: &ToolDialogEvent, _| {
+                    seen.borrow_mut().push(match event {
+                        ToolDialogEvent::Status { message, .. } => message.clone(),
+                        ToolDialogEvent::RunSqlFile { .. } => "run file".into(),
+                        _ => String::new(),
+                    });
+                })
+                .detach();
+            });
+            let reason = crate::localization::text("shell.transactions.select_only");
+            for (path, kind) in [
+                (&file, RestoreKind::PgArchive),
+                (&sql, RestoreKind::PlainSql),
+            ] {
+                events.borrow_mut().clear();
+                view.update(cx, |view, cx| {
+                    view.model.database = "shop".into();
+                    view.model.path = path.to_string_lossy().into_owned();
+                    view.model.kind = Some(kind);
+                    view.request_restore(cx);
+                });
+                cx.run_until_parked();
+                let refused = events.borrow().contains(&reason);
+                assert_eq!(refused, select_only, "{from}: {:?}", events.borrow());
+                if select_only {
+                    view.read_with(cx, |view, _| assert!(!view.confirm_open, "{from}"));
+                    assert_eq!(events.borrow().len(), 1, "{from}");
+                }
+            }
+            // The rule is set while the question is open.
+            events.borrow_mut().clear();
+            let store = crate::connection::ConnectionStore::global();
+            view.update(cx, |view, cx| {
+                let mut saved = view.context.profile.clone();
+                saved.block_all_but_select = true;
+                store.update(saved.id.0, saved);
+                view.confirm_open = true;
+                view.start_restore(cx);
+                assert!(!view.running && !view.confirm_open, "{from}");
+            });
+            cx.run_until_parked();
+            assert!(events.borrow().contains(&reason), "{from}");
+        }
+    }
+
+    /// Connections that are not in the saved file are restored into as well;
+    /// one that was deleted while the form was open is not.
+    #[gpui::test]
+    fn only_a_deleted_connection_is_gone(cx: &mut gpui::TestAppContext) {
+        // The server doesn't exist: its refusal arrives from a Tokio thread.
+        cx.dispatcher.allow_parking();
+        ensure_components_initialized(cx);
+        let db = sqlly_core::DatabaseType::Postgres;
+        let (_dir, _guard, cases) = crate::mutation_review::select_only_cases(db);
+        let store = crate::connection::ConnectionStore::global();
+        let saved = cases[1].1.clone();
+        let mut profile = saved.clone();
+        let mut other = || {
+            profile.id = sqlly_core::ConnectionId::new();
+            profile.clone()
+        };
+        let (unknown, unsaved, provisioned) = (other(), other(), other());
+        store.add_unsaved(unsaved.clone());
+        store.add_provisioned(vec![provisioned.clone()]);
+        for profile in [unknown, unsaved, provisioned] {
+            let context = ToolDialogContext::new(profile, sqlly_services::Services::new());
+            let (view, cx) =
+                cx.add_window_view(|window, cx| NativeRestoreDialog::new(context, window, cx));
+            view.read_with(cx, |view, _| assert_eq!(view.write_refusal(), None));
+        }
+        let context = ToolDialogContext::new(saved.clone(), sqlly_services::Services::new());
+        let (view, cx) =
+            cx.add_window_view(|window, cx| NativeRestoreDialog::new(context, window, cx));
+        view.read_with(cx, |view, _| assert_eq!(view.write_refusal(), None));
+        store.remove(saved.id.0);
+        view.read_with(cx, |view, _| assert!(view.write_refusal().is_some()));
     }
 }

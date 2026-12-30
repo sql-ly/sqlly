@@ -288,10 +288,10 @@ pub(crate) async fn open_writable_adapter(
         return Err(ManagementError::Cancelled);
     }
     let kind = connection_kind(profile)?;
-    if !profile.block_all_but_select && crate::mutation_review::requires_approved_changes(profile) {
-        return Err(ManagementError::PermissionDenied(
-            crate::mutation_review::approved_changes_refusal(),
-        ));
+    if !profile.block_all_but_select
+        && let Some(reason) = crate::mutation_review::direct_write_refusal(profile)
+    {
+        return Err(ManagementError::PermissionDenied(reason));
     }
     let validation = profile.validate_lance_local_writable();
     if !validation.is_empty() {
@@ -378,6 +378,12 @@ pub(crate) async fn cached_writable_adapter(
 ) -> ManagementResult<LanceAdapter> {
     if cancellation.is_cancelled() {
         return Err(ManagementError::Cancelled);
+    }
+    // The connection may have been protected since the adapter was opened.
+    if !profile.block_all_but_select
+        && let Some(reason) = crate::mutation_review::direct_write_refusal(profile)
+    {
+        return Err(ManagementError::PermissionDenied(reason));
     }
     let mut slot = slot.lock().await;
     if let Some(adapter) = slot.as_ref() {

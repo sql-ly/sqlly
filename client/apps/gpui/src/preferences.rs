@@ -3997,6 +3997,7 @@ impl DdlNavigationPreferences {
     pub fn ddl_options(&self) -> sqlly_services::DdlOptions {
         sqlly_services::DdlOptions {
             include_privileges: self.include_privileges,
+            ..Default::default()
         }
     }
 }

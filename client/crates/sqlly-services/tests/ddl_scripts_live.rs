@@ -1139,6 +1139,7 @@ async fn pg_privileges_round_trip(
     };
     let options = sqlly_services::DdlOptions {
         include_privileges: true,
+        ..Default::default()
     };
     let mut bodies = Vec::new();
     for target in [&table("orders"), &table("people"), &routine] {

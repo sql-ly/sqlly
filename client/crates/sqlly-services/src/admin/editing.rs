@@ -170,7 +170,7 @@ pub fn object_property_queries(schema: &str, name: &str) -> Vec<ObjectPropertyQu
         ObjectPropertyQuery {
             title: "Columns".to_string(),
             sql: format!(
-                "SELECT c.name, t.name AS type_name, c.max_length, c.is_nullable FROM sys.columns c JOIN sys.types t ON c.user_type_id = t.user_type_id WHERE c.object_id = OBJECT_ID(N'{object}') ORDER BY c.column_id"
+                "SELECT c.name, COALESCE(t.name, TYPE_NAME(c.system_type_id)) AS type_name, c.max_length, c.is_nullable FROM sys.columns c LEFT JOIN sys.types t ON c.user_type_id = t.user_type_id WHERE c.object_id = OBJECT_ID(N'{object}') ORDER BY c.column_id"
             ),
         },
         ObjectPropertyQuery {

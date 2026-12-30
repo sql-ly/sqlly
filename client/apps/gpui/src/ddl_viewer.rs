@@ -910,6 +910,7 @@ mod tests {
             connection_label: "dev".into(),
             database: "sales".into(),
             error: None,
+            rebuilt: false,
         }
     }
 

@@ -34,7 +34,7 @@ impl AppView {
         }
     }
 
-    fn open_plsql_debugger(
+    pub(super) fn open_plsql_debugger(
         &mut self,
         tab_idx: usize,
         window: &mut Window,
@@ -186,8 +186,10 @@ impl AppView {
                     production,
                     ai_explanation: None,
                     ai_generation: generation,
+                    agents: false,
                     notebook_cell: None,
                     notebook_target: None,
+                    run_on: None,
                     debugger: true,
                     multi_targets: None,
                     redis_wholesale: false,
@@ -262,8 +264,11 @@ impl AppView {
         let tab = self.tabs.get(tab_idx)?;
         let panel = tab.plsql_debugger.clone()?;
         let width = tab.plsql_debugger_width;
-        // `active_profile` belongs to the active tab only.
-        if tab_idx == self.active_tab && !panel.read(cx).connection_is(self.active_profile.as_ref())
+        // `active_profile` belongs to the active tab only, and not even to that
+        // one while its own connection is not back.
+        if tab_idx == self.active_tab
+            && self.other_connection(tab_idx, cx).is_none()
+            && !panel.read(cx).connection_is(self.active_profile.as_ref())
         {
             let profile = self.active_profile.clone();
             let production = profile.as_ref().map(|p| self.production_check(p, cx).1);

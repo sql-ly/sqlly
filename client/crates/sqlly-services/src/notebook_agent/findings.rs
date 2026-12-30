@@ -498,6 +498,7 @@ mod tests {
             },
         );
         NotebookContext {
+            held_back: Default::default(),
             masked: Default::default(),
             trust: TrustDecision::untrusted(&doc),
             doc,

@@ -1,6 +1,6 @@
 [package]
 name = "sqlly-services"
-version = "1.81.0"
+version = "1.84.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -39,6 +39,8 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 itoa = "1"
 ryu = "1"
 memchr = "2"
+# Access review spreadsheets (group membership, decisions); already in Cargo.lock via the CLI.
+csv = "1"
 # Publish profiles (.publish.xml) and Extended Events; pure Rust, the same
 # version sqlly-core already uses.
 roxmltree = "0.21"
@@ -102,6 +104,10 @@ keyring = { workspace = true }
 chacha20poly1305 = { workspace = true }
 lopdf = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+# The plain fsync for drives that do not know macOS's full one (`safe_output`).
+rustix = { version = "1", features = ["fs"] }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # chrono's clock reads via JS on wasm (Utc::now panics otherwise).
 chrono = { workspace = true, features = ["wasmbind"] }
@@ -127,7 +133,6 @@ gloo-timers = { version = "0.4", features = ["futures"] }
 [dev-dependencies]
 criterion = { workspace = true }
 sqlly-testkit = { workspace = true }
-sqlly-engines = { workspace = true }
 # Notebook expansion tests run the expanded SQL on an in-process SQLite.
 rusqlite = { workspace = true }
 tempfile = "3"
@@ -143,6 +148,7 @@ lopdf = { workspace = true }
 rustix = { version = "1", features = ["process"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+sqlly-engines = { workspace = true, features = ["test-server"] }
 # Lets the AWS credential tests point the SDK at a fixture HOME.
 aws-config = { version = "1.12", default-features = false, features = ["test-util"] }
 lance = { version = "=15.0.0", default-features = false }

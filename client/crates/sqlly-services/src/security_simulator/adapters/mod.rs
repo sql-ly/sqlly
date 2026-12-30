@@ -224,7 +224,15 @@ pub fn adapter_for(database_type: DatabaseType) -> Box<dyn SecurityAdapter> {
     }
 }
 
-/// Runs a single allowlisted discovery query and collects its first result set, honoring cancellation.
+/// The errors [`run_discovery_query`] words itself; every other one comes from the server or driver.
+/// Where MariaDB keeps the flag that locks an account.
+pub const MARIADB_LOCKS: &str = "mysql.global_priv";
+pub const DISCOVERY_CANCELLED: &str = "Discovery cancelled";
+pub const RESULT_TOO_LARGE: &str = "the result was too large to read in full";
+pub const CONNECTION_ENDED: &str = "the connection ended before the result was complete";
+
+/// Runs a single allowlisted discovery query and collects its first result set, honoring
+/// cancellation. Reads every row whole; the grid path would withhold rows past its spill threshold.
 pub async fn run_discovery_query(
     executor: &dyn QueryExecutor,
     profile: &ConnectionProfile,
@@ -232,10 +240,10 @@ pub async fn run_discovery_query(
     cancel: &CancelToken,
 ) -> Result<CollectedResultSet, String> {
     if cancel.is_cancelled() {
-        return Err("Discovery cancelled".to_string());
+        return Err(DISCOVERY_CANCELLED.to_string());
     }
     let mut handle = executor
-        .execute_in_session(profile, Some("security-discovery"), sql, 512)
+        .execute_full_values(profile, Some("security-discovery"), sql, 512)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -244,7 +252,7 @@ pub async fn run_discovery_query(
     while let Some(ev) = handle.events.recv().await {
         if cancel.is_cancelled() {
             let _ = executor.cancel(&handle.task_id).await;
-            return Err("Discovery cancelled".to_string());
+            return Err(DISCOVERY_CANCELLED.to_string());
         }
         match ev {
             QueryEvent::ResultSet {
@@ -263,13 +271,20 @@ pub async fn run_discovery_query(
                 return Err(message);
             }
             QueryEvent::Cancelled => {
-                return Err("Discovery cancelled".to_string());
+                return Err(DISCOVERY_CANCELLED.to_string());
             }
-            QueryEvent::Completed { .. } => break,
+            QueryEvent::Completed { .. } => return Ok(CollectedResultSet { columns, rows }),
+            // Ports without full-value delivery withhold rows past a threshold. A shortened
+            // catalog read must fail: missing grants would look like access nobody has.
+            QueryEvent::SpillWindow { .. }
+            | QueryEvent::RowsProgress { .. }
+            | QueryEvent::SpillManifest { .. } => {
+                return Err(RESULT_TOO_LARGE.to_string());
+            }
             _ => {}
         }
     }
-    Ok(CollectedResultSet { columns, rows })
+    Err(CONNECTION_ENDED.to_string())
 }
 
 /// Records a failed discovery query on the snapshot: the error goes to `partial_errors` and the
@@ -538,21 +553,6 @@ pub fn split_qualified_name(raw: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn quote_mysql_account(account: &str) -> Result<String, ProbeError> {
-    validate_no_nul(account)?;
-    if let Some((user, host)) = account.rsplit_once('@') {
-        let u = user.trim_matches(['\'', '`', '"']);
-        let h = host.trim_matches(['\'', '`', '"']);
-        Ok(format!(
-            "'{}'@'{}'",
-            u.replace('\'', "''"),
-            h.replace('\'', "''")
-        ))
-    } else {
-        Ok(format!("'{}'@'%'", account.replace('\'', "''")))
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Session role closure (Oracle, ClickHouse)
 // ---------------------------------------------------------------------------
@@ -649,6 +649,64 @@ pub fn session_roles(
 mod tests {
     use super::*;
     use crate::security_simulator::core::EvidenceCompleteness;
+
+    /// Sends a fixed event list; the grid path must not be used at all.
+    struct Scripted(Vec<crate::query::QueryEvent>);
+
+    #[async_trait::async_trait]
+    impl QueryExecutor for Scripted {
+        async fn execute(
+            &self,
+            _: &ConnectionProfile,
+            _: &str,
+            _: usize,
+        ) -> sqlly_core::StudioResult<crate::query::QueryHandle> {
+            panic!("discovery must ask for full values")
+        }
+
+        async fn execute_full_values(
+            &self,
+            _: &ConnectionProfile,
+            _: Option<&str>,
+            _: &str,
+            _: usize,
+        ) -> sqlly_core::StudioResult<crate::query::QueryHandle> {
+            let (tx, events) = tokio::sync::mpsc::channel(8);
+            for event in &self.0 {
+                tx.try_send(event.clone()).unwrap();
+            }
+            Ok(crate::query::QueryHandle {
+                task_id: "t".to_string(),
+                events,
+            })
+        }
+
+        async fn cancel(&self, _: &str) -> sqlly_core::StudioResult<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shortened_catalog_read_is_an_error() {
+        let profile = ConnectionProfile::azure_sql_entra_browser("p", "s", "d");
+        let rows = QueryEvent::Rows {
+            index: 0,
+            rows: vec![vec![sqlly_core::CellValue::I64(1)]],
+        };
+        let withheld = QueryEvent::RowsProgress {
+            index: 0,
+            rows_seen: 300_000,
+        };
+        let done = QueryEvent::Completed { elapsed_ms: 1 };
+        let read = async |events: Vec<QueryEvent>| {
+            run_discovery_query(&Scripted(events), &profile, "SELECT 1", &CancelToken::new())
+                .await
+                .map(|r| r.rows.len())
+        };
+        assert_eq!(read(vec![rows.clone(), done.clone()]).await, Ok(1));
+        assert!(read(vec![rows.clone(), withheld, done]).await.is_err());
+        assert!(read(vec![rows]).await.is_err(), "the stream just stopped");
+    }
 
     #[test]
     fn split_keeps_quoted_dots_and_unescapes() {

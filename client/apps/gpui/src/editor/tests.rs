@@ -6174,6 +6174,54 @@ fn frame_hidden_while_selection_exists(cx: &mut gpui::TestAppContext) {
     });
 }
 
+/// The play glyph, the frame, the count on the Run button and "Change data
+/// safely" all go by the statements of the buffer. A change inside a `WITH`
+/// is not one of its own, and a change request that leaves it out would look
+/// complete.
+#[gpui::test]
+fn a_statement_with_a_change_inside_stays_whole(cx: &mut gpui::TestAppContext) {
+    use sqlly_lang::sqlmodel::DatabaseType;
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    let two = "WITH a AS (\n  UPDATE t SET note = 'first' WHERE id = 2 RETURNING id\n)\n\
+         UPDATE t SET note = 'changed' WHERE id = 1;";
+    let archive = "INSERT INTO log\nSELECT id FROM (\n  DELETE FROM t OUTPUT deleted.id\n) AS x;";
+    for (db, statement) in [
+        (DatabaseType::Postgres, two),
+        (DatabaseType::DuckDb, two),
+        (DatabaseType::SqlServer, archive),
+    ] {
+        let script = format!("SELECT 1;\n{statement}\nSELECT 2;");
+        let start = "SELECT 1;\n".len();
+        let end = start + statement.len();
+        view.update(cx, |editor, cx| {
+            editor.set_database_type(db, cx);
+            editor.set_text(script.clone(), cx);
+            editor.selection_anchor = None;
+            assert_eq!(editor.statement_count(), 3, "{db:?}: Run all (N)");
+            let lines = script.lines().count();
+            let marked: Vec<usize> = (0..lines)
+                .filter(|line| editor.statement_start_on_line(*line).is_some())
+                .collect();
+            assert_eq!(marked, [0, 1, lines - 1], "{db:?}: play glyphs");
+            for cursor in [start, start + 20, end - 3, end - 1] {
+                editor.cursor = cursor;
+                let (from, to) = editor.statement_span_at_cursor().unwrap();
+                assert_eq!(
+                    (from, script[from..to].trim_end()),
+                    (start, statement),
+                    "{db:?}: frame, caret at {cursor}"
+                );
+                let sql = editor.change_request_sql().unwrap();
+                assert_eq!(sql.trim(), statement, "{db:?}: caret at {cursor}");
+                assert!(
+                    sqlly_services::data_change::parse_change(db, &sql).is_err(),
+                    "{db:?}: no preview of a part"
+                );
+            }
+        });
+    }
+}
+
 /// A change must not lose its WHERE because a large script is still being
 /// scanned in the background.
 #[gpui::test]

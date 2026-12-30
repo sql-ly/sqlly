@@ -346,6 +346,20 @@ pub(super) fn settles(db: DatabaseType, sql: &str) -> Settles {
     }
 }
 
+/// Whether `sql` is a COMMIT (PostgreSQL also calls it END) and nothing else.
+/// `COMMIT PREPARED` is about another transaction.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_commit_alone(db: DatabaseType, sql: &str) -> bool {
+    let statement = read_statement(db, sql);
+    let mut words = statement.words.iter().map(String::as_str).peekable();
+    if !matches!(words.next(), Some("COMMIT" | "END")) {
+        return false;
+    }
+    words.next_if(|word| matches!(*word, "WORK" | "TRANSACTION"));
+    let rest: Vec<&str> = words.collect();
+    matches!(rest[..], [] | ["AND", "CHAIN"] | ["AND", "NO", "CHAIN"])
+}
+
 fn controls_transaction(kind: ConnectionKind, s: &Statement) -> bool {
     match s.words.first().map(String::as_str) {
         Some("COMMIT") => true,
@@ -537,6 +551,34 @@ mod tests {
         splitter.push(sql, &mut units);
         splitter.finish(&mut units).expect(sql);
         single_transaction_refusal(&profile, &units).map(|m| m.fallback().to_string())
+    }
+
+    #[test]
+    fn a_commit_is_told_from_what_only_looks_like_one() {
+        let commit = |sql: &str| is_commit_alone(DatabaseType::Postgres, sql);
+        for sql in [
+            "COMMIT",
+            "commit;",
+            "End",
+            "-- done\n/* now */ COMMIT WORK;",
+            "COMMIT TRANSACTION AND CHAIN;",
+            "END WORK AND NO CHAIN",
+        ] {
+            assert!(commit(sql), "{sql}");
+        }
+        for sql in [
+            "COMMIT PREPARED 'x'",
+            "COMMIT; INSERT INTO t VALUES (1)",
+            "INSERT INTO t VALUES (1); COMMIT",
+            "ABORT",
+            "ROLLBACK",
+            "DO $$ BEGIN NULL; END $$",
+            "SELECT CASE WHEN true THEN 1 END",
+            "-- COMMIT",
+            "",
+        ] {
+            assert!(!commit(sql), "{sql}");
+        }
     }
 
     #[test]

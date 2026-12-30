@@ -1591,6 +1591,69 @@ fn direct_translation_keys_are_known_and_catalog_keys_are_referenced() {
     );
 }
 
+/// A key that an `if` or `match` chooses, or that waits in a table, is no
+/// argument of a translation call, so the test above cannot see that it is
+/// unknown; the app would show the bare key. Any text that looks like a key
+/// and stands beside real ones in the catalog must be one of them.
+#[test]
+fn texts_that_look_like_catalog_keys_are_catalog_keys() {
+    let catalog = catalog_keys();
+    let groups: BTreeSet<&str> = catalog
+        .iter()
+        .flat_map(|key| key.match_indices('.').map(|(at, _)| &key[..at]))
+        .collect();
+    let unknown = |text: &str| {
+        text.matches('.').count() >= 2
+            // The first half of a key that is completed at run time.
+            && !text.ends_with('_')
+            && text.split('.').all(|part| {
+                part.starts_with(|c: char| c.is_ascii_lowercase())
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            })
+            && text
+                .rsplit_once('.')
+                .is_some_and(|(group, _)| groups.contains(group))
+            && !groups.contains(text)
+            && !catalog.contains(text)
+    };
+    assert!(unknown("notifications.kind.no_such_kind"));
+    assert!(!unknown("notifications.kind.export_saved"));
+
+    let client = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for group in ["apps", "crates"] {
+        for entry in std::fs::read_dir(client.join(group)).expect("read the workspace") {
+            let src = entry.expect("read the workspace").path().join("src");
+            if src.is_dir() {
+                rust_files(&src, &mut files);
+            }
+        }
+    }
+    let mut violations = Vec::new();
+    for path in files {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        if name == "tests" || name.ends_with("_tests") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).expect("read Rust source");
+        for token in shipped_tokens(&lex_rust(&source.replace("\r\n", "\n"))) {
+            if let TokenKind::String(text) = &token.kind
+                && unknown(text)
+            {
+                violations.push(format!("{}:{}: `{text}`", path.display(), token.line));
+            }
+        }
+    }
+    violations.sort();
+    assert!(
+        violations.is_empty(),
+        "these look like translation keys but are in no catalog:\n{}",
+        violations.join("\n")
+    );
+}
+
 fn ui_call_ranges(tokens: &[Token]) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     for at in 0..tokens.len() {

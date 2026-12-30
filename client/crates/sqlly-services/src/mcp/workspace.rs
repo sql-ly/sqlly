@@ -1,3 +1,4 @@
+use crate::mcp::policy::read_object;
 use crate::mcp::table_policy::{TablePolicy, matches_glob};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -100,15 +101,27 @@ pub fn parse_root_uri(uri: &str) -> Option<PathBuf> {
 pub fn load_workspace_from_roots(roots: &[PathBuf]) -> ResolvedWorkspace {
     for root in roots {
         let candidate = root.join(WORKSPACE_CONFIG_FILENAME);
-        if let Ok(text) = std::fs::read_to_string(&candidate)
-            && let Ok(config) = serde_json::from_str::<WorkspaceMcpConfig>(&text)
+        use std::io::ErrorKind::{NotADirectory, NotFound};
+        if std::fs::symlink_metadata(&candidate)
+            .is_err_and(|error| matches!(error.kind(), NotFound | NotADirectory))
         {
-            return ResolvedWorkspace {
-                root: Some(root.clone()),
-                config_path: Some(candidate),
-                config,
-            };
+            continue;
         }
+        let read = std::fs::read(&candidate).map_err(|error| error.to_string());
+        let read = read.and_then(|bytes| read_object::<WorkspaceMcpConfig>(&bytes));
+        // Its lists count, so without them no table is allowed.
+        let config = read.unwrap_or_else(|why| {
+            tracing::warn!(file = %candidate.display(), %why, "cannot read the workspace settings");
+            WorkspaceMcpConfig {
+                table_policy: Some(TablePolicy::of_unreadable(&candidate)),
+                ..WorkspaceMcpConfig::default()
+            }
+        });
+        return ResolvedWorkspace {
+            root: Some(root.clone()),
+            config_path: Some(candidate),
+            config,
+        };
     }
 
     ResolvedWorkspace {
@@ -202,5 +215,51 @@ mod tests {
         let ws = load_workspace_from_roots(&[dir.path().to_path_buf()]);
         assert!(ws.config_path.is_none());
         assert!(ws.allows_connection_name("anything"));
+    }
+
+    #[test]
+    fn a_workspace_file_that_cannot_be_read_allows_no_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [dir.path().to_path_buf()];
+        let file = dir.path().join(WORKSPACE_CONFIG_FILENAME);
+        for text in [
+            "",
+            "{",
+            "[]",
+            r#"{"table_policy": {"deny": ["hr"]"#,
+            r#"{"table_policy": 1}"#,
+        ] {
+            std::fs::write(&file, text).unwrap();
+            let lists = load_workspace_from_roots(&roots).config.table_policy;
+            let both = TablePolicy::default().merge(&lists.unwrap());
+            let why = both.readable().unwrap_err();
+            assert!(why.contains(WORKSPACE_CONFIG_FILENAME), "{why}");
+            assert!(!both.allows_table(None, "orders"));
+        }
+        std::fs::write(&file, "{}").unwrap();
+        let read = load_workspace_from_roots(&roots).config;
+        assert_eq!(read, WorkspaceMcpConfig::default());
+    }
+
+    /// Valid JSON: an unknown value closes the tables, an unknown field does
+    /// not matter.
+    #[test]
+    fn an_unknown_value_is_not_an_unknown_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(WORKSPACE_CONFIG_FILENAME);
+        let load = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            load_workspace_from_roots(&[dir.path().to_path_buf()]).config
+        };
+        let config = load(r#"{"read_only": "mostly", "table_policy": {"deny": ["hr"]}}"#);
+        let why = config.table_policy.unwrap().readable().unwrap_err();
+        assert!(why.contains(file.to_str().unwrap()), "{why}");
+
+        let config =
+            load(r#"{"later": 1, "read_only": true, "table_policy": {"deny": ["hr"], "x": 1}}"#);
+        assert_eq!(config.read_only, Some(true));
+        let lists = config.table_policy.unwrap();
+        lists.readable().unwrap();
+        assert_eq!(lists.deny, ["hr"]);
     }
 }

@@ -745,6 +745,25 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Client<S> {
         Ok(())
     }
 
+    /// SQLLY patch: whether a transaction is open, as the server last reported
+    /// it (`ENVCHANGE`). Up to date once the previous response has been read
+    /// to its end; asks the server nothing.
+    pub fn transaction_open(&self) -> bool {
+        self.connection.context().transaction_descriptor() != [0; 8]
+    }
+
+    /// SQLLY patch: how many transactions the server has reported as
+    /// committed on this connection.
+    pub fn transactions_committed(&self) -> u64 {
+        self.connection.context().transaction_commits()
+    }
+
+    /// SQLLY patch: how many transactions the server has reported as rolled
+    /// back on this connection.
+    pub fn transactions_rolled_back(&self) -> u64 {
+        self.connection.context().transaction_rollbacks()
+    }
+
     /// Closes this database connection explicitly.
     pub async fn close(self) -> crate::Result<()> {
         self.connection.close().await

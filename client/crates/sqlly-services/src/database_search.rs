@@ -72,12 +72,20 @@ pub struct SearchProgress {
     pub terminal: bool,
 }
 
+/// A table that could not be searched, with the statement that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchError {
+    pub table: String,
+    pub sql: String,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchSummary {
     pub hits: Vec<SearchHit>,
     pub tables_searched: usize,
     pub tables_skipped: usize,
-    pub errors: Vec<(String, String)>,
+    pub errors: Vec<SearchError>,
     pub cancelled: bool,
     pub truncated_tables: bool,
 }
@@ -453,12 +461,36 @@ pub async fn run_search(
     progress: mpsc::Sender<SearchProgress>,
     cancel: ScriptCancel,
 ) -> StudioResult<SearchSummary> {
+    run_search_in(
+        services,
+        profile,
+        database,
+        options,
+        &|_, _| true,
+        progress,
+        cancel,
+    )
+    .await
+}
+
+/// [`run_search`] in the tables that `may_read` accepts by schema and name.
+/// The others are not read, counted or named.
+pub async fn run_search_in(
+    services: &Services,
+    profile: &ConnectionProfile,
+    database: &str,
+    options: &SearchOptions,
+    may_read: &(dyn Fn(Option<&str>, &str) -> bool + Sync),
+    progress: mpsc::Sender<SearchProgress>,
+    cancel: ScriptCancel,
+) -> StudioResult<SearchSummary> {
     let profile_db = profile_with_db(profile, database);
     let tables = services
         .metadata
         .list_tables(&profile_db, database, options.schema_filter.as_deref())
         .await?
         .into_iter()
+        .filter(|node| may_read(node.schema.as_deref(), &node.name))
         .map(|node| (node.schema.unwrap_or_else(|| "dbo".to_string()), node.name))
         .collect::<Vec<_>>();
 
@@ -585,7 +617,11 @@ pub async fn run_search(
                     }
                 }
                 QueryEvent::Error { message } => {
-                    summary.errors.push((current_table.clone(), message));
+                    summary.errors.push(SearchError {
+                        table: current_table.clone(),
+                        sql: sql.clone(),
+                        message,
+                    });
                 }
                 QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
                 _ => {}

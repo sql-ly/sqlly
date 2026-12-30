@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlly_lance::{DistanceMetric, SearchMode};
+use sqlly_retrieval::RerankerMetadata;
 use thiserror::Error;
 
 /// The on-disk format version; files with a newer version are refused.
@@ -94,6 +95,12 @@ pub struct SavedSearchConfig {
     pub filter_stage: Option<SavedFilterStage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rrf_rank_constant: Option<u32>,
+    /// Hybrid with linear fusion: the vector half's weight. `None` means RRF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linear_vector_weight: Option<f32>,
+    /// Hybrid: the reranker, without its API key (which is never stored).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reranker: Option<RerankerMetadata>,
 }
 
 /// The query inputs, kept only when the user allows storing them.

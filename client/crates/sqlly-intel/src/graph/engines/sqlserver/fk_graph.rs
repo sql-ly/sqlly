@@ -64,17 +64,17 @@ pub fn relational_schema_queries() -> Vec<CatalogQuery> {
         CatalogQuery::new(
             REL_COLUMNS_QUERY_ID,
             "SELECT s.name AS schema_name, t.name AS table_name, c.name AS column_name, c.column_id, \
-             CASE WHEN ty.name IN ('varchar','char','varbinary','binary') THEN ty.name + '(' + CASE WHEN c.max_length = -1 THEN 'max' ELSE CAST(c.max_length AS varchar(10)) END + ')' \
-                  WHEN ty.name IN ('nvarchar','nchar') THEN ty.name + '(' + CASE WHEN c.max_length = -1 THEN 'max' ELSE CAST(c.max_length / 2 AS varchar(10)) END + ')' \
-                  WHEN ty.name IN ('decimal','numeric') THEN ty.name + '(' + CAST(c.precision AS varchar(10)) + ', ' + CAST(c.scale AS varchar(10)) + ')' \
-                  WHEN ty.name IN ('datetime2','time','datetimeoffset') THEN ty.name + '(' + CAST(c.scale AS varchar(10)) + ')' \
-                  ELSE ty.name END AS type_text, \
+             CASE WHEN COALESCE(ty.name, TYPE_NAME(c.system_type_id)) IN ('varchar','char','varbinary','binary') THEN COALESCE(ty.name, TYPE_NAME(c.system_type_id)) + '(' + CASE WHEN c.max_length = -1 THEN 'max' ELSE CAST(c.max_length AS varchar(10)) END + ')' \
+                  WHEN COALESCE(ty.name, TYPE_NAME(c.system_type_id)) IN ('nvarchar','nchar') THEN COALESCE(ty.name, TYPE_NAME(c.system_type_id)) + '(' + CASE WHEN c.max_length = -1 THEN 'max' ELSE CAST(c.max_length / 2 AS varchar(10)) END + ')' \
+                  WHEN COALESCE(ty.name, TYPE_NAME(c.system_type_id)) IN ('decimal','numeric') THEN COALESCE(ty.name, TYPE_NAME(c.system_type_id)) + '(' + CAST(c.precision AS varchar(10)) + ', ' + CAST(c.scale AS varchar(10)) + ')' \
+                  WHEN COALESCE(ty.name, TYPE_NAME(c.system_type_id)) IN ('datetime2','time','datetimeoffset') THEN COALESCE(ty.name, TYPE_NAME(c.system_type_id)) + '(' + CAST(c.scale AS varchar(10)) + ')' \
+                  ELSE COALESCE(ty.name, TYPE_NAME(c.system_type_id)) END AS type_text, \
              c.is_nullable, \
              CAST(CASE WHEN ic.column_id IS NULL THEN 0 ELSE 1 END AS bit) AS is_pk, ic.key_ordinal AS pk_ordinal \
              FROM sys.tables t \
              JOIN sys.schemas s ON s.schema_id = t.schema_id \
              JOIN sys.columns c ON c.object_id = t.object_id \
-             JOIN sys.types ty ON ty.user_type_id = c.user_type_id \
+             LEFT JOIN sys.types ty ON ty.user_type_id = c.user_type_id \
              LEFT JOIN sys.indexes i ON i.object_id = t.object_id AND i.is_primary_key = 1 \
              LEFT JOIN sys.index_columns ic ON ic.object_id = t.object_id AND ic.index_id = i.index_id AND ic.column_id = c.column_id \
              WHERE t.is_node = 0 AND t.is_edge = 0 AND t.is_ms_shipped = 0 AND c.is_computed = 0 \

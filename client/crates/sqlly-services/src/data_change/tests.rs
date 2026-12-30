@@ -485,6 +485,31 @@ async fn unusual_values_survive_a_round_trip() {
     assert_eq!(w.session().await.query(read, &[]).await.unwrap(), before);
 }
 
+/// AI sees nothing of a file, but who asks for the change does.
+#[tokio::test]
+async fn a_person_sees_the_values_that_a_change_takes_from_a_file() {
+    let w = world(DatabaseType::DuckDb).await;
+    let csv = w._dir.path().join("x.csv");
+    std::fs::write(&csv, "note\nfrom a file\n").unwrap();
+    let csv = csv.to_string_lossy().replace('\\', "/");
+    w.sql("CREATE SCHEMA raw; CREATE TABLE raw.json AS SELECT 'from a table' AS note")
+        .await;
+    for (table, value) in [
+        (format!("'{csv}'"), "from a file"),
+        ("raw.json".into(), "from a table"),
+    ] {
+        let sql = format!("UPDATE orders SET note = (SELECT max(note) FROM {table}) WHERE id = 1");
+        let preview = w.preview(&sql).await;
+        let masks = Masks::new(MaskingRules::default(), &w.profile);
+        let hidden = masks.hidden_names(&preview.change, &preview.target, &preview.effect);
+        assert!(hidden.is_empty(), "{sql}: {hidden:?}");
+        let request = w.request_from(&preview, false);
+        assert!(request.to_json().unwrap().contains(value), "{sql}");
+        w.run(&request).await.unwrap();
+        assert!(w.rows().await.contains(value), "{sql}");
+    }
+}
+
 #[tokio::test]
 async fn hidden_values_stay_out_of_the_file_but_are_still_checked() {
     let w = world(DatabaseType::Sqlite).await;

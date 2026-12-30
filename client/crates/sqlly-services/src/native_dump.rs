@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 use crate::dump::{DumpPhase, DumpProgress, DumpReport};
 use crate::dump_render::{DumpContent, DumpOptions};
 use crate::identifier_quoting::qualified_identifier;
+use crate::safe_output::StagedFile;
 use crate::services::Services;
 use crate::tool_discovery::{NativeTool, ToolLocation};
 
@@ -567,13 +568,6 @@ fn refuse_relay_route(profile: &ConnectionProfile) -> StudioResult<()> {
 }
 
 /// Create the directory a native dump writes into (the vendor tool will not).
-fn ensure_output_parent(output: &Path) -> StudioResult<()> {
-    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(StudioError::Io)?;
-    }
-    Ok(())
-}
-
 async fn endpoint_for(profile: &ConnectionProfile) -> StudioResult<Endpoint> {
     refuse_relay_route(profile)?;
     let (host, port) = sqlly_engines::ssh::TunnelManager::global()
@@ -758,7 +752,14 @@ pub async fn run_native_dump(
 ) -> StudioResult<DumpReport> {
     let ep = endpoint_for(profile).await?;
     let password = resolve_credential(profile)?;
-    ensure_output_parent(&req.output)?;
+    // The tool fills a file of its own; the chosen one is only replaced once
+    // the tool has succeeded.
+    let staged = StagedFile::create(&req.output)?;
+    let output = staged.path().to_path_buf();
+    let req = &NativeDumpRequest {
+        output: output.clone(),
+        ..req.clone()
+    };
     let (spec, mysql_file) = build_dump_spec(profile, tool, req, &ep, &password)?;
     let mut report = run_child(
         spec,
@@ -766,11 +767,14 @@ pub async fn run_native_dump(
         tool.tool,
         cancel,
         progress,
-        Some(req.output.clone()),
+        Some(output.clone()),
     )
     .await?;
-    if req.mysql_strip_definer && tool.tool == NativeTool::MysqlDump && !report.cancelled {
-        let path = req.output.clone();
+    if report.cancelled {
+        return Ok(report);
+    }
+    if req.mysql_strip_definer && tool.tool == NativeTool::MysqlDump && !staged.is_direct() {
+        let path = output;
         tokio::task::spawn_blocking(move || {
             crate::mysql_definer::rewrite_definers_in_file(
                 &path,
@@ -784,6 +788,11 @@ pub async fn run_native_dump(
             report.bytes_written = meta.len();
         }
     }
+    let saved_to = tokio::task::spawn_blocking(move || staged.commit())
+        .await
+        .map_err(|e| StudioError::Io(std::io::Error::other(e.to_string())))??;
+    report.files = vec![saved_to.clone()];
+    report.saved_to = Some(saved_to);
     Ok(report)
 }
 
@@ -809,12 +818,11 @@ async fn run_child(
     tool: NativeTool,
     cancel: Arc<AtomicBool>,
     progress: &mut dyn FnMut(DumpProgress),
-    output_to_delete_on_cancel: Option<PathBuf>,
+    output_path: Option<PathBuf>,
 ) -> StudioResult<DumpReport> {
     let started = Instant::now();
     let mut warnings = Vec::new();
     let mut objects_done = 0usize;
-    let output_path = output_to_delete_on_cancel.clone();
 
     let mut cmd = Command::new(&spec.program);
     #[cfg(windows)]
@@ -957,11 +965,9 @@ async fn run_child(
     let _mysql_guard = mysql_file;
 
     if cancelled {
-        if let Some(path) = output_path {
-            let _ = tokio::fs::remove_file(path).await;
-        }
         return Ok(DumpReport {
             files: vec![],
+            saved_to: None,
             rows_written: 0,
             bytes_written: 0,
             warnings: warnings
@@ -969,12 +975,12 @@ async fn run_child(
                 .map(sqlly_core::DisplayMessage::raw)
                 .collect(),
             incomplete: Vec::new(),
+            missing_definitions: Vec::new(),
             elapsed_ms: started.elapsed().as_millis(),
             cancelled: true,
         });
     }
     let bytes = output_bytes(&output_path).await;
-    let files = output_path.map(|p| vec![p]).unwrap_or_default();
 
     if !status.success() {
         let detail = stderr_tail.into_iter().collect::<Vec<_>>().join("\n");
@@ -990,7 +996,8 @@ async fn run_child(
     }
 
     Ok(DumpReport {
-        files,
+        files: Vec::new(),
+        saved_to: None,
         rows_written: 0,
         bytes_written: bytes,
         warnings: warnings
@@ -998,6 +1005,7 @@ async fn run_child(
             .map(sqlly_core::DisplayMessage::raw)
             .collect(),
         incomplete: Vec::new(),
+        missing_definitions: Vec::new(),
         elapsed_ms: started.elapsed().as_millis(),
         cancelled: false,
     })
@@ -1536,14 +1544,137 @@ mod tests {
         assert!(!passes_files_by_handle(&at(ToolSource::WellKnownDir)));
     }
 
-    #[test]
-    fn ensure_output_parent_creates_missing_directories() {
+    /// A script in place of the vendor's tool: its last argument decides
+    /// whether it succeeds, fails or runs until it is stopped.
+    #[cfg(unix)]
+    async fn run_fake_tool(
+        kind: NativeTool,
+        database: &str,
+        output: &Path,
+    ) -> StudioResult<DumpReport> {
+        let bin = tempfile::tempdir().expect("tempdir");
+        let path = bin.path().join("tool");
+        crate::tool_discovery::write_script(
+            &path,
+            "#!/bin/sh\nfor a in \"$@\"; do last=$a\n\
+             case \"$a\" in --result-file=*) out=${a#--result-file=};; esac\n\
+             [ \"$before\" = -f ] && out=$a; before=$a\ndone\n\
+             echo \"CREATE DEFINER=\\`a\\`@\\`b\\` VIEW $last\" > \"$out\"\n\
+             case $last in *fails) echo no such thing >&2; exit 1;; *hangs) exec sleep 60;; esac\n",
+        );
+        let tool = ToolLocation {
+            tool: kind,
+            path,
+            version: None,
+            source: crate::tool_discovery::ToolSource::Override,
+        };
+        let secret = sqlly_core::SecretRef {
+            provider: sqlly_core::SecretProvider::InMemory,
+            key: "k".into(),
+        };
+        let mut profile = ConnectionProfile::sql_login("t", "localhost", "u", secret);
+        profile.block_all_but_select = database == "select_only";
+        profile.enforce_read_only = database == "read_only";
+        profile.database_type = match kind {
+            NativeTool::PgDump => DatabaseType::Postgres,
+            _ => DatabaseType::MySql,
+        };
+        let req = NativeDumpRequest {
+            database: database.into(),
+            output: output.into(),
+            mysql_strip_definer: true,
+            ..base_req()
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        run_native_dump(&Services::new(), &profile, &tool, &req, cancel, &mut |p| {
+            if p.bytes_written > 0 && req.database.ends_with("hangs") {
+                stop.store(true, Ordering::Relaxed);
+            }
+        })
+        .await
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_or_cancelled_tool_leaves_the_earlier_file() {
+        for kind in [NativeTool::PgDump, NativeTool::MysqlDump] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            // Also creates the folders.
+            let output = dir.path().join("a").join("sales.dump");
+            let read = || std::fs::read_to_string(&output).expect("read");
+            let files = || std::fs::read_dir(output.parent().unwrap()).unwrap().count();
+            let report = run_fake_tool(kind, "good", &output).await.expect("dump");
+            assert_eq!(report.saved_to.as_deref(), Some(output.as_path()));
+            assert_eq!(report.files, std::slice::from_ref(&output));
+            assert!(read().contains("good"), "{}", read());
+            assert_eq!(read().contains("DEFINER"), kind == NativeTool::PgDump);
+
+            let error = run_fake_tool(kind, "fails", &output)
+                .await
+                .expect_err("fails");
+            assert!(error.to_string().contains("no such thing"), "{error}");
+            assert!(read().contains("good"), "{}", read());
+
+            let report = run_fake_tool(kind, "hangs", &output).await.expect("dump");
+            assert!(report.cancelled && report.files.is_empty());
+            assert!(read().contains("good"), "{}", read());
+            assert_eq!(files(), 1);
+
+            run_fake_tool(kind, "newer", &output).await.expect("dump");
+            assert!(read().contains("newer"), "{}", read());
+            assert_eq!(files(), 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_select_only_connection_is_dumped_but_not_restored_into() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let output = dir.path().join("a").join("b").join("sales.dump");
-        ensure_output_parent(&output).expect("create parent");
-        assert!(output.parent().expect("parent").is_dir());
-        // A bare file name has no parent to create.
-        ensure_output_parent(Path::new("sales.dump")).expect("bare name");
+        for kind in [NativeTool::PgDump, NativeTool::MysqlDump] {
+            for rule in ["select_only", "read_only"] {
+                let output = dir.path().join(format!("{kind:?}-{rule}.dump"));
+                run_fake_tool(kind, rule, &output).await.expect("dump");
+                assert!(output.exists());
+            }
+        }
+
+        let (path, ran) = (dir.path().join("restore"), dir.path().join("ran"));
+        let text = format!("#!/bin/sh\n: > '{}'\n", ran.display());
+        crate::tool_discovery::write_script(&path, &text);
+        let tool = ToolLocation {
+            tool: NativeTool::PgRestore,
+            path,
+            version: None,
+            source: crate::tool_discovery::ToolSource::Override,
+        };
+        let input = dir.path().join("in.dump");
+        std::fs::write(&input, "PGDMP").expect("write");
+        let req = RestoreRequest {
+            database: "shop".into(),
+            input,
+            clean: false,
+            if_exists: false,
+            single_transaction: false,
+            no_owner: false,
+        };
+        let secret = sqlly_core::SecretRef {
+            provider: sqlly_core::SecretProvider::InMemory,
+            key: "k".into(),
+        };
+        let mut profile = ConnectionProfile::sql_login("t", "localhost", "u", secret);
+        profile.database_type = DatabaseType::Postgres;
+        for (select_only, read_only) in [(true, false), (false, true), (false, false)] {
+            profile.block_all_but_select = select_only;
+            profile.enforce_read_only = read_only;
+            let refused = select_only || read_only;
+            let cancel = Arc::new(AtomicBool::new(false));
+            let services = Services::new();
+            let done =
+                run_native_restore(&services, &profile, &tool, &req, cancel, &mut |_| {}).await;
+            assert_eq!(done.is_err(), refused, "{done:?}");
+            assert_eq!(ran.exists(), !refused);
+        }
     }
 
     #[test]

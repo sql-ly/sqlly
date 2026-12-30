@@ -7,17 +7,17 @@ use uuid::Uuid;
 use crate::query::QueryExecutor;
 
 use super::{
-    CancelToken, ChangeScript, CollectedResultSet, DiscoveryScope, ProbeError, ProbeKind,
-    ProbePlan, SecurityAdapter, UnsupportedChange, cell_bool_flag, cell_str, quote_backtick_ident,
-    quote_backtick_parts, run_discovery_query,
+    CancelToken, ChangeScript, CollectedResultSet, DiscoveryScope, MARIADB_LOCKS, ProbeError,
+    ProbeKind, ProbePlan, SecurityAdapter, UnsupportedChange, cell_bool_flag, cell_str,
+    quote_backtick_ident, quote_backtick_parts, run_discovery_query,
 };
 use crate::security_simulator::core::{
-    AccessRequest, CapabilityId, CapabilitySet, CapabilityStatus, CatalogProvenance, DataOutcome,
-    Decision, Effect, EngineVersion, Evidence, EvidenceCategory, EvidenceCompleteness,
-    ExecutionSecurityMode, Grant, GrantPath, Membership, MembershipClosure, MembershipOptions,
-    NativeAction, NativeId, Outcome, PrerequisiteStatus, Principal, PrincipalAttributes,
-    PrincipalKind, RejectedPath, Resource, ResourceAttributes, ResourceKind, SecuritySnapshot,
-    SessionContext, SimText, VerificationLevel,
+    AccessRequest, CapabilityId, CapabilitySet, CapabilityStatus, CatalogProvenance,
+    CompletenessGap, DataOutcome, Decision, Effect, EngineVersion, Evidence, EvidenceCategory,
+    EvidenceCompleteness, ExecutionSecurityMode, Grant, GrantPath, Membership, MembershipClosure,
+    MembershipOptions, NativeAction, NativeId, Outcome, PrerequisiteStatus, Principal,
+    PrincipalAttributes, PrincipalKind, RejectedPath, Resource, ResourceAttributes, ResourceKind,
+    SecuritySnapshot, SessionContext, SimText, VerificationLevel,
 };
 use crate::security_simulator::scenarios::HypotheticalChange;
 
@@ -324,6 +324,7 @@ impl SecurityAdapter for MySqlFamilySecurityAdapter {
         d.session_context().await;
         d.accounts().await;
         d.dynamic_global_privileges().await;
+        d.mariadb_admin_privileges().await;
         d.role_edges().await;
         d.finish_principals();
         d.schema_privileges().await;
@@ -904,7 +905,7 @@ impl MySqlFamilySecurityAdapter {
     /// (and the PUBLIC pseudo-role) have an empty host and are addressed by bare name.
     fn grantee_id(&self, user: &str, host: &str) -> NativeId {
         if self.variant == MySqlVariant::MariaDb && host.is_empty() {
-            NativeId::new(user)
+            mariadb_role_id(user)
         } else {
             NativeId::new(mysql_account_id(user, host))
         }
@@ -1412,12 +1413,18 @@ impl MySqlFamilySecurityAdapter {
                 reason: "Identifier contains NUL byte".to_string(),
             });
         }
-        let u = format!("`{}`", user.replace('`', "``"));
-        Ok(match host {
-            Some(h) => format!("{u}@`{}`", h.replace('`', "``")),
-            None if self.variant == MySqlVariant::MariaDb => u,
-            None => format!("{u}@`%`"),
-        })
+        if self.variant == MySqlVariant::MariaDb && host.is_none() && user == "PUBLIC" {
+            // Every account's rights, which quotes would turn into a role of that name.
+            return Ok(user);
+        }
+        Ok(sql_account_parts(
+            &user,
+            match (&host, self.variant) {
+                (Some(h), _) => Some(h),
+                (None, MySqlVariant::MariaDb) => None,
+                (None, MySqlVariant::MySql) => Some("%"),
+            },
+        ))
     }
 
     /// Validates the privilege keyword against an allowlist and renders the GRANT target.
@@ -1459,7 +1466,16 @@ impl MySqlFamilySecurityAdapter {
             format!(" ({})", cs.join(", "))
         };
         let res = resource.as_str().trim();
-        let obj = if res == "*.*" {
+        let routine = matches!(
+            priv_up.as_str(),
+            "EXECUTE" | "ALTER ROUTINE" | "GRANT OPTION"
+        )
+        .then(|| typed_routine(res))
+        .flatten();
+        let obj = if let Some((kind, name)) = routine {
+            let name = sql_table(name).map_err(|e| unsupported(SimText::raw(e.to_string())))?;
+            format!("{kind} {name}")
+        } else if res == "*.*" {
             if !columns.is_empty() {
                 return Err(unsupported(sim_text!(
                     "services.security_simulator.mysql.unsupported.column_privileges_need_table_target",
@@ -1512,6 +1528,7 @@ impl MySqlFamilySecurityAdapter {
             "EVENT",
             "EXECUTE",
             "FILE",
+            "GRANT OPTION",
             "INDEX",
             "INSERT",
             "LOCK TABLES",
@@ -1529,22 +1546,7 @@ impl MySqlFamilySecurityAdapter {
             "UPDATE",
             "USAGE",
         ];
-        const MYSQL_ONLY: &[&str] = &["CREATE ROLE", "DROP ROLE", "GRANT OPTION", "PROXY"];
-        const MARIADB_ONLY: &[&str] = &[
-            "BINLOG ADMIN",
-            "BINLOG MONITOR",
-            "BINLOG REPLAY",
-            "CONNECTION ADMIN",
-            "DELETE HISTORY",
-            "FEDERATED ADMIN",
-            "READ_ONLY ADMIN",
-            "REPLICA MONITOR",
-            "REPLICATION MASTER ADMIN",
-            "REPLICATION SLAVE ADMIN",
-            "SET USER",
-            "SHOW CREATE ROUTINE",
-            "SLAVE MONITOR",
-        ];
+        const MYSQL_ONLY: &[&str] = &["CREATE ROLE", "DROP ROLE", "PROXY"];
         if COMMON.contains(&priv_up) {
             return true;
         }
@@ -1578,13 +1580,46 @@ struct DiscoveryContext {
     default_roles: BTreeMap<NativeId, Vec<NativeId>>,
 }
 
+/// Privileges only MariaDB has.
+const MARIADB_ONLY: &[&str] = &[
+    "BINLOG ADMIN",
+    "BINLOG MONITOR",
+    "BINLOG REPLAY",
+    "CONNECTION ADMIN",
+    "DELETE HISTORY",
+    "FEDERATED ADMIN",
+    "READ_ONLY ADMIN",
+    "REPLICA MONITOR",
+    "REPLICATION MASTER ADMIN",
+    "REPLICATION SLAVE ADMIN",
+    "SET USER",
+    "SHOW CREATE ROUTINE",
+    "SLAVE MONITOR",
+];
+
+const NO_PASSWORD: &str = "no_password";
+
 struct AccountRow {
     user: String,
     host: String,
     locked: bool,
     is_super: bool,
+    /// CREATE ROLE makes a locked account whose password has expired. `None` when not read.
+    password_expired: Option<bool>,
+    no_password: bool,
     is_maria_role: bool,
     maria_default_role: Option<String>,
+}
+
+impl AccountRow {
+    fn is_only_a_role(&self) -> bool {
+        self.locked && self.password_expired != Some(false)
+    }
+
+    /// Exactly what CREATE ROLE leaves behind. Granted to nobody, a role is in no other table.
+    fn looks_like_a_role(&self) -> bool {
+        self.locked && self.password_expired == Some(true) && self.no_password
+    }
 }
 
 struct Discovery<'a> {
@@ -1595,6 +1630,20 @@ struct Discovery<'a> {
     observed_at: String,
     snap: SecuritySnapshot,
     ctx: DiscoveryContext,
+}
+
+fn unread(source: &str, error: &str) -> CompletenessGap {
+    CompletenessGap::Unread {
+        source: source.to_string(),
+        error: error.to_string(),
+    }
+}
+
+fn partly_visible(source: &str, error: &str) -> CompletenessGap {
+    CompletenessGap::PartlyVisible {
+        source: source.to_string(),
+        error: error.to_string(),
+    }
 }
 
 impl Discovery<'_> {
@@ -1623,8 +1672,16 @@ impl Discovery<'_> {
         }
     }
 
-    fn degrade(&mut self, cat: EvidenceCategory, reason: String) {
+    fn degrade(&mut self, cat: EvidenceCategory, gap: CompletenessGap, reason: String) {
         self.snap.partial_errors.push(reason.clone());
+        if self
+            .snap
+            .completeness
+            .get(&cat)
+            .is_none_or(EvidenceCompleteness::is_complete)
+        {
+            self.snap.gaps.insert(cat, gap);
+        }
         self.mark(cat, EvidenceCompleteness::Partial { reason });
     }
 
@@ -1638,8 +1695,23 @@ impl Discovery<'_> {
         };
         if result.is_err() && self.adapter.variant == MySqlVariant::MySql {
             // MySQL 5.7 (or a MariaDB server behind a MySQL profile) lacks the role variables.
+            let error = result.err().unwrap_or_default();
             result = self.query(basic_sql).await;
-            if result.is_ok() {
+            if let Ok(rs) = &result {
+                // Version 8 has mandatory roles, which every account holds.
+                let version = rs.rows.first().and_then(|row| cell_str(row, 2));
+                if version.is_some_and(|v| {
+                    !v.to_ascii_lowercase().contains("mariadb")
+                        && EngineVersion::parse(v, None, false)
+                            .major
+                            .is_some_and(|m| m >= 8)
+                }) {
+                    self.degrade(
+                        EvidenceCategory::RoleMemberships,
+                        unread("@@GLOBAL.mandatory_roles", &error),
+                        format!("Role settings unreadable ({error}); mandatory roles unknown."),
+                    );
+                }
                 self.snap.partial_errors.push(
                     "Server has no partial_revokes / role-activation variables; treating them as OFF."
                         .to_string(),
@@ -1693,11 +1765,14 @@ impl Discovery<'_> {
     async fn accounts(&mut self) {
         let mysql = self.adapter.variant == MySqlVariant::MySql;
         let cols_sql = "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'mysql' AND TABLE_NAME = 'user'";
-        let available: BTreeSet<String> = self
-            .query(cols_sql)
-            .await
-            .map(|rs| rs.rows.iter().filter_map(|r| cell_str(r, 0)).collect())
-            .unwrap_or_default();
+        let (available, columns_error): (BTreeSet<String>, Option<String>) =
+            match self.query(cols_sql).await {
+                Ok(rs) => (
+                    rs.rows.iter().filter_map(|r| cell_str(r, 0)).collect(),
+                    None,
+                ),
+                Err(e) => (BTreeSet::new(), Some(e)),
+            };
         let priv_cols: Vec<String> = available
             .iter()
             .filter(|c| {
@@ -1705,8 +1780,24 @@ impl Discovery<'_> {
             })
             .cloned()
             .collect();
+        // Without its columns, mysql.user would read as accounts that hold no global privilege.
+        if let Some(e) = columns_error {
+            self.degrade(
+                EvidenceCategory::ObjectPermissions,
+                unread("information_schema.COLUMNS", &e),
+                format!("Columns of mysql.user unreadable ({e}); global privileges unknown."),
+            );
+        } else if priv_cols.is_empty() {
+            self.degrade(
+                EvidenceCategory::ObjectPermissions,
+                CompletenessGap::UnexpectedShape {
+                    source: "mysql.user".to_string(),
+                },
+                "mysql.user shows no privilege columns; global privileges unknown.".to_string(),
+            );
+        }
         let extras: &[&str] = if mysql {
-            &["account_locked", "User_attributes"]
+            &["account_locked", "User_attributes", "password_expired"]
         } else {
             &["is_role", "default_role"]
         };
@@ -1717,14 +1808,12 @@ impl Discovery<'_> {
             }
         }
         select.extend(priv_cols.iter().cloned());
-        let users_sql = format!(
-            "SELECT {} FROM mysql.user",
-            select
-                .iter()
-                .map(|c| format!("`{c}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+        let mut select: Vec<String> = select.iter().map(|c| format!("`{c}`")).collect();
+        // Whether there is a password, never the hash itself.
+        if mysql && available.contains("authentication_string") {
+            select.push(format!("`authentication_string` = '' AS `{NO_PASSWORD}`"));
+        }
+        let users_sql = format!("SELECT {} FROM mysql.user", select.join(", "));
 
         match self.query(&users_sql).await {
             Ok(rs) => {
@@ -1733,6 +1822,7 @@ impl Discovery<'_> {
                 if mysql && self.snap.config.mysql_partial_revokes && !has_attrs {
                     self.degrade(
                         EvidenceCategory::ObjectPermissions,
+                        CompletenessGap::PartialRevokesUnread,
                         "partial_revokes = ON but mysql.user.User_attributes is unavailable; restrictions are unknown."
                             .to_string(),
                     );
@@ -1750,8 +1840,11 @@ impl Discovery<'_> {
                     let is_maria_role = !mysql && (yes("is_role") || host.is_empty());
                     let grantee = self.adapter.grantee_id(&user, &host);
                     let delegable = yes("Grant_priv");
+                    // Normally shown as "can pass on" beside each right; alone it still lets the
+                    // account pass on what it holds elsewhere, so it is a right of its own.
+                    let only_grant = delegable && priv_cols.iter().filter(|c| yes(c)).count() == 1;
                     for col in &priv_cols {
-                        if col.eq_ignore_ascii_case("Grant_priv") || !yes(col) {
+                        if !yes(col) || (col.eq_ignore_ascii_case("Grant_priv") && !only_grant) {
                             continue;
                         }
                         self.snap.grants.push(Grant {
@@ -1793,6 +1886,10 @@ impl Discovery<'_> {
                     self.ctx.accounts.push(AccountRow {
                         locked: yes("account_locked"),
                         is_super: yes("Super_priv"),
+                        password_expired: col_index(&rs.columns, "password_expired")
+                            .map(|_| yes("password_expired")),
+                        no_password: col_index(&rs.columns, NO_PASSWORD)
+                            .is_some_and(|i| cell_bool_flag(row, i)),
                         is_maria_role,
                         maria_default_role: col_index(&rs.columns, "default_role")
                             .and_then(|i| cell_str(row, i))
@@ -1806,12 +1903,14 @@ impl Discovery<'_> {
             Err(e) => {
                 self.degrade(
                     EvidenceCategory::Principals,
+                    unread("mysql.user", &e),
                     format!(
                         "mysql.user inaccessible ({e}); only the current session account is known."
                     ),
                 );
                 self.degrade(
                     EvidenceCategory::ObjectPermissions,
+                    unread("mysql.user", &e),
                     format!(
                         "Global privileges and partial revokes unreadable from mysql.user ({e})."
                     ),
@@ -1822,6 +1921,8 @@ impl Discovery<'_> {
                         host: h,
                         locked: false,
                         is_super: false,
+                        password_expired: None,
+                        no_password: false,
                         is_maria_role: false,
                         maria_default_role: None,
                     });
@@ -1849,11 +1950,66 @@ impl Discovery<'_> {
                         }
                     }
                 }
-                Err(e) => self
-                    .snap
-                    .partial_errors
-                    .push(format!("mysql.global_priv lock flags unreadable ({e}).")),
+                Err(e) => self.degrade(
+                    EvidenceCategory::Principals,
+                    unread(MARIADB_LOCKS, &e),
+                    format!("mysql.global_priv lock flags unreadable ({e})."),
+                ),
             }
+        }
+    }
+
+    /// MariaDB 10.5 split SUPER into rights that mysql.user has no column for.
+    async fn mariadb_admin_privileges(&mut self) {
+        if self.adapter.variant != MySqlVariant::MariaDb || !self.ctx.accounts_readable {
+            return;
+        }
+        let sql =
+            "SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES";
+        let rs = match self.query(sql).await {
+            Ok(rs) => rs,
+            Err(e) => {
+                self.degrade(
+                    EvidenceCategory::ObjectPermissions,
+                    unread("information_schema.USER_PRIVILEGES", &e),
+                    format!("information_schema.USER_PRIVILEGES unreadable ({e}); newer global privileges unknown."),
+                );
+                return;
+            }
+        };
+        // Everything mysql.user has a column for, under either of its names.
+        let has_column = |p: &str| {
+            matches!(
+                p,
+                "USAGE" | "BINLOG MONITOR" | "DELETE HISTORY" | "DELETE VERSIONING ROWS"
+            ) || !MARIADB_ONLY.contains(&p) && self.adapter.is_known_privilege(p)
+        };
+        for row in &rs.rows {
+            let (Some(grantee), Some(p)) = (cell_str(row, 0), cell_str(row, 1)) else {
+                continue;
+            };
+            let p = p.to_ascii_uppercase();
+            let Some((u, h)) = split_grantee(&grantee) else {
+                continue;
+            };
+            if has_column(&p) {
+                continue;
+            }
+            let grant = Grant {
+                subject: self.adapter.grantee_id(u, h),
+                resource: NativeId::new("*.*"),
+                action: NativeAction::new(p),
+                columns: Vec::new(),
+                effect: Effect::Allow,
+                grantor: None,
+                delegable: cell_str(row, 2).is_some_and(|v| v.eq_ignore_ascii_case("YES")),
+                is_default_acl: false,
+                is_future_grant: false,
+                host_scope: None,
+                condition: None,
+                provenance: self.provenance("information_schema.USER_PRIVILEGES", sql),
+            };
+            self.snap.grants.push(grant);
         }
     }
 
@@ -1889,9 +2045,13 @@ impl Discovery<'_> {
             Err(e) => {
                 // Pre-8.0 servers have no dynamic privileges; anything else is a visibility gap.
                 if self.snap.engine_version.major.is_some_and(|m| m >= 8) {
-                    self.snap.partial_errors.push(format!(
-                        "mysql.global_grants unreadable ({e}); dynamic privileges unknown."
-                    ));
+                    self.degrade(
+                        EvidenceCategory::ObjectPermissions,
+                        unread("mysql.global_grants", &e),
+                        format!(
+                            "mysql.global_grants unreadable ({e}); dynamic privileges unknown."
+                        ),
+                    );
                 }
             }
         }
@@ -1935,6 +2095,7 @@ impl Discovery<'_> {
                     }
                     Err(e) => self.degrade(
                         EvidenceCategory::RoleMemberships,
+                        unread("mysql.role_edges", &e),
                         format!("mysql.role_edges unreadable ({e}); role grants unknown."),
                     ),
                 }
@@ -1958,6 +2119,7 @@ impl Discovery<'_> {
                     }
                     Err(e) => self.degrade(
                         EvidenceCategory::RoleMemberships,
+                        unread("mysql.default_roles", &e),
                         format!(
                             "mysql.default_roles unreadable ({e}); default-role activation unknown."
                         ),
@@ -1976,7 +2138,11 @@ impl Discovery<'_> {
                             };
                             let admin =
                                 cell_str(row, 3).is_some_and(|v| v.eq_ignore_ascii_case("Y"));
-                            edges.push((self.adapter.grantee_id(&u, &h), NativeId::new(r), admin));
+                            edges.push((
+                                self.adapter.grantee_id(&u, &h),
+                                mariadb_role_id(&r),
+                                admin,
+                            ));
                         }
                         self.mark(
                             EvidenceCategory::RoleMemberships,
@@ -1985,6 +2151,7 @@ impl Discovery<'_> {
                     }
                     Err(e) => self.degrade(
                         EvidenceCategory::RoleMemberships,
+                        unread("mysql.roles_mapping", &e),
                         format!("mysql.roles_mapping unreadable ({e}); role grants unknown."),
                     ),
                 }
@@ -1994,7 +2161,7 @@ impl Discovery<'_> {
                             .default_roles
                             .entry(self.adapter.grantee_id(&a.user, &a.host))
                             .or_default()
-                            .push(NativeId::new(def));
+                            .push(mariadb_role_id(def));
                     }
                 }
             }
@@ -2028,6 +2195,7 @@ impl Discovery<'_> {
                 .is_some_and(|d| d.contains(&role));
             seen.insert((member.clone(), role.clone()));
             self.snap.memberships.push(Membership {
+                grantor: None,
                 member,
                 role,
                 options: MembershipOptions {
@@ -2047,12 +2215,16 @@ impl Discovery<'_> {
                 .ctx
                 .accounts
                 .iter()
-                .map(|a| self.adapter.grantee_id(&a.user, &a.host))
-                .filter(|id| !self.ctx.role_ids.contains(id))
+                .map(|a| (a, self.adapter.grantee_id(&a.user, &a.host)))
+                .filter(|(a, id)| {
+                    !a.looks_like_a_role()
+                        && (!self.ctx.role_ids.contains(id) || !a.is_only_a_role())
+                })
+                .map(|(_, id)| id)
                 .collect();
             for member in logins {
                 for role in self.ctx.mandatory_roles.clone() {
-                    if seen.contains(&(member.clone(), role.clone())) {
+                    if member == role || seen.contains(&(member.clone(), role.clone())) {
                         continue;
                     }
                     let is_default = self
@@ -2061,6 +2233,7 @@ impl Discovery<'_> {
                         .get(&member)
                         .is_some_and(|d| d.contains(&role));
                     self.snap.memberships.push(Membership {
+                        grantor: None,
                         member: member.clone(),
                         role,
                         options: MembershipOptions {
@@ -2085,7 +2258,12 @@ impl Discovery<'_> {
         let scope = self.snap.scope.clone();
         for a in std::mem::take(&mut self.ctx.accounts) {
             let id = self.adapter.grantee_id(&a.user, &a.host);
-            let is_role = self.ctx.role_ids.contains(&id) || a.is_maria_role;
+            // MySQL lets any account be granted to another. One that can still sign in, or was
+            // locked by hand, is a person's account as well as a role.
+            let is_role = a.is_maria_role
+                || a.looks_like_a_role()
+                || (self.ctx.role_ids.contains(&id)
+                    && (self.adapter.variant == MySqlVariant::MariaDb || a.is_only_a_role()));
             let maria_role_id = self.adapter.variant == MySqlVariant::MariaDb && a.host.is_empty();
             let display = if a.user.is_empty() {
                 format!("{} (anonymous)", id.0)
@@ -2132,6 +2310,9 @@ impl Discovery<'_> {
                 ) else {
                     self.degrade(
                         EvidenceCategory::ObjectPermissions,
+                        CompletenessGap::UnexpectedShape {
+                            source: "mysql.db".to_string(),
+                        },
                         "mysql.db has an unexpected shape; database-level grants unknown."
                             .to_string(),
                     );
@@ -2145,10 +2326,12 @@ impl Discovery<'_> {
                     let yes =
                         |i: usize| cell_str(row, i).is_some_and(|v| v.eq_ignore_ascii_case("Y"));
                     let delegable = col_index(&rs.columns, "Grant_priv").is_some_and(yes);
+                    let held = |(i, c): (usize, &ResultColumn)| c.name.ends_with("_priv") && yes(i);
+                    let only_grant = delegable
+                        && rs.columns.iter().enumerate().filter(|x| held(*x)).count() == 1;
                     for (i, c) in rs.columns.iter().enumerate() {
-                        if !c.name.ends_with("_priv")
-                            || c.name.eq_ignore_ascii_case("Grant_priv")
-                            || !yes(i)
+                        if !held((i, c))
+                            || (c.name.eq_ignore_ascii_case("Grant_priv") && !only_grant)
                         {
                             continue;
                         }
@@ -2176,6 +2359,7 @@ impl Discovery<'_> {
             Err(e) => {
                 self.degrade(
                     EvidenceCategory::ObjectPermissions,
+                    partly_visible("mysql.db", &e),
                     format!(
                         "mysql.db unreadable ({e}); database-level grants only partly visible."
                     ),
@@ -2198,7 +2382,7 @@ impl Discovery<'_> {
                     let host = cell_str(row, 0).unwrap_or_default();
                     let privs = split_set(cell_str(row, 5).as_deref().unwrap_or_default());
                     let delegable = privs.iter().any(|p| p == "GRANT");
-                    for p in privs.into_iter().filter(|p| p != "GRANT") {
+                    for p in split_grants(privs) {
                         self.snap.grants.push(Grant {
                             subject: self.adapter.grantee_id(&user, &host),
                             resource: NativeId::new(format!("{db}.{table}")),
@@ -2223,6 +2407,7 @@ impl Discovery<'_> {
             Err(e) => {
                 self.degrade(
                     EvidenceCategory::ObjectPermissions,
+                    partly_visible("mysql.tables_priv", &e),
                     format!(
                         "mysql.tables_priv unreadable ({e}); table grants only partly visible."
                     ),
@@ -2278,6 +2463,7 @@ impl Discovery<'_> {
             Err(e) => {
                 self.degrade(
                     EvidenceCategory::ColumnPermissions,
+                    partly_visible("mysql.columns_priv", &e),
                     format!(
                         "mysql.columns_priv unreadable ({e}); column grants only partly visible."
                     ),
@@ -2325,7 +2511,7 @@ impl Discovery<'_> {
                     let host = cell_str(row, 0).unwrap_or_default();
                     let privs = split_set(cell_str(row, 6).as_deref().unwrap_or_default());
                     let delegable = privs.iter().any(|p| p == "GRANT");
-                    for p in privs.into_iter().filter(|p| p != "GRANT") {
+                    for p in split_grants(privs) {
                         self.snap.grants.push(Grant {
                             subject: self.adapter.grantee_id(&user, &host),
                             resource: NativeId::new(format!("{db}.{name}")),
@@ -2349,6 +2535,7 @@ impl Discovery<'_> {
             }
             Err(e) => self.degrade(
                 EvidenceCategory::ObjectPermissions,
+                unread("mysql.procs_priv", &e),
                 format!("mysql.procs_priv unreadable ({e}); routine EXECUTE grants unknown."),
             ),
         }
@@ -2382,10 +2569,10 @@ impl Discovery<'_> {
             else {
                 continue;
             };
-            let Some((u, h)) = parse_mysql_account(&grantee) else {
+            let Some((u, h)) = split_grantee(&grantee) else {
                 continue;
             };
-            let subject = self.adapter.grantee_id(&u, h.as_deref().unwrap_or(""));
+            let subject = self.adapter.grantee_id(u, h);
             if let Some(col) = cell_str(row, 4) {
                 grouped
                     .entry((subject, res, p.to_ascii_uppercase()))
@@ -2471,6 +2658,7 @@ impl Discovery<'_> {
             }
             Err(e) => self.degrade(
                 EvidenceCategory::Ownership,
+                unread("information_schema.TABLES", &e),
                 format!("information_schema.TABLES unreadable ({e})."),
             ),
         }
@@ -2591,6 +2779,15 @@ fn priv_column_to_name(col: &str) -> String {
 }
 
 /// Splits a grant-table SET value ("Select,Insert,Show view") into privilege names.
+/// The rights of a `Table_priv` or `Proc_priv` set. The right to pass them on is carried by each
+/// of them, and stands for itself when it is the only one.
+fn split_grants(privs: Vec<String>) -> Vec<String> {
+    if privs == ["GRANT"] {
+        return vec!["GRANT OPTION".to_string()];
+    }
+    privs.into_iter().filter(|p| p != "GRANT").collect()
+}
+
 fn split_set(value: &str) -> Vec<String> {
     value
         .split(',')
@@ -2748,9 +2945,50 @@ fn mysql_like(pattern: &str, text: &str) -> bool {
 // Accounts and host matching
 // ---------------------------------------------------------------------------
 
-/// Canonical principal id for a MySQL account.
+/// `information_schema` writes `'user'@'host'` without escaping quotes inside the names.
+fn split_grantee(grantee: &str) -> Option<(&str, &str)> {
+    grantee
+        .strip_prefix('\'')?
+        .strip_suffix('\'')?
+        .rsplit_once("'@'")
+}
+
+/// `` `user`@`host` ``. Backticks, because a backslash inside single quotes escapes the closing
+/// one unless the server runs with NO_BACKSLASH_ESCAPES.
+fn sql_account_parts(user: &str, host: Option<&str>) -> String {
+    let quote = |part: &str| format!("`{}`", part.replace('`', "``"));
+    match host {
+        Some(host) => format!("{}@{}", quote(user), quote(host)),
+        None => quote(user),
+    }
+}
+
+/// Canonical principal id for a MySQL account. A quote inside a name is doubled, so
+/// [`parse_mysql_account`] always gives back the same user and host.
 pub fn mysql_account_id(user: &str, host: &str) -> String {
-    format!("'{user}'@'{host}'")
+    format!(
+        "'{}'@'{}'",
+        user.replace('\'', "''"),
+        host.replace('\'', "''")
+    )
+}
+
+/// An account id as a statement needs it; [`mysql_account_id`] made the id.
+pub fn sql_account(engine: DatabaseType, id: &str) -> Result<String, ProbeError> {
+    let adapter = match engine {
+        DatabaseType::MariaDb => MySqlFamilySecurityAdapter::mariadb(),
+        other => MySqlFamilySecurityAdapter::mysql(other),
+    };
+    adapter.sql_account(id)
+}
+
+/// MariaDB roles have no host. A name that would read as an account or as quoted text is quoted.
+fn mariadb_role_id(name: &str) -> NativeId {
+    if name.contains(['@', '\'', '"', '`']) || name.trim() != name {
+        NativeId::new(format!("'{}'", name.replace('\'', "''")))
+    } else {
+        NativeId::new(name)
+    }
 }
 
 /// Parses `'user'@'host'`, `` `user`@`host` ``, `"user"@"host"`, `user@host` or a bare `user`
@@ -3057,6 +3295,25 @@ pub fn resolve_mysql_login(
 
 /// `db.table` → `` `db`.`table` ``: MySQL database names cannot contain a dot, so the first dot
 /// separates the database from the object (whose name may contain dots).
+/// Routine types as `mysql.procs_priv` names them; MariaDB adds packages.
+const ROUTINE_TYPES: [&str; 4] = ["FUNCTION", "PROCEDURE", "PACKAGE BODY", "PACKAGE"];
+
+/// The id of a routine that says what it is: a function and a procedure may share a name.
+pub fn typed_routine_id(kind: &str, name: &str) -> Option<String> {
+    let kind = kind.trim().to_ascii_uppercase();
+    ROUTINE_TYPES
+        .contains(&kind.as_str())
+        .then(|| format!("{}:{name}", kind.to_ascii_lowercase()))
+}
+
+fn typed_routine(id: &str) -> Option<(&'static str, &str)> {
+    let (kind, name) = id.split_once(':')?;
+    let kind = ROUTINE_TYPES
+        .into_iter()
+        .find(|k| k.eq_ignore_ascii_case(kind))?;
+    Some((kind, name))
+}
+
 fn sql_table(resource: &str) -> Result<String, ProbeError> {
     match resource.split_once('.') {
         Some((db, obj)) => quote_backtick_parts(&[db, obj]),
@@ -3148,6 +3405,7 @@ mod tests {
 
     fn member(s: &mut SecuritySnapshot, m: &NativeId, r: &NativeId, default_active: bool) {
         s.memberships.push(Membership {
+            grantor: None,
             member: m.clone(),
             role: r.clone(),
             options: MembershipOptions {

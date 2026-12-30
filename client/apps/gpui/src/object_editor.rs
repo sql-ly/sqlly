@@ -133,6 +133,8 @@ pub struct ObjectEditorView {
     /// locked production connection stages nothing and applies nothing (the
     /// Apply path runs statements directly, bypassing the editor's run gate).
     production_read_only: bool,
+    /// Asked again before each write: an unlock can end meanwhile.
+    production: crate::tool_dialog::ProductionLock,
     status: Option<(StatusKind, String)>,
     confirm_discard: bool,
     properties_scroll: ScrollHandle,
@@ -153,7 +155,7 @@ impl ObjectEditorView {
         services: Services,
         profile: ConnectionProfile,
         target: EditorTarget,
-        production_read_only: bool,
+        production: crate::tool_dialog::ProductionLock,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -314,7 +316,8 @@ impl ObjectEditorView {
             description_read: DescriptionRead::Pending,
             routine_signature: object_editor_model::RoutineSignature::NotNeeded,
             apply: ApplyState::Hidden,
-            production_read_only,
+            production_read_only: production.locked_at_open,
+            production,
             status: None,
             confirm_discard: false,
             properties_scroll: ScrollHandle::new(),
@@ -447,6 +450,17 @@ impl ObjectEditorView {
         };
         let profile = self.profile.clone();
         let services = self.services.clone();
+        // What a change of a column would lose is read on its own: if that
+        // fails, the page still opens and only the change is refused.
+        let lost_sql = (page == EditorPage::Columns
+            && self.target.kind == EditorObjectKind::Table
+            && profile.database_type.connection_kind() == sqlly_core::ConnectionKind::Tds)
+            .then(|| {
+                let (schema, table) = self.target.query_object();
+                sqlly_intel::metadata::column_properties::column_properties_sql(Some((
+                    &schema, &table,
+                )))
+            });
 
         cx.spawn(async move |this, cx| {
             let hydrated = cx
@@ -454,11 +468,32 @@ impl ObjectEditorView {
                 .spawn(async move { crate::sql_credentials::hydrate_profile(profile) })
                 .await;
             let result = match hydrated {
-                Ok(profile) => services
-                    .metadata
-                    .run_metadata_query(&profile, &database, &query)
-                    .await
-                    .map_err(|e| crate::localization::message(e.message())),
+                Ok(mut profile) => {
+                    let mut rows = services
+                        .metadata
+                        .run_metadata_query(&profile, &database, &query)
+                        .await
+                        .map_err(|e| crate::localization::message(e.message()));
+                    if let Ok(rows) = &mut rows
+                        && !rows.is_empty()
+                        && let Some(sql) = lost_sql
+                    {
+                        if !database.is_empty() {
+                            profile.database = Some(database);
+                        }
+                        let found = collect_rows(&services, &profile, &sql).await;
+                        let found = found.map_err(|error| {
+                            let reason = sqlly_services::masking::catalog_error(&sql, &error);
+                            tracing::warn!(%reason, "cannot read masks and SPARSE");
+                            reason
+                        });
+                        object_editor_model::add_lost_properties(
+                            rows,
+                            found.as_deref().map_err(String::as_str),
+                        );
+                    }
+                    rows
+                }
                 Err(reason) => Err(crate::localization::format(
                     "explorer.object_editor.credentials_failed",
                     &[("error", &crate::localization::message(reason))],
@@ -806,7 +841,9 @@ impl ObjectEditorView {
             .get(&column.name)
             .map(|change| change.nullable)
             .unwrap_or(column.is_nullable);
-        self.changes.stage_nullability(column, !staged);
+        if let Err(reason) = self.changes.stage_nullability(column, !staged) {
+            self.column_rename_error = Some(reason);
+        }
         cx.notify();
     }
 
@@ -839,11 +876,11 @@ impl ObjectEditorView {
 
     /// Why server-setting edits are blocked on this connection, if they are.
     fn settings_profile_block(&self) -> Option<String> {
-        if self.profile.require_approved_changes {
+        if crate::mutation_review::requires_approved_changes(&self.profile) {
             return Some(crate::mutation_review::approved_changes_refusal());
         }
         object_editor_model::server_settings_profile_block(
-            self.profile.block_all_but_select,
+            crate::mutation_review::allows_select_only(&self.profile),
             self.profile.auto_wrap_rollback,
             self.production_read_only,
         )
@@ -888,8 +925,8 @@ impl ObjectEditorView {
     /// through the query service directly, not the editor's run gate, so the
     /// production lock and the settings-specific profile blocks are enforced
     /// here.
-    fn apply_block(&self) -> Option<String> {
-        if self.production_read_only {
+    fn apply_block(&self, cx: &gpui::App) -> Option<String> {
+        if self.production_read_only || self.production.is_locked(cx) {
             return Some(crate::localization::text(
                 "explorer.object_editor.production_locked",
             ));
@@ -897,11 +934,11 @@ impl ObjectEditorView {
         if !self.changes.server_settings.is_empty() {
             return self.settings_profile_block();
         }
-        None
+        crate::mutation_review::direct_write_refusal(&self.profile)
     }
 
     fn begin_apply(&mut self, cx: &mut Context<Self>) {
-        if let Some(reason) = self.apply_block() {
+        if let Some(reason) = self.apply_block(cx) {
             self.status = Some((StatusKind::Error, reason));
             cx.notify();
             return;
@@ -931,7 +968,7 @@ impl ObjectEditorView {
             return;
         };
         let statements = statements.clone();
-        if let Some(reason) = self.apply_block() {
+        if let Some(reason) = self.apply_block(cx) {
             self.status = Some((StatusKind::Error, reason));
             cx.notify();
             return;
@@ -1889,6 +1926,7 @@ impl ObjectEditorView {
             .unwrap_or(column.is_nullable);
         let this = cx.entity();
         let column_for_toggle = column.clone();
+        let refusal = object_editor_model::nullability_refusal(self.profile.database_type, &column);
 
         let mut strip = div()
             .border_t_1()
@@ -1926,7 +1964,7 @@ impl ObjectEditorView {
                         .label(crate::localization::text(
                             "explorer.object_editor.column_null_allowed",
                         ))
-                        .disabled(column.is_computed)
+                        .disabled(column.is_computed || refusal.is_some())
                         .on_click(move |_: &bool, _window, app| {
                             this.update(app, |view, cx| {
                                 view.toggle_column_nullability(&column_for_toggle, cx);
@@ -1934,6 +1972,15 @@ impl ObjectEditorView {
                         }),
                 ),
             );
+        if let Some(refusal) = refusal {
+            strip = strip.child(
+                div()
+                    .pb(px(s(4.0)))
+                    .text_size(px(Theme::font_size_ratio(0.78)))
+                    .text_color(Theme::text_dim())
+                    .child(refusal),
+            );
+        }
         if let Some(error) = &self.column_rename_error {
             strip = strip.child(
                 div()
@@ -2091,7 +2138,7 @@ fn stopped_early() -> String {
 }
 
 /// Execute the reviewed batch statement-by-statement, stopping at the first
-/// server error, which comes back with the index of the statement that
+/// server error or change that was not kept, which comes back with the index of the statement that
 /// failed. DDL returns no result sets; only the terminal/error frames
 /// matter.
 async fn run_statements(
@@ -2106,10 +2153,19 @@ async fn run_statements(
             .await
             .map_err(|e| (index, crate::localization::message(e.message())))?;
         let mut events = handle.events;
+        let mut not_kept = None;
         loop {
             match events.recv().await.unwrap_or(QueryEvent::Cancelled) {
                 QueryEvent::Error { message } => return Err((index, message)),
-                QueryEvent::Completed { .. } => break,
+                QueryEvent::Message { text }
+                    if sqlly_services::query::says_changes_not_kept(&text) =>
+                {
+                    not_kept = Some(text);
+                }
+                QueryEvent::Completed { .. } => match not_kept {
+                    Some(text) => return Err((index, text)),
+                    None => break,
+                },
                 // Nobody can say whether it ran, so the next one must wait.
                 QueryEvent::Cancelled => return Err((index, stopped_early())),
                 _ => {}
@@ -2393,6 +2449,58 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// Completes every statement, after saying that the first was not kept.
+    #[derive(Default)]
+    struct NotKept(std::sync::Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl sqlly_services::QueryExecutor for NotKept {
+        async fn execute(
+            &self,
+            _: &ConnectionProfile,
+            sql: &str,
+            _: usize,
+        ) -> sqlly_core::StudioResult<sqlly_services::QueryHandle> {
+            self.0.lock().unwrap().push(sql.into());
+            let (tx, events) = tokio::sync::mpsc::channel(2);
+            let text = NOTE.into();
+            tx.send(QueryEvent::Message { text }).await.unwrap();
+            let done = QueryEvent::Completed { elapsed_ms: 1 };
+            tx.send(done).await.unwrap();
+            Ok(sqlly_services::QueryHandle {
+                task_id: "t".into(),
+                events,
+            })
+        }
+
+        async fn cancel(&self, _: &str) -> sqlly_core::StudioResult<()> {
+            Ok(())
+        }
+    }
+
+    const NOTE: &str = "Rolled back a transaction that this run left open. \
+                        To commit in a later run, use manual commit mode.";
+
+    #[tokio::test]
+    async fn a_change_that_was_not_kept_is_a_failure_and_ends_the_apply() {
+        let server = std::sync::Arc::new(NotKept::default());
+        let mut services = Services::new();
+        services.queries = server.clone();
+        let profile = ConnectionProfile::sql_login(
+            "t",
+            "127.0.0.1",
+            "sa",
+            sqlly_core::SecretRef {
+                provider: sqlly_core::SecretProvider::InMemory,
+                key: String::new(),
+            },
+        );
+        let statements = ["first".to_string(), "second".to_string()];
+        let result = run_statements(&services, &profile, &statements).await;
+        assert_eq!(result, Err((0, NOTE.into())));
+        assert_eq!(*server.0.lock().unwrap(), ["first"]);
+    }
+
     /// How the fake answers the ObjectInventory read the facet waits on.
     #[derive(Clone)]
     enum InventoryReply {
@@ -2560,7 +2668,8 @@ mod tests {
         profile.database_type = db;
         let target = EditorTarget::new(kind, "Sales", "dbo", "Customers");
         let (view, cx) = cx.add_window_view(|window, cx| {
-            ObjectEditorView::new(services, profile, target, false, window, cx)
+            let (production, _) = crate::tool_dialog::test_production_lock();
+            ObjectEditorView::new(services, profile, target, production, window, cx)
         });
         cx.run_until_parked();
         (view, cx, calls)
@@ -2605,6 +2714,51 @@ mod tests {
             // the database it is connected to.
             view.target.kind = EditorObjectKind::Database;
             assert_eq!(view.object_profile().database.as_deref(), Some("postgres"));
+        });
+    }
+
+    #[gpui::test]
+    fn nothing_is_applied_to_a_select_only_connection(cx: &mut gpui::TestAppContext) {
+        let db = sqlly_core::DatabaseType::Postgres;
+        let reply = InventoryReply::Rows(Vec::new());
+        let (view, cx, _) = open_editor(cx, db, EditorObjectKind::View, reply);
+        let (_dir, _store, cases) = crate::mutation_review::select_only_cases(db);
+        for (from, profile, select_only) in cases {
+            view.update(cx, |view, cx| {
+                view.profile = profile;
+                assert_eq!(view.apply_block(cx).is_some(), select_only, "{from}");
+                assert_eq!(
+                    view.settings_profile_block().is_some(),
+                    select_only,
+                    "{from}"
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn nothing_is_applied_once_production_is_locked_again(cx: &mut gpui::TestAppContext) {
+        use sqlly_intel::query::safety::ProductionDecision;
+        let db = sqlly_core::DatabaseType::Postgres;
+        let reply = InventoryReply::Rows(Vec::new());
+        let (view, cx, _) = open_editor(cx, db, EditorObjectKind::View, reply);
+        let (production, now) = crate::tool_dialog::test_production_lock();
+        view.update(cx, |view, cx| {
+            view.production = production;
+            now.set(ProductionDecision::WritesUnlocked);
+            assert_eq!(view.apply_block(cx), None);
+            // Between the review and the confirmation the unlock ends.
+            view.apply = ApplyState::Review(vec!["SELECT 1".into()]);
+            now.set(ProductionDecision::ReadOnly);
+            view.execute_apply(cx);
+            assert!(matches!(view.apply, ApplyState::Review(_)));
+            let locked = crate::localization::text("explorer.object_editor.production_locked");
+            assert!(matches!(&view.status, Some((StatusKind::Error, why)) if *why == locked));
+            view.apply = ApplyState::Hidden;
+            view.begin_apply(cx);
+            assert!(matches!(view.apply, ApplyState::Hidden));
+            now.set(ProductionDecision::NotProduction);
+            assert_eq!(view.apply_block(cx), None);
         });
     }
 

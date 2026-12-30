@@ -91,6 +91,7 @@ mod fk_follow;
 mod generate_model;
 mod graph_context;
 mod graph_host;
+mod held_run;
 mod maintenance;
 mod notebook_ai;
 mod notebook_analysis_host;
@@ -99,6 +100,9 @@ mod notebook_browser;
 mod notebook_host;
 #[cfg(test)]
 mod notebook_markdown_tests;
+mod own_connection;
+pub(crate) use own_connection::why_not_staged_together;
+pub(crate) use own_connection::{asks_before_saving_a_row, why_a_row_is_not_saved};
 #[cfg(not(target_arch = "wasm32"))]
 mod pg_oauth;
 mod procedure_run;
@@ -107,6 +111,8 @@ mod row_key;
 mod ssh_host_key;
 mod transactions;
 use files::{load_recent_files, reveal_path_in_file_manager};
+#[cfg(not(target_arch = "wasm32"))]
+mod access_review;
 mod command_bar_fit;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod deep_links;
@@ -116,6 +122,8 @@ mod fabric_studio;
 mod general_feedback;
 #[cfg(not(target_arch = "wasm32"))]
 mod kql_debugger;
+#[cfg(not(target_arch = "wasm32"))]
+mod mcp_files;
 #[cfg(not(target_arch = "wasm32"))]
 mod mcp_proposals;
 #[cfg(not(target_arch = "wasm32"))]
@@ -137,11 +145,15 @@ pub(crate) use unlock::open_upgrade_surface_from;
 // pub(crate) so panes outside `app` can reach `direct_route_refusal`.
 mod chrome_region;
 mod dbt;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod manual_transaction_tests;
 #[cfg(test)]
 mod masking_tests;
 #[cfg(test)]
 mod session_restore_tests;
 pub(crate) mod tools;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod transfer_task_tests;
 mod validation;
 pub(crate) mod warehouse_controls;
 mod warehouse_run;
@@ -370,6 +382,7 @@ actions!(
         QueryBuilder,
         SqlAgent,
         Security,
+        AccessReview,
         SecuritySimulator,
         FabricStudio,
         ReportServers,
@@ -744,8 +757,6 @@ pub struct AppView {
     tasks_open: bool,
     #[cfg(not(target_arch = "wasm32"))]
     dump_task_id: Option<crate::background_tasks::TaskId>,
-    #[cfg(not(target_arch = "wasm32"))]
-    transfer_task_id: Option<crate::background_tasks::TaskId>,
     /// Severity of `status_message`. The status bar is the only channel the
     /// shell has for reporting what happened, and every message used to render
     /// in the same dim gray — so a connection failure was indistinguishable
@@ -825,14 +836,31 @@ pub struct AppView {
     /// production safety wrap is never left disabled beyond the single run the
     /// user asked for. Also cleared when a pending mutation review is cancelled.
     execute_rollback_bypass_once: bool,
-    /// One-shot agent write grant armed by Review and run from agent mode.
-    agent_write_grant: Option<crate::agent_grant::WriteGrant>,
+    connections_asked: u64,
+    /// Its value when the workspace was opened.
+    workspace_asks_from: u64,
+    /// Counts the times that this window took new settings; the last one counts.
+    settings_adopted: u64,
+    /// When a connection was last disconnected or deleted, in that count.
+    connections_ended: std::collections::HashMap<uuid::Uuid, u64>,
+    returning_tabs: Vec<own_connection::ReturningTab>,
+    connected_by_run: Option<own_connection::ConnectedByRun>,
+    /// Holds sign-ins back until the test lets them end.
+    #[cfg(test)]
+    late_sign_ins: Option<Vec<azure::LateSignIn>>,
+    #[cfg(test)]
+    said_in_corner: Vec<String>,
+    /// How agents' approved writes ended: whether executed, and the note.
+    #[cfg(test)]
+    mcp_write_ends: Option<Vec<(bool, String)>>,
+    /// The tab of an agent's change, and what was approved for it, once.
+    agent_write_grant: Option<(String, crate::agent_grant::WriteGrant)>,
     /// The tab and exact statement of an approved agent change that may run on
     /// a production connection. Everything else there stays read-only.
     mcp_production_write: Option<(String, crate::agent_grant::WriteGrant)>,
     /// MCP write proposal awaiting execute / confirm-dialog resolution.
     #[cfg(not(target_arch = "wasm32"))]
-    mcp_pending_write: Option<(uuid::Uuid, String)>,
+    mcp_pending_write: Option<mcp_proposals::AgentWrite>,
     /// Interactive approval modal for incoming MCP write proposals.
     #[cfg(not(target_arch = "wasm32"))]
     mcp_approval_modal: Option<Entity<crate::mcp_approval_modal::McpApprovalModalView>>,
@@ -1307,8 +1335,11 @@ impl AppView {
         {
             Self::save_when_the_app_quits(cx);
             window.on_window_should_close(cx, |window, cx| {
-                Self::window_is_closing(window, cx);
-                true
+                let closes = Self::window_may_close(window, cx);
+                if closes {
+                    Self::window_is_closing(window, cx);
+                }
+                closes
             });
         }
 
@@ -1345,7 +1376,11 @@ impl AppView {
         editor_prefs.apply_completion_options();
         let snippet_prefs = crate::snippets::SnippetPreferences::load();
         let appearance_prefs = crate::preferences::AppearancePreferences::load();
-        appearance_prefs.apply_theme();
+        // The theme is one for the whole process: a window opened by one test
+        // would change it under another that holds the lock for it.
+        if !cfg!(test) {
+            appearance_prefs.apply_theme();
+        }
         crate::theme::Theme::set_font_prefs(
             &appearance_prefs.interface_font,
             appearance_prefs.interface_font_size,
@@ -1603,8 +1638,6 @@ impl AppView {
             tasks_open: false,
             #[cfg(not(target_arch = "wasm32"))]
             dump_task_id: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            transfer_task_id: None,
             status_level: StatusLevel::Info,
             // The AI drawer never starts open, whatever the last session had
             // it at: a fresh launch should show the editor and the explorer,
@@ -1651,7 +1684,19 @@ impl AppView {
             dialog_frames: crate::dialog::DialogFrames::new(),
             mutation_review_generation: 0,
             execute_rollback_bypass_once: false,
+            #[cfg(test)]
+            late_sign_ins: None,
+            #[cfg(test)]
+            said_in_corner: Vec::new(),
+            #[cfg(test)]
+            mcp_write_ends: None,
             agent_write_grant: None,
+            connections_asked: 0,
+            workspace_asks_from: 0,
+            settings_adopted: 0,
+            connections_ended: Default::default(),
+            returning_tabs: Vec::new(),
+            connected_by_run: None,
             mcp_production_write: None,
             #[cfg(not(target_arch = "wasm32"))]
             mcp_pending_write: None,
@@ -2236,6 +2281,7 @@ impl AppView {
         #[cfg(not(target_arch = "wasm32"))]
         {
             const MCP_PROPOSAL_POLL_SECS: u64 = 2;
+            mcp_files::started();
             let weak = cx.weak_entity();
             let async_cx = cx.to_async();
             cx.spawn(async move |_this, _cx| {
@@ -2247,14 +2293,19 @@ impl AppView {
                     if weak.upgrade().is_none() {
                         break;
                     }
+                    let mut tend_cx = async_cx.clone();
+                    let _ = weak.update(&mut tend_cx, |this: &mut Self, cx| {
+                        this.tend_agent_writes(cx);
+                    });
+                    let dir = mcp_files::dir();
                     // Run the filesystem sweep + directory scan off the UI
                     // thread; only wake AppView when a proposal is pending.
                     let has_pending = async_cx
                         .background_executor()
                         .spawn(async move {
-                            let _ =
-                                sqlly_services::mcp::proposals::sweep_expired(chrono::Utc::now());
-                            sqlly_services::mcp::proposals::list_pending()
+                            let now = chrono::Utc::now();
+                            let _ = sqlly_services::mcp::proposals::sweep_expired_in(&dir, now);
+                            sqlly_services::mcp::proposals::list_pending_in(&dir)
                                 .is_ok_and(|pending| !pending.is_empty())
                         })
                         .await;
@@ -2316,6 +2367,7 @@ impl AppView {
             const OPEN_REQUEST_POLL_SECS: u64 = 2;
             let weak = cx.weak_entity();
             let async_cx = cx.to_async();
+            let window_handle = window.window_handle();
             cx.spawn(async move |_this, _cx| {
                 loop {
                     async_cx
@@ -2327,14 +2379,38 @@ impl AppView {
                     }
                     // Keep the filesystem instance-marker touch and request
                     // directory scan off the UI thread.
-                    let requests = async_cx
+                    let (requests, cleared_elsewhere) = async_cx
                         .background_executor()
                         .spawn(async move {
                             let _ = sqlly_services::open_requests::touch_instance_marker();
-                            sqlly_services::open_requests::take_requests(chrono::Utc::now())
-                                .unwrap_or_default()
+                            let requests =
+                                sqlly_services::open_requests::take_requests(chrono::Utc::now())
+                                    .unwrap_or_default();
+                            (requests, crate::app_data_reset::cleared_elsewhere())
                         })
                         .await;
+                    if cleared_elsewhere {
+                        let mut cx = async_cx.clone();
+                        let _ = window_handle.update(&mut cx, |_, window, cx| {
+                            let answer = window.prompt(
+                                PromptLevel::Warning,
+                                &crate::localization::text("shell.commands.reset_elsewhere_title"),
+                                Some(&crate::localization::text(
+                                    "shell.commands.reset_elsewhere_message",
+                                )),
+                                &[PromptButton::ok(crate::localization::text(
+                                    "shell.commands.reset_unfinished_close",
+                                ))],
+                                cx,
+                            );
+                            // Not awaited here: the marker of this app has to
+                            // be touched while the alert is open.
+                            cx.spawn(async move |_cx| {
+                                let _ = answer.await;
+                            })
+                            .detach();
+                        });
+                    }
                     if requests.is_empty() {
                         continue;
                     }
@@ -2434,6 +2510,30 @@ impl AppView {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            // A native alert, because it has to stay until it is closed.
+            if let Some(unfinished) = crate::app_data_reset::take_unfinished() {
+                cx.spawn_in(window, async move |_, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(500))
+                        .await;
+                    let answer = cx.update(|window, cx| {
+                        let title = unfinished.title();
+                        let close =
+                            crate::localization::text("shell.commands.reset_unfinished_close");
+                        window.prompt(
+                            PromptLevel::Warning,
+                            &title,
+                            Some(&unfinished.message()),
+                            &[PromptButton::ok(&close)],
+                            cx,
+                        )
+                    });
+                    if let Ok(answer) = answer {
+                        let _ = answer.await;
+                    }
+                })
+                .detach();
+            }
             // Unreadable local stores are kept untouched; say so once the
             // window (and its notification layer) is up.
             let mut warnings = Vec::new();
@@ -3553,8 +3653,9 @@ impl AppView {
                 sql,
                 intent,
             } => {
+                let run = results.read(cx).run_generation();
                 self.open_row_editor_dialog(
-                    results,
+                    (results, run),
                     *result_set_index,
                     columns.clone(),
                     row.clone(),
@@ -3591,8 +3692,9 @@ impl AppView {
                         cx.notify();
                     }
                 } else {
+                    let run = results.read(cx).run_generation();
                     self.open_row_editor_dialog(
-                        results,
+                        (results, run),
                         *result_set_index,
                         columns.clone(),
                         row.clone(),
@@ -3612,8 +3714,9 @@ impl AppView {
                 result_column,
                 action,
             } => {
+                let run = results.read(cx).run_generation();
                 self.stage_cell_action(
-                    results,
+                    (results, run),
                     *result_set_index,
                     columns.clone(),
                     row.clone(),
@@ -3633,8 +3736,9 @@ impl AppView {
                 overwrite,
                 fill_range,
             } => {
+                let run = results.read(cx).run_generation();
                 self.handle_paste_requested(
-                    results,
+                    (results, run),
                     *result_set_index,
                     columns.clone(),
                     anchor_row.clone(),
@@ -3704,8 +3808,9 @@ impl AppView {
                 sample_row,
                 sql,
             } => {
+                let run = results.read(cx).run_generation();
                 self.stage_delete_many(
-                    results,
+                    (results, run),
                     *result_set_index,
                     columns.clone(),
                     rows.clone(),
@@ -4388,9 +4493,12 @@ impl AppView {
             .get(column_index)
             .map(crate::result_export::cell_display)
             .unwrap_or_default();
-        if let Some(msg) =
-            crate::cell_hydration::hydration_blocker(&truncated, &["id".into()], &limits)
-        {
+        let blocked = crate::cell_hydration::hydration_blocker(&truncated, &["id".into()], &limits)
+            .or_else(|| {
+                let unknown = own_connection::why_rows_have_no_place(&results, cx);
+                unknown.map(|_| crate::localization::text("shell.cells.read_failed"))
+            });
+        if let Some(msg) = blocked {
             if purpose == crate::cell_hydration::HydratePurpose::Viewer {
                 crate::structured_data_viewer::open_structured_data_viewer(
                     &column_name,
@@ -4409,7 +4517,7 @@ impl AppView {
             cx.notify();
             return;
         }
-        let Some(profile) = self.active_profile.clone() else {
+        let Some(profile) = self.profile_of_rows(&results, cx) else {
             self.set_status(
                 StatusLevel::Info,
                 crate::localization::text("shell.cells.connect_to_view"),
@@ -4659,7 +4767,7 @@ impl AppView {
     #[allow(clippy::too_many_arguments)]
     fn open_row_editor_dialog(
         &mut self,
-        results: Entity<ResultsView>,
+        (results, run): (Entity<ResultsView>, u64),
         result_set_index: usize,
         columns: Vec<sqlly_core::ResultColumn>,
         row: Vec<sqlly_core::CellValue>,
@@ -4669,6 +4777,13 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if self.overlays.row_editor.is_some() {
+            return;
+        }
+        if let Some(reason) =
+            self.outside_transaction_reason(Some(&results), "shell.transactions.row_edit_outside")
+        {
+            self.set_status(StatusLevel::Error, reason);
+            cx.notify();
             return;
         }
         // Connection + engine gate, shared with the results grid's pencil
@@ -4681,9 +4796,18 @@ impl AppView {
             cx.notify();
             return;
         }
-        let Some(profile) = self.active_profile.clone() else {
+        let Some(profile) = self.profile_for_rows(&results, None, cx) else {
             return;
         };
+        let can = match mode {
+            crate::row_editor::RowEditorMode::Stage => {
+                self.can_stage(&results, Some(run), None, cx)
+            }
+            _ => self.still_shows(&results, run, cx),
+        };
+        if !can {
+            return;
+        }
         self.with_entra_sql_token(profile, cx, move |app, mut profile, cx| {
             let store = crate::connection::ConnectionStore::global();
             let now = Instant::now();
@@ -4725,7 +4849,7 @@ impl AppView {
                         });
                         cx.subscribe(&dialog, Self::handle_row_editor_event)
                             .detach();
-                        this.overlays.row_editor = Some((dialog, results));
+                        this.overlays.row_editor = Some((dialog, results, run));
                         cx.notify();
                     });
                 });
@@ -4736,7 +4860,7 @@ impl AppView {
     #[allow(clippy::too_many_arguments)]
     fn stage_cell_action(
         &mut self,
-        results: Entity<ResultsView>,
+        (results, run_generation): (Entity<ResultsView>, u64),
         result_set_index: usize,
         columns: Vec<sqlly_core::ResultColumn>,
         row: Vec<sqlly_core::CellValue>,
@@ -4752,9 +4876,15 @@ impl AppView {
             cx.notify();
             return;
         }
-        let Some(profile) = self.active_profile.clone() else {
+        let Some(profile) = self.profile_for_rows(&results, None, cx) else {
             return;
         };
+        if !self.can_stage(&results, Some(run_generation), None, cx) {
+            return;
+        }
+        // The row and column index belong to `run_generation`; a re-run during
+        // the sign-in or while the session opens must not stage them against
+        // new rows.
         self.with_entra_sql_token(profile, cx, move |app, mut profile, cx| {
             let store = crate::connection::ConnectionStore::global();
             let now = Instant::now();
@@ -4766,7 +4896,7 @@ impl AppView {
             );
             // Kept to stage the action again once the user picks a row key.
             let retry_args = (
-                results.clone(),
+                (results.clone(), run_generation),
                 result_set_index,
                 columns.clone(),
                 row.clone(),
@@ -4788,9 +4918,6 @@ impl AppView {
             // server-evaluated generators (an older bridge rejects them).
             let generators_blocked =
                 crate::cell_actions::server_expressions_blocked(&profile, &services);
-            // The row and column index belong to this run's result; a re-run
-            // while the session opens must not stage them against new rows.
-            let run_generation = results.read(cx).run_generation();
             let (tx, mut rx) = tokio::sync::mpsc::channel::<
                 Result<sqlly_services::row_editing::RowEditOpenOutcome, sqlly_core::DisplayMessage>,
             >(1);
@@ -4827,9 +4954,12 @@ impl AppView {
                             Ok(sqlly_services::row_editing::RowEditOpenOutcome::Editable(
                                 session,
                             )) => {
+                                if !this.can_stage(&results, Some(run_generation), Some(&session), cx) {
+                                    return;
+                                }
                                 this.apply_cell_action_session(
                                     results,
-                                    *session,
+                                    (*session, run_generation),
                                     columns,
                                     row,
                                     (column_name, result_column),
@@ -4877,7 +5007,7 @@ impl AppView {
     fn apply_cell_action_session(
         &mut self,
         results: Entity<ResultsView>,
-        session: sqlly_services::row_editing::RowEditSession,
+        (session, run): (sqlly_services::row_editing::RowEditSession, u64),
         columns: Vec<sqlly_core::ResultColumn>,
         row: Vec<sqlly_core::CellValue>,
         (result_name, result_column): (String, usize),
@@ -5128,7 +5258,7 @@ impl AppView {
             .unwrap_or(0);
         results.update(cx, |rv, cx| {
             rv.staging_slot = None;
-            rv.apply_staged_op(slot, session, op, cx);
+            rv.apply_staged_op(slot, session, run, op, cx);
         });
     }
 
@@ -5146,14 +5276,17 @@ impl AppView {
                     .overlays
                     .row_editor
                     .as_ref()
-                    .is_some_and(|(dialog, _)| dialog == &view)
+                    .is_some_and(|(dialog, ..)| dialog == &view)
                 {
-                    self.overlays.row_editor.take().map(|(_, results)| results)
+                    self.overlays
+                        .row_editor
+                        .take()
+                        .map(|(_, results, _)| results)
                 } else {
                     self.overlays
                         .popped_out_row_editors
                         .iter()
-                        .position(|(dialog, _)| dialog == &view)
+                        .position(|(dialog, ..)| dialog == &view)
                         .map(|index| self.overlays.popped_out_row_editors.remove(index).1)
                 };
                 let Some(results) = results else {
@@ -5167,24 +5300,31 @@ impl AppView {
             crate::row_editor::RowEditorEvent::Staged { session, op } => {
                 let session = session.clone();
                 let op = op.clone();
-                let results = if self
+                let opened_from = if self
                     .overlays
                     .row_editor
                     .as_ref()
-                    .is_some_and(|(dialog, _)| dialog == &view)
+                    .is_some_and(|(dialog, ..)| dialog == &view)
                 {
-                    self.overlays.row_editor.take().map(|(_, results)| results)
+                    self.overlays
+                        .row_editor
+                        .take()
+                        .map(|(_, results, run)| (results, run))
                 } else {
                     self.overlays
                         .popped_out_row_editors
                         .iter()
-                        .position(|(dialog, _)| dialog == &view)
-                        .map(|index| self.overlays.popped_out_row_editors.remove(index).1)
+                        .position(|(dialog, ..)| dialog == &view)
+                        .map(|index| self.overlays.popped_out_row_editors.remove(index))
+                        .map(|(_, results, run)| (results, run))
                 };
-                let Some(results) = results else {
+                let Some((results, run)) = opened_from else {
                     return;
                 };
                 self.restore_editor_focus(cx);
+                if !self.can_stage(&results, Some(run), Some(&session), cx) {
+                    return;
+                }
                 let slot = results
                     .read(cx)
                     .staging_slot
@@ -5192,7 +5332,7 @@ impl AppView {
                     .unwrap_or(0);
                 results.update(cx, |rv, cx| {
                     rv.staging_slot = None;
-                    rv.apply_staged_op(slot, session, op, cx);
+                    rv.apply_staged_op(slot, session, run, op, cx);
                 });
                 cx.notify();
             }
@@ -5215,11 +5355,11 @@ impl AppView {
                     .overlays
                     .row_editor
                     .as_ref()
-                    .is_some_and(|(dialog, _)| dialog == &view)
+                    .is_some_and(|(dialog, ..)| dialog == &view)
                 {
                     return;
                 }
-                let Some((_dialog, results)) = self.overlays.row_editor.take() else {
+                let Some((_dialog, results, run)) = self.overlays.row_editor.take() else {
                     return;
                 };
                 let Some(profile) = self.active_profile.clone() else {
@@ -5229,7 +5369,7 @@ impl AppView {
                 let (intent, mode) = (*intent, *mode);
                 let retry: row_key::RowKeyRetry = Box::new(move |app, cx| {
                     app.open_row_editor_dialog(
-                        results,
+                        (results, run),
                         request.result_set_index,
                         request.columns,
                         request.row,
@@ -5242,14 +5382,16 @@ impl AppView {
                 self.ask_for_row_key(&profile, choice.clone(), notice.clone(), Some(retry), cx);
             }
             crate::row_editor::RowEditorEvent::PopOut(payload) => {
-                let Some((_dialog, results)) = self.overlays.row_editor.take() else {
+                let Some((_dialog, results, run)) = self.overlays.row_editor.take() else {
                     return;
                 };
                 if let Some(dialog) = crate::row_editor::RowEditor::open_window(payload.clone(), cx)
                 {
                     cx.subscribe(&dialog, Self::handle_row_editor_event)
                         .detach();
-                    self.overlays.popped_out_row_editors.push((dialog, results));
+                    self.overlays
+                        .popped_out_row_editors
+                        .push((dialog, results, run));
                 }
                 cx.notify();
             }
@@ -5259,7 +5401,7 @@ impl AppView {
     #[allow(clippy::too_many_arguments)]
     fn handle_paste_requested(
         &mut self,
-        results: Entity<ResultsView>,
+        (results, run): (Entity<ResultsView>, u64),
         result_set_index: usize,
         columns: Vec<sqlly_core::ResultColumn>,
         anchor_row: Option<Vec<sqlly_core::CellValue>>,
@@ -5270,14 +5412,13 @@ impl AppView {
         fill_range: Option<(usize, usize)>,
         cx: &mut Context<Self>,
     ) {
-        let Some(profile) = self.active_profile.clone() else {
-            self.set_status(
-                StatusLevel::Info,
-                crate::localization::text("shell.rows.connect_to_paste"),
-            );
-            cx.notify();
+        let offline = Some(crate::localization::text("shell.rows.connect_to_paste"));
+        let Some(profile) = self.profile_for_rows(&results, offline, cx) else {
             return;
         };
+        if !self.can_stage(&results, Some(run), None, cx) {
+            return;
+        }
         if let Some(reason) = crate::capabilities::row_editing(profile.database_type).reason() {
             self.set_status(StatusLevel::Info, reason.to_string());
             cx.notify();
@@ -5291,7 +5432,7 @@ impl AppView {
         self.with_entra_sql_token(profile, cx, move |app, profile, cx| {
             // Kept to paste again once the user picks a row key.
             let retry_args = (
-                results.clone(),
+                (results.clone(), run),
                 result_set_index,
                 columns.clone(),
                 anchor_row.clone(),
@@ -5343,6 +5484,9 @@ impl AppView {
                             Ok(sqlly_services::row_editing::RowEditOpenOutcome::Editable(
                                 session,
                             )) => {
+                                if !this.can_stage(&results, Some(run), Some(&session), cx) {
+                                    return;
+                                }
                                 let (_, cells) = crate::paste_rows::parse_clipboard(&text);
                                 let cells = if overwrite {
                                     crate::paste_rows::fill_selection(cells, fill_range)
@@ -5399,7 +5543,7 @@ impl AppView {
                                 }
                                 results.update(cx, |rv, cx| {
                                     rv.staging_slot = None;
-                                    rv.apply_paste(slot, *session, mapped, targets, cx);
+                                    rv.apply_paste(slot, *session, run, mapped, targets, cx);
                                 });
                             }
                             Ok(
@@ -5453,14 +5597,14 @@ impl AppView {
         if self.overlays.batch_insert_dialog.is_some() {
             return;
         }
-        let Some(profile) = self.active_profile.clone() else {
-            self.set_status(
-                StatusLevel::Info,
-                crate::localization::text("shell.rows.connect_to_insert"),
-            );
-            cx.notify();
+        let offline = Some(crate::localization::text("shell.rows.connect_to_insert"));
+        let Some(profile) = self.profile_for_rows(&results, offline, cx) else {
             return;
         };
+        if !self.can_stage(&results, None, None, cx) {
+            return;
+        }
+        let run = results.read(cx).run_generation();
         if let Some(reason) = crate::capabilities::row_editing(profile.database_type).reason() {
             self.set_status(StatusLevel::Info, reason.to_string());
             cx.notify();
@@ -5532,7 +5676,7 @@ impl AppView {
                                             cx.subscribe(&dialog, move |this, _view, event, cx| {
                                                 this.handle_batch_insert_event(
                                                     results_cb.clone(),
-                                                    slot,
+                                                    (slot, run),
                                                     event,
                                                     cx,
                                                 );
@@ -5572,7 +5716,7 @@ impl AppView {
     fn handle_batch_insert_event(
         &mut self,
         results: Entity<ResultsView>,
-        slot: usize,
+        (slot, run): (usize, u64),
         event: &crate::batch_insert_dialog::BatchInsertEvent,
         cx: &mut Context<Self>,
     ) {
@@ -5582,10 +5726,13 @@ impl AppView {
                 let rows = rows.clone();
                 self.overlays.batch_insert_dialog = None;
                 self.restore_editor_focus(cx);
+                if !self.can_stage(&results, Some(run), Some(&session), cx) {
+                    return;
+                }
                 results.update(cx, |rv, cx| {
                     rv.staging_slot = None;
                     rv.pending_slot.get_or_insert(slot);
-                    rv.apply_batch_inserts(slot, session, rows, cx);
+                    rv.apply_batch_inserts(slot, session, run, rows, cx);
                 });
             }
             crate::batch_insert_dialog::BatchInsertEvent::Dismissed => {
@@ -5768,7 +5915,7 @@ impl AppView {
     #[allow(clippy::too_many_arguments)]
     fn stage_delete_many(
         &mut self,
-        results: Entity<ResultsView>,
+        (results, run): (Entity<ResultsView>, u64),
         result_set_index: usize,
         columns: Vec<sqlly_core::ResultColumn>,
         rows: Vec<Vec<sqlly_core::CellValue>>,
@@ -5776,14 +5923,15 @@ impl AppView {
         sql: String,
         cx: &mut Context<Self>,
     ) {
-        let Some(profile) = self.active_profile.clone() else {
-            self.set_status(
-                StatusLevel::Info,
-                crate::localization::text("shell.rows.connect_to_stage_deletes"),
-            );
-            cx.notify();
+        let offline = Some(crate::localization::text(
+            "shell.rows.connect_to_stage_deletes",
+        ));
+        let Some(profile) = self.profile_for_rows(&results, offline, cx) else {
             return;
         };
+        if !self.can_stage(&results, Some(run), None, cx) {
+            return;
+        }
         if let Some(reason) = crate::capabilities::row_editing(profile.database_type).reason() {
             self.set_status(StatusLevel::Info, reason.to_string());
             cx.notify();
@@ -5792,7 +5940,7 @@ impl AppView {
         self.with_entra_sql_token(profile, cx, move |app, profile, cx| {
             // Kept to stage the deletes again once the user picks a row key.
             let retry_args = (
-                results.clone(),
+                (results.clone(), run),
                 result_set_index,
                 columns.clone(),
                 rows.clone(),
@@ -5836,6 +5984,9 @@ impl AppView {
                             Ok(sqlly_services::row_editing::RowEditOpenOutcome::Editable(
                                 session,
                             )) => {
+                                if !this.can_stage(&results_for_apply, Some(run), Some(&session), cx) {
+                                    return;
+                                }
                                 let slot = results_for_apply
                                     .read(cx)
                                     .staging_slot
@@ -5843,7 +5994,7 @@ impl AppView {
                                     .unwrap_or(0);
                                 results_for_apply.update(cx, |rv, cx| {
                                     rv.staging_slot = None;
-                                    rv.apply_staged_deletes(slot, *session, rows, cx);
+                                    rv.apply_staged_deletes(slot, *session, run, rows, cx);
                                 });
                                 this.set_status(
                                     StatusLevel::Info,
@@ -5900,7 +6051,7 @@ impl AppView {
         preview_sql: String,
         cx: &mut Context<Self>,
     ) {
-        let Some(profile) = self.active_profile.clone() else {
+        let Some(profile) = self.profile_for_staged(&results, cx) else {
             return;
         };
         // A relay bridge that cannot commit a batch would fail the save;
@@ -5916,7 +6067,14 @@ impl AppView {
         }
         let store = crate::connection::ConnectionStore::global();
         let now = Instant::now();
-        let mut profile = profile.clone();
+        let mut profile = match own_connection::rules_for_rows(&profile) {
+            Ok(profile) => profile,
+            Err(reason) => {
+                self.set_status(StatusLevel::Error, reason);
+                cx.notify();
+                return;
+            }
+        };
         crate::mutation_review::apply_inherited_execution_policy(
             &mut profile,
             store,
@@ -5941,6 +6099,12 @@ impl AppView {
             cx.notify();
             return;
         }
+        // Before the question, so that nobody confirms what is refused.
+        if let Err(reason) = self.may_save_rows(&profile) {
+            self.set_status(StatusLevel::Error, reason);
+            cx.notify();
+            return;
+        }
         let table = batch
             .target
             .as_ref()
@@ -5955,7 +6119,7 @@ impl AppView {
             },
             &[("count", &n.to_string()), ("table", &table)],
         );
-        let needs_confirm = safety.use_confirmation_dialog
+        let needs_confirm = asks_before_saving_a_row(&profile)
             || safety.only_allow_select
             || safety.require_ai_review_for_data_changes;
         if needs_confirm {
@@ -5970,6 +6134,7 @@ impl AppView {
                 ai_review_required: safety.require_ai_review_for_data_changes,
                 ai_explanation: None,
                 ai_generation: generation,
+                run_on: own_connection::AskedFor::of(&profile),
             });
             if safety.require_ai_review_for_data_changes {
                 self.spawn_ai_mutation_review(preview_sql, generation, cx);
@@ -5989,13 +6154,33 @@ impl AppView {
         results: Entity<ResultsView>,
         cx: &mut Context<Self>,
     ) {
+        // The batch is saved on a connection of its own. The edits stay staged.
+        if let Some(reason) =
+            self.outside_transaction_reason(Some(&results), "shell.transactions.row_edit_outside")
+        {
+            self.set_status(StatusLevel::Error, reason);
+            cx.notify();
+            return;
+        }
         // Mint/refresh the Entra SQL token before the commit's fresh connect —
         // the staged batch runs on the row-edit warm lane, a distinct
         // connection from the query lane, so it must carry a current token just
         // like the query path and the editor-open path do. Without this, a
         // stale token surfaces as Azure's "cannot open server" (40532) login
         // failure at commit time.
+        let saved_as = own_connection::SavedAs::now(profile.id.0);
         self.with_entra_sql_token(profile, cx, move |this, profile, cx| {
+            // Once more: a rule can have come while the question was open.
+            let profile = match this.may_save_rows(&profile) {
+                Ok(ruled) if !this.settings_are_old(&profile, saved_as.as_ref(), cx) => ruled,
+                Ok(_) => return,
+                Err(reason) => {
+                    this.takes_saved_settings(cx);
+                    this.set_status(StatusLevel::Error, reason);
+                    cx.notify();
+                    return;
+                }
+            };
             let services = this.services_for_profile(&profile);
             let server = profile.server.clone();
             let database = profile.database.clone();
@@ -6066,8 +6251,12 @@ impl AppView {
                     crate::query_history::HistoryOutcome::Succeeded,
                     Some(&rollback_sql),
                 );
+                // The rows shown now can be from somewhere else.
+                let shown = results.read(cx).why_not_together(None).is_none();
                 results.update(cx, |rv, cx| rv.discard_staged(cx));
-                self.refresh_results_after_row_edit(results, cx);
+                if shown {
+                    self.refresh_results_after_row_edit(results, cx);
+                }
                 self.set_status(
                     StatusLevel::Success,
                     crate::localization::text("shell.staged_save.saved_status"),
@@ -6118,6 +6307,12 @@ impl AppView {
             return;
         };
         self.pending.staged_save = None;
+        if self.reviewed_for_other_connection(Some(&save.run_on), Some(profile.clone()), cx) {
+            return;
+        }
+        // Asked just now, also if that rule came after the rows were changed.
+        let mut profile = profile;
+        profile.confirm_data_changes = true;
         self.execute_staged_save(
             profile,
             save.batch,
@@ -6158,10 +6353,14 @@ impl AppView {
             );
             return;
         }
-        let Some(profile) = self.active_profile.clone() else {
+        let Some(profile) = self.profile_of_rows(&results, cx) else {
             return;
         };
+        let tab_id = self.tabs[tab_idx].id.clone();
         self.with_entra_sql_token(profile, cx, move |this, profile, cx| {
+            let Some(tab_idx) = this.tab_index_by_id(&tab_id) else {
+                return;
+            };
             let run_region = crate::execution_error::RunRegion {
                 start: 0,
                 revision: this
@@ -6190,7 +6389,7 @@ impl AppView {
             .tabs
             .iter()
             .filter(|tab| {
-                tab.active_query_id.is_some()
+                tab.can_cancel()
                     || tab.active_multi_run.is_some()
                     || tab.results.read(cx).is_running()
             })
@@ -6217,14 +6416,14 @@ impl AppView {
                     .data_change_window
                     .as_ref()
                     .is_some_and(|view| view.read(cx).is_running()),
+            ) + usize::from(
+                self.overlays
+                    .data_transfer_pane
+                    .as_ref()
+                    .is_some_and(|pane| pane.read(cx).is_running()),
             );
             here.max(crate::quit_question::running(cx))
         } + usize::from(
-            self.overlays
-                .data_transfer_pane
-                .as_ref()
-                .is_some_and(|pane| pane.read(cx).is_running()),
-        ) + usize::from(
             self.overlays
                 .migration_check_pane
                 .as_ref()
@@ -6448,12 +6647,10 @@ impl AppView {
                                 .map(|name| (name.as_str(), t.database.as_deref()))
                         })
                     })
-                    // The SQL to KQL translator never connects, so it never
-                    // borrows the focused connection's name.
                     .or_else(|| {
                         self.active_profile
                             .as_ref()
-                            .filter(|_| tab.sql_to_kql.is_none())
+                            .filter(|_| !tab.is_unbound_tool())
                             .map(|p| (p.name.as_str(), p.database.as_deref()))
                     })
                     .unzip();
@@ -9285,6 +9482,7 @@ impl Render for AppView {
         // Fingerprint-gated, so steady-state frames are a cheap compare.
         crate::theme::sync_component_theme(cx);
         self.sync_bigquery_estimate(cx);
+        self.take_down_old_note(cx);
 
         if self.zoom_slider_needs_sync {
             self.zoom_slider_needs_sync = false;
@@ -9546,7 +9744,7 @@ impl Render for AppView {
             .overlays
             .row_editor
             .as_ref()
-            .map(|(dialog, _)| dialog.clone());
+            .map(|(dialog, ..)| dialog.clone());
 
         let tab_switcher = self.render_tab_switcher_overlay(window, cx);
 
@@ -10270,6 +10468,16 @@ impl Render for AppView {
             .on_action(cx.listener(Self::handle_previous_tab_in_history))
             .on_action(cx.listener(Self::handle_next_tab_in_history))
             .on_action(cx.listener(Self::handle_cancel_tab_switcher))
+            // Escape in the connection editor below the question about an
+            // open transaction answers the question, not the editor.
+            .capture_action(cx.listener(
+                |this, _: &crate::connection_editor::CloseConnectionEditor, _window, cx| {
+                    if this.pending.transaction_close.is_some() {
+                        this.cancel_transaction_close(cx);
+                        cx.stop_propagation();
+                    }
+                },
+            ))
             .on_action(cx.listener(Self::handle_new_window))
             .on_action(cx.listener(Self::handle_open_sql))
             .on_action(cx.listener(Self::handle_open_sql_file))
@@ -10374,6 +10582,7 @@ impl Render for AppView {
             stack = stack.on_action(cx.listener(Self::handle_masked_copy));
             stack = stack.on_action(cx.listener(Self::handle_migration_check));
             stack = stack.on_action(cx.listener(Self::handle_dacpac));
+            stack = stack.on_action(cx.listener(Self::handle_access_review));
         }
         tracing::trace!(
             modal = modal.is_some(),
@@ -11161,7 +11370,10 @@ impl Render for AppView {
                 .title(crate::localization::text("shell.transaction_close.title"))
                 // Three-way choice: the default Close button is the cancel
                 // path; commit/rollback are the dialog's own actions.
-                .dismiss_on_scrim_click(true)
+                .easy_close(true)
+                .close_label(crate::localization::text(
+                    "shell.transaction_close.cancel_button",
+                ))
                 .on_close(|this, _window, cx| this.cancel_transaction_close(cx))
                 .child(
                     div()

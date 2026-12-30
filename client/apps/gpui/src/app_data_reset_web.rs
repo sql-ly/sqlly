@@ -16,8 +16,11 @@ pub fn schedule_reset(credential_result: Result<(), String>) -> Result<(), Strin
     ))
 }
 
+/// The browser keeps no bridge setup.
+pub fn takes_the_bridge() -> bool {
+    false
+}
+
 /// No pending filesystem reset can exist in the browser build.
 #[allow(dead_code)]
-pub fn finish_pending_reset() -> Result<(), String> {
-    Ok(())
-}
+pub fn finish_pending_reset(_other_running: bool) {}

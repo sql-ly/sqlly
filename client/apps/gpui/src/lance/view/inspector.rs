@@ -29,10 +29,6 @@ impl LanceTableView {
             select.set_items(vector_items, window, cx);
             select.set_selected_index(vector_index, window, cx);
         });
-        let metric_index = super::super::view_support::metric_index(self.form.metric);
-        self.metric_select.update(cx, |select, cx| {
-            select.set_selected_index(Some(IndexPath::new(metric_index)), window, cx);
-        });
         let mode_index = match self.form.mode {
             SearchMode::Exact => 0,
             SearchMode::Approximate => 1,

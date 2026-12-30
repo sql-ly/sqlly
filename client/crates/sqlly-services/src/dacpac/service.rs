@@ -44,7 +44,8 @@ pub struct DatabaseRef<'a> {
     pub database: &'a str,
 }
 
-/// Refuses a deployment to a connection that needs approved change requests.
+/// Refuses a deployment to a connection that allows SELECT only or needs
+/// approved change requests.
 fn ensure_direct_writes(profile: &ConnectionProfile) -> Result<(), DacpacError> {
     match crate::approved_changes::direct_write_refusal(profile) {
         Some(message) => Err(DacpacError::new(DacpacErrorKind::Permission, message)),

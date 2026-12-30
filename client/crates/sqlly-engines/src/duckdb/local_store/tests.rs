@@ -252,6 +252,16 @@ async fn the_app_execute_path_joins_the_locked_instance_read_only() {
     assert_eq!(scalar(&ws, "SELECT count(*) FROM t"), CellValue::I64(3));
 }
 
+#[test]
+fn times_without_an_offset_are_utc() {
+    let root = root();
+    let ws = open(root.path(), "utc");
+    let sql = "SELECT TIMESTAMPTZ '2024-02-29 13:45:30' = TIMESTAMPTZ '2024-02-29 13:45:30+00'";
+    assert_eq!(scalar(&ws, sql), CellValue::Bool(true));
+    let sql = "SELECT current_setting('TimeZone')";
+    assert_eq!(scalar(&ws, sql), s("UTC"));
+}
+
 // ── Ingestion ───────────────────────────────────────────────────────────
 
 #[test]

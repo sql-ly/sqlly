@@ -270,6 +270,38 @@ fn a_fixed_script_walks_the_whole_vocabulary() {
     walk_script(&script);
 }
 
+/// The column another table's foreign key points to, which has no other use.
+#[test]
+fn a_column_with_a_foreign_key_to_it_only_goes_with_a_cascade() {
+    for cascade in [false, true] {
+        let column = |slot, column| ScriptOp::InsertColumn {
+            slot,
+            column,
+            after: None,
+        };
+        walk_script(&[
+            ScriptOp::CreateEntity { slot: 2 },
+            column(2, 0),
+            ScriptOp::CreateEntity { slot: 1 },
+            column(1, 1),
+            ScriptOp::SetConstraintFk {
+                slot: 2,
+                constraint: 0,
+                target: 1,
+            },
+            ScriptOp::DeleteColumn {
+                slot: 1,
+                column: 1,
+                cascade,
+            },
+            ScriptOp::SetConstraintRemove {
+                slot: 2,
+                constraint: 0,
+            },
+        ]);
+    }
+}
+
 fn walk_script(script: &[ScriptOp]) {
     let mut world = World::new();
     let mut room = DocumentHead::new(base_diagram());

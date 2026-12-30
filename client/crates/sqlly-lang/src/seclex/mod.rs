@@ -57,7 +57,9 @@ mod snowflake;
 mod units;
 
 pub use scan::{Construct, ConstructKind, Piece, Unclosed, Unterminated};
-pub use units::{ExecUnit, execution_units, split_top_level, strip_leading_trivia};
+pub use units::{
+    ExecUnit, execution_units, split_top_level, strip_leading_trivia, unit_holds_nested_change,
+};
 
 /// A lexical grammar SQLLY models exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

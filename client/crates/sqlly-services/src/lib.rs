@@ -28,6 +28,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod access_review;
 pub mod admin;
 pub mod admin_tools;
 #[cfg(not(target_arch = "wasm32"))]
@@ -89,8 +90,16 @@ pub mod notebook_security;
 pub mod open_requests;
 pub mod oracle_enterprise;
 pub mod oracle_trace;
+#[cfg(not(target_arch = "wasm32"))]
+mod own_tds;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pending_reset;
 pub mod pg_privileges;
 pub mod plan_capture;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod private_file;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod safe_output;
 pub use sqlly_intel::plans;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod providers;
@@ -331,7 +340,7 @@ pub use query::{
     register_sqlite_cancel, register_tds_cancel, run_query_producer,
 };
 pub use query::{
-    CellLimits, QueryEvent, QueryExecutor, QueryHandle, TruncatedCell, TruncatedKind,
+    CellLimits, QueryEvent, QueryExecutor, QueryHandle, RunFailure, TruncatedCell, TruncatedKind,
     result_memory_budget_bytes, set_result_memory_budget_bytes, set_spill_row_threshold,
     spill_row_threshold, take_spilled_rows, truncate_rows,
 };

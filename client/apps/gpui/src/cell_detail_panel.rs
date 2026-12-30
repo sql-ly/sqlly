@@ -34,6 +34,8 @@ pub enum CellDetailEvent {
     /// Stage an edit of the panel's cell (the pinned cell when pinned)
     /// through the grid's staged-edit path.
     StageEdit {
+        /// The run whose rows were shown when editing began.
+        run: u64,
         slot: usize,
         focus: FocusedCell,
         edit: PanelEdit,
@@ -65,9 +67,12 @@ struct CellEdit {
     json_storage: crate::json_edit_format::JsonEditStorage,
     /// Cmd/Ctrl+Enter applies and Escape reverts while the editor has focus.
     _keys: Subscription,
+    run: u64,
 }
 
 pub struct CellDetailPanel {
+    /// The run whose rows are shown.
+    run: u64,
     detail: Option<CellDetail>,
     slot: usize,
     focus: Option<FocusedCell>,
@@ -115,6 +120,7 @@ impl CellDetailPanel {
             slot: 0,
             focus: None,
             pinned: None,
+            run: 0,
             view_mode: DetailView::Value,
             value_viewer: None,
             value_key: None,
@@ -135,6 +141,10 @@ impl CellDetailPanel {
         if let Some((_, _, cancel)) = self.census_cancel.take() {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+
+    pub fn set_run(&mut self, run: u64) {
+        self.run = run;
     }
 
     /// The engine behind the result the panel shows (the JSON explorer
@@ -339,6 +349,7 @@ impl CellDetailPanel {
             seed,
             json_storage,
             _keys: keys,
+            run: self.run,
         });
         self.edit_notice = None;
         self.view_mode = DetailView::Value;
@@ -364,13 +375,14 @@ impl CellDetailPanel {
             self.cancel_edit(cx);
             return;
         };
-        let (slot, focus) = (edit.slot, edit.focus);
+        let (run, slot, focus) = (edit.run, edit.slot, edit.focus);
         self.edit_notice = self
             .detail
             .as_ref()
             .and_then(|detail| crate::cell_detail_model::json_warning(&detail.data_type, &draft))
             .map(|notice| ((slot, focus.source_row, focus.column), notice));
         cx.emit(CellDetailEvent::StageEdit {
+            run,
             slot,
             focus,
             edit: panel_edit,
@@ -383,9 +395,10 @@ impl CellDetailPanel {
         let Some(edit) = &self.edit else {
             return;
         };
-        let (slot, focus) = (edit.slot, edit.focus);
+        let (run, slot, focus) = (edit.run, edit.slot, edit.focus);
         self.edit_notice = None;
         cx.emit(CellDetailEvent::StageEdit {
+            run,
             slot,
             focus,
             edit: PanelEdit::Null,

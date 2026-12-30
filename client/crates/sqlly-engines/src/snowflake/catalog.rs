@@ -175,6 +175,11 @@ async fn show_paged(client: &SnowflakeClient, command: &str) -> StudioResult<Lis
     }
 }
 
+/// `database` is quoted already, by [`database`].
+fn in_database(kind: &str, database: &str) -> String {
+    format!("SHOW {kind} IN DATABASE {database}")
+}
+
 fn database(client: &SnowflakeClient) -> Option<String> {
     client.context.database.as_deref().map(snowflake_ident)
 }
@@ -197,7 +202,7 @@ async fn objects(
     if let Some(schema) = schema {
         return in_schema(client, kind, &database, schema).await;
     }
-    let listing = show(client, &format!("SHOW {kind} IN DATABASE {database}")).await?;
+    let listing = show(client, &in_database(kind, &database)).await?;
     if listing.rows.len() < SHOW_LIMIT {
         return Ok(listing);
     }
@@ -261,7 +266,7 @@ async fn schemas(client: &SnowflakeClient) -> StudioResult<Vec<String>> {
     let Some(database) = database(client) else {
         return Ok(Vec::new());
     };
-    let listing = show_paged(client, &format!("SHOW SCHEMAS IN DATABASE {database}")).await?;
+    let listing = show_paged(client, &in_database("SCHEMAS", &database)).await?;
     Ok(listing.items().filter_map(|i| i.text("name")).collect())
 }
 
@@ -609,7 +614,7 @@ async fn all_columns(client: &SnowflakeClient) -> StudioResult<Listing> {
     if let Some(active_schema) = client.context.schema.as_deref() {
         return in_schema(client, "COLUMNS", &database, active_schema).await;
     }
-    let listing = show(client, &format!("SHOW COLUMNS IN DATABASE {database}")).await?;
+    let listing = show(client, &in_database("COLUMNS", &database)).await?;
     if listing.rows.len() < SHOW_LIMIT {
         return Ok(listing);
     }

@@ -3015,7 +3015,7 @@
       },
       {
         "name": "run_readonly_query",
-        "description": "Run ONE SELECT and return up to `limit` rows as a text table. Non-SELECT SQL is refused without executing, and the database runs the SELECT in a read-only transaction that is always rolled back.",
+        "description": "Run ONE SELECT and return up to `limit` rows as a text table. Non-SELECT SQL is refused without executing, and the database runs the SELECT in a read-only transaction that is always rolled back. ClickHouse, Snowflake, BigQuery and Databricks do not enforce that: there, SQLLY's check of the statement is the only protection.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -3193,7 +3193,7 @@
       },
       {
         "name": "simulate_write",
-        "description": "Dry-run a single DML statement (INSERT, UPDATE, DELETE, MERGE) inside a transaction that is ALWAYS rolled back, returning affected row count and safety warnings without committing.",
+        "description": "Try out one plain INSERT, UPDATE, DELETE or MERGE: it really RUNS the statement in a transaction and then rolls it back, and returns the number of affected rows and any error. Triggers, sequences and automatic numbering may still have an effect. Only for PostgreSQL, SQL Server and SQLite; anything else is refused without running it. Use propose_write instead.",
         "inputSchema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "required": [
@@ -3212,13 +3212,13 @@
               ]
             },
             "sql": {
-              "description": "DML statement (INSERT, UPDATE, DELETE, MERGE) to dry-run inside a rolled-back transaction.",
+              "description": "Exactly one plain INSERT, UPDATE, DELETE or MERGE. It is run and rolled back.",
               "type": "string"
             }
           }
         },
         "annotations": {
-          "readOnlyHint": true
+          "readOnlyHint": false
         }
       },
       {

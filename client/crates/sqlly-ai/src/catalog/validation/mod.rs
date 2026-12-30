@@ -23,8 +23,9 @@ mod newer_syntax;
 mod resolve;
 mod safety;
 
+use sqlly_lang::sqllex::{nested_changes, reads_beside_nested_changes};
 use sqlly_lang::sqlmodel::{Dialect, Span};
-use sqlly_lang::sqlparse::parse;
+use sqlly_lang::sqlparse::{ParsedTree, parse};
 
 use crate::catalog::intent::{SqlIntent, intent_from_statements};
 use crate::catalog::prompt::GroundedObject;
@@ -54,6 +55,8 @@ pub enum SqlIssueCode {
     ParseError,
     EmptyStatement,
     MultipleStatements,
+    /// A data change in parentheses inside another statement.
+    ChangeInsideStatement,
     UnresolvedTable,
     AmbiguousTable,
     UnresolvedColumn,
@@ -91,6 +94,7 @@ impl SqlIssueCode {
             | SqlIssueCode::UnresolvedTable
             | SqlIssueCode::UnresolvedColumn => true,
             SqlIssueCode::ParseError
+            | SqlIssueCode::ChangeInsideStatement
             | SqlIssueCode::AmbiguousTable
             | SqlIssueCode::AmbiguousColumn
             | SqlIssueCode::TenantScopeMissingPredicate
@@ -273,7 +277,27 @@ pub fn validate_sql(
         ));
     }
 
-    let intent = intent_from_statements(&tree.statements);
+    // A change in parentheses (`WITH a AS (DELETE …) SELECT …`) is part of
+    // the statement around it; it is judged like one written on its own.
+    let nested: Vec<(Span, ParsedTree)> = nested_changes(sql, dialect)
+        .into_iter()
+        .map(|span| (span, parse(&sql[span.start..span.end], dialect)))
+        .collect();
+    // Next to such a change, what a `WITH` only reads is judged alone too: the
+    // filter of the main part or of the change does not speak for it.
+    let reads = reads_beside_nested_changes(sql, dialect);
+    let apart: Vec<Span> = nested
+        .iter()
+        .map(|(span, _)| *span)
+        .chain(reads.iter().copied())
+        .collect();
+    let mut intent = intent_from_statements(&tree.statements);
+    if nested
+        .iter()
+        .any(|(_, change)| intent_from_statements(&change.statements) != intent)
+    {
+        intent = SqlIntent::Mixed;
+    }
     let mut issues: Vec<SqlValidationIssue> = Vec::new();
 
     note_parse_recovery(&tree, &mut issues);
@@ -309,16 +333,68 @@ pub fn validate_sql(
             &tree,
             &index,
             &sources.source_resolutions,
+            &within(&apart, Span::new(0, sql.len())),
             options.tenant_column_folds.as_deref(),
             options.fail_closed_tenant_filter,
             &mut issues,
         );
+        for read in &reads {
+            let own = parse(&sql[read.start..read.end], dialect);
+            let shifted = |span: Span| Span::new(span.start - read.start, span.end - read.start);
+            // Resolved with the whole statement, so that the name of another
+            // part of the `WITH` is not taken for a table.
+            let tables: Vec<_> = sources
+                .source_resolutions
+                .iter()
+                .filter(|(_, _, span)| span.start >= read.start && span.end <= read.end)
+                .map(|(_, table, span)| (0, *table, shifted(*span)))
+                .collect();
+            let mut found = Vec::new();
+            safety::check_tenant_scope(
+                &own,
+                &index,
+                &tables,
+                &within(&apart, *read),
+                options.tenant_column_folds.as_deref(),
+                options.fail_closed_tenant_filter,
+                &mut found,
+            );
+            push_found(found, *read, &mut issues);
+        }
     }
 
     // Safety: destructive / unconstrained statements (opt-in; see the option's
     // doc for who turns it on).
     if options.flag_unconstrained_mutations {
         safety::check_destructive(sql, &tree.statements, &index, &mut issues, dialect);
+    }
+    // Where one statement is asked for, one change is too, also when each
+    // would pass on its own.
+    if let Some((span, _)) = nested.first()
+        && !options.allow_multiple_statements
+    {
+        issues.push(change_inside_statement(*span));
+    }
+    for (span, change) in &nested {
+        let text = &sql[span.start..span.end];
+        let mut found = Vec::new();
+        if options.require_tenant_filter && !index.is_empty() {
+            // Its names were already resolved with the whole statement.
+            let own = resolve::resolve_table_sources(change, &index, options, &mut Vec::new());
+            safety::check_tenant_scope(
+                change,
+                &index,
+                &own.source_resolutions,
+                &within(&apart, *span),
+                options.tenant_column_folds.as_deref(),
+                options.fail_closed_tenant_filter,
+                &mut found,
+            );
+        }
+        if options.flag_unconstrained_mutations {
+            safety::check_destructive(text, &change.statements, &index, &mut found, dialect);
+        }
+        push_found(found, *span, &mut issues);
     }
 
     let referenced_objects = sources
@@ -341,6 +417,61 @@ pub fn validate_sql(
         referenced_objects,
         referenced_columns,
     })
+}
+
+fn change_inside_statement(span: Span) -> SqlValidationIssue {
+    SqlValidationIssue {
+        code: SqlIssueCode::ChangeInsideStatement,
+        severity: SqlIssueSeverity::Error,
+        message: "a part in parentheses changes data; write that change as a statement of its own"
+            .into(),
+        identifier: None,
+        object_keys: Vec::new(),
+        span: Some(span),
+    }
+}
+
+impl SqlValidationResult {
+    /// Refuse `sql`, which this is the result for, if it holds a change in
+    /// parentheses. For text from an AI that was checked with
+    /// [`SqlValidationOptions::allow_multiple_statements`].
+    pub fn refuse_change_inside(&mut self, sql: &str, dialect: Dialect) {
+        let refused =
+            |issue: &SqlValidationIssue| issue.code == SqlIssueCode::ChangeInsideStatement;
+        if self.issues.iter().any(refused) {
+            return;
+        }
+        if let Some(span) = nested_changes(sql, dialect).first() {
+            self.issues.push(change_inside_statement(*span));
+            self.is_valid = false;
+        }
+    }
+}
+
+/// Add what was found in the part at `span` by its place in the whole text.
+fn push_found(found: Vec<SqlValidationIssue>, span: Span, issues: &mut Vec<SqlValidationIssue>) {
+    for mut issue in found {
+        issue.span = issue
+            .span
+            .map(|s| Span::new(s.start + span.start, s.end + span.start));
+        // An unclosed parenthesis reaches into the statements after it.
+        if !issues
+            .iter()
+            .any(|i| i.code == issue.code && i.span == issue.span)
+        {
+            issues.push(issue);
+        }
+    }
+}
+
+/// Those of `parts` inside `outer`, not `outer` itself, by their offsets in it.
+fn within(parts: &[Span], outer: Span) -> Vec<Span> {
+    parts
+        .iter()
+        .copied()
+        .filter(|s| *s != outer && s.start >= outer.start && s.end <= outer.end)
+        .map(|s| Span::new(s.start - outer.start, s.end - outer.start))
+        .collect()
 }
 
 /// Fail closed when the parsed reading may not be the one the server uses.
@@ -733,5 +864,310 @@ mod tests {
             "mixed retryable + non-retryable errors must not be retryable: {:?}",
             r.issues
         );
+    }
+}
+
+/// A change in parentheses is judged like one written on its own.
+#[cfg(test)]
+mod nested_change_tests {
+    use super::test_support::*;
+    use super::*;
+    use SqlIssueCode::{
+        ChangeInsideStatement, DeleteWithoutWhere, MultipleStatements, TenantScopeMissingPredicate,
+        UpdateWithoutWhere,
+    };
+
+    const DIALECTS: [Dialect; 4] = [
+        Dialect::Postgres,
+        Dialect::SqlServer,
+        Dialect::Sqlite,
+        Dialect::MySql,
+    ];
+
+    fn check(sql: &str, dialect: Dialect, several: bool) -> SqlValidationResult {
+        let store = store_with(&[table_with_pk(
+            "orders",
+            &["order_id", "tenant_id", "total"],
+            &["order_id"],
+        )]);
+        let options = SqlValidationOptions {
+            dialect,
+            require_tenant_filter: true,
+            fail_closed_tenant_filter: true,
+            allow_multiple_statements: several,
+            ..opts()
+        };
+        validate_sql(&store, sql, &options).unwrap()
+    }
+
+    #[test]
+    fn a_change_without_where_or_tenant_is_found_in_parentheses() {
+        for (sql, unbounded) in [
+            (
+                "WITH a AS (DELETE FROM orders RETURNING *) SELECT count(*) FROM a",
+                DeleteWithoutWhere,
+            ),
+            (
+                "WITH a AS (UPDATE orders SET total = 1 RETURNING *) SELECT count(*) FROM a",
+                UpdateWithoutWhere,
+            ),
+            // The filter of the main part is not the filter of the change.
+            (
+                "WITH a AS (DELETE FROM orders RETURNING *) SELECT count(*) FROM orders WHERE tenant_id = 1",
+                DeleteWithoutWhere,
+            ),
+            (
+                "WITH a AS (UPDATE orders SET total = 1 RETURNING *) DELETE FROM orders WHERE tenant_id = 1 AND order_id = 2",
+                UpdateWithoutWhere,
+            ),
+            (
+                "WITH a AS (WITH b AS (SELECT 1 AS x) DELETE FROM orders RETURNING *) SELECT count(*) FROM a",
+                DeleteWithoutWhere,
+            ),
+            (
+                "INSERT INTO log SELECT order_id FROM (DELETE FROM orders OUTPUT deleted.order_id) AS x",
+                DeleteWithoutWhere,
+            ),
+        ] {
+            for dialect in DIALECTS {
+                for several in [false, true] {
+                    let found = codes(&check(sql, dialect, several));
+                    let case = format!("{dialect:?}, several {several}: {sql}: {found:?}");
+                    assert!(found.contains(&unbounded), "{case}");
+                    assert!(found.contains(&TenantScopeMissingPredicate), "{case}");
+                    assert!(!found.contains(&MultipleStatements), "{case}");
+                    assert_eq!(found.contains(&ChangeInsideStatement), !several, "{case}");
+                }
+            }
+        }
+    }
+
+    /// The main part keeps being judged when the change inside it is fine.
+    #[test]
+    fn the_main_part_needs_its_own_filter() {
+        let sql = "WITH a AS (DELETE FROM orders WHERE tenant_id = 1 AND order_id = 2 RETURNING order_id) UPDATE orders SET total = 1";
+        for dialect in DIALECTS {
+            let found = codes(&check(sql, dialect, true));
+            assert!(
+                found.contains(&UpdateWithoutWhere),
+                "{dialect:?}: {found:?}"
+            );
+            assert!(
+                found.contains(&TenantScopeMissingPredicate),
+                "{dialect:?}: {found:?}"
+            );
+            assert!(
+                !found.contains(&DeleteWithoutWhere),
+                "{dialect:?}: {found:?}"
+            );
+        }
+    }
+
+    /// Refused where one statement is asked for, though every part would pass
+    /// on its own, and for a reason that is true.
+    #[test]
+    fn a_change_in_parentheses_is_refused_even_if_each_part_passes() {
+        let sql = "WITH a AS (DELETE FROM orders WHERE tenant_id = 1 AND order_id = 2 RETURNING order_id) SELECT order_id FROM a";
+        for dialect in DIALECTS {
+            let result = check(sql, dialect, false);
+            let issue = result
+                .issues
+                .iter()
+                .find(|issue| issue.code == ChangeInsideStatement)
+                .unwrap_or_else(|| panic!("{dialect:?}: {:?}", result.issues));
+            assert_eq!(issue.severity, SqlIssueSeverity::Error);
+            let span = issue.span.unwrap();
+            assert!(sql[span.start..span.end].starts_with("DELETE FROM orders"));
+            assert!(sql[span.start..span.end].ends_with("RETURNING order_id"));
+            assert!(!result.has_only_retryable_errors());
+        }
+    }
+
+    /// The AI panel checks an agent's answer as a script.
+    #[test]
+    fn a_change_in_parentheses_is_refused_in_a_script_from_an_ai() {
+        for sql in [
+            "WITH a AS (INSERT INTO orders (order_id, tenant_id) VALUES (1, 1) RETURNING order_id) SELECT order_id FROM a",
+            "WITH a AS (DELETE FROM orders WHERE tenant_id = 1 AND order_id = 2 RETURNING order_id) SELECT order_id FROM a",
+        ] {
+            for dialect in DIALECTS {
+                let mut result = check(sql, dialect, true);
+                assert_ne!(
+                    result.detected_intent,
+                    SqlIntent::Select,
+                    "{dialect:?}: {sql}"
+                );
+                result.refuse_change_inside(sql, dialect);
+                assert!(!result.is_valid, "{dialect:?}: {sql}");
+                result.refuse_change_inside(sql, dialect);
+                let found = codes(&result);
+                let count = found
+                    .iter()
+                    .filter(|code| **code == ChangeInsideStatement)
+                    .count();
+                assert_eq!(count, 1, "{dialect:?}: {found:?}");
+            }
+        }
+        let sql = "SELECT order_id FROM orders WHERE tenant_id = 1";
+        let mut result = check(sql, Dialect::Postgres, true);
+        result.refuse_change_inside(sql, Dialect::Postgres);
+        assert!(result.is_valid);
+    }
+
+    /// The tables without a tenant filter in the text of a person, which may
+    /// hold several statements.
+    fn unfiltered(sql: &str, dialect: Dialect) -> Vec<String> {
+        let store = store_with(&[
+            table_with_pk("orders", &["id", "tenant_id", "total"], &["id"]),
+            table_with_pk("customers", &["id", "tenant_id"], &["id"]),
+            table_with_pk("log", &["id"], &["id"]),
+        ]);
+        let options = SqlValidationOptions {
+            dialect,
+            require_tenant_filter: true,
+            fail_closed_tenant_filter: true,
+            allow_multiple_statements: true,
+            ..opts()
+        };
+        let result = validate_sql(&store, sql, &options).unwrap();
+        let own = result.issues.into_iter();
+        own.filter(|issue| issue.code == TenantScopeMissingPredicate)
+            .filter_map(|issue| issue.span)
+            .map(|span| sql[span.start..span.end].to_string())
+            .collect()
+    }
+
+    /// Next to a change in parentheses, the filter of one part does not speak
+    /// for what another part of the `WITH` reads.
+    #[test]
+    fn a_read_beside_a_nested_change_needs_its_own_filter() {
+        let delete = "d AS (DELETE FROM orders WHERE tenant_id = 1 AND id = 1 RETURNING id)";
+        for main in [
+            "INSERT INTO log SELECT id FROM c",
+            "SELECT o.id FROM orders o JOIN c ON c.id = o.id WHERE o.tenant_id = 1",
+            "UPDATE orders SET total = 1 WHERE tenant_id = 1 AND id = 2",
+            "SELECT id FROM c",
+        ] {
+            for dialect in [Dialect::Postgres, Dialect::SqlServer, Dialect::Sqlite] {
+                for sql in [
+                    format!("WITH c AS (SELECT id FROM customers), {delete} {main}"),
+                    format!("WITH {delete}, c AS MATERIALIZED (SELECT id FROM customers) {main}"),
+                    format!("WITH c AS ((SELECT id FROM customers)), {delete} {main}"),
+                    format!(
+                        "WITH c AS (WITH x AS (SELECT id FROM customers) SELECT id FROM x WHERE tenant_id = 1), {delete} {main}"
+                    ),
+                ] {
+                    assert_eq!(
+                        unfiltered(&sql, dialect),
+                        ["customers"],
+                        "{dialect:?}: {sql}"
+                    );
+                }
+                let sql = format!(
+                    "WITH c AS (SELECT id FROM customers WHERE tenant_id = 1), {delete} {main}"
+                );
+                assert_eq!(unfiltered(&sql, dialect), [""; 0], "{dialect:?}: {sql}");
+            }
+        }
+    }
+
+    /// Without a change in parentheses nothing is stricter than it was, also
+    /// not beside a statement that has one.
+    #[test]
+    fn filtered_reads_pass_without_a_nested_change() {
+        for sql in [
+            "WITH c AS (SELECT id FROM customers WHERE tenant_id=1) SELECT o.id FROM orders o JOIN c ON c.id=o.id WHERE o.tenant_id=1",
+            "WITH c AS (SELECT id FROM customers WHERE tenant_id=1) INSERT INTO log SELECT id FROM c",
+            "WITH c AS (SELECT id, tenant_id FROM customers) SELECT id FROM c WHERE tenant_id=1",
+            "WITH c AS (SELECT id, tenant_id FROM customers) SELECT id FROM c WHERE tenant_id=1; WITH d AS (DELETE FROM orders WHERE tenant_id=1 AND id=1 RETURNING id) SELECT id FROM d",
+        ] {
+            for dialect in DIALECTS {
+                assert_eq!(unfiltered(sql, dialect), [""; 0], "{dialect:?}: {sql}");
+            }
+        }
+    }
+
+    /// The price of judging each part alone: a read whose rows only the main
+    /// part filters is reported beside a change in parentheses. Without the
+    /// change it passes.
+    #[test]
+    fn a_filter_in_the_main_part_does_not_cover_a_read_beside_a_nested_change() {
+        let delete = "d AS (DELETE FROM orders WHERE tenant_id = 1 AND id = 1 RETURNING id)";
+        let read = "c AS (SELECT id, tenant_id FROM customers)";
+        let main = "SELECT id FROM c WHERE tenant_id = 1";
+        for dialect in [Dialect::Postgres, Dialect::SqlServer, Dialect::Sqlite] {
+            for sql in [
+                format!("WITH {delete}, {read} {main}"),
+                format!("WITH {read}, {delete} {main}"),
+            ] {
+                assert_eq!(
+                    unfiltered(&sql, dialect),
+                    ["customers"],
+                    "{dialect:?}: {sql}"
+                );
+            }
+            let sql = format!("WITH {read} {main}");
+            assert_eq!(unfiltered(&sql, dialect), [""; 0], "{dialect:?}: {sql}");
+        }
+    }
+
+    /// SQL Server names the table of an UPDATE by its alias.
+    #[test]
+    fn the_alias_of_a_nested_update_is_no_unknown_table() {
+        for sql in [
+            "INSERT INTO log SELECT id FROM (UPDATE o SET total = 1 OUTPUT deleted.id FROM orders o WHERE o.tenant_id = 1) AS m",
+            "INSERT INTO log SELECT id FROM (UPDATE TOP (5) o SET total = 1 OUTPUT deleted.id FROM orders AS o WHERE o.tenant_id = 1) AS m",
+        ] {
+            let found = codes(&check(sql, Dialect::SqlServer, true));
+            let unknown = found
+                .iter()
+                .filter(|c| **c == SqlIssueCode::UnresolvedTable)
+                .count();
+            // `log` is not in this catalog.
+            assert_eq!(unknown, 1, "{sql}: {found:?}");
+        }
+    }
+
+    /// Several changes, each with what it lacks; a MERGE counts too.
+    #[test]
+    fn each_change_in_parentheses_is_judged() {
+        let two = "WITH a AS (UPDATE orders SET total = 1 RETURNING 1), b AS (DELETE FROM orders WHERE tenant_id = 1 AND order_id = 2 RETURNING 1), c AS (DELETE FROM orders RETURNING 1) SELECT 1";
+        let merge = "WITH a AS (MERGE INTO orders USING (SELECT 1 AS id) s ON orders.order_id = s.id WHEN MATCHED THEN DELETE RETURNING 1) INSERT INTO log SELECT 1";
+        let alone = "MERGE INTO orders USING (SELECT 1 AS id) s ON orders.order_id = s.id WHEN MATCHED THEN DELETE RETURNING 1";
+        for dialect in DIALECTS {
+            let result = check(two, dialect, true);
+            let texts = |code: SqlIssueCode| -> Vec<&str> {
+                let own = result.issues.iter().filter(|issue| issue.code == code);
+                own.filter_map(|issue| issue.span)
+                    .map(|span| &two[span.start..span.end])
+                    .collect()
+            };
+            assert_eq!(texts(UpdateWithoutWhere).len(), 1, "{dialect:?}");
+            assert_eq!(texts(DeleteWithoutWhere).len(), 1, "{dialect:?}");
+            assert_eq!(texts(TenantScopeMissingPredicate).len(), 2, "{dialect:?}");
+            let safety = |sql: &str| -> Vec<SqlIssueCode> {
+                let mut found = codes(&check(sql, dialect, true));
+                found.retain(|code| {
+                    [
+                        TenantScopeMissingPredicate,
+                        UpdateWithoutWhere,
+                        DeleteWithoutWhere,
+                    ]
+                    .contains(code)
+                });
+                found
+            };
+            assert!(!safety(merge).is_empty(), "{dialect:?}");
+            assert_eq!(safety(merge), safety(alone), "{dialect:?}");
+        }
+    }
+
+    #[test]
+    fn a_plain_with_has_no_change_inside() {
+        let sql =
+            "WITH a AS (SELECT order_id FROM orders WHERE tenant_id = 1) SELECT order_id FROM a";
+        for dialect in DIALECTS {
+            assert!(!codes(&check(sql, dialect, false)).contains(&ChangeInsideStatement));
+        }
     }
 }

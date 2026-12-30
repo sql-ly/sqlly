@@ -88,7 +88,7 @@ async fn run_inner(args: TransferArgs) -> Result<TransferOutcome, CliError> {
     let mut target_profile = resolve_connection(&store, &args.target_profile)?;
     target_profile = apply_database_override(target_profile, args.target_database)?;
 
-    super::connections::ensure_direct_writes(&target_profile)?;
+    super::connections::ensure_direct_writes(&store, &target_profile)?;
     if is_production(&store, &target_profile) {
         return Err(CliError::policy(
             "writes are refused on production connections from the CLI",

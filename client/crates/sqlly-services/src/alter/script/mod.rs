@@ -13,7 +13,7 @@ mod mysql;
 mod oracle;
 mod pg;
 mod sqlite;
-mod tds;
+pub(crate) mod tds;
 
 use std::collections::BTreeMap;
 

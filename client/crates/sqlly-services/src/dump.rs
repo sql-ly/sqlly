@@ -17,11 +17,11 @@ use sqlly_lang::sqlmodel::{ConnectionKind, DatabaseType};
 
 use crate::ddl::{DdlOptions, fetch_ddl_document_with};
 use crate::dump_catalog::{
-    PG_DEPENDENCIES_SQL, PG_EXTENSIONS_SQL, PG_USER_TYPES_SQL, PgDependencies, PgExtension,
-    PgPrelude, PgPreludeParts, PgSequence, PgUserType, dependency_order, dump_schemas,
-    engine_owned_labels, engine_owned_objects_sql, parse_pg_dependencies, parse_pg_extensions,
-    parse_pg_sequences, parse_pg_user_types, pg_sequences_sql, pg_structure_prelude,
-    pg_zero_column_insert, pg_zero_column_rows_sql,
+    ATTACHED_SQLITE_SQL, PG_DEPENDENCIES_SQL, PG_EXTENSIONS_SQL, PG_USER_TYPES_SQL, PgDependencies,
+    PgExtension, PgPrelude, PgPreludeParts, PgSequence, PgUserType, attached_sqlite,
+    dependency_order, dump_schemas, engine_owned_labels, engine_owned_objects_sql, is_sqlite,
+    parse_pg_dependencies, parse_pg_extensions, parse_pg_sequences, parse_pg_user_types,
+    pg_sequences_sql, pg_structure_prelude, pg_zero_column_insert, pg_zero_column_rows_sql,
 };
 use crate::dump_render::{
     DatabaseDefaults, DumpContent, DumpLayout, DumpOptions, batch_end, drop_statement, dump_header,
@@ -34,6 +34,7 @@ use crate::dump_render::{
 const DUMP_BUF_CAPACITY: usize = 128 * 1024;
 use crate::metadata::{BulkColumnRow, profile_with_db};
 use crate::query::{QueryEvent, STOPPED_EARLY};
+use crate::safe_output::{self, CommitError, StagedFile, StagedFolder};
 use crate::script_set::comment_safe;
 use crate::services::Services;
 
@@ -57,15 +58,41 @@ pub struct DumpProgress {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DumpReport {
+    /// Every file written; none when the dump was cancelled.
     pub files: Vec<PathBuf>,
+    /// The file, or the folder of a dump with one file per object. The chosen
+    /// one only when the dump [is complete](Self::is_complete): what exists of
+    /// an incomplete one is kept under another name.
+    pub saved_to: Option<PathBuf>,
     pub rows_written: u64,
     pub bytes_written: u64,
     pub warnings: Vec<sqlly_core::DisplayMessage>,
-    /// Tables whose rows could not be read, or not to the end. A report with one is
-    /// not a success, and no older copy may be deleted for it.
+    /// Tables whose rows could not be read, or not to the end.
     pub incomplete: Vec<String>,
+    /// Objects whose definition could not be read, also when a table is
+    /// written without what only that says.
+    pub missing_definitions: Vec<String>,
     pub elapsed_ms: u128,
     pub cancelled: bool,
+}
+
+impl DumpReport {
+    /// Everything asked for is in the output. Anything else is not a success,
+    /// and no older copy may be deleted for it.
+    pub fn is_complete(&self) -> bool {
+        !self.cancelled && self.incomplete.is_empty() && self.missing_definitions.is_empty()
+    }
+
+    /// The objects without all their rows or without their definition.
+    pub fn gaps(&self) -> Vec<&str> {
+        let mut gaps: Vec<&str> = Vec::new();
+        for name in self.missing_definitions.iter().chain(&self.incomplete) {
+            if !gaps.contains(&name.as_str()) {
+                gaps.push(name);
+            }
+        }
+        gaps
+    }
 }
 
 #[derive(Clone)]
@@ -85,58 +112,71 @@ struct TableDumpInfo {
     identity_columns: Vec<String>,
 }
 
+enum Target {
+    File(StagedFile),
+    Folder(StagedFolder),
+}
+
 struct DumpWriter {
     db: DatabaseType,
-    layout: DumpLayout,
     /// A wrapped SQL Server dump: every `GO` is followed by the batch guard.
     guarded: bool,
-    output: PathBuf,
-    files: Vec<PathBuf>,
+    /// The files of a folder, relative to it, in the order they run.
+    parts: Vec<PathBuf>,
+    /// Before `target`: an open file cannot be deleted on Windows.
     writer: Option<BufWriter<File>>,
+    target: Target,
     bytes_written: u64,
-    manifest_lines: Vec<String>,
     sequence: usize,
 }
 
+/// What a finished dump left behind.
+struct Written {
+    files: Vec<PathBuf>,
+    /// The file or folder.
+    saved_to: PathBuf,
+}
+
 impl DumpWriter {
-    fn new(db: DatabaseType, layout: DumpLayout, output: PathBuf) -> StudioResult<Self> {
-        if layout == DumpLayout::FilePerObject {
-            fs::create_dir_all(&output)?;
-            fs::create_dir_all(output.join("structure"))?;
-            fs::create_dir_all(output.join("data"))?;
-        } else if let Some(parent) = output.parent() {
-            fs::create_dir_all(parent)?;
-        }
+    fn new(db: DatabaseType, layout: DumpLayout, output: &Path) -> StudioResult<Self> {
+        let target = match layout {
+            DumpLayout::SingleFile => Target::File(StagedFile::create(output)?),
+            DumpLayout::FilePerObject => {
+                let folder = StagedFolder::create(output)?;
+                for part in PART_FOLDERS {
+                    fs::create_dir(folder.path().join(part))?;
+                }
+                Target::Folder(folder)
+            }
+        };
         Ok(Self {
             db,
-            layout,
             guarded: false,
-            output,
-            files: Vec::new(),
+            parts: Vec::new(),
             writer: None,
+            target,
             bytes_written: 0,
-            manifest_lines: Vec::new(),
             sequence: 0,
         })
     }
 
-    fn open_single(&mut self) -> StudioResult<()> {
-        if self.writer.is_some() {
+    /// Start the next file of a folder; a single file just goes on.
+    fn open_part(&mut self, subdir: &str, name: &str) -> StudioResult<()> {
+        if matches!(self.target, Target::File(_)) {
             return Ok(());
         }
-        let file = File::create(&self.output)?;
-        self.files.push(self.output.clone());
-        self.writer = Some(BufWriter::with_capacity(DUMP_BUF_CAPACITY, file));
-        Ok(())
-    }
-
-    fn open_part(&mut self, subdir: &str, name: &str) -> StudioResult<()> {
         self.sequence += 1;
         let file_name = format!("{:03}_{}.sql", self.sequence, sanitize_filename(name));
-        let path = self.output.join(subdir).join(file_name);
-        let file = File::create(&path)?;
-        self.files.push(path.clone());
-        self.manifest_lines.push(format!(":r {}", path.display()));
+        self.open_file(Path::new(subdir).join(file_name))
+    }
+
+    fn open_file(&mut self, part: PathBuf) -> StudioResult<()> {
+        self.close_current()?;
+        let file = match &self.target {
+            Target::File(file) => file.open()?,
+            Target::Folder(folder) => File::create(folder.path().join(&part))?,
+        };
+        self.parts.push(part);
         self.writer = Some(BufWriter::with_capacity(DUMP_BUF_CAPACITY, file));
         Ok(())
     }
@@ -149,69 +189,102 @@ impl DumpWriter {
         Ok(())
     }
 
-    fn flush(&mut self) -> StudioResult<()> {
-        if let Some(writer) = self.writer.as_mut() {
-            writer.flush()?;
+    /// Returns the file, written but not synced, unless it is one of a folder.
+    fn close_current(&mut self) -> StudioResult<Option<File>> {
+        let Some(writer) = self.writer.take() else {
+            return Ok(None);
+        };
+        let file = writer
+            .into_inner()
+            .map_err(std::io::IntoInnerError::into_error)?;
+        if matches!(self.target, Target::Folder(_)) {
+            safe_output::sync(&file)?;
+            return Ok(None);
         }
-        Ok(())
-    }
-
-    fn close_current(&mut self) -> StudioResult<()> {
-        if let Some(mut writer) = self.writer.take() {
-            writer.flush()?;
-        }
-        Ok(())
+        Ok(Some(file))
     }
 
     /// Write the header comments and `opening` (see [`script_opening`]).
-    fn write_header_file(&mut self, header: &str, opening: &str) -> StudioResult<()> {
-        match self.layout {
-            DumpLayout::SingleFile => {
-                self.open_single()?;
-                self.write_str(header)?;
-                self.write_str(opening)?;
-            }
-            DumpLayout::FilePerObject => {
-                let path = self.output.join("00_header.sql");
-                let mut file = BufWriter::with_capacity(DUMP_BUF_CAPACITY, File::create(&path)?);
-                file.write_all(header.as_bytes())?;
-                file.write_all(opening.as_bytes())?;
-                file.flush()?;
-                self.files.push(path.clone());
-                self.manifest_lines
-                    .insert(0, format!(":r {}", path.display()));
-                self.bytes_written += (header.len() + opening.len()) as u64;
-            }
+    fn write_header(&mut self, header: &str, opening: &str) -> StudioResult<()> {
+        self.open_file(PathBuf::from("00_header.sql"))?;
+        self.write_str(header)?;
+        self.write_str(opening)
+    }
+
+    /// Stop here. A file or folder is as it was before; whoever reads a pipe
+    /// is told.
+    fn cancel(mut self) -> StudioResult<()> {
+        if matches!(&self.target, Target::File(file) if file.is_direct()) {
+            self.write_str("-- CANCELLED\n")?;
+            self.close_current()?;
         }
         Ok(())
     }
 
-    /// Write `epilogue` (see [`script_closing`]) and close the output.
-    fn finish(&mut self, epilogue: &str) -> StudioResult<()> {
-        match self.layout {
-            DumpLayout::SingleFile => {
-                self.write_str(epilogue)?;
-                if let Some(mut writer) = self.writer.take() {
-                    writer.flush()?;
-                    writer.get_ref().sync_all()?;
-                }
+    /// Write `epilogue` (see [`script_closing`]) and give the output its
+    /// name: the chosen one only when it is `complete`.
+    fn finish(mut self, epilogue: &str, complete: bool) -> StudioResult<Written> {
+        if matches!(self.target, Target::Folder(_)) {
+            self.open_file(PathBuf::from("99_epilogue.sql"))?;
+        }
+        self.write_str(epilogue)?;
+        let written = self.close_current()?;
+        match self.target {
+            Target::File(staged) => {
+                let saved_to = match written {
+                    Some(file) if complete => staged.commit_written(file)?,
+                    None if complete => staged.commit()?,
+                    written => {
+                        drop(written);
+                        staged.keep_incomplete()
+                    }
+                };
+                Ok(Written {
+                    files: vec![saved_to.clone()],
+                    saved_to,
+                })
             }
-            DumpLayout::FilePerObject => {
-                self.close_current()?;
-                let path = self.output.join("99_epilogue.sql");
-                let mut file = BufWriter::with_capacity(DUMP_BUF_CAPACITY, File::create(&path)?);
-                file.write_all(epilogue.as_bytes())?;
-                file.flush()?;
-                self.files.push(path.clone());
-                self.manifest_lines.push(format!(":r {}", path.display()));
-                let manifest_path = self.output.join("manifest.sql");
-                let manifest = self.manifest_lines.join("\n");
-                fs::write(&manifest_path, format!("{manifest}\n"))?;
-                self.files.push(manifest_path);
+            Target::Folder(folder) => {
+                let saved_to = if complete {
+                    let output = folder.target().to_path_buf();
+                    write_manifest(&folder.path(), &output, &self.parts)?;
+                    match folder.install() {
+                        Ok(()) => output,
+                        Err(error) => {
+                            if let CommitError::NotReplaced { kept, .. } = &error {
+                                let _ = write_manifest(kept, kept, &self.parts);
+                            }
+                            return Err(error.into());
+                        }
+                    }
+                } else {
+                    let kept = folder.keep_incomplete();
+                    let _ = write_manifest(&kept, &kept, &self.parts);
+                    kept
+                };
+                for part in PART_FOLDERS {
+                    fs::create_dir_all(saved_to.join(part))?;
+                }
+                let mut files: Vec<PathBuf> =
+                    self.parts.iter().map(|part| saved_to.join(part)).collect();
+                files.push(saved_to.join(MANIFEST));
+                Ok(Written { files, saved_to })
             }
         }
-        Ok(())
     }
+}
+
+const PART_FOLDERS: [&str; 2] = ["structure", "data"];
+const MANIFEST: &str = "manifest.sql";
+
+/// Lists the files as they are found once they are in `home`.
+fn write_manifest(folder: &Path, home: &Path, parts: &[PathBuf]) -> StudioResult<()> {
+    let mut out = File::create(folder.join(MANIFEST))?;
+    for part in parts {
+        writeln!(out, ":r {}", home.join(part).display())?;
+    }
+    safe_output::sync(&out)?;
+    Ok(())
 }
 
 fn sanitize_filename(name: &str) -> String {
@@ -342,15 +415,46 @@ pub async fn run_database_dump(
         bytes_written: 0,
     });
 
+    let duckdb_name;
+    let database = if db.connection_kind() == ConnectionKind::DuckDbFile {
+        duckdb_name = duckdb_database(services, profile, database).await?;
+        duckdb_name.as_str()
+    } else {
+        database
+    };
+    let attached = if is_sqlite(db) {
+        let rows = crate::ddl::collect_rows(
+            services.queries.as_ref(),
+            profile_with_db(profile, database),
+            ATTACHED_SQLITE_SQL,
+        )
+        .await?;
+        rows.into_iter()
+            .filter_map(|row| match row.into_iter().next() {
+                Some(CellValue::String(name)) => Some(name),
+                _ => None,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if let Some(attached) = attached_sqlite(database, &attached, opts.schemas.as_deref()) {
+        return Err(StudioError::InvalidInputMessage(
+            sqlly_core::DisplayMessage::new(
+                "services.dump.attached_database",
+                format!(
+                    "“{attached}” is attached to this SQLite connection. Connect to its own file to export it."
+                ),
+            )
+            .with_arg("database", attached),
+        ));
+    }
+
     // The catalog's schema list includes the engine's own schemas (the
     // explorer shows them in its System Schemas folder); a dump leaves them
     // out unless the caller asked for one by name.
-    let schemas = dump_schemas(
-        db,
-        database,
-        services.metadata.list_schemas(profile, database).await?,
-        opts.schemas.as_deref(),
-    );
+    let listed = services.metadata.list_schemas(profile, database).await?;
+    let schemas = dump_schemas(db, database, listed, opts.schemas.as_deref());
 
     let mut tables = Vec::new();
     let mut views = Vec::new();
@@ -607,23 +711,17 @@ pub async fn run_database_dump(
     // that cannot be read must not cost the target its copy), and on
     // PostgreSQL all the DROPs can go first, in reverse dependency order.
     let mut fetched: Vec<(DumpObject, Definition)> = Vec::new();
+    // Written, but without what only the stored definition says.
+    let mut rebuilt: Vec<String> = Vec::new();
     if writes_structure {
         for (index, obj) in structure_objects.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
-                let mut writer = DumpWriter::new(db, opts.layout, output.to_path_buf())?;
-                writer.guarded = guarded;
-                writer.write_header_file(&header, &opening)?;
-                writer.write_str("-- CANCELLED\n")?;
-                writer.flush()?;
-                return Ok(DumpReport {
-                    files: writer.files,
+                return Ok(cancelled_report(
                     rows_written,
-                    bytes_written: writer.bytes_written,
                     warnings,
                     incomplete,
-                    elapsed_ms: started.elapsed().as_millis(),
-                    cancelled: true,
-                });
+                    started,
+                ));
             }
             progress(DumpProgress {
                 phase: DumpPhase::Structure,
@@ -675,9 +773,14 @@ pub async fn run_database_dump(
                 &navigation_target(obj),
                 DdlOptions {
                     include_privileges: opts.include_privileges,
+                    without_database: true,
                 },
             )
             .await?;
+            if doc.rebuilt {
+                warnings.push(definition_unavailable(&obj.label, REBUILT));
+                rebuilt.push(obj.label.clone());
+            }
             let definition = if let Some(err) = doc.error {
                 warnings.push(definition_unavailable(&obj.label, &err));
                 Definition::Skipped(err)
@@ -688,7 +791,9 @@ pub async fn run_database_dump(
                     guarded,
                 ))
             } else {
-                Definition::Missing
+                let detail = "the server returned no definition".to_string();
+                warnings.push(definition_unavailable(&obj.label, &detail));
+                Definition::Skipped(detail)
             };
             fetched.push((obj.clone(), definition));
         }
@@ -789,9 +894,21 @@ pub async fn run_database_dump(
         PgPrelude::default()
     };
 
-    let mut writer = DumpWriter::new(db, opts.layout, output.to_path_buf())?;
+    let mut writer = DumpWriter::new(db, opts.layout, output)?;
+    if let Target::Folder(folder) = &writer.target {
+        warnings.extend(folder.interrupted().iter().map(|path| {
+            let path = path.display().to_string();
+            sqlly_core::DisplayMessage::new(
+                "services.dump.warnings.interrupted_export",
+                format!(
+                    "An earlier export to this folder was interrupted while it replaced files. The earlier files it had taken out are in {path}"
+                ),
+            )
+            .with_arg("path", path)
+        }));
+    }
     writer.guarded = guarded;
-    writer.write_header_file(&header, &format!("{opening}{}", prelude.sql))?;
+    writer.write_header(&header, &format!("{opening}{}", prelude.sql))?;
 
     let cyclic = cyclic_tables_from_warnings(&warnings);
     let drops_up_front = db.connection_kind() == ConnectionKind::PostgresWire;
@@ -814,17 +931,13 @@ pub async fn run_database_dump(
     ) {
         for (index, table) in data_tables.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
-                writer.write_str("-- CANCELLED\n")?;
-                writer.flush()?;
-                return Ok(DumpReport {
-                    files: writer.files,
+                writer.cancel()?;
+                return Ok(cancelled_report(
                     rows_written,
-                    bytes_written: writer.bytes_written,
                     warnings,
                     incomplete,
-                    elapsed_ms: started.elapsed().as_millis(),
-                    cancelled: true,
-                });
+                    started,
+                ));
             }
 
             progress(DumpProgress {
@@ -836,12 +949,7 @@ pub async fn run_database_dump(
                 bytes_written: writer.bytes_written,
             });
 
-            if opts.layout == DumpLayout::FilePerObject {
-                writer.close_current()?;
-                writer.open_part("data", &table.label)?;
-            } else {
-                writer.open_single()?;
-            }
+            writer.open_part("data", &table.label)?;
 
             // A PostgreSQL table really can have no columns, and still rows.
             if table.columns.is_empty()
@@ -922,17 +1030,13 @@ pub async fn run_database_dump(
                     QueryEvent::Rows { rows, .. } => {
                         if cancel.load(Ordering::Relaxed) {
                             let _ = services.queries.cancel(&handle.task_id).await;
-                            writer.write_str("-- CANCELLED\n")?;
-                            writer.flush()?;
-                            return Ok(DumpReport {
-                                files: writer.files,
+                            writer.cancel()?;
+                            return Ok(cancelled_report(
                                 rows_written,
-                                bytes_written: writer.bytes_written,
                                 warnings,
                                 incomplete,
-                                elapsed_ms: started.elapsed().as_millis(),
-                                cancelled: true,
-                            });
+                                started,
+                            ));
                         }
                         for row in rows {
                             batch.push(row);
@@ -950,6 +1054,14 @@ pub async fn run_database_dump(
                                 )?;
                             }
                         }
+                        progress(DumpProgress {
+                            phase: DumpPhase::Data,
+                            object: table.label.clone(),
+                            objects_done: structure_objects.len() + index,
+                            objects_total,
+                            rows_written,
+                            bytes_written: writer.bytes_written,
+                        });
                     }
                     QueryEvent::Error { message } => {
                         whole = false;
@@ -1073,6 +1185,16 @@ pub async fn run_database_dump(
         )?;
     }
 
+    // Whatever the reason, an object without its definition is missing after a
+    // restore.
+    let missing_definitions: Vec<String> = fetched
+        .iter()
+        .chain(&after_data)
+        .filter(|(_, definition)| !matches!(definition, Definition::Defined(_)))
+        .map(|(obj, _)| obj.label.clone())
+        .chain(rebuilt)
+        .collect();
+
     progress(DumpProgress {
         phase: DumpPhase::Finishing,
         object: String::new(),
@@ -1122,18 +1244,46 @@ pub async fn run_database_dump(
             post_data.push('\n');
         }
     }
-    writer.finish(&format!("{post_data}{}", script_closing(db, opts)))?;
+    let epilogue = format!("{post_data}{}", script_closing(db, opts));
+    let bytes_written = writer.bytes_written + epilogue.len() as u64;
+    let complete = incomplete.is_empty() && missing_definitions.is_empty();
+    let written = writer.finish(&epilogue, complete)?;
 
     Ok(DumpReport {
-        files: writer.files,
+        files: written.files,
+        saved_to: Some(written.saved_to),
         rows_written,
-        bytes_written: writer.bytes_written,
+        bytes_written,
         warnings,
         incomplete,
+        missing_definitions,
         elapsed_ms: started.elapsed().as_millis(),
         cancelled: false,
     })
 }
+
+/// A cancelled dump leaves no file, and an earlier one as it was.
+fn cancelled_report(
+    rows_written: u64,
+    warnings: Vec<sqlly_core::DisplayMessage>,
+    incomplete: Vec<String>,
+    started: Instant,
+) -> DumpReport {
+    DumpReport {
+        files: Vec::new(),
+        saved_to: None,
+        rows_written,
+        bytes_written: 0,
+        warnings,
+        incomplete,
+        missing_definitions: Vec::new(),
+        elapsed_ms: started.elapsed().as_millis(),
+        cancelled: true,
+    }
+}
+
+const REBUILT: &str = "its stored definition could not be read; CHECK constraints, character sets, \
+                       collations and table options are not in the dump";
 
 fn definition_unavailable(object: &str, detail: &str) -> sqlly_core::DisplayMessage {
     sqlly_core::DisplayMessage::new(
@@ -1142,6 +1292,65 @@ fn definition_unavailable(object: &str, detail: &str) -> sqlly_core::DisplayMess
     )
     .with_arg("object_name", object)
     .with_arg("detail", detail)
+}
+
+/// The name of the DuckDB database to export, once a connection has been seen
+/// to be in it. `database` can also be the path of the file, or empty: then it
+/// is the connection's own file, even if the startup SQL went elsewhere.
+async fn duckdb_database(
+    services: &Services,
+    profile: &sqlly_core::ConnectionProfile,
+    database: &str,
+) -> StudioResult<String> {
+    let database = database.trim();
+    let path = sqlly_engines::duckdb::database_path(profile)?;
+    let named = if database.is_empty() || database == path {
+        let sql = "SELECT current_database(), database_name, path FROM duckdb_databases() WHERE NOT internal ORDER BY database_oid";
+        let own = sqlly_core::ConnectionProfile {
+            database: None,
+            server: path.clone(),
+            ..profile.clone()
+        };
+        let rows = crate::ddl::collect_rows(services.queries.as_ref(), own, sql).await?;
+        let text = |row: &Vec<CellValue>, at: usize| match row.get(at) {
+            Some(CellValue::String(text)) => Some(text.clone()),
+            _ => None,
+        };
+        let real = |path: &str| fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+        rows.iter()
+            .find(|row| match text(row, 2) {
+                Some(file) => real(&file) == real(&path),
+                None => path == sqlly_engines::duckdb::MEMORY_DATABASE,
+            })
+            .and_then(|row| text(row, 1))
+            .or_else(|| rows.first().and_then(|row| text(row, 0)))
+            .unwrap_or_default()
+    } else {
+        database.to_string()
+    };
+    let rows = crate::ddl::collect_rows(
+        services.queries.as_ref(),
+        profile_with_db(profile, &named),
+        "SELECT current_database()",
+    )
+    .await?;
+    let current = match rows.first().and_then(|row| row.first()) {
+        Some(CellValue::String(name)) => name.clone(),
+        _ => String::new(),
+    };
+    if named.is_empty() || !current.eq_ignore_ascii_case(&named) {
+        return Err(StudioError::InvalidInputMessage(
+            sqlly_core::DisplayMessage::new(
+                "services.dump.other_database",
+                format!(
+                    "The connection is in the database “{current}” instead of “{named}”, so nothing was exported. Check its startup SQL."
+                ),
+            )
+            .with_arg("current", current)
+            .with_arg("database", named),
+        ));
+    }
+    Ok(current)
 }
 
 /// The schema to write in front of a name. On MySQL that would be the source
@@ -1160,12 +1369,7 @@ fn write_object(
     drops_up_front: bool,
     explicit_sequences: &[PgSequence],
 ) -> StudioResult<()> {
-    if opts.layout == DumpLayout::FilePerObject {
-        writer.close_current()?;
-        writer.open_part("structure", &obj.label)?;
-    } else {
-        writer.open_single()?;
-    }
+    writer.open_part("structure", &obj.label)?;
     match definition {
         Definition::Defined(text) => {
             if opts.drop_if_exists && !drops_up_front {
@@ -1201,7 +1405,6 @@ fn write_object(
         Definition::Skipped(err) => {
             writer.write_str(&format!("-- SKIPPED: {}\n", comment_safe(err)))?;
         }
-        Definition::Missing => {}
     }
     write_separator_to_writer(writer)?;
     Ok(())
@@ -1213,8 +1416,6 @@ enum Definition {
     Defined(String),
     /// The definition could not be read; written as a `-- SKIPPED:` note.
     Skipped(String),
-    /// Nothing to write.
-    Missing,
 }
 
 /// PostgreSQL's creation order: functions and procedures that name no
@@ -1758,11 +1959,12 @@ mod tests {
         let mut writer = DumpWriter::new(
             DatabaseType::Postgres,
             DumpLayout::FilePerObject,
-            dir.path().to_path_buf(),
+            dir.path(),
         )
         .unwrap();
         writer.open_part("structure", "dbo.customers").unwrap();
         writer.write_str("CREATE TABLE t;\n").unwrap();
+        writer.finish("", true).unwrap();
         assert!(dir.path().join("structure").exists());
         assert!(dir.path().join("data").exists());
     }
@@ -1772,7 +1974,8 @@ mod tests {
         let dir = tempdir().unwrap();
         let output = dir.path().join("dump.sql");
         let db = DatabaseType::Postgres;
-        let mut writer = DumpWriter::new(db, DumpLayout::SingleFile, output.clone()).unwrap();
+        let mut writer = DumpWriter::new(db, DumpLayout::SingleFile, &output).unwrap();
+        writer.write_header("", "").unwrap();
         write_object(
             &mut writer,
             db,
@@ -1783,7 +1986,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        writer.close_current().unwrap();
+        writer.finish("", true).unwrap();
         let script = std::fs::read_to_string(output).unwrap();
         assert!(script.contains("-- SKIPPED: no access"), "{script}");
         let mut lines = script.split(['\r', '\n']).map(str::trim);

@@ -794,6 +794,11 @@ impl<'c, 'a> StatementParser<'c, 'a> {
         let mut source_parens: Vec<u32> = Vec::new();
         let mut source_paren_next = false;
         let mut prev_text: Option<&'a str> = Some("(");
+        // `MERGE t USING s` and `DELETE FROM t USING s` name a table there;
+        // `JOIN … USING (id)` does not.
+        let mut using_names_source = false;
+        // The targets of UPDATEs, which SQL Server may name by an alias.
+        let mut updated: Vec<usize> = Vec::new();
         while let Some(t) = self.cur.peek().copied() {
             if self.try_bind_lambda(depth, prev_text) {
                 prev_text = Some("->");
@@ -824,6 +829,7 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                     self.cur.advance();
                     if depth == 0 {
                         self.lambda_params.truncate(outer_lambdas);
+                        self.retarget_nested_updates(&updated);
                         return;
                     }
                     if closes_source {
@@ -871,7 +877,36 @@ impl<'c, 'a> StatementParser<'c, 'a> {
                     self.parse_array_join_targets(&mut scratch);
                     prev_text = Some("join");
                 }
-                _ if t.keyword_eq("from") || t.keyword_eq("join") => {
+                // The target of a change in parentheses. DELETE names its own
+                // after FROM, and is only noted for its USING.
+                _ if prev_text == Some("(") && t.keyword_eq("delete") => {
+                    using_names_source = true;
+                    prev_text = Some(t.text);
+                    self.cur.advance();
+                }
+                _ if matches!(prev_text, Some("(" | ")"))
+                    && ["insert", "update", "merge"]
+                        .iter()
+                        .any(|w| t.keyword_eq(w))
+                    && self.cur.peek_n(1).is_some_and(|n| n.is_word()) =>
+                {
+                    self.cur.advance();
+                    self.cur.eat_word("into");
+                    if self.dialect == Dialect::SqlServer && self.cur.eat_word("top") {
+                        self.skip_balanced_parens();
+                        self.cur.eat_word("percent");
+                    }
+                    if t.keyword_eq("update") {
+                        updated.push(self.references.len());
+                    }
+                    prev_text = Some(t.text);
+                    using_names_source = t.keyword_eq("merge");
+                    self.harvest_table_source_list(false);
+                }
+                _ if t.keyword_eq("from")
+                    || t.keyword_eq("join")
+                    || (using_names_source && t.text.eq_ignore_ascii_case("using")) =>
+                {
                     self.cur.advance();
                     prev_text = Some(t.text);
                     if self
@@ -899,6 +934,36 @@ impl<'c, 'a> StatementParser<'c, 'a> {
             }
         }
         self.lambda_params.truncate(outer_lambdas);
+        self.retarget_nested_updates(&updated);
+    }
+
+    /// Point the targets of UPDATEs at the table whose alias they name, like
+    /// [`Self::retarget_tsql_alias`] does for one that is not in parentheses.
+    fn retarget_nested_updates(&mut self, updated: &[usize]) {
+        for &at in updated {
+            let Some((target, later)) = self
+                .references
+                .get(at..)
+                .and_then(|references| references.split_first())
+            else {
+                continue;
+            };
+            let mut table = TableSource {
+                reference: target.reference.clone(),
+                alias: target.via_alias.clone(),
+                span: target.span,
+            };
+            let sources: Vec<TableSource> = later
+                .iter()
+                .filter(|used| used.use_kind == UseKind::TableSource)
+                .map(|used| TableSource {
+                    reference: used.reference.clone(),
+                    alias: used.via_alias.clone(),
+                    span: used.span,
+                })
+                .collect();
+            self.retarget_tsql_alias(&mut table, at, &sources);
+        }
     }
 
     /// Detect a qualified column reference `alias.column` (e.g. in SELECT/ON/

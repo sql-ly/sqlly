@@ -3,6 +3,7 @@
 //! invocation; diagnostics go to stderr (the `engine` subcommand owns stdout
 //! as a binary channel, so nothing in this module may be reached from it).
 
+pub mod access_review;
 pub mod ads_migration;
 pub mod change;
 pub mod connections;
@@ -40,6 +41,7 @@ pub enum ExitCode {
     /// `migration-check run` when the data differs.
     AssertionFailed = 4,
     /// `migration-check run`: no difference found, but not all of it proven.
+    /// `access-review`: nothing unexpected, but something is unclear or could not be read.
     NotProven = 5,
     Cancelled = 130,
 }
@@ -114,6 +116,15 @@ impl CliError {
     /// approval or a bad config (`sqlly-cli ingest`).
     pub fn ingestion(msg: impl Into<String>) -> Self {
         Self::error_code("ingestion", msg, None)
+    }
+
+    /// "Clear all data" is not finished, and would delete what this saves.
+    pub fn reset_pending() -> Self {
+        Self::error_code(
+            "reset_pending",
+            "nothing was done: Clear all data is not finished yet, and SQLLY would delete what this command saves",
+            Some("open SQLLY once, then run this again".into()),
+        )
     }
 
     pub fn cancelled(msg: impl Into<String>) -> Self {
@@ -257,12 +268,13 @@ pub(crate) fn print_json<T: Serialize>(value: &T) {
 /// Dispatch agent-facing commands. Returns `None` for legacy harness commands.
 pub async fn dispatch_agent(cli: &crate::Cli) -> Option<ExitCode> {
     use crate::Commands::{
-        Bacpac, Change, Connections, Context, Dacpac, Databases, Doctor, DumpDatabase, MaskedCopy,
-        MigrateAds, MigrationCheck, Notebook, PlsqlDebug, Profiler, Query, RestoreFile, RunFile,
-        Schema, SecuritySim, Transfer,
+        AccessReview, Bacpac, Change, Connections, Context, Dacpac, Databases, Doctor,
+        DumpDatabase, MaskedCopy, MigrateAds, MigrationCheck, Notebook, PlsqlDebug, Profiler,
+        Query, RestoreFile, RunFile, Schema, SecuritySim, Transfer,
     };
     let code = match &cli.command {
         Notebook { action } => notebook::dispatch(action, cli.json).await,
+        AccessReview { action } => access_review::dispatch(action, cli.json).await,
         MaskedCopy { action } => masked_copy::dispatch(action, cli.json).await,
         MigrationCheck { action } => migration_check::dispatch(action, cli.json).await,
         MigrateAds(args) => ads_migration::dispatch(args, cli.json),

@@ -377,8 +377,13 @@ impl AppView {
             production: false,
             ai_explanation: None,
             ai_generation: self.mutation_review_generation,
+            agents: false,
             notebook_cell: None,
             notebook_target: None,
+            run_on: self
+                .active_profile
+                .as_ref()
+                .map(super::own_connection::AskedFor::of),
             debugger: false,
             multi_targets: None,
             redis_wholesale: false,

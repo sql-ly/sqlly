@@ -758,12 +758,12 @@ fn query_tabs_keep_fixed_width_when_switched(cx: &mut TestAppContext) {
 }
 
 /// Points notebook autosave at a temp dir for this test thread.
-struct NotebookAutosaveGuard {
+pub(super) struct NotebookAutosaveGuard {
     _dir: tempfile::TempDir,
 }
 
 impl NotebookAutosaveGuard {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         crate::notebook::autosave::set_test_root(Some(dir.path().to_path_buf()));
         Self { _dir: dir }
@@ -1101,8 +1101,10 @@ fn canceling_a_notebook_tab_cancels_its_cell_queries_and_closes_its_review(
                 production: false,
                 ai_explanation: None,
                 ai_generation: 0,
+                agents: false,
                 notebook_cell: Some("cell_1".into()),
                 notebook_target: None,
+                run_on: None,
                 debugger: false,
                 multi_targets: None,
                 redis_wholesale: false,
@@ -1350,6 +1352,253 @@ fn run_failure_survives_leaving_and_returning_to_its_tab(cx: &mut TestAppContext
             assert_eq!(level, super::StatusLevel::Error);
         })
     });
+}
+
+/// Changing HOME or APPDATA does not move this folder on Windows, so a test that opens the tab
+/// would list, and could write to, the reviews of whoever runs it.
+#[test]
+fn tests_never_open_the_real_review_library() {
+    let real = dirs::data_local_dir().expect("a profile");
+    if let Some(store) = super::access_review::review_library() {
+        assert!(!store.root().starts_with(real));
+    }
+}
+
+/// A connection store of the test's own, in place of the one of whoever runs it.
+fn own_store() -> (tempfile::TempDir, crate::connection::TestStoreGuard) {
+    let dir = tempfile::tempdir().expect("a folder");
+    let store = crate::connection::ConnectionStore::from_path(dir.path().join("connections.json"));
+    (dir, crate::connection::TestStoreGuard::with(store))
+}
+
+/// A review reads the servers picked in it, not the active connection, so the status bar must not
+/// name that one. Back on the query tab it returns.
+#[gpui::test]
+fn an_access_review_shows_no_connection_in_the_status_bar(cx: &mut TestAppContext) {
+    let _store = own_store();
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    cx.update(|window, cx| {
+        app.update(cx, |this, cx| {
+            this.new_tab(cx, Some("select 1".into()));
+            let query_tab = this.active_tab;
+            let profile = silent_profile(1);
+            let id = profile.id;
+            this.active_profile = Some(profile);
+            assert_eq!(this.status_bar_profile().map(|p| p.id), Some(id));
+            this.open_access_review_tab(None, window, cx);
+            assert!(this.tabs[this.active_tab].access_review.is_some());
+            assert_eq!(this.active_profile.as_ref().map(|p| p.id), Some(id));
+            assert!(this.status_bar_profile().is_none());
+            assert!(this.tabs[this.active_tab].is_unbound_tool());
+            assert!(!this.tabs[query_tab].is_unbound_tool());
+            this.select_tab(query_tab, cx);
+            assert_eq!(this.status_bar_profile().map(|p| p.id), Some(id));
+        });
+    });
+}
+
+/// An open simulator keeps reading its own database, so another one needs a tab of its own.
+#[gpui::test]
+fn the_security_simulator_opens_one_tab_per_database(cx: &mut TestAppContext) {
+    let _store = own_store();
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    cx.update(|window, cx| {
+        app.update(cx, |this, cx| {
+            let on = |database: &str| {
+                let mut profile = silent_profile(1);
+                profile.id = sqlly_core::ConnectionId(uuid::Uuid::from_u128(7));
+                profile.database = Some(database.to_string());
+                Some(profile)
+            };
+            this.open_security_simulator_tab(on("sales"), None, window, cx);
+            let sales = this.active_tab;
+            let first = this.tabs[sales].security_simulator.clone();
+
+            // Another part of the app may move the tab's own target. What the simulator reads counts.
+            if let Some(target) = &mut this.tabs[sales].connection_target {
+                target.database = Some("hr".to_string());
+            }
+            this.open_security_simulator_tab(on("hr"), None, window, cx);
+            let hr = this.active_tab;
+            assert_ne!(hr, sales);
+            let reads = |tab: usize, this: &AppView, cx: &gpui::App| {
+                let view = this.tabs[tab]
+                    .security_simulator
+                    .as_ref()
+                    .expect("simulator");
+                view.read(cx).profile().and_then(|p| p.database.clone())
+            };
+            assert_eq!(reads(hr, this, cx).as_deref(), Some("hr"));
+            assert_eq!(reads(sales, this, cx).as_deref(), Some("sales"));
+            assert_eq!(
+                this.tabs[sales].security_simulator, first,
+                "nothing is lost"
+            );
+
+            let tabs = this.tabs.len();
+            this.open_security_simulator_tab(on("sales"), None, window, cx);
+            assert_eq!((this.active_tab, this.tabs.len()), (sales, tabs));
+
+            for view in this
+                .tabs
+                .iter()
+                .filter_map(|t| t.security_simulator.clone())
+            {
+                view.update(cx, |v, _| v.cancel_background_work());
+            }
+        });
+    });
+}
+
+/// The open simulator shows the server the connection led to before it was edited.
+#[gpui::test]
+fn the_security_simulator_opens_a_new_tab_for_an_edited_connection(cx: &mut TestAppContext) {
+    let _store = own_store();
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    cx.update(|window, cx| {
+        app.update(cx, |this, cx| {
+            let before = silent_profile(1);
+            let mut port = before.clone();
+            port.port = 2;
+            let mut login = before.clone();
+            if let sqlly_core::AuthenticationType::SqlLogin { username, .. } =
+                &mut login.authentication
+            {
+                *username = "auditor".to_string();
+            }
+            let mut renamed = before.clone();
+            renamed.name = "Another name".to_string();
+
+            this.open_security_simulator_tab(Some(before), None, window, cx);
+            let first = this.active_tab;
+            for edited in [port, login] {
+                let tabs = this.tabs.len();
+                this.open_security_simulator_tab(Some(edited), None, window, cx);
+                assert_eq!((this.active_tab, this.tabs.len()), (tabs, tabs + 1));
+            }
+            let tabs = this.tabs.len();
+            this.open_security_simulator_tab(Some(renamed), None, window, cx);
+            assert_eq!((this.active_tab, this.tabs.len()), (first, tabs));
+
+            for view in this
+                .tabs
+                .iter()
+                .filter_map(|t| t.security_simulator.clone())
+            {
+                view.update(cx, |v, _| v.cancel_background_work());
+            }
+        });
+    });
+}
+
+/// The review is in a tab behind another one, in a window behind this one.
+#[gpui::test]
+fn opening_a_review_brings_the_window_that_has_it_forward(cx: &mut TestAppContext) {
+    let _store = own_store();
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let review: sqlly_services::access_review::AccessReview =
+        serde_json::from_value(serde_json::json!({
+            "format": "sqlly-access-review",
+            "format_version": sqlly_services::access_review::REVIEW_VERSION,
+            "id": uuid::Uuid::new_v4().to_string(), "name": "Q4",
+            "started_at_utc": "", "finished_at_utc": "", "tool_version": "t",
+            "servers": [], "scopes": [], "items": [], "effective": [], "groups": [],
+            "warnings": [], "queries": [], "content_sha256": "",
+        }))
+        .expect("review shape");
+    let id = review.id.clone();
+    let mut other = cx.clone();
+    let (first_app, first) = open_app(cx);
+    let (second_app, second) = open_app(&mut other);
+    let review_tab = first.update(|window, cx| {
+        first_app.update(cx, |this, cx| {
+            this.open_access_review_tab(None, window, cx);
+            let review_tab = this.active_tab;
+            let view = this.tabs[review_tab].access_review.clone().expect("tab");
+            view.update(cx, |v, cx| v.show_for_test(review, cx));
+            this.new_tab(cx, Some("select 1".into()));
+            assert_ne!(this.active_tab, review_tab);
+            review_tab
+        })
+    });
+    second.update(|window, cx| {
+        window.activate_window();
+        second_app.update(cx, |this, cx| {
+            this.open_access_review_tab(None, window, cx);
+            let view = this.tabs[this.active_tab].access_review.clone();
+            view.expect("tab").update(cx, |v, cx| v.open_saved(id, cx));
+        });
+    });
+    second.run_until_parked();
+    first.update(|window, cx| {
+        assert_eq!(first_app.read(cx).active_tab, review_tab);
+        assert!(window.is_window_active());
+    });
+}
+
+/// Behind a tunnel, `localhost:1433` is another server than it is without one.
+#[gpui::test]
+fn a_review_never_connects_without_its_tunnel(cx: &mut TestAppContext) {
+    let _store = own_store();
+    let (port, dialed) = silent_server(Duration::from_secs(2));
+    let mut profile = silent_profile(port);
+    profile.tunnel_profile = Some(uuid::Uuid::new_v4());
+    let id = profile.id.0;
+    crate::connection::ConnectionStore::global().add_provisioned(vec![profile]);
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    cx.update(|window, cx| {
+        app.update(cx, |this, cx| {
+            this.open_access_review_tab(Some(id), window, cx);
+            let view = this.tabs[this.active_tab]
+                .access_review
+                .clone()
+                .expect("review tab");
+            view.update(cx, |v, cx| v.start_named("Q4", window, cx));
+        });
+    });
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(
+        dialed.load(Ordering::SeqCst),
+        0,
+        "the review dialed the address without the tunnel"
+    );
+}
+
+/// The tab keeps a list of connections; one edited since then is read where it is now.
+#[gpui::test]
+fn a_review_reads_a_connection_as_it_is_saved_now(cx: &mut TestAppContext) {
+    let _store = own_store();
+    let (old_port, old) = silent_server(Duration::ZERO);
+    let (new_port, new) = silent_server(Duration::ZERO);
+    let mut profile = silent_profile(old_port);
+    let id = profile.id.0;
+    let store = crate::connection::ConnectionStore::global();
+    store.add_provisioned(vec![profile.clone()]);
+    let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    let view = cx.update(|window, cx| {
+        app.update(cx, |this, cx| {
+            this.open_access_review_tab(Some(id), window, cx);
+            this.tabs[this.active_tab].access_review.clone()
+        })
+    });
+    let view = view.expect("review tab");
+    profile.port = new_port;
+    store.update(id, profile);
+    cx.update(|window, cx| view.update(cx, |v, cx| v.start_named("Q4", window, cx)));
+    let give_up = Instant::now() + Duration::from_secs(10);
+    while new.load(Ordering::SeqCst) == 0 && Instant::now() < give_up {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(new.load(Ordering::SeqCst) > 0, "the saved address");
+    assert_eq!(old.load(Ordering::SeqCst), 0, "the address before the edit");
 }
 
 /// What the session file on disk holds for the first tab.

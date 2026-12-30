@@ -62,14 +62,34 @@ pub struct PgClient {
     /// Server notices captured by the connection task, drained by
     /// [`execute_on_client`] into `Message` events.
     pub(crate) notices: Arc<NoticeQueue>,
+    /// See [`PgClient::was_cancelled`].
+    cancelled: std::sync::atomic::AtomicBool,
 }
 
 impl PgClient {
+    /// Whether the last run of [`execute_on_client`] ended because of a cancel
+    /// request.
+    pub fn was_cancelled(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn note_end(&self, cancelled: bool) {
+        self.cancelled
+            .store(cancelled, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Whether the connection behind this client has shut down (the server
     /// ended the session or the socket failed). A closed client can never
     /// run another statement and must not be kept or re-pooled.
     pub fn is_closed(&self) -> bool {
         self.client.is_closed()
+    }
+
+    /// The session's transaction status from the server's last answer: `b'I'`
+    /// (none), `b'T'` (open) or `b'E'` (open, but a statement failed). `None`
+    /// while a request is unanswered.
+    pub fn transaction_status(&self) -> Option<u8> {
+        self.client.transaction_status()
     }
 }
 
@@ -628,6 +648,7 @@ async fn connect(profile: &ConnectionProfile) -> Result<PgClient, ConnectError> 
         client,
         tls,
         notices,
+        cancelled: false.into(),
     })
 }
 
@@ -732,6 +753,7 @@ pub async fn execute_on_client(
     // Notices left over from work outside a run (catalog reads, startup SQL)
     // do not belong to this batch.
     client.notices.drain();
+    client.note_end(false);
     // `simple_query_raw` only hands the request to the connection task; it
     // fails when that task has already shut down (the server terminated the
     // session, the socket reset while the client sat idle). Nothing reached
@@ -746,6 +768,9 @@ pub async fn execute_on_client(
     };
     tokio::pin!(stream);
 
+    // Publishes `QueryStarted`, and must do so before the first wait on the
+    // stream: that event tells pooled callers that the text was sent and must
+    // not be sent again.
     let mut streamer = QueryStreamer::begin(events, rows_tx)?;
     let mut text_kinds: Vec<TextKind> = Vec::new();
     // Whether the current command opened a result set: its CommandComplete
@@ -791,7 +816,18 @@ pub async fn execute_on_client(
         let Some(message) = message else {
             break;
         };
-        let message = message.map_err(to_query_error)?;
+        let message = message.map_err(|error| {
+            client.note_end(
+                error
+                    .as_db_error()
+                    .is_some_and(|error| ended_by_cancel(error.code().code(), error.message())),
+            );
+            if connection_broke(&error) {
+                crate::driver::connection_lost_after_sending(error_with_causes(&error))
+            } else {
+                to_query_error(error)
+            }
+        })?;
         match message {
             SimpleQueryMessage::RowDescription(columns) => {
                 command_has_result_set = true;
@@ -1207,14 +1243,15 @@ pub async fn execute_batch_or_fault(client: &PgClient, sql: &str) -> Result<(), 
 fn to_fault(error: tokio_postgres::Error) -> StatementFault {
     match error.code() {
         Some(state) => StatementFault::Server(state.code().to_string()),
-        None if error.is_closed()
-            || std::error::Error::source(&error)
-                .is_some_and(|cause| cause.is::<std::io::Error>()) =>
-        {
-            StatementFault::Connection
-        }
+        None if connection_broke(&error) => StatementFault::Connection,
         None => StatementFault::Other,
     }
+}
+
+/// Whether the connection ended, and not with an error of the server's.
+fn connection_broke(error: &tokio_postgres::Error) -> bool {
+    error.is_closed()
+        || std::error::Error::source(error).is_some_and(|cause| cause.is::<std::io::Error>())
 }
 
 async fn query_rows(
@@ -1423,6 +1460,29 @@ pub(crate) fn error_with_causes(error: &(dyn std::error::Error + 'static)) -> St
     text
 }
 
+/// The server's own time limit has the same code as a cancel request. It is
+/// only told apart in English; the server may speak any language.
+fn ended_by_cancel(code: &str, message: &str) -> bool {
+    code == "57014" && !message.contains("due to statement timeout")
+}
+
+/// Whether the server's error may stand in for a missing answer: it says that
+/// the outcome is not known, or that the connection or the server is ending.
+fn outcome_unsure(error: &tokio_postgres::error::DbError) -> bool {
+    use tokio_postgres::error::Severity;
+    let code = error.code().code();
+    code == "40003"
+        || code.starts_with("08")
+        || code.starts_with("57P")
+        || matches!(
+            error.parsed_severity(),
+            Some(Severity::Fatal | Severity::Panic)
+        )
+}
+
+/// The text begins with "db error: " only when the server refused the
+/// statement; an error that leaves its outcome open has its code there
+/// ("db error 57P01: "). The services go by that.
 fn to_query_error(error: tokio_postgres::Error) -> StudioError {
     let mut text = error.to_string();
     if let Some(db) = error.as_db_error() {
@@ -1433,6 +1493,9 @@ fn to_query_error(error: tokio_postgres::Error) -> StudioError {
         let message = db.message();
         if !text.contains(message) {
             text = format!("{text}: {}: {message}", db.severity());
+        }
+        if outcome_unsure(db) {
+            text = text.replacen("db error", &format!("db error {}", db.code().code()), 1);
         }
         if let Some(tokio_postgres::error::ErrorPosition::Original(position)) = db.position() {
             // psql prints the caret itself; we print the 1-based character
@@ -1496,6 +1559,26 @@ impl SqlTransport for PostgresTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cancel_is_known_in_every_language_and_told_from_a_time_limit() {
+        for (code, message, cancel) in [
+            ("57014", "canceling statement due to user request", true),
+            (
+                "57014",
+                "storniere Anfrage wegen Benutzeraufforderung",
+                true,
+            ),
+            (
+                "57014",
+                "canceling statement due to statement timeout",
+                false,
+            ),
+            ("23505", "duplicate key value", false),
+        ] {
+            assert_eq!(ended_by_cancel(code, message), cancel, "{message}");
+        }
+    }
     use sqlly_core::{SecretProvider, SecretRef};
 
     #[derive(Debug)]

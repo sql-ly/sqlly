@@ -13,13 +13,13 @@ use super::{
     quote_tsql_parts, resource_name_parts, run_discovery_query,
 };
 use crate::security_simulator::core::{
-    AccessRequest, CapabilityId, CapabilitySet, CapabilityStatus, CatalogProvenance, DataOutcome,
-    Decision, Effect, EngineVersion, Evidence, EvidenceCategory, EvidenceCompleteness,
-    ExecutionSecurityMode, Grant, GrantPath, IdentityMapping, IdentityMappingKind, MaskKind,
-    MaskingRule, Membership, MembershipOptions, NativeAction, NativeId, Outcome, PolicyCommand,
-    PolicyModality, PolicyRule, PrerequisiteStatus, Principal, PrincipalAttributes, PrincipalKind,
-    RejectedPath, Resource, ResourceAttributes, ResourceKind, SecuritySnapshot, SessionContext,
-    SimText, SqlServerPredicateKind, VerificationLevel,
+    AccessRequest, CapabilityId, CapabilitySet, CapabilityStatus, CatalogProvenance,
+    CompletenessGap, DataOutcome, Decision, Effect, EngineVersion, Evidence, EvidenceCategory,
+    EvidenceCompleteness, ExecutionSecurityMode, Grant, GrantPath, IdentityMapping,
+    IdentityMappingKind, MaskKind, MaskingRule, Membership, MembershipOptions, NativeAction,
+    NativeId, Outcome, PolicyCommand, PolicyModality, PolicyRule, PrerequisiteStatus, Principal,
+    PrincipalAttributes, PrincipalKind, RejectedPath, Resource, ResourceAttributes, ResourceKind,
+    SecuritySnapshot, SessionContext, SimText, SqlServerPredicateKind, VerificationLevel,
 };
 use crate::security_simulator::scenarios::HypotheticalChange;
 
@@ -877,6 +877,37 @@ struct PermRow {
     source: Option<String>,
 }
 
+/// Columns revoked while the right on the table stayed. SQL Server opens them again only for the
+/// same right on the table or the column itself, whoever holds it: a right on the schema, CONTROL
+/// or a fixed role such as `db_owner` does not.
+fn closed_columns(
+    snapshot: &SecuritySnapshot,
+    subjects: &Subjects,
+    table: &NativeId,
+    action_up: &str,
+) -> Vec<String> {
+    let grants = || {
+        snapshot.grants.iter().filter(|g| {
+            g.resource == *table
+                && g.action.as_str().trim().eq_ignore_ascii_case(action_up)
+                && subjects.contains(&g.subject)
+        })
+    };
+    let holes = || grants().filter(|g| g.effect == Effect::Revoke);
+    let opened = grants().any(|g| {
+        g.effect == Effect::Allow
+            && g.columns.is_empty()
+            && !holes().any(|h| h.subject == g.subject && h.grantor == g.grantor)
+    });
+    if opened {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = holes().flat_map(|h| h.columns.iter().cloned()).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// The securable a request targets.
 struct Target {
     id: NativeId,
@@ -1512,6 +1543,7 @@ impl SecurityAdapter for SqlServerSecurityAdapter {
                     for row in &rs.rows {
                         if let (Some(role), Some(member)) = (cell_str(row, 0), cell_str(row, 1)) {
                             snap.memberships.push(Membership {
+                                grantor: None,
                                 member: NativeId::new(member),
                                 role: NativeId::new(role),
                                 options: MembershipOptions::default(),
@@ -1538,6 +1570,11 @@ impl SecurityAdapter for SqlServerSecurityAdapter {
             );
         } else {
             let mut server_errors = Vec::new();
+            let mut server_gap = None;
+            let unread = |source: &str, error: &str| CompletenessGap::Unread {
+                source: source.to_string(),
+                error: error.to_string(),
+            };
             match run_discovery_query(
                 executor,
                 profile,
@@ -1585,7 +1622,10 @@ impl SecurityAdapter for SqlServerSecurityAdapter {
                         });
                     }
                 }
-                Err(e) => server_errors.push(format!("Server principals read failed: {e}")),
+                Err(e) => {
+                    server_gap = Some(unread("sys.server_principals", &e));
+                    server_errors.push(format!("Server principals read failed: {e}"));
+                }
             }
             match run_discovery_query(
                 executor,
@@ -1599,6 +1639,7 @@ impl SecurityAdapter for SqlServerSecurityAdapter {
                     for row in &rs.rows {
                         if let (Some(role), Some(member)) = (cell_str(row, 0), cell_str(row, 1)) {
                             snap.memberships.push(Membership {
+                                grantor: None,
                                 member: NativeId::new(format!("{SERVER_PREFIX}{member}")),
                                 role: NativeId::new(format!("{SERVER_PREFIX}{role}")),
                                 options: MembershipOptions::default(),
@@ -1608,6 +1649,7 @@ impl SecurityAdapter for SqlServerSecurityAdapter {
                     }
                 }
                 Err(e) => {
+                    server_gap.get_or_insert_with(|| unread("sys.server_role_members", &e));
                     server_errors.push(format!("Server role memberships read failed: {e}"));
                     memberships_ok = Err(e);
                 }
@@ -1615,7 +1657,7 @@ impl SecurityAdapter for SqlServerSecurityAdapter {
             match run_discovery_query(
                 executor,
                 profile,
-                "SELECT g.name, sp.state_desc, sp.permission_name, sp.class_desc, t.name FROM sys.server_permissions sp JOIN sys.server_principals g ON g.principal_id = sp.grantee_principal_id LEFT JOIN sys.server_principals t ON sp.class = 101 AND t.principal_id = sp.major_id WHERE sp.class IN (100, 101)",
+                "SELECT g.name, sp.state_desc, sp.permission_name, sp.class_desc, t.name, gr.name FROM sys.server_permissions sp JOIN sys.server_principals g ON g.principal_id = sp.grantee_principal_id LEFT JOIN sys.server_principals t ON sp.class = 101 AND t.principal_id = sp.major_id LEFT JOIN sys.server_principals gr ON gr.principal_id = sp.grantor_principal_id WHERE sp.class IN (100, 101)",
                 cancel,
             )
             .await
@@ -1649,7 +1691,7 @@ impl SecurityAdapter for SqlServerSecurityAdapter {
                             action: NativeAction::new(perm),
                             columns: Vec::new(),
                             effect,
-                            grantor: None,
+                            grantor: cell_str(row, 5).map(NativeId::new),
                             delegable,
                             is_default_acl: false,
                             is_future_grant: false,
@@ -1659,19 +1701,26 @@ impl SecurityAdapter for SqlServerSecurityAdapter {
                         });
                     }
                 }
-                Err(e) => server_errors.push(format!("Server permissions read failed: {e}")),
+                Err(e) => {
+                    server_gap.get_or_insert_with(|| unread("sys.server_permissions", &e));
+                    server_errors.push(format!("Server permissions read failed: {e}"));
+                }
             }
             let completeness = if let Some(first) = server_errors.first() {
                 EvidenceCompleteness::Partial {
                     reason: first.clone(),
                 }
             } else if !sees_server_metadata {
+                server_gap = Some(CompletenessGap::NoViewAnyDefinition);
                 EvidenceCompleteness::Partial {
                     reason: "Collector lacks VIEW ANY DEFINITION; sys.server_principals and sys.server_permissions only show the collector's own login and fixed roles.".to_string(),
                 }
             } else {
                 EvidenceCompleteness::Complete
             };
+            if let Some(gap) = server_gap {
+                snap.gaps.insert(EvidenceCategory::ServerPermissions, gap);
+            }
             snap.partial_errors.extend(server_errors);
             snap.completeness
                 .insert(EvidenceCategory::ServerPermissions, completeness);
@@ -1686,14 +1735,16 @@ impl SecurityAdapter for SqlServerSecurityAdapter {
 
         // Schemas (including empty ones) with their owners.
         let mut seen_schemas = BTreeSet::new();
-        if let Ok(rs) = run_discovery_query(
+        let schemas = run_discovery_query(
             executor,
             profile,
             "SELECT s.name, p.name FROM sys.schemas s LEFT JOIN sys.database_principals p ON p.principal_id = s.principal_id WHERE s.schema_id < 16384 AND s.name NOT IN (N'sys', N'INFORMATION_SCHEMA')",
             cancel,
         )
-        .await
-        {
+        .await;
+        // Reported once the objects are read, which marks ownership complete.
+        let schemas_unread = schemas.as_ref().err().cloned();
+        if let Ok(rs) = schemas {
             for row in &rs.rows {
                 let Some(schema) = cell_str(row, 0) else {
                     continue;
@@ -1812,6 +1863,10 @@ impl SecurityAdapter for SqlServerSecurityAdapter {
             }
         }
 
+        if let Some(e) = schemas_unread {
+            snap.note_unread(EvidenceCategory::Ownership, "sys.schemas", &e);
+        }
+
         // Module dependencies drive ownership chaining.
         match run_discovery_query(
             executor,
@@ -1911,6 +1966,8 @@ impl SecurityAdapter for SqlServerSecurityAdapter {
                         "DENY" => (Effect::Deny, false),
                         "GRANT_WITH_GRANT_OPTION" => (Effect::Allow, true),
                         "GRANT" => (Effect::Allow, false),
+                        // Left behind when a column is revoked and the right on the table stays.
+                        "REVOKE" if col_name.is_some() => (Effect::Revoke, false),
                         _ => continue,
                     };
 
@@ -2086,6 +2143,14 @@ impl SecurityAdapter for SqlServerSecurityAdapter {
             }
         }
 
+        if let Some(gap) = &db_visibility_gap {
+            for (category, state) in &snap.completeness {
+                if matches!(state, EvidenceCompleteness::Partial { reason } if reason == gap) {
+                    snap.gaps
+                        .insert(*category, CompletenessGap::NoViewDefinition);
+                }
+            }
+        }
         snap
     }
 
@@ -3127,6 +3192,8 @@ impl SqlServerSecurityAdapter {
         }
 
         let mut res = Resolution::default();
+        let closed = closed_columns(snapshot, subjects, &target.id, action_up);
+        let mut excepted: Vec<GrantPath> = Vec::new();
         let mut column_allows: Vec<(NativeId, GrantPath)> = Vec::new();
         let mut object_denies: Vec<(NativeId, GrantPath)> = Vec::new();
         for row in rows {
@@ -3228,6 +3295,25 @@ impl SqlServerSecurityAdapter {
                 }
                 continue;
             }
+            // Nothing is checked for a server administrator or for the schema's owner.
+            let checked =
+                row.class != SecClass::Server && !(row.class == SecClass::Schema && row.implicit);
+            if checked && row.effect == Effect::Allow && !closed.is_empty() {
+                match column {
+                    Some(col) if closed.iter().any(|c| c.eq_ignore_ascii_case(col)) => continue,
+                    Some(_) => {}
+                    None => excepted.push(GrantPath {
+                        explanation: sim_text!(
+                            "services.security_simulator.sqlserver.explanation.revoked_columns_block_full_row",
+                            "{action_up} was revoked on the columns {columns_list} of {resource}, so reading or changing every column fails",
+                            action_up = action_up,
+                            columns_list = closed.join(", "),
+                            resource = target.id
+                        ),
+                        ..gp.clone()
+                    }),
+                }
+            }
             match row.effect {
                 Effect::Deny if row.class == SecClass::Object && !row.implicit => {
                     object_denies.push((row.subject.clone(), gp));
@@ -3235,6 +3321,11 @@ impl SqlServerSecurityAdapter {
                 Effect::Deny => res.denies.push(gp),
                 _ => res.allows.push(gp),
             }
+        }
+
+        // Another right without such a gap reaches every column.
+        if excepted.len() == res.allows.len() {
+            res.column_denies.append(&mut excepted);
         }
 
         // A table-level DENY is overridden for a column when the same principal also
@@ -3741,6 +3832,7 @@ mod tests {
 
     fn member(snap: &mut SecuritySnapshot, member: &str, role: &str) {
         snap.memberships.push(Membership {
+            grantor: None,
             member: NativeId::new(member),
             role: NativeId::new(role),
             options: MembershipOptions::default(),
@@ -3858,6 +3950,30 @@ mod tests {
             eval(&snap, "u", "dbo.t", "SELECT", Some("id")).authorization,
             Outcome::Denied
         );
+    }
+
+    /// As SQL Server 2022 answers: only the same right on the table opens the column.
+    #[test]
+    fn a_column_revoked_under_a_table_grant_stays_closed() {
+        let mut snap = snapshot();
+        user(&mut snap, "u", None);
+        object(&mut snap, "dbo.t", ResourceKind::Table, "dbo");
+        grant(&mut snap, "u", "dbo.t", "SELECT", Effect::Allow, &[]);
+        grant(&mut snap, "u", "dbo.t", "CONTROL", Effect::Allow, &[]);
+        grant(&mut snap, "u", "schema:dbo", "SELECT", Effect::Allow, &[]);
+        grant(&mut snap, "u", "dbo.t", "SELECT", Effect::Revoke, &["pay"]);
+        let ask = |snap: &SecuritySnapshot, column| {
+            eval(snap, "u", "dbo.t", "SELECT", column).authorization
+        };
+        assert_ne!(ask(&snap, Some("pay")), Outcome::Allowed);
+        assert_eq!(ask(&snap, Some("id")), Outcome::Allowed);
+        assert_ne!(ask(&snap, None), Outcome::Allowed);
+        member(&mut snap, "u", "db_datareader");
+        assert_ne!(ask(&snap, Some("pay")), Outcome::Allowed);
+        member(&mut snap, "u", "readers");
+        grant(&mut snap, "readers", "dbo.t", "SELECT", Effect::Allow, &[]);
+        assert_eq!(ask(&snap, Some("pay")), Outcome::Allowed);
+        assert_eq!(ask(&snap, None), Outcome::Allowed);
     }
 
     #[test]

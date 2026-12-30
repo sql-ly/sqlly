@@ -60,6 +60,8 @@ pub struct PlaygroundContext {
     pub branch_checkout: bool,
     /// The column the verdict names the best match by (the ID role).
     pub id_column: String,
+    /// The chosen vector column holds bits, which only Hamming compares.
+    pub binary_vector: bool,
 }
 
 pub struct SearchPlaygroundPanel {
@@ -70,6 +72,8 @@ pub struct SearchPlaygroundPanel {
     context: Option<PlaygroundContext>,
     full_text_columns: Vec<String>,
     metric_choice: MetricChoice,
+    /// The mode `metric_choice` was worked out for.
+    metric_mode: PlaygroundMode,
     metric: DistanceMetric,
     /// Version a loaded saved search pins the next run to.
     pinned_version: Option<u64>,
@@ -78,6 +82,8 @@ pub struct SearchPlaygroundPanel {
     about_open: bool,
     mode_select: Entity<SelectState<Vec<String>>>,
     metric_select: Entity<SelectState<Vec<String>>>,
+    /// The labels `metric_select` shows now.
+    metric_labels: Vec<String>,
     text_column_select: Entity<SelectState<Vec<String>>>,
     stage_select: Entity<SelectState<Vec<String>>>,
     fusion_select: Entity<SelectState<Vec<String>>>,
@@ -89,6 +95,7 @@ pub struct SearchPlaygroundPanel {
     vector_weight_slider: Entity<SliderState>,
     reranker_model_input: Entity<InputState>,
     reranker_endpoint_input: Entity<InputState>,
+    reranker_top_n_input: Entity<InputState>,
     reranker_api_key_input: Entity<InputState>,
     operation: OperationState,
     rows: Option<PlaygroundRows>,
@@ -155,10 +162,7 @@ impl SearchPlaygroundPanel {
             )
         });
         let metric_select = select(
-            ALL_METRICS
-                .iter()
-                .map(|m| metric_label(*m).into())
-                .collect(),
+            ALL_METRICS.iter().map(|m| metric_label(*m)).collect(),
             Some(0),
             window,
             cx,
@@ -229,6 +233,13 @@ impl SearchPlaygroundPanel {
                 window,
                 cx,
                 "lance.search.hybrid.reranker_endpoint_placeholder",
+            ))
+        });
+        let reranker_top_n_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
+                window,
+                cx,
+                "lance.search.hybrid.reranker_top_n_placeholder",
             ))
         });
         let reranker_api_key_input = cx.new(|cx| {
@@ -333,24 +344,24 @@ impl SearchPlaygroundPanel {
                     .and_then(|row| PLAYGROUND_RERANKER_PROVIDERS.get(row))
                     && this.draft.reranker_provider != *provider
                 {
-                    this.draft.reranker_provider = *provider;
-                    if *provider != PlaygroundRerankerProvider::None {
-                        let default_model = provider.default_model().to_owned();
-                        let default_endpoint = provider.default_endpoint().to_owned();
-                        this.syncing = true;
-                        if this.draft.reranker_model.trim().is_empty() {
-                            this.draft.reranker_model = default_model.clone();
-                            this.reranker_model_input
-                                .update(cx, |input, cx| input.set_value(default_model, window, cx));
-                        }
-                        if this.draft.reranker_endpoint.trim().is_empty() {
-                            this.draft.reranker_endpoint = default_endpoint.clone();
-                            this.reranker_endpoint_input.update(cx, |input, cx| {
-                                input.set_value(default_endpoint, window, cx)
-                            });
-                        }
-                        this.syncing = false;
+                    this.draft.switch_reranker(*provider);
+                    let shown = [
+                        (&this.reranker_api_key_input, String::new()),
+                        (
+                            &this.reranker_model_input,
+                            this.draft.reranker_model.clone(),
+                        ),
+                        (
+                            &this.reranker_endpoint_input,
+                            this.draft.reranker_endpoint.clone(),
+                        ),
+                    ]
+                    .map(|(input, value)| (input.clone(), value));
+                    this.syncing = true;
+                    for (input, value) in shown {
+                        input.update(cx, |input, cx| input.set_value(value, window, cx));
                     }
+                    this.syncing = false;
                     this.draft_changed(cx);
                 }
             },
@@ -383,6 +394,7 @@ impl SearchPlaygroundPanel {
             (&vector_weight_input, DraftText::VectorWeight),
             (&reranker_model_input, DraftText::RerankerModel),
             (&reranker_endpoint_input, DraftText::RerankerEndpoint),
+            (&reranker_top_n_input, DraftText::RerankerTopN),
             (&reranker_api_key_input, DraftText::RerankerApiKey),
         ] {
             subscriptions.push(cx.subscribe_in(
@@ -401,6 +413,7 @@ impl SearchPlaygroundPanel {
                             DraftText::VectorWeight => &mut this.draft.vector_weight,
                             DraftText::RerankerModel => &mut this.draft.reranker_model,
                             DraftText::RerankerEndpoint => &mut this.draft.reranker_endpoint,
+                            DraftText::RerankerTopN => &mut this.draft.reranker_top_n,
                             DraftText::RerankerApiKey => &mut this.draft.reranker_api_key,
                         };
                         if *target != value {
@@ -423,8 +436,9 @@ impl SearchPlaygroundPanel {
         subscriptions.push(op_host::observe_localization_changed(
             window,
             cx,
-            |this, _window, cx| {
+            |this, window, cx| {
                 this.saved.mark_select_dirty();
+                this.sync_metrics(window, cx);
                 cx.notify();
             },
         ));
@@ -440,11 +454,13 @@ impl SearchPlaygroundPanel {
                 sqlly_lance::SearchMode::Exact,
                 PlaygroundMode::Vector,
             ),
+            metric_mode: PlaygroundMode::Vector,
             metric: DistanceMetric::L2,
             pinned_version: None,
             inputs_missing: false,
             mode_select,
             metric_select,
+            metric_labels: Vec::new(),
             text_column_select,
             stage_select,
             fusion_select,
@@ -456,6 +472,7 @@ impl SearchPlaygroundPanel {
             vector_weight_slider,
             reranker_model_input,
             reranker_endpoint_input,
+            reranker_top_n_input,
             reranker_api_key_input,
             operation: OperationState::default(),
             rows: None,
@@ -506,6 +523,11 @@ impl SearchPlaygroundPanel {
         )
     }
 
+    #[cfg(test)]
+    pub(in crate::lance) fn shown_metrics(&self) -> &[String] {
+        &self.metric_labels
+    }
+
     pub fn draft(&self) -> &PlaygroundDraft {
         &self.draft
     }
@@ -541,7 +563,9 @@ impl SearchPlaygroundPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.context.as_ref() == Some(&context) {
+        // Full-text mode has no metrics, so leaving it must bring them back
+        // even when nothing else changed.
+        if self.context.as_ref() == Some(&context) && self.metric_mode == self.draft.mode {
             return;
         }
         let indexes_changed = self
@@ -594,7 +618,8 @@ impl SearchPlaygroundPanel {
         let Some(context) = &self.context else {
             return;
         };
-        let choice = compatible_metrics(
+        let choice = column_metrics(
+            context.binary_vector,
             context.indexes.as_ref(),
             context.vector.vector_column.as_deref(),
             context.vector.execution,
@@ -606,6 +631,7 @@ impl SearchPlaygroundPanel {
         let resolved = choice.resolve(self.metric);
         let changed_items = choice.allowed != self.metric_choice.allowed;
         self.metric_choice = choice;
+        self.metric_mode = self.draft.mode;
         if let Some(metric) = resolved
             && metric != self.metric
         {
@@ -621,8 +647,11 @@ impl SearchPlaygroundPanel {
             .metric_choice
             .allowed
             .iter()
-            .map(|metric| metric_label(*metric).to_owned())
+            .map(|metric| metric_label(*metric))
             .collect();
+        // Labels also change with the interface language.
+        let changed_items = changed_items || items != self.metric_labels;
+        self.metric_labels.clone_from(&items);
         self.syncing = true;
         self.metric_select.update(cx, |select, cx| {
             if changed_items {
@@ -662,7 +691,7 @@ impl SearchPlaygroundPanel {
         self.syncing = false;
     }
 
-    fn set_mode(&mut self, mode: PlaygroundMode, cx: &mut Context<Self>) {
+    pub(in crate::lance) fn set_mode(&mut self, mode: PlaygroundMode, cx: &mut Context<Self>) {
         if self.draft.mode == mode {
             return;
         }
@@ -736,8 +765,14 @@ impl SearchPlaygroundPanel {
                 return;
             }
         };
-        let rerank = match self.draft.rerank_config() {
-            Ok(config) => config,
+        // Top N belongs to the reranker, so it is only read with one.
+        let rerank = self.draft.rerank_config().and_then(|config| {
+            config
+                .map(|config| Ok((config, self.draft.reranker_top_n()?)))
+                .transpose()
+        });
+        let rerank = match rerank {
+            Ok(rerank) => rerank,
             Err(error) => {
                 self.show_validation(error, cx);
                 return;
@@ -908,6 +943,9 @@ impl SearchPlaygroundPanel {
         self.reranker_endpoint_input.update(cx, |input, cx| {
             input.set_value(reranker_endpoint, window, cx)
         });
+        let reranker_top_n = self.draft.reranker_top_n.clone();
+        self.reranker_top_n_input
+            .update(cx, |input, cx| input.set_value(reranker_top_n, window, cx));
         self.reranker_api_key_input.update(cx, |input, cx| {
             input.set_value(reranker_api_key, window, cx)
         });
@@ -930,6 +968,7 @@ enum DraftText {
     VectorWeight,
     RerankerModel,
     RerankerEndpoint,
+    RerankerTopN,
     RerankerApiKey,
 }
 

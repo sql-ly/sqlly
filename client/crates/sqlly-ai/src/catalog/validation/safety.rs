@@ -26,18 +26,27 @@ pub(super) const TENANT_COLUMN_FOLDS: [&str; 8] = [
     "org_id",
 ];
 
+/// `elsewhere` holds the changes in parentheses, which are judged on their
+/// own: neither their tables nor their filters count here.
 pub(super) fn check_tenant_scope(
     tree: &ParsedTree,
     index: &CatalogNameIndex,
     source_resolutions: &[(usize, Option<usize>, Span)],
+    elsewhere: &[Span],
     custom_folds: Option<&[String]>,
     fail_closed: bool,
     issues: &mut Vec<SqlValidationIssue>,
 ) {
     // Predicate column names per statement (bare and qualified alike).
     let mut predicate_columns: HashMap<usize, Vec<String>> = HashMap::new();
+    let is_elsewhere = |span: &Span| {
+        elsewhere
+            .iter()
+            .any(|other| span.start >= other.start && span.end <= other.end)
+    };
     for reference in &tree.references {
         if reference.in_predicate
+            && !is_elsewhere(&reference.span)
             && matches!(reference.use_kind, UseKind::Column | UseKind::ColumnBare)
         {
             predicate_columns
@@ -48,6 +57,9 @@ pub(super) fn check_tenant_scope(
     }
     for (statement, entry, span) in source_resolutions {
         let Some(idx) = entry else { continue };
+        if is_elsewhere(span) {
+            continue;
+        }
         // INSERT provides the tenant value in its rows; reads and row
         // mutations are what need the filter.
         if matches!(

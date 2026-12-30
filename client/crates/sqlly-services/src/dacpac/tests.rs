@@ -1017,6 +1017,44 @@ async fn import_creates_a_new_database_and_may_have_changed_it_when_killed() {
 }
 
 #[tokio::test]
+async fn a_select_only_connection_takes_no_package() {
+    let files = Files::new();
+    let mut profile = profile();
+    profile.block_all_but_select = true;
+    let host = FakeHost::answering(&[]);
+    let imported = service(&host)
+        .import_bacpac(
+            &files.package("a.bacpac"),
+            shop(&profile),
+            &BacpacImportOptions::default(),
+            &no_cancel(),
+            &mut ignore(),
+        )
+        .await
+        .map(|_| ());
+    let published = service(&host)
+        .publish(
+            PublishRequest {
+                package: &files.package("a.dacpac"),
+                target: shop(&profile),
+                mode: TargetMode::CreateNew,
+                options: &DeployOptions::default(),
+                excluded: None,
+                reviewed: None,
+                destructive_confirmed: false,
+            },
+            &no_cancel(),
+            &mut ignore(),
+        )
+        .await
+        .map(|_| ());
+    for done in [imported, published] {
+        assert_eq!(done.expect_err("refused").kind, DacpacErrorKind::Permission);
+    }
+    assert!(host.requests.lock().expect("lock").is_empty());
+}
+
+#[tokio::test]
 async fn import_checks_the_name_and_the_file_before_starting() {
     let files = Files::new();
     let profile = profile();

@@ -331,6 +331,87 @@ pub fn read_only_violation(db: DatabaseType, sql: &str) -> Option<ReadOnlyViolat
     None
 }
 
+/// Whether `sql` is one statement that only reads, for certain, so that running
+/// it a second time changes nothing. Stricter than a read-only connection,
+/// where the database is a second line of defence: a function that is not the
+/// server's own counts as a write, because it may be one. A view that calls
+/// such a function cannot be seen here.
+pub fn is_certain_read(db: DatabaseType, sql: &str) -> bool {
+    super::classify::classify_select_only_for(db, sql).select_only
+        && read_only_violation(db, sql).is_none()
+        && super::classify::is_single_statement_for(db, sql)
+        && unit_views(sql, Destination::Engine(db)).iter().all(|unit| {
+            unit.views
+                .views
+                .iter()
+                .all(|view| calls_only_builtins(db, view))
+        })
+}
+
+/// Reserved words that may stand before a parenthesis without calling it.
+pub(super) const NOT_CALLS: &[&str] = &[
+    "ALL",
+    "AND",
+    "ANY",
+    "AS",
+    "BETWEEN",
+    "BY",
+    "CASE",
+    "DISTINCT",
+    "ELSE",
+    "EXCEPT",
+    "EXISTS",
+    "FROM",
+    "HAVING",
+    "IN",
+    "INTERSECT",
+    "JOIN",
+    "LIKE",
+    "NOT",
+    "ON",
+    "OR",
+    "OVER",
+    "SELECT",
+    "THEN",
+    "UNION",
+    "WHEN",
+    "WHERE",
+];
+
+fn calls_only_builtins(db: DatabaseType, view: &sqlly_lang::seclex::View) -> bool {
+    let tokens = view.tokens();
+    let mut before = None;
+    let mut word = None;
+    for token in &tokens {
+        match token.kind {
+            TokenKind::Whitespace | TokenKind::Comment => continue,
+            TokenKind::Identifier | TokenKind::Keyword => {
+                if token.text.eq_ignore_ascii_case("INTO") {
+                    return false;
+                }
+                word = Some((token, before == Some(".")));
+            }
+            _ if token.text == "(" => {
+                if let Some((name, qualified)) = word.take() {
+                    let reserved = NOT_CALLS.iter().any(|w| name.text.eq_ignore_ascii_case(w));
+                    // With a space before the parenthesis MySQL may take a
+                    // function of its own for a stored one of that name.
+                    let builtin = name.end == token.start
+                        && sqlly_lang::sqlmodel::builtin_names::is_builtin_function_for_server(
+                            db, name.text,
+                        );
+                    if qualified || !(reserved || builtin) {
+                        return false;
+                    }
+                }
+            }
+            _ => word = None,
+        }
+        before = Some(token.text);
+    }
+    true
+}
+
 /// The stateless warehouses have no read-only mode to fall back on, so their
 /// own classifiers are the whole defence.
 fn warehouse_violation(kind: ConnectionKind, sql: &str) -> Option<ReadOnlyViolation> {
@@ -476,6 +557,71 @@ pub fn explain_read_only_refusal(db: DatabaseType, message: &str) -> Option<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_plain_select_is_a_certain_read() {
+        for db in [
+            DatabaseType::SqlServer,
+            DatabaseType::MySql,
+            DatabaseType::MariaDb,
+        ] {
+            for sql in [
+                "SELECT 1",
+                "SELECT n FROM counters;",
+                "select count(*), max(n) from t where id in (1, 2) and (a = 1 or b = 2)",
+                "WITH c AS (SELECT n FROM t) SELECT n FROM c",
+                "SELECT n FROM (SELECT n FROM t) AS d ORDER BY n",
+                "SELECT 'UPDATE t SET a = f()' AS text -- f(1)",
+            ] {
+                assert!(is_certain_read(db, sql), "{db:?}: {sql}");
+            }
+            for sql in [
+                "",
+                "UPDATE t SET a = 1",
+                "INSERT INTO t SELECT 1",
+                "DELETE FROM t",
+                "MERGE INTO t USING s ON t.a = s.a WHEN MATCHED THEN DELETE;",
+                "CREATE TABLE t (a INT)",
+                "SELECT 1; SELECT 2",
+                "SELECT 1; DELETE FROM t",
+                "WITH c AS (SELECT 1 AS a) DELETE FROM c",
+                "SELECT next_number()",
+                "SELECT next_number (1)",
+                "SELECT app.next_number(1)",
+                "SELECT app.count(1)",
+                "SELECT count (1)",
+                "SELECT a FROM t WHERE next_number() > 1",
+                "SELECT a FROM t FOR UPDATE",
+                "SELECT NEXT VALUE FOR s",
+                "BEGIN",
+                "COMMIT",
+                "what is this",
+            ] {
+                assert!(!is_certain_read(db, sql), "{db:?}: {sql}");
+            }
+        }
+        for sql in [
+            "EXEC dbo.p",
+            "dbo.p",
+            "SELECT a INTO copy FROM t",
+            "SELECT a FROM OPENQUERY(other, 'DELETE FROM t')",
+            "SELECT [count](1)",
+            "SELECT 1 DELETE FROM t",
+            "SELECT 1\nGO\nDELETE FROM t",
+        ] {
+            assert!(!is_certain_read(DatabaseType::SqlServer, sql), "{sql}");
+        }
+        for sql in [
+            "CALL p()",
+            "SELECT `count`(1)",
+            "SELECT GET_LOCK('a', 1)",
+            "SELECT a FROM t INTO OUTFILE '/tmp/a'",
+            "SELECT 1 /*!50000 INTO OUTFILE '/tmp/a' */",
+            "SELECT /*! next_number() */ 1",
+        ] {
+            assert!(!is_certain_read(DatabaseType::MySql, sql), "{sql}");
+        }
+    }
 
     #[test]
     fn wrap_uses_each_engines_read_only_syntax() {

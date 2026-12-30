@@ -115,6 +115,8 @@ pub use store::{
     SchemaSearchHit, SearchFilter, StoredObject, StoredObjectCard, StoredRelationship,
     SyncCoverage, SyncReport,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use store::{CatalogFiles, stored_catalog_files};
 pub use validation::{
     ReferencedColumn, SqlIssueCode, SqlIssueSeverity, SqlValidationIssue, SqlValidationOptions,
     SqlValidationResult, validate_sql,

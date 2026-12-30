@@ -272,10 +272,8 @@ impl AppView {
             ddl_view: tab.is_tool_tab(),
             snapshot_only: tab.snapshot_only,
             notebook: tab.notebook.is_some(),
-            running: tab.active_query_id.is_some()
-                || tab.active_multi_run.is_some()
-                || results.is_running(),
-            open_transaction: tab.manual_tx.is_some(),
+            running: tab.can_cancel() || tab.active_multi_run.is_some() || results.is_running(),
+            open_transaction: tab.manual_tx.is_some() || tab.manual_tx_changing,
             staged_edits: results.has_staged_changes(),
             pending_review: self
                 .pending

@@ -48,16 +48,26 @@ pub async fn run(args: DumpArgs, json: bool) -> ExitCode {
 
 fn finish_report(json: bool, report: DumpReport) -> ExitCode {
     let data = report_to_json(&report);
-    if !report.incomplete.is_empty() && !report.cancelled {
+    if !report.is_complete() && !report.cancelled {
         if !json {
             for warning in &report.warnings {
                 eprintln!("warning: {warning}");
             }
         }
-        let error = CliError::sql(format!(
-            "the dump is incomplete: some rows of {} could not be read",
-            report.incomplete.join(", ")
-        ));
+        let mut missing = Vec::new();
+        if !report.incomplete.is_empty() {
+            missing.push(format!(
+                "some rows of {} could not be read",
+                report.incomplete.join(", ")
+            ));
+        }
+        if !report.missing_definitions.is_empty() {
+            missing.push(format!(
+                "the definition of {} could not be read",
+                report.missing_definitions.join(", ")
+            ));
+        }
+        let error = CliError::sql(format!("the dump is incomplete: {}", missing.join("; ")));
         return crate::agent::emit_incomplete(json, &report_summary(&report), data, error);
     }
     if !json && !report.cancelled {
@@ -384,6 +394,7 @@ fn report_to_json(report: &DumpReport) -> Value {
         "bytes_written": report.bytes_written,
         "warnings": report.warnings.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "incomplete": report.incomplete,
+        "missing_definitions": report.missing_definitions,
         "elapsed_ms": report.elapsed_ms,
         "cancelled": report.cancelled,
     })
@@ -647,6 +658,8 @@ mod tests {
     fn an_incomplete_dump_is_an_error() {
         let report = |incomplete: Vec<String>| DumpReport {
             files: vec![PathBuf::from("out.sql")],
+            saved_to: None,
+            missing_definitions: Vec::new(),
             rows_written: 1,
             bytes_written: 9,
             warnings: Vec::new(),
@@ -658,6 +671,9 @@ mod tests {
             assert_eq!(finish_report(json, report(Vec::new())), ExitCode::Ok);
             let cut_off = report(vec!["dbo.orders".into()]);
             assert_eq!(finish_report(json, cut_off), ExitCode::Error);
+            let mut unread = report(Vec::new());
+            unread.missing_definitions = vec!["dbo.totals".into()];
+            assert_eq!(finish_report(json, unread), ExitCode::Error);
         }
         let data = report_to_json(&report(vec!["dbo.orders".into()]));
         assert_eq!(data["incomplete"], json!(["dbo.orders"]));
@@ -667,6 +683,8 @@ mod tests {
     fn text_summary_names_rows_and_output() {
         let report = DumpReport {
             files: vec![PathBuf::from("out.sql")],
+            saved_to: None,
+            missing_definitions: Vec::new(),
             rows_written: 12,
             bytes_written: 340,
             warnings: Vec::new(),

@@ -48,6 +48,34 @@ pub fn is_engine_schema(db: DatabaseType, schema: &str) -> bool {
     }
 }
 
+pub(crate) fn is_sqlite(db: DatabaseType) -> bool {
+    matches!(
+        db.connection_kind(),
+        ConnectionKind::SqliteFile | ConnectionKind::HranaHttp
+    )
+}
+
+/// The names of a SQLite connection's files: `main`, `temp` once it is used,
+/// and the attached ones.
+pub const ATTACHED_SQLITE_SQL: &str = "SELECT name FROM main.pragma_database_list ORDER BY seq";
+
+/// The attached SQLite database that a dump of `database` or its `requested`
+/// schemas asks for. The catalog reads only `main`, so the file would hold
+/// main's data under the other name. A name that is not `listed`, such as the
+/// path of the file, means `main`.
+pub fn attached_sqlite<'a>(
+    database: &'a str,
+    listed: &[String],
+    requested: Option<&'a [String]>,
+) -> Option<&'a str> {
+    std::iter::once(database)
+        .chain(requested.unwrap_or_default().iter().map(String::as_str))
+        .find(|name| {
+            !name.eq_ignore_ascii_case("main")
+                && listed.iter().any(|l| l.eq_ignore_ascii_case(name))
+        })
+}
+
 /// Engines whose "schema" is the database itself (MySQL, ClickHouse): the
 /// schema list is just the database being dumped.
 fn schema_is_database(db: DatabaseType) -> bool {
@@ -69,8 +97,12 @@ pub fn dump_schemas(
     requested: Option<&[String]>,
 ) -> Vec<String> {
     let mut seen = BTreeSet::new();
+    // The catalog gives main's objects for an attached database too: with
+    // both in the list, every table would be written twice.
+    let only_main = is_sqlite(db) && listed.iter().any(|s| s.eq_ignore_ascii_case("main"));
     listed
         .into_iter()
+        .filter(|schema| !only_main || schema.eq_ignore_ascii_case("main"))
         .filter(|schema| match requested {
             Some(list) => list.iter().any(|s| s == schema),
             None => {

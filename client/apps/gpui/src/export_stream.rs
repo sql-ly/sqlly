@@ -9,6 +9,7 @@ use sqlly_services::query::QueryEvent;
 
 use crate::background_tasks::TaskProgress;
 use crate::export_options::{self, ExportOptions};
+use crate::fs_safe::StagedFile;
 use crate::preferences::ResultFormattingPreferences;
 use crate::result_export::{
     JsonRowPlan, XmlRowPlan, escape_identifier_for, escape_multipart_identifier_for,
@@ -982,20 +983,14 @@ impl Write for ExportSink {
 }
 
 impl ExportSink {
-    fn finish(self) -> std::io::Result<()> {
-        match self {
-            Self::Plain(mut w) => w.flush(),
-            Self::Gzip(w) => {
-                let gz = w.into_inner().map_err(|e| e.into_error())?;
-                let mut counted = gz.finish()?;
-                counted.flush()
-            }
-        }
+    /// The file with everything in it, for [`StagedFile::commit_written`].
+    fn finish(self) -> std::io::Result<std::fs::File> {
+        let counted = match self {
+            Self::Plain(w) => w.into_inner().map_err(|e| e.into_error())?,
+            Self::Gzip(w) => w.into_inner().map_err(|e| e.into_error())?.finish()?,
+        };
+        Ok(counted.inner)
     }
-}
-
-fn remove_partial(path: &Path) {
-    let _ = std::fs::remove_file(path);
 }
 
 /// I/O and writer failures carry library text, not catalog wording. Export
@@ -1009,7 +1004,7 @@ fn open_export_sink(
     path: &Path,
     opts: &ExportOptions,
     progress: TaskProgress,
-) -> Result<ExportSink, DisplayMessage> {
+) -> Result<(StagedFile, ExportSink), DisplayMessage> {
     // Scheduled exports and table exports name a file inside a folder that
     // may not exist yet.
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -1023,24 +1018,27 @@ fn open_export_sink(
             )
         })?;
     }
-    let file = std::fs::File::create(path).map_err(raw_error)?;
+    let staged = StagedFile::create(path).map_err(raw_error)?;
+    let file = staged.open().map_err(raw_error)?;
     let counted = CountingWriter {
         inner: file,
         progress,
     };
-    Ok(if opts.gzip {
+    let sink = if opts.gzip {
         ExportSink::Gzip(BufWriter::with_capacity(
             EXPORT_BUF_CAPACITY,
             flate2::write::GzEncoder::new(counted, flate2::Compression::fast()),
         ))
     } else {
         ExportSink::Plain(BufWriter::with_capacity(EXPORT_BUF_CAPACITY, counted))
-    })
+    };
+    Ok((staged, sink))
 }
 
 /// Blocking; run on a background thread. Writes through a 128 KiB `BufWriter`,
 /// checks `progress.is_cancelled()` in batches, bumps rows/bytes, and on
-/// cancel/error removes the partial file. Returns rows written.
+/// cancel/error leaves no partial file and an earlier one as it was. Returns
+/// rows written.
 /// Byte counts in the task chip are compressed size when `opts.gzip` is on.
 pub fn run_export(
     path: &Path,
@@ -1060,7 +1058,7 @@ pub fn run_export(
     let final_path = gz_path(path, opts.gzip);
     let mut writer = writer_for(format, db, opts.clone()).expect("streamable format has a writer");
 
-    let mut out = open_export_sink(&final_path, opts, progress.clone())?;
+    let (staged, mut out) = open_export_sink(&final_path, opts, progress.clone())?;
 
     let mut rows_written = 0u64;
 
@@ -1083,8 +1081,6 @@ pub fn run_export(
                     progress.add_rows(batch);
                     batch = 0;
                     if progress.is_cancelled() {
-                        drop(out);
-                        remove_partial(&final_path);
                         return Err(DisplayMessage::raw(CANCELLED));
                     }
                 }
@@ -1099,8 +1095,6 @@ pub fn run_export(
             if batch > 0 {
                 progress.add_rows(batch);
                 if progress.is_cancelled() {
-                    drop(out);
-                    remove_partial(&final_path);
                     return Err(DisplayMessage::raw(CANCELLED));
                 }
             }
@@ -1108,8 +1102,6 @@ pub fn run_export(
         }
         Err((spill_path, total)) => {
             let Ok(mut reader) = SpillReader::open(&spill_path) else {
-                drop(out);
-                remove_partial(&final_path);
                 return Err(crate::localization::deferred_text(
                     "results.export_stream.spill_open_failed",
                 ));
@@ -1118,8 +1110,6 @@ pub fn run_export(
             let mut offset = 0;
             while offset < total {
                 if progress.is_cancelled() {
-                    drop(out);
-                    remove_partial(&final_path);
                     return Err(DisplayMessage::raw(CANCELLED));
                 }
                 let len = PAGE_ROWS.min(total - offset);
@@ -1140,8 +1130,6 @@ pub fn run_export(
                     })
                     .map_err(raw_error)?;
                 if let Some(e) = write_err {
-                    drop(out);
-                    remove_partial(&final_path);
                     return Err(raw_error(e));
                 }
                 rows_written += chunk_rows;
@@ -1154,10 +1142,10 @@ pub fn run_export(
         }
     }
 
-    if let Err(err) = out.finish() {
-        remove_partial(&final_path);
-        return Err(raw_error(err));
-    }
+    let file = out.finish().map_err(raw_error)?;
+    staged
+        .commit_written(file)
+        .map_err(|error| error.message())?;
     Ok(rows_written)
 }
 
@@ -1230,7 +1218,7 @@ async fn export_query_to_file(
             &[("format_name", format.label())],
         )
     })?;
-    let mut out = run_blocking(|| open_export_sink(path, opts, progress.clone()))?;
+    let (staged, mut out) = run_blocking(|| open_export_sink(path, opts, progress.clone()))?;
     // Full values: an export writes every cell whole, never the 8 KiB
     // preview the grid paints. Rows past the spill threshold still stream
     // through the spill file, so memory stays bounded.
@@ -1241,24 +1229,18 @@ async fn export_query_to_file(
     {
         Ok(handle) => handle,
         Err(err) => {
-            drop(out);
-            remove_partial(path);
             return Err(err.message());
         }
     };
     let mut events = handle.events;
     match stream_query_events(&mut events, writer.as_mut(), &mut out, progress).await {
         Ok(rows) => {
-            if let Err(err) = run_blocking(|| out.finish()) {
-                remove_partial(path);
-                return Err(raw_error(err));
-            }
+            let file = run_blocking(|| out.finish()).map_err(raw_error)?;
+            run_blocking(|| staged.commit_written(file)).map_err(|error| error.message())?;
             Ok(rows)
         }
         Err(stop) => {
             let _ = services.queries.cancel(&handle.task_id).await;
-            drop(out);
-            remove_partial(path);
             Err(match stop {
                 StreamStop::Cancelled => DisplayMessage::raw(CANCELLED),
                 StreamStop::Failed(message) => message,
@@ -2056,9 +2038,114 @@ mod tests {
     fn export_sink_creates_the_missing_folder() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("nightly").join("out.csv");
-        let sink = open_export_sink(&path, &default_csv_opts(), TaskProgress::default());
-        assert!(sink.is_ok());
+        let (staged, sink) =
+            open_export_sink(&path, &default_csv_opts(), TaskProgress::default()).expect("open");
+        let file = sink.finish().expect("finish");
+        staged.commit_written(file).expect("commit");
         assert!(path.exists());
+    }
+
+    /// The file a person exports to again keeps what it had until the new
+    /// export is whole, with and without compression.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_earlier_export_survives_a_failed_and_a_cancelled_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cols = sample_columns();
+        for gzip in [false, true] {
+            let path = dir.path().join("out.csv");
+            let mut opts = default_csv_opts();
+            opts.gzip = gzip;
+            let export = |source: ExportSource, progress: &TaskProgress| {
+                let format = ExportFormat::Csv;
+                run_export(
+                    &path,
+                    format,
+                    DatabaseType::Sqlite,
+                    &cols,
+                    source,
+                    progress,
+                    &opts,
+                )
+            };
+            let progress = TaskProgress::default();
+            export(ExportSource::Rows(sample_rows(3)), &progress).expect("export");
+            let file = gz_path(&path, gzip);
+            let earlier = std::fs::read(&file).expect("read");
+            let files = || std::fs::read_dir(dir.path()).expect("list").count();
+            let count = files();
+
+            // The rows on disk end before all of them were read.
+            let spill = dir.path().join("rows.spill");
+            let mut out = sqlly_core::SpillWriter::create(&spill).expect("spill");
+            for row in sample_rows(10) {
+                out.append(&row).expect("append");
+            }
+            drop(out.finish().expect("finish"));
+            let bytes = std::fs::read(&spill).expect("read");
+            std::fs::write(&spill, &bytes[..bytes.len() / 2]).expect("cut");
+            let cut = ExportSource::Spill {
+                path: spill.display().to_string(),
+                total: 10,
+                masking: None,
+            };
+            assert!(export(cut, &progress).is_err());
+            remove_spill_files(&spill.display().to_string());
+            assert_eq!(std::fs::read(&file).expect("read"), earlier);
+
+            // Cancelled once rows are on their way.
+            let cancelled = TaskProgress::default();
+            let watched = cancelled.clone();
+            let person = std::thread::spawn(move || {
+                while watched.rows() == 0 {
+                    std::thread::yield_now();
+                }
+                watched.cancel();
+            });
+            let error = export(ExportSource::Rows(sample_rows(300_000)), &cancelled).unwrap_err();
+            person.join().expect("person");
+            assert_eq!(error, CANCELLED);
+            assert_eq!(std::fs::read(&file).expect("read"), earlier);
+            assert_eq!(files(), count, "nothing is left over");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_earlier_table_export_survives_a_failed_query() {
+        let secret = sqlly_core::SecretRef {
+            provider: sqlly_core::SecretProvider::InMemory,
+            key: String::new(),
+        };
+        let mut profile = sqlly_core::ConnectionProfile::sql_login("t", ":memory:", "", secret);
+        profile.database_type = sqlly_core::DatabaseType::Sqlite;
+        let services = sqlly_services::Services::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("t.csv");
+        for (sql, works) in [
+            ("SELECT 4711 AS id", true),
+            ("SELECT * FROM missing", false),
+            // Fails after rows have arrived.
+            (
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) SELECT CASE WHEN i = 4999 THEN abs(-9223372036854775808) ELSE i END AS id FROM n",
+                false,
+            ),
+        ] {
+            let done = export_sql_to_file(
+                &services,
+                &profile,
+                sql,
+                &path,
+                ExportFormat::Csv,
+                DatabaseType::Sqlite,
+                &default_csv_opts(),
+            )
+            .await;
+            assert_eq!(done.is_ok(), works, "{sql}: {done:?}");
+            let text = std::fs::read_to_string(&path).expect("read");
+            assert!(text.contains("4711"), "{sql}: {text}");
+            assert_eq!(std::fs::read_dir(dir.path()).expect("list").count(), 1);
+        }
     }
 
     #[test]

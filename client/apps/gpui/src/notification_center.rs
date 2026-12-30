@@ -20,6 +20,12 @@ pub enum NotificationKind {
     /// A file/export deliverable finished writing — a result export, a table
     /// data export, or generated schema documentation.
     ExportSaved,
+    /// An export or scheduled dump that failed, or whose file lacks rows.
+    ExportFailed,
+    /// A database restore from a native backup ended.
+    RestoreFinished,
+    /// A database restore from a native backup failed.
+    RestoreFailed,
     /// A problem found while starting up (an unreadable local file, a
     /// provisioned connection that could not be added): the toast fades, so
     /// it is kept here too.
@@ -33,9 +39,22 @@ impl NotificationKind {
             Self::QueryFailed => "notifications.kind.query_failed",
             Self::UpdateAvailable => "notifications.kind.update_available",
             Self::ExportSaved => "notifications.kind.export_saved",
+            Self::ExportFailed => "notifications.kind.export_failed",
+            Self::RestoreFinished => "notifications.kind.restore_finished",
+            Self::RestoreFailed => "notifications.kind.restore_failed",
             Self::StartupWarning => "notifications.kind.startup_warning",
         };
         crate::localization::text(key)
+    }
+
+    /// What the system's own notification says below the title. The error of
+    /// a restore can quote a stored value, and system notifications show on a
+    /// locked screen and stay in a history outside SQLLY.
+    pub fn system_body(self, message: &str) -> &str {
+        match self {
+            Self::RestoreFailed => "",
+            _ => message,
+        }
     }
 }
 
@@ -283,6 +302,13 @@ mod tests {
         assert_eq!(item.kind, NotificationKind::StartupWarning);
         assert_eq!(item.message, warning);
         assert_eq!(item.kind.label(), "Startup warning");
+    }
+
+    #[test]
+    fn a_failed_restore_keeps_its_error_out_of_the_systems_notifications() {
+        let error = "Restore failed: duplicate key, Key (email)=(ada@example.org)";
+        assert_eq!(NotificationKind::RestoreFailed.system_body(error), "");
+        assert_eq!(NotificationKind::RestoreFinished.system_body("ok"), "ok");
     }
 
     #[test]

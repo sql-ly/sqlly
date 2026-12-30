@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 sqlly-diagram-model = { path = "../sqlly-diagram-model", version = "1.56.0" }
 sqlly-diagram-protocol = { path = "../sqlly-diagram-protocol", features = ["engine-convert"], version = "1.56.0" }
-sqlly-diagram-engine = { path = "../sqlly-diagram-engine", version = "1.56.0" }
+sqlly-diagram-engine = { path = "../sqlly-diagram-engine", version = "1.57.0" }
 prost = { workspace = true }
 uuid = { workspace = true }
 thiserror = { workspace = true }

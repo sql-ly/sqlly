@@ -288,16 +288,17 @@ pub fn is_snapshot_stale(
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native_store {
-    use std::io::Write as _;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
     use chacha20poly1305::aead::{Aead, KeyInit, Payload};
     use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 
+    use crate::private_file::write_private;
+
     use super::{
         KEYRING_ACCOUNT, KEYRING_SERVICE, SecuritySnapshot, SignedSnapshotManifest,
-        SnapshotStoreError, hex_encode, sign_snapshot_manifest, verify_snapshot_manifest,
+        SnapshotStoreError, sign_snapshot_manifest, verify_snapshot_manifest,
     };
 
     const MAGIC: &[u8; 4] = b"SQSS";
@@ -345,6 +346,9 @@ mod native_store {
     }
 
     pub trait SnapshotKeyProvider: Send + Sync {
+        /// Returns the stored key, or `None` when there is none. Never stores one.
+        fn load(&self) -> Result<Option<SnapshotMasterKey>, SnapshotStoreError>;
+
         /// Returns the stored key, creating one only when none exists. A
         /// stored value that cannot be decoded is an error, never replaced.
         fn load_or_create(&self) -> Result<SnapshotMasterKey, SnapshotStoreError>;
@@ -355,9 +359,96 @@ mod native_store {
         fn reset(&self) -> Result<SnapshotMasterKey, SnapshotStoreError>;
     }
 
+    /// The one way the shared key comes into being, for Security Simulator snapshots and access
+    /// reviews alike. Two programs that both find no key take turns, so the second one finds the
+    /// key of the first. The lock is not held while an existing key is read, because the system
+    /// may ask the user first. Callers may hold a lock of their own; nothing in here takes one.
+    pub(crate) fn load_or_create_once(
+        lock: Option<&Path>,
+        load: impl Fn() -> Result<Option<SnapshotMasterKey>, SnapshotStoreError>,
+        create: impl FnOnce() -> Result<SnapshotMasterKey, SnapshotStoreError>,
+    ) -> Result<SnapshotMasterKey, SnapshotStoreError> {
+        if let Some(key) = load()? {
+            return Ok(key);
+        }
+        let _lock = lock_key(lock)?;
+        match load()? {
+            Some(key) => Ok(key),
+            None => create(),
+        }
+    }
+
+    fn lock_key(path: Option<&Path>) -> Result<Option<std::fs::File>, SnapshotStoreError> {
+        let locked = path.map(|path| {
+            // The app's own folder, which holds more than this, with its usual permissions.
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            lock_file(path)
+        });
+        locked.transpose().map_err(|e| SnapshotStoreError::Write {
+            detail: e.to_string(),
+        })
+    }
+
+    /// What systems answer on a drive that has no file locks, such as some network drives.
+    /// Not all of these numbers map to `ErrorKind::Unsupported`.
+    #[cfg(target_vendor = "apple")]
+    const NO_LOCKS: &[i32] = &[45, 77, 102]; // ENOTSUP, ENOLCK, EOPNOTSUPP
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const NO_LOCKS: &[i32] = &[37, 95]; // ENOLCK, ENOTSUP (the same as EOPNOTSUPP)
+    #[cfg(windows)]
+    const NO_LOCKS: &[i32] = &[1, 50]; // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED
+    #[cfg(not(any(
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "android",
+        windows
+    )))]
+    const NO_LOCKS: &[i32] = &[];
+
+    fn has_no_locks(error: &std::io::Error) -> bool {
+        error.kind() == std::io::ErrorKind::Unsupported
+            || error
+                .raw_os_error()
+                .is_some_and(|code| NO_LOCKS.contains(&code))
+    }
+
+    /// Waits until no other program holds this file. Dropping it lets the next one in.
+    pub(crate) fn lock_file(path: &Path) -> std::io::Result<std::fs::File> {
+        if let Some(dir) = path.parent() {
+            create_private_dir(dir)?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let file = options.open(path)?;
+        match file.lock() {
+            // Without locks, saving still works. Only two programs at once are not kept apart.
+            Err(e) if !has_no_locks(&e) => Err(e),
+            _ => Ok(file),
+        }
+    }
+
+    /// The saved snapshots, below the user's local data folder. "Clear all data" asks here too.
+    pub fn snapshots_folder(data_local: &Path) -> PathBuf {
+        data_local.join("sqlly").join("security-snapshots")
+    }
+
+    /// Held while the shared key is made. "Clear all data" asks here too.
+    pub fn snapshot_key_lock(data_local: &Path) -> PathBuf {
+        data_local.join("sqlly").join("security-snapshot-key.lock")
+    }
+
     pub struct KeyringSnapshotKey {
         service: String,
         account: String,
+        /// Held while a key is made. `None` without a data directory, where nothing is saved.
+        lock: Option<PathBuf>,
     }
 
     impl Default for KeyringSnapshotKey {
@@ -365,6 +456,7 @@ mod native_store {
             Self {
                 service: KEYRING_SERVICE.to_string(),
                 account: KEYRING_ACCOUNT.to_string(),
+                lock: dirs::data_local_dir().map(|dir| snapshot_key_lock(&dir)),
             }
         }
     }
@@ -390,18 +482,29 @@ mod native_store {
     }
 
     impl SnapshotKeyProvider for KeyringSnapshotKey {
-        fn load_or_create(&self) -> Result<SnapshotMasterKey, SnapshotStoreError> {
-            let entry = self.entry()?;
-            match entry.get_password() {
-                Ok(val) => SnapshotMasterKey::decode(&val).ok_or(SnapshotStoreError::KeyCorrupted),
-                Err(keyring::Error::NoEntry) => Self::store_fresh(&entry),
+        fn load(&self) -> Result<Option<SnapshotMasterKey>, SnapshotStoreError> {
+            match self.entry()?.get_password() {
+                Ok(val) => SnapshotMasterKey::decode(&val)
+                    .map(Some)
+                    .ok_or(SnapshotStoreError::KeyCorrupted),
+                Err(keyring::Error::NoEntry) => Ok(None),
                 Err(e) => Err(SnapshotStoreError::KeyringRead {
                     detail: e.to_string(),
                 }),
             }
         }
 
+        fn load_or_create(&self) -> Result<SnapshotMasterKey, SnapshotStoreError> {
+            load_or_create_once(
+                self.lock.as_deref(),
+                || self.load(),
+                || Self::store_fresh(&self.entry()?),
+            )
+        }
+
         fn reset(&self) -> Result<SnapshotMasterKey, SnapshotStoreError> {
+            // Or a program that just found no key would store its own over this one.
+            let _lock = lock_key(self.lock.as_deref())?;
             Self::store_fresh(&self.entry()?)
         }
     }
@@ -430,6 +533,14 @@ mod native_store {
     }
 
     impl SnapshotKeyProvider for MemorySnapshotKey {
+        fn load(&self) -> Result<Option<SnapshotMasterKey>, SnapshotStoreError> {
+            match &*self.0.lock().unwrap_or_else(|e| e.into_inner()) {
+                MemoryKeySlot::Key(key) => Ok(Some(key.clone())),
+                MemoryKeySlot::Corrupted => Err(SnapshotStoreError::KeyCorrupted),
+                MemoryKeySlot::Empty => Ok(None),
+            }
+        }
+
         fn load_or_create(&self) -> Result<SnapshotMasterKey, SnapshotStoreError> {
             let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
             match &*guard {
@@ -449,51 +560,6 @@ mod native_store {
             *guard = MemoryKeySlot::Key(key.clone());
             Ok(key)
         }
-    }
-
-    /// Writes `bytes` to `final_path` so a crash never leaves a half-written
-    /// file: a uniquely named temp file in the same directory is written,
-    /// flushed to disk, then renamed over the target (atomic on one volume).
-    /// On Unix the file is created owner-only (0600).
-    fn write_atomic(final_path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-        let dir = final_path
-            .parent()
-            .ok_or_else(|| std::io::Error::other("snapshot path has no parent directory"))?;
-        let name = final_path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let mut suffix = [0u8; 8];
-        {
-            use rand::Rng;
-            rand::rng().fill_bytes(&mut suffix);
-        }
-        let tmp_path = dir.join(format!(".{name}.{}.tmp", hex_encode(&suffix)));
-
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let written = (|| {
-            let mut file = options.open(&tmp_path)?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&tmp_path, final_path)
-        })();
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(e);
-        }
-        #[cfg(unix)]
-        if let Ok(dir_handle) = std::fs::File::open(dir) {
-            // Persist the rename itself; best effort, the data is already synced.
-            let _ = dir_handle.sync_all();
-        }
-        Ok(())
     }
 
     /// Creates the snapshot directory (owner-only on Unix). Parents are made
@@ -519,6 +585,102 @@ mod native_store {
         }
     }
 
+    const HEADER_LEN: usize = 4 + 2 + NONCE_LEN;
+
+    /// Encrypts `plaintext` and writes it whole or not at all. `label` is bound into the
+    /// authentication, so a file renamed over another does not open as it.
+    pub(crate) fn seal_to_file(
+        path: &Path,
+        magic: &[u8; 4],
+        label: &str,
+        plaintext: &[u8],
+        key: &SnapshotMasterKey,
+    ) -> Result<(), SnapshotStoreError> {
+        if let Some(dir) = path.parent() {
+            create_private_dir(dir).map_err(|e| SnapshotStoreError::CreateDirectory {
+                detail: e.to_string(),
+            })?;
+        }
+        let mut nonce_bytes = [0u8; NONCE_LEN];
+        {
+            use rand::Rng;
+            rand::rng().fill_bytes(&mut nonce_bytes);
+        }
+        let mut blob = Vec::with_capacity(HEADER_LEN + plaintext.len() + 16);
+        blob.extend_from_slice(magic);
+        blob.extend_from_slice(&VERSION.to_le_bytes());
+        blob.extend_from_slice(&nonce_bytes);
+        let mut aad = blob.clone();
+        aad.extend_from_slice(label.as_bytes());
+        let ciphertext = XChaCha20Poly1305::new(key.as_bytes().into())
+            .encrypt(
+                &XNonce::from(nonce_bytes),
+                Payload {
+                    msg: plaintext,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| SnapshotStoreError::Encrypt)?;
+        blob.extend_from_slice(&ciphertext);
+        write_private(path, &blob, true).map_err(|e| SnapshotStoreError::Write {
+            detail: e.to_string(),
+        })
+    }
+
+    fn read_sealed(path: &Path, label: &str) -> Result<Vec<u8>, SnapshotStoreError> {
+        std::fs::read(path).map_err(|e| SnapshotStoreError::Read {
+            snapshot_id: label.to_string(),
+            detail: e.to_string(),
+        })
+    }
+
+    fn check_header(blob: &[u8], magic: &[u8; 4]) -> Result<(), SnapshotStoreError> {
+        if blob.len() < HEADER_LEN {
+            return Err(SnapshotStoreError::Truncated);
+        }
+        if &blob[..4] != magic {
+            return Err(SnapshotStoreError::BadMagic);
+        }
+        let version = u16::from_le_bytes([blob[4], blob[5]]);
+        if version != VERSION {
+            return Err(SnapshotStoreError::UnsupportedVersion { version });
+        }
+        Ok(())
+    }
+
+    fn unseal(
+        blob: &[u8],
+        magic: &[u8; 4],
+        label: &str,
+        key: &SnapshotMasterKey,
+    ) -> Result<Vec<u8>, SnapshotStoreError> {
+        check_header(blob, magic)?;
+        let (header, ciphertext) = blob.split_at(HEADER_LEN);
+        let nonce: [u8; NONCE_LEN] = header[6..]
+            .try_into()
+            .map_err(|_| SnapshotStoreError::Truncated)?;
+        let mut aad = header.to_vec();
+        aad.extend_from_slice(label.as_bytes());
+        XChaCha20Poly1305::new(key.as_bytes().into())
+            .decrypt(
+                &XNonce::from(nonce),
+                Payload {
+                    msg: ciphertext,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| SnapshotStoreError::Decrypt)
+    }
+
+    pub(crate) fn open_sealed(
+        path: &Path,
+        magic: &[u8; 4],
+        label: &str,
+        key: &SnapshotMasterKey,
+    ) -> Result<Vec<u8>, SnapshotStoreError> {
+        unseal(&read_sealed(path, label)?, magic, label, key)
+    }
+
     /// Encrypted-at-rest local security snapshot store using XChaCha20-Poly1305.
     #[derive(Clone)]
     pub struct EncryptedSnapshotStore {
@@ -535,9 +697,8 @@ mod native_store {
         }
 
         pub fn default_user_store() -> Option<Self> {
-            let data_dir = dirs::data_local_dir()?;
             Some(Self::new(
-                data_dir.join("sqlly").join("security-snapshots"),
+                snapshots_folder(&dirs::data_local_dir()?),
                 Arc::new(KeyringSnapshotKey::default()),
             ))
         }
@@ -579,38 +740,9 @@ mod native_store {
                     detail: e.to_string(),
                 })?;
 
-            let cipher = XChaCha20Poly1305::new(key.as_bytes().into());
-            let mut nonce_bytes = [0u8; NONCE_LEN];
-            {
-                use rand::Rng;
-                rand::rng().fill_bytes(&mut nonce_bytes);
-            }
             let stem = Self::safe_file_stem(&snapshot.id);
-            let mut header = Vec::with_capacity(4 + 2 + NONCE_LEN);
-            header.extend_from_slice(MAGIC);
-            header.extend_from_slice(&VERSION.to_le_bytes());
-            header.extend_from_slice(&nonce_bytes);
-
-            let mut aad = header.clone();
-            aad.extend_from_slice(stem.as_bytes());
-
-            let ciphertext = cipher
-                .encrypt(
-                    &XNonce::from(nonce_bytes),
-                    Payload {
-                        msg: &plaintext,
-                        aad: &aad,
-                    },
-                )
-                .map_err(|_| SnapshotStoreError::Encrypt)?;
-
-            let mut blob = header;
-            blob.extend_from_slice(&ciphertext);
-
             let snap_path = self.root.join(format!("{stem}.secsnap"));
-            write_atomic(&snap_path, &blob).map_err(|e| SnapshotStoreError::Write {
-                detail: e.to_string(),
-            })?;
+            seal_to_file(&snap_path, MAGIC, &stem, &plaintext, &key)?;
 
             let manifest_path = self.root.join(format!("{stem}.manifest.json"));
             let manifest_json = serde_json::to_vec_pretty(&manifest).map_err(|e| {
@@ -618,7 +750,7 @@ mod native_store {
                     detail: e.to_string(),
                 }
             })?;
-            write_atomic(&manifest_path, &manifest_json).map_err(|e| {
+            write_private(&manifest_path, &manifest_json, true).map_err(|e| {
                 SnapshotStoreError::Write {
                     detail: e.to_string(),
                 }
@@ -630,41 +762,11 @@ mod native_store {
         pub fn load(&self, snapshot_id: &str) -> Result<SecuritySnapshot, SnapshotStoreError> {
             let stem = Self::safe_file_stem(snapshot_id);
             let snap_path = self.root.join(format!("{stem}.secsnap"));
-            let blob = std::fs::read(&snap_path).map_err(|e| SnapshotStoreError::Read {
-                snapshot_id: snapshot_id.to_string(),
-                detail: e.to_string(),
-            })?;
-            if blob.len() < 4 + 2 + NONCE_LEN {
-                return Err(SnapshotStoreError::Truncated);
-            }
-            if &blob[..4] != MAGIC {
-                return Err(SnapshotStoreError::BadMagic);
-            }
-            let version = u16::from_le_bytes([blob[4], blob[5]]);
-            if version != VERSION {
-                return Err(SnapshotStoreError::UnsupportedVersion { version });
-            }
-            let header = &blob[..4 + 2 + NONCE_LEN];
-            let nonce_bytes = &blob[6..6 + NONCE_LEN];
-            let ciphertext = &blob[6 + NONCE_LEN..];
-
+            // Read the file first: a missing snapshot must not create a key.
+            let blob = read_sealed(&snap_path, snapshot_id)?;
+            check_header(&blob, MAGIC)?;
             let key = self.key_provider.load_or_create()?;
-            let cipher = XChaCha20Poly1305::new(key.as_bytes().into());
-            let mut aad = header.to_vec();
-            aad.extend_from_slice(stem.as_bytes());
-
-            let nonce_arr: [u8; NONCE_LEN] = nonce_bytes
-                .try_into()
-                .map_err(|_| SnapshotStoreError::Truncated)?;
-            let plaintext = cipher
-                .decrypt(
-                    &XNonce::from(nonce_arr),
-                    Payload {
-                        msg: ciphertext,
-                        aad: &aad,
-                    },
-                )
-                .map_err(|_| SnapshotStoreError::Decrypt)?;
+            let plaintext = unseal(&blob, MAGIC, &stem, &key)?;
 
             serde_json::from_slice(&plaintext).map_err(|e| SnapshotStoreError::InvalidSnapshot {
                 detail: e.to_string(),
@@ -746,6 +848,28 @@ mod native_store {
         }
 
         #[test]
+        fn only_a_drive_without_locks_is_used_without_one() {
+            use std::io::{Error, ErrorKind};
+
+            #[cfg(target_os = "macos")]
+            let (without, others) = ([45, 77, 102], [1, 4, 5, 13, 35]);
+            #[cfg(target_os = "linux")]
+            let (without, others) = ([37, 95], [1, 4, 5, 11, 13]);
+            #[cfg(windows)]
+            let (without, others) = ([1, 50], [5, 6, 32, 33, 1117]);
+            for code in without {
+                assert!(has_no_locks(&Error::from_raw_os_error(code)), "{code}");
+            }
+            // No permission, interrupted, a broken disk, held by another program.
+            for code in others {
+                assert!(!has_no_locks(&Error::from_raw_os_error(code)), "{code}");
+            }
+            assert!(has_no_locks(&Error::from(ErrorKind::Unsupported)));
+            assert!(!has_no_locks(&Error::from(ErrorKind::PermissionDenied)));
+            assert!(!has_no_locks(&Error::other("something else")));
+        }
+
+        #[test]
         fn corrupted_key_is_an_error_and_is_never_overwritten() {
             let (_dir, store) = store_with(MemorySnapshotKey::corrupted());
             let snap = demo_postgres_snapshot();
@@ -760,6 +884,28 @@ mod native_store {
             );
             store.reset_key().expect("explicit reset");
             store.save(&snap).expect("save after reset");
+        }
+
+        #[test]
+        fn the_keyring_key_is_made_once_and_a_broken_one_is_left_alone() {
+            keyring::mock::install();
+            let dir = tempfile::tempdir().expect("tempdir");
+            let provider = || KeyringSnapshotKey {
+                service: "SQLLY.security-simulator.test".into(),
+                account: "snapshot-key-create".into(),
+                lock: Some(dir.path().join("key.lock")),
+            };
+            assert!(provider().load().expect("no key yet").is_none());
+            let first = provider().load_or_create().expect("made");
+            let again = provider().load_or_create().expect("found");
+            assert_eq!(first.as_bytes(), again.as_bytes());
+            let fresh = provider().reset().expect("replaced on request");
+            assert_ne!(first.as_bytes(), fresh.as_bytes());
+
+            let entry = provider().entry().expect("entry");
+            entry.set_password("not base64 !!").expect("set");
+            assert!(provider().load_or_create().is_err());
+            assert_eq!(entry.get_password().expect("still there"), "not base64 !!");
         }
 
         #[test]
@@ -872,11 +1018,15 @@ mod native_store {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use native_store::load_or_create_once;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_store::{
     EncryptedSnapshotStore, KeyringSnapshotKey, MemorySnapshotKey, SnapshotKeyProvider,
-    SnapshotMasterKey,
+    SnapshotMasterKey, snapshot_key_lock, snapshots_folder,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use native_store::{lock_file, open_sealed, seal_to_file};
 
 #[cfg(test)]
 mod tests {

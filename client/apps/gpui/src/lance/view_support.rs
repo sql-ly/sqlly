@@ -345,12 +345,17 @@ pub(super) fn fitted_grid_pane(
 /// A section heading: full-contrast semibold text, so it reads as a heading
 /// and not as one more dim field label (see [`field`]).
 pub(super) fn section_label(key: &'static str) -> AnyElement {
+    section_text(crate::localization::text(key))
+}
+
+/// [`section_label`] for text that names something on screen.
+pub(super) fn section_text(text: String) -> AnyElement {
     div()
         .pt(px(Theme::scaled(4.0)))
         .text_size(px(Theme::font_size_ratio(0.92)))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(Theme::text())
-        .child(crate::localization::text(key))
+        .child(text)
         .into_any_element()
 }
 
@@ -441,10 +446,42 @@ const DISTANCE_METRICS: [sqlly_lance::DistanceMetric; 3] = [
     sqlly_lance::DistanceMetric::Dot,
 ];
 
-/// Display labels for the distance-metric select in [`DISTANCE_METRICS`] order.
-#[allow(dead_code)]
+/// Index Autopsy's distance-metric select, in [`DISTANCE_METRICS`] order.
 pub(in crate::lance) fn metric_items() -> Vec<String> {
-    vec!["L2".to_string(), "Cosine".to_string(), "Dot".to_string()]
+    vec![
+        "L2".to_string(),
+        crate::localization::text("lance.maintenance.metric_cosine"),
+        crate::localization::text("lance.maintenance.metric_dot"),
+    ]
+}
+
+/// The search screens' distance-metric select, in [`DISTANCE_METRICS`] order.
+pub(in crate::lance) fn search_metric_items() -> Vec<String> {
+    DISTANCE_METRICS.into_iter().map(metric_label).collect()
+}
+
+/// A search's distance metric in the interface language. L2 and Hamming are
+/// written the same in every language.
+pub(in crate::lance) fn metric_label(metric: sqlly_lance::DistanceMetric) -> String {
+    use sqlly_lance::DistanceMetric;
+    match metric {
+        DistanceMetric::L2 => "L2".to_string(),
+        DistanceMetric::Cosine => crate::localization::text("lance.search.metric_cosine"),
+        DistanceMetric::Dot => crate::localization::text("lance.search.metric_dot"),
+        DistanceMetric::Hamming => "Hamming".to_string(),
+    }
+}
+
+/// [`metric_label`] for the metric names retrieval runs record.
+pub(in crate::lance) fn vector_metric_label(metric: sqlly_retrieval::VectorMetric) -> String {
+    use sqlly_lance::DistanceMetric;
+    use sqlly_retrieval::VectorMetric;
+    metric_label(match metric {
+        VectorMetric::Euclidean => DistanceMetric::L2,
+        VectorMetric::Cosine => DistanceMetric::Cosine,
+        VectorMetric::DotProduct => DistanceMetric::Dot,
+        VectorMetric::Hamming => DistanceMetric::Hamming,
+    })
 }
 
 /// Maps a select row index back to a [`sqlly_lance::DistanceMetric`].

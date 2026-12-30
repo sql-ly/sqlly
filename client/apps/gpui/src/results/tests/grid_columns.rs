@@ -49,6 +49,7 @@ fn stage_insert(view: &mut ResultsView, cx: &mut Context<ResultsView>) {
     view.apply_staged_op(
         0,
         items_session(),
+        view.run_generation(),
         crate::row_editor::StagedRowOp::Insert {
             values: vec![(
                 "id".to_string(),

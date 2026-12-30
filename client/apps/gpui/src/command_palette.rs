@@ -665,6 +665,26 @@ impl CommandRegistry {
                 "adx",
             ],
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        reg.register(ShellCommand {
+            id: "tools.accessReview".to_string(),
+            title: "Access Review…".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "access",
+                "review",
+                "audit",
+                "permissions",
+                "recertification",
+                "entitlements",
+                "logins",
+                "sox",
+                "soc 2",
+                "hipaa",
+                "pci",
+                "evidence",
+            ],
+        });
         reg.register(ShellCommand {
             id: "tools.securitySimulator".to_string(),
             title: "Security Simulator…".to_string(),
@@ -3432,19 +3452,34 @@ mod tests {
     fn palette_search_smoke() {
         let reg = CommandRegistry::default_registry();
         let queries = ["e", "ex", "exp", "expl", "backup", "toggle", "zzz", "sc"];
-        let mut fastest = std::time::Duration::MAX;
-        for _round in 0..5 {
+        // Measured against work of a known size right beside it, since a busy
+        // or slow machine slows both. Each search is timed by itself, so that
+        // the fastest of them ran without an interruption.
+        let time = |work: &dyn Fn()| {
             let started = std::time::Instant::now();
-            for i in 0..400 {
-                let q = queries[i % queries.len()];
-                let _ = CommandPaletteMatcher::search(q, reg.all());
+            work();
+            started.elapsed().as_secs_f64()
+        };
+        let mut searches = [f64::MAX; 8];
+        let mut titles = f64::MAX;
+        for _round in 0..100 {
+            for (fastest, q) in searches.iter_mut().zip(queries) {
+                *fastest = fastest.min(time(&|| {
+                    std::hint::black_box(CommandPaletteMatcher::search(q, reg.all()));
+                }));
+                titles = titles.min(time(&|| {
+                    for command in reg.all() {
+                        std::hint::black_box(command.title.to_lowercase());
+                    }
+                }));
             }
-            fastest = fastest.min(started.elapsed());
         }
-        eprintln!("palette search: fastest round of 400 took {fastest:?}");
+        // About 45 on an idle machine.
+        let ratio = searches.iter().sum::<f64>() / searches.len() as f64 / titles;
+        eprintln!("palette search: {ratio:.1} times as long as its titles");
         assert!(
-            fastest < std::time::Duration::from_millis(800),
-            "400 palette searches took {fastest:?} at best"
+            ratio < 100.0,
+            "a palette search takes {ratio:.0} times as long as its titles"
         );
     }
 

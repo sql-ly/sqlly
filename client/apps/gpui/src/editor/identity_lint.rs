@@ -15,7 +15,7 @@ use sqlly_intel::query::tokenizer::{Token, TokenKind, tokenize};
 use sqlly_lang::sqlmodel::{Dialect, ModelSnapshot, ObjectKind, ObjectRef, SqlName};
 
 use super::insert_hints::{may_contain_insert, split_table_ref};
-use super::statements::statement_spans_for;
+use super::statements::{statement_spans_for, with_nested_changes};
 
 /// One warning: underline `start..end` (buffer byte offsets).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,16 +61,19 @@ pub(super) fn identity_insert_warnings(
     }
     let mut state = IdentityState::new();
     let mut out = Vec::new();
-    for span in statement_spans_for(content, dialect) {
+    let spans = statement_spans_for(content, dialect);
+    for (span, whole) in with_nested_changes(content, dialect, spans) {
         if span.end <= span.start || span.end > content.len() {
             continue;
         }
         let slice = &content[span.start..span.end];
         // Spans tile the buffer, so a span carries the blank run that
         // separates it from its neighbours. Trim to the statement itself —
-        // that is what the quick fix wraps.
-        let stmt_start = span.start + (slice.len() - slice.trim_start().len());
-        let stmt_end = span.end - (slice.len() - slice.trim_end().len());
+        // that is what the quick fix wraps, all of it when the INSERT is in
+        // parentheses.
+        let around = &content[whole.start..whole.end];
+        let stmt_start = whole.start + (around.len() - around.trim_start().len());
+        let stmt_end = whole.end - (around.len() - around.trim_end().len());
         let tokens: Vec<Token<'_>> = tokenize(slice)
             .into_iter()
             .filter(|t| t.kind != TokenKind::Whitespace && t.kind != TokenKind::Comment)

@@ -1,11 +1,18 @@
-//! The rule that a connection takes data changes only through an approved
-//! change request, for the write paths that never pass the driver's statement
-//! policy (bulk copies, vendor restore tools, DACPAC deployments).
+//! The rules that a connection allows SELECT only, or takes data changes only
+//! through an approved change request, for the write paths that never pass the
+//! driver's statement policy (bulk copies, vendor restore tools, DACPAC
+//! deployments).
 
 use sqlly_core::{ConnectionProfile, DisplayMessage, StudioError, StudioResult};
 
-/// Why a direct write is refused on `profile`, when it needs approved requests.
+/// Why a direct write is refused on `profile`, if it is.
 pub(crate) fn direct_write_refusal(profile: &ConnectionProfile) -> Option<DisplayMessage> {
+    if profile.block_all_but_select || profile.enforce_read_only {
+        return Some(DisplayMessage::new(
+            "services.row_editing.policy.select_only",
+            "this connection allows SELECT statements only",
+        ));
+    }
     profile.require_approved_changes.then(|| {
         DisplayMessage::new(
             "services.errors.approved_changes_only",
@@ -39,7 +46,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_approved_request_rule_refuses_here() {
+    fn the_approved_request_rule_refuses_here() {
         let mut p = profile();
         assert!(ensure_direct_writes(&p).is_ok());
         p.require_approved_changes = true;
@@ -49,6 +56,29 @@ mod tests {
             "{error:?}"
         );
         assert!(error.to_string().contains("approved change request"));
+    }
+
+    #[tokio::test]
+    async fn a_select_only_connection_takes_no_direct_writes() {
+        for set in [
+            (|p| p.block_all_but_select = true) as fn(&mut ConnectionProfile),
+            // Handed out by a team server with a read-only grant.
+            |p| p.enforce_read_only = true,
+        ] {
+            let mut p = profile();
+            set(&mut p);
+            let copy = crate::transfer::sink::open_sink(&p).await.err();
+            for error in [
+                ensure_direct_writes(&p).unwrap_err(),
+                copy.expect("refused"),
+            ] {
+                assert!(
+                    matches!(error, StudioError::PermissionDeniedMessage(_)),
+                    "{error:?}"
+                );
+                assert!(error.to_string().contains("SELECT statements only"));
+            }
+        }
     }
 
     #[test]

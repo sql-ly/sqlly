@@ -39,8 +39,14 @@ pub struct TeamSettings {
 #[cfg(target_arch = "wasm32")]
 pub fn settings() -> Option<TeamSettings> {
     let value = js_sys::Reflect::get(&js_sys::global(), &"SQLLY_TEAM".into()).ok()?;
-    let text: String = js_sys::JSON::stringify(&value).ok()?.into();
-    serde_json::from_str(&text).ok()
+    // Pages without a team don't set it, and `undefined` has no JSON text.
+    settings_from(js_sys::JSON::stringify(&value).ok()?.as_string())
+}
+
+/// The settings in the page's JSON text, if it has any.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn settings_from(text: Option<String>) -> Option<TeamSettings> {
+    serde_json::from_str(&text?).ok()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -700,6 +706,24 @@ mod tests {
             "updatedBy": "bo@example.com", "updatedAt": "2026-12-24T00:00:00Z", "revision": 3,
         }))
         .unwrap()
+    }
+
+    /// The browser version starts on pages that know nothing of a team.
+    #[test]
+    fn only_a_team_servers_page_has_settings() {
+        let from = |text: &str| settings_from(Some(text.into()));
+        assert_eq!(settings_from(None), None);
+        for text in ["", "null", "{", "7", "{}"] {
+            assert_eq!(from(text), None, "{text}");
+        }
+        let team = TeamSettings {
+            queries: "/team/queries".into(),
+            link: "/team/q/".into(),
+            profile: "p".into(),
+            open: None,
+        };
+        let page = r#"{"queries":"/team/queries","link":"/team/q/","profile":"p"}"#;
+        assert_eq!(from(page), Some(team));
     }
 
     #[test]

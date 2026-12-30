@@ -678,6 +678,10 @@ impl QueryExecutor for SpillingQueryExecutor {
         self.inner.evict_profile(profile);
     }
 
+    fn evict_idle_connections(&self, profile: &ConnectionProfile) {
+        self.inner.evict_idle_connections(profile);
+    }
+
     fn close_sessions(&self, prefix: &str) {
         self.inner.close_sessions(prefix);
     }

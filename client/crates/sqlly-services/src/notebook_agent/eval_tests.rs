@@ -255,7 +255,7 @@ fn output(
 /// Workflow A: daily revenue, a freight-by-region query with a fanout, a
 /// refunds result, a write cell, and the AI cell. `conn_dev` is authorized;
 /// `conn_prod` is declared but not authorized for this notebook.
-fn fixture(refunds: Completeness) -> NotebookContext {
+pub(crate) fn fixture(refunds: Completeness) -> NotebookContext {
     let mut doc = NotebookDoc::new("Revenue discrepancy", &mut SeededIds(42));
     doc.notebook_id = "evalnotebook01".into();
     doc.cells.clear();
@@ -358,6 +358,7 @@ fn fixture(refunds: Completeness) -> NotebookContext {
     trust.connections = BTreeMap::from([("conn_dev".to_string(), Some("p_conn_dev".to_string()))]);
     trust.pending_connections = vec!["conn_prod".into()];
     NotebookContext {
+        held_back: Default::default(),
         masked: Default::default(),
         doc,
         outputs,
@@ -550,6 +551,34 @@ async fn eval_ambiguous_business_terms_ask_before_answering() {
         assumed.message.as_ref().unwrap().arguments[0].1,
         "active customer"
     );
+}
+
+#[tokio::test]
+async fn eval_a_result_that_is_held_back_never_reaches_the_model() {
+    let ask = |held_back: &[&str]| {
+        let mut ctx = fixture(Completeness::Complete);
+        ctx.hold_back(held_back.iter().map(|id| id.to_string()).collect());
+        let read = json!({"cell": "refunds", "sample_rows": 5});
+        let turns = vec![
+            ("", vec![call("1", "read_output_summary", read)]),
+            ("Done.", vec![]),
+        ];
+        run(
+            ctx,
+            AgentMode::Investigate,
+            "",
+            Budget::for_mode(AgentMode::Investigate),
+            ScriptedModel::new("ollama:eval", turns),
+            vec![],
+            vec![],
+        )
+    };
+    let shown = ask(&[]).await.model.tool_results_sent().join("\n");
+    assert!(!shown.contains("Refused"), "{shown}");
+    let held_back = ask(&["c_refunds"]).await;
+    let said = held_back.model.tool_results_sent().join("\n");
+    assert!(said.contains("is not shared with AI"), "{said}");
+    assert!(!held_back.result.observed.contains_key("c_refunds"));
 }
 
 #[tokio::test]
@@ -992,6 +1021,7 @@ async fn eval_build_proposals_apply_as_one_attributed_undoable_group() {
     }
     let before = doc.clone();
     let apply_ctx = NotebookContext {
+        held_back: Default::default(),
         masked: Default::default(),
         doc: doc.clone(),
         ..ctx

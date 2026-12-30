@@ -158,7 +158,7 @@ impl McpHost {
             require_sql(&session)?;
             let engine = session.profile.database_type;
             let model = self.schema(&session).await?;
-            let index = model.find(table)?;
+            let index = self.find_table(&session, &model, table).await?;
             let info = &model.tables[index];
             if info.primary_key.is_empty() {
                 return Err(format!(
@@ -606,7 +606,9 @@ impl McpHost {
                     if let Ok(Some(proposal)) = read_proposal(id)
                         && proposal.kind == ProposalKind::Write
                     {
-                        out.push(format!("  {id}: {:?}", proposal.status));
+                        let note = proposal.note.map(|note| format!(" ({note})"));
+                        let note = note.unwrap_or_default();
+                        out.push(format!("  {id}: {:?}{note}", proposal.status));
                     }
                 }
             }

@@ -7,6 +7,8 @@ pub struct WriteGrant {
     sql: String,
     connection: ConnectionId,
     database: Option<String>,
+    /// The server and login, which the saved connection can change.
+    leads_to: Option<String>,
     consumed: bool,
 }
 
@@ -14,8 +16,12 @@ pub struct WriteGrant {
 pub enum GrantError {
     SqlMismatch,
     ConnectionMismatch,
-    DatabaseMismatch,
+    DatabaseMismatch {
+        approved: Option<String>,
+        open: Option<String>,
+    },
     AlreadyUsed,
+    NoApproval,
 }
 
 impl WriteGrant {
@@ -24,8 +30,14 @@ impl WriteGrant {
             sql: sql.trim().to_string(),
             connection: profile.id,
             database: profile.database.clone(),
+            leads_to: crate::connection::server_and_login(profile),
             consumed: false,
         }
+    }
+
+    /// Whether it is for this, without using it up.
+    pub fn check(&self, sql: &str, profile: &ConnectionProfile) -> Result<(), GrantError> {
+        self.clone().consume(sql, profile)
     }
 
     pub fn consume(&mut self, sql: &str, profile: &ConnectionProfile) -> Result<(), GrantError> {
@@ -35,11 +47,15 @@ impl WriteGrant {
         if sql.trim() != self.sql {
             return Err(GrantError::SqlMismatch);
         }
-        if profile.id != self.connection {
+        let leads_to = crate::connection::server_and_login(profile);
+        if profile.id != self.connection || leads_to.is_none() || leads_to != self.leads_to {
             return Err(GrantError::ConnectionMismatch);
         }
         if profile.database != self.database {
-            return Err(GrantError::DatabaseMismatch);
+            return Err(GrantError::DatabaseMismatch {
+                approved: self.database.clone(),
+                open: profile.database.clone(),
+            });
         }
         self.consumed = true;
         Ok(())
@@ -112,7 +128,10 @@ mod tests {
         let mut grant = WriteGrant::new("UPDATE t SET x = 1", &profile);
         assert_eq!(
             grant.consume("UPDATE t SET x = 1", &other),
-            Err(GrantError::DatabaseMismatch)
+            Err(GrantError::DatabaseMismatch {
+                approved: Some("app".into()),
+                open: Some("other".into()),
+            })
         );
     }
 }

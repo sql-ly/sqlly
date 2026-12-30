@@ -116,7 +116,30 @@ pub fn diff(snapshot: &TableSnapshot, draft: &TableDraft) -> ChangeSet {
 
                 let type_changed = !types_equal(&from.data_type, &to.data_type);
                 let null_changed = from.nullable != to.nullable;
-                if type_changed || null_changed {
+                // The statement has to name the type, and part of it is not
+                // known here.
+                let extras = snapshot.column_extras.get(origin);
+                let lost = extras.and_then(|extras| {
+                    if extras.type_hidden {
+                        Some(format!(
+                            "your login cannot see the column's type, and the change would replace it with {}. Ask for rights on the type, or change the type as well",
+                            from.data_type
+                        ))
+                    } else if extras.has_xml_schema {
+                        Some("the change would remove the column's XML schema collection. Write the statement by hand and name the collection in it".to_string())
+                    } else {
+                        None
+                    }
+                });
+                if null_changed
+                    && !type_changed
+                    && let Some(lost) = lost
+                {
+                    manual_review.push(format!(
+                        "NULL / NOT NULL on column {} is left as it is: {lost}",
+                        to.name
+                    ));
+                } else if type_changed || null_changed {
                     changes.push(Change::AlterColumnType {
                         name: to.name.clone(),
                         from: from.clone(),
@@ -514,6 +537,47 @@ mod tests {
         draft.columns[0].def.identity = true;
         let set = diff(&snap, &draft);
         assert!(!set.manual_review.is_empty());
+    }
+
+    #[test]
+    fn a_hidden_type_is_not_replaced_by_a_change_of_null() {
+        let mut snap = base_snapshot();
+        let extras = crate::alter::snapshot::ColumnExtras {
+            type_hidden: true,
+            ..Default::default()
+        };
+        snap.column_extras.insert("id".into(), extras);
+        let mut draft = base_draft(&snap);
+        draft.columns[0].def.nullable = true;
+        let set = diff(&snap, &draft);
+        assert!(set.changes.is_empty(), "{:?}", set.changes);
+        assert_eq!(set.manual_review.len(), 1);
+        assert!(set.manual_review[0].contains("cannot see the column's type"));
+
+        // With a type of the user's own choice there is nothing to lose.
+        draft.columns[0].def.data_type = "bigint".into();
+        let set = diff(&snap, &draft);
+        assert!(set.manual_review.is_empty());
+        assert!(matches!(
+            set.changes.as_slice(),
+            [Change::AlterColumnType { .. }]
+        ));
+    }
+
+    #[test]
+    fn a_change_of_null_does_not_remove_an_xml_schema_collection() {
+        let mut snap = base_snapshot();
+        snap.columns[0].data_type = "xml".into();
+        let extras = crate::alter::snapshot::ColumnExtras {
+            has_xml_schema: true,
+            ..Default::default()
+        };
+        snap.column_extras.insert("id".into(), extras);
+        let mut draft = base_draft(&snap);
+        draft.columns[0].def.nullable = true;
+        let set = diff(&snap, &draft);
+        assert!(set.changes.is_empty(), "{:?}", set.changes);
+        assert!(set.manual_review[0].contains("XML schema collection"));
     }
 
     #[test]

@@ -284,6 +284,31 @@ fn metadata_loads_actual_rows_and_distinguishes_empty_from_failures(cx: &mut Tes
 }
 
 #[gpui::test]
+fn leaving_full_text_mode_brings_the_metrics_back(cx: &mut TestAppContext) {
+    use crate::lance::search_playground::PlaygroundMode;
+    let (view, cx) = open_view(cx, Arc::new(FakeBackend::default()));
+    settle(&view, cx, |view| view.schema.is_some());
+    view.update(cx, |view, cx| view.set_section(LanceSection::Search, cx));
+    settle(&view, cx, |view| view.search_playground.is_some());
+    let panel = view.read_with(cx, |view, _| {
+        view.search_playground.as_ref().unwrap().panel.clone()
+    });
+    pump(cx, 5);
+    let metrics = panel.read_with(cx, |panel, _| panel.shown_metrics().to_vec());
+    assert!(!metrics.is_empty());
+
+    panel.update(cx, |panel, cx| panel.set_mode(PlaygroundMode::FullText, cx));
+    pump(cx, 5);
+    assert!(panel.read_with(cx, |panel, _| panel.shown_metrics().is_empty()));
+    panel.update(cx, |panel, cx| panel.set_mode(PlaygroundMode::Vector, cx));
+    pump(cx, 5);
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.shown_metrics().to_vec()),
+        metrics
+    );
+}
+
+#[gpui::test]
 fn search_validates_then_preserves_native_order_distance_and_request_fields(
     cx: &mut TestAppContext,
 ) {
@@ -308,10 +333,13 @@ fn search_validates_then_preserves_native_order_distance_and_request_fields(
 
     set_vector(&view, cx, "[1, 2, 3]");
     view.update_in(cx, |view, window, cx| {
-        view.metric_select.update(cx, |select, cx| {
-            select.set_selected_index(Some(IndexPath::new(1)), window, cx);
-            cx.emit(SelectEvent::Confirm(Some("Cosine".to_string())));
-        });
+        view.handle_playground_event(
+            &crate::lance::search_playground::PlaygroundEvent::MetricChanged(
+                DistanceMetric::Cosine,
+            ),
+            window,
+            cx,
+        );
         view.mode_select.update(cx, |select, cx| {
             select.set_selected_index(Some(IndexPath::new(1)), window, cx);
             cx.emit(SelectEvent::Confirm(Some(crate::localization::text(

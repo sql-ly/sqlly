@@ -10,11 +10,13 @@ use sqlly_core::{CellValue, ConnectionProfile, SqlParam};
 
 use crate::query::{QueryEvent, STOPPED_EARLY};
 use crate::services::Services;
-use crate::transfer::place::{Emptying, emptying, maybe_same_table, refuse_own_source};
+use crate::transfer::place::{
+    Emptying, emptying, maybe_same_table, real_engine, refuse_own_source, takes_rows_back,
+};
 use crate::transfer::plan::{
-    TransferMode, TransferPlan, TransferTable, apply_casing, column_type, insert_sql,
-    insert_target, ordered_tables, qualified_target, select_sql, statements_for, target_schema,
-    truncate_not_undone,
+    Rollback, TransferMode, TransferPlan, TransferTable, apply_casing, column_type, insert_sql,
+    insert_target, no_rollback, ordered_tables, qualified_target, rollback_of, select_sql,
+    statements_for, target_schema, truncate_not_undone,
 };
 use crate::transfer::sink::{InsertError, InsertTarget, TransferSink};
 use crate::transfer::times::{Times, Unreadable};
@@ -58,6 +60,11 @@ impl TransferCancel {
     pub fn is_requested(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
+
+    /// The flag itself, so that a task list can stop the transfer with it.
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        self.0.clone()
+    }
 }
 
 pub(super) fn table_label(table: &crate::transfer::plan::TransferTable) -> String {
@@ -74,6 +81,75 @@ fn transfer_error(table: &str, error: impl std::fmt::Display) -> sqlly_core::Dis
     )
     .with_arg("table_name", table)
     .with_arg("detail", error.to_string())
+}
+
+/// The table that is being copied, for when it is not finished.
+struct Unfinished<'a> {
+    table: &'a str,
+    rollback: Rollback,
+    /// The transfer has made the table.
+    created: bool,
+    /// An insert was sent. One that failed can have written some of its rows.
+    sent: bool,
+    copied: u64,
+}
+
+impl Unfinished<'_> {
+    /// Takes back what can be taken back, and says what may be left.
+    async fn undo(&self, sink: &mut dyn TransferSink, outcome: &mut TransferOutcome) {
+        let table = self.table;
+        let undone = sink.rollback().await;
+        if let Err(error) = &undone {
+            outcome.warnings.push(
+                sqlly_core::DisplayMessage::new(
+                    "services.transfer.warnings.rollback_unknown",
+                    format!(
+                        "{table}: SQLly could not confirm that its changes to this table were undone. Look at the target before you run the transfer again. {error}"
+                    ),
+                )
+                .with_arg("table_name", table)
+                .with_arg("detail", error.to_string()),
+            );
+        }
+        let copied = self.copied;
+        let warning = match self.rollback {
+            Rollback::Nothing if copied > 0 => sqlly_core::DisplayMessage::new(
+                "services.transfer.warnings.rows_left",
+                format!(
+                    "{table}: rows were already written (at least {copied}) and can still be in the target. Look at it before you run the transfer again."
+                ),
+            )
+            .with_arg("table_name", table)
+            .with_arg("row_count", copied.to_string()),
+            Rollback::Nothing if self.sent => sqlly_core::DisplayMessage::new(
+                "services.transfer.warnings.rows_maybe_left",
+                format!(
+                    "{table}: some rows may already have been written and can still be in the target. Look at it before you run the transfer again."
+                ),
+            )
+            .with_arg("table_name", table),
+            Rollback::Nothing if self.created => sqlly_core::DisplayMessage::new(
+                "services.transfer.warnings.new_table_maybe_left",
+                format!("{table}: the new table may stay in the target."),
+            )
+            .with_arg("table_name", table),
+            Rollback::NewRows if self.created && undone.is_ok() => {
+                sqlly_core::DisplayMessage::new(
+                    "services.transfer.warnings.empty_table_left",
+                    format!("{table}: the new table stays in the target, without rows."),
+                )
+                .with_arg("table_name", table)
+            }
+            _ => return,
+        };
+        outcome.warnings.push(warning);
+    }
+
+    /// As [`Self::undo`], because of Stop.
+    async fn stop(&self, sink: &mut dyn TransferSink, outcome: &mut TransferOutcome) {
+        self.undo(sink, outcome).await;
+        outcome.cancelled = true;
+    }
 }
 
 /// The TRUNCATE for a MySQL table whose DELETE could reach further than the
@@ -193,6 +269,7 @@ impl Batch<'_> {
         rows: &[Vec<CellValue>],
         warnings: &mut Vec<sqlly_core::DisplayMessage>,
         non_finite_warned: &mut bool,
+        sent: &mut bool,
     ) -> Result<(), sqlly_core::DisplayMessage> {
         let mut params = Vec::with_capacity(rows.len() * self.table.columns.len());
         let mut rounded = std::collections::BTreeSet::new();
@@ -233,6 +310,7 @@ impl Batch<'_> {
             }
         }
         let sql = insert_sql(self.plan, self.table, rows.len());
+        *sent = true;
         let done = sink.insert(&sql, &params, self.target).await;
         rounded.extend(
             done.map_err(|error| insert_error(self.label, error))?
@@ -332,6 +410,7 @@ pub async fn run_transfer(
         let _ = progress.send(TransferProgress::Warning(warning)).await;
     }
 
+    let engine = real_engine(sink, plan).await;
     for (index, table) in tables.into_iter().enumerate() {
         if cancel.is_requested() {
             outcome.cancelled = true;
@@ -355,10 +434,7 @@ pub async fn run_transfer(
             }
         };
         outcome.warnings.extend(stmts.warnings.clone());
-        // CREATE and TRUNCATE end the transaction there.
         let truncate = truncates.remove(&index);
-        let ends_transaction =
-            truncate.is_some() || (mysql && plan.mode == TransferMode::CreateTable);
         if mysql && plan.mode == TransferMode::TruncateThenInsert {
             if let Some(truncate) = truncate {
                 stmts.pre = vec![truncate];
@@ -375,6 +451,23 @@ pub async fn run_transfer(
             let restore = "SET SESSION foreign_key_checks = @sqlly_foreign_keys";
             stmts.pre.push(restore.into());
         }
+        let rollback = rollback_of(engine, plan.mode, &stmts.pre);
+        // The server turned out to be another one than its connection says.
+        if engine != plan.target && rollback == Rollback::Nothing {
+            let truncates = plan.mode == TransferMode::TruncateThenInsert;
+            let emptied = truncates.then(|| truncate_not_undone(&label));
+            for warning in emptied.into_iter().chain([no_rollback(&label)]) {
+                outcome.warnings.push(warning.clone());
+                let _ = progress.send(TransferProgress::Warning(warning)).await;
+            }
+        }
+        let mut current = Unfinished {
+            table: &label,
+            rollback,
+            created: false,
+            sent: false,
+            copied: 0,
+        };
 
         if let Err(err) = sink.begin().await {
             outcome.error = Some(transfer_error(&label, err));
@@ -386,13 +479,12 @@ pub async fn run_transfer(
 
         // The last moment before the old rows go.
         if cancel.is_requested() {
-            let _ = sink.rollback().await;
-            outcome.cancelled = true;
+            current.stop(sink, &mut outcome).await;
             break;
         }
         for sql in &stmts.pre {
             if let Err(err) = sink.execute(sql, &[]).await {
-                let _ = sink.rollback().await;
+                current.undo(sink, &mut outcome).await;
                 outcome.error = Some(transfer_error(&label, err));
                 let _ = progress
                     .send(TransferProgress::Finished(outcome.clone()))
@@ -401,13 +493,29 @@ pub async fn run_transfer(
             }
         }
 
-        // The rows still have to arrive together or not at all.
-        if ends_transaction && let Err(err) = sink.begin().await {
+        current.created = plan.mode == TransferMode::CreateTable;
+
+        // CREATE and TRUNCATE ended the transaction there, and the rows still
+        // have to arrive together or not at all.
+        if rollback == Rollback::NewRows
+            && let Err(err) = sink.begin().await
+        {
             outcome.error = Some(transfer_error(&label, err));
             let _ = progress
                 .send(TransferProgress::Finished(outcome.clone()))
                 .await;
             return outcome;
+        }
+
+        if mysql {
+            let schema = target_schema(plan, table);
+            let name = apply_casing(&table.name, plan.casing);
+            if !takes_rows_back(sink, schema.as_deref(), &name).await {
+                current.rollback = Rollback::Nothing;
+                let warning = no_rollback(&label);
+                outcome.warnings.push(warning.clone());
+                let _ = progress.send(TransferProgress::Warning(warning)).await;
+            }
         }
 
         let times = Times::new(plan, table);
@@ -423,7 +531,7 @@ pub async fn run_transfer(
         // An existing TIMESTAMP column reads times in the zone of the session.
         let utc_session = mysql && times.stored_as_utc();
         if utc_session && let Err(err) = sink.execute(UTC_SESSION, &[]).await {
-            let _ = sink.rollback().await;
+            current.undo(sink, &mut outcome).await;
             outcome.error = Some(transfer_error(&label, err));
             let _ = progress
                 .send(TransferProgress::Finished(outcome.clone()))
@@ -444,7 +552,7 @@ pub async fn run_transfer(
         {
             Ok(handle) => handle,
             Err(err) => {
-                let _ = sink.rollback().await;
+                current.undo(sink, &mut outcome).await;
                 outcome.error = Some(transfer_error(&label, err));
                 let _ = progress
                     .send(TransferProgress::Finished(outcome.clone()))
@@ -454,7 +562,6 @@ pub async fn run_transfer(
         };
 
         let mut buffer: Vec<Vec<CellValue>> = Vec::new();
-        let mut copied: u64 = 0;
         let batch_size = stmts.rows_per_statement;
         let mut non_finite_warned = false;
         let mut events = handle.events;
@@ -465,8 +572,7 @@ pub async fn run_transfer(
                 QueryEvent::Rows { rows, .. } => {
                     if cancel.is_requested() {
                         let _ = source.queries.cancel(&handle.task_id).await;
-                        let _ = sink.rollback().await;
-                        outcome.cancelled = true;
+                        current.stop(sink, &mut outcome).await;
                         let _ = progress
                             .send(TransferProgress::Finished(outcome.clone()))
                             .await;
@@ -476,8 +582,7 @@ pub async fn run_transfer(
                     while buffer.len() >= batch_size {
                         if cancel.is_requested() {
                             let _ = source.queries.cancel(&handle.task_id).await;
-                            let _ = sink.rollback().await;
-                            outcome.cancelled = true;
+                            current.stop(sink, &mut outcome).await;
                             let _ = progress
                                 .send(TransferProgress::Finished(outcome.clone()))
                                 .await;
@@ -492,28 +597,34 @@ pub async fn run_transfer(
                             times: &times,
                         };
                         let written = batch
-                            .insert(sink, &chunk, &mut outcome.warnings, &mut non_finite_warned)
+                            .insert(
+                                sink,
+                                &chunk,
+                                &mut outcome.warnings,
+                                &mut non_finite_warned,
+                                &mut current.sent,
+                            )
                             .await;
                         if let Err(err) = written {
-                            let _ = sink.rollback().await;
+                            current.undo(sink, &mut outcome).await;
                             outcome.error = Some(err);
                             let _ = progress
                                 .send(TransferProgress::Finished(outcome.clone()))
                                 .await;
                             return outcome;
                         }
-                        copied += chunk.len() as u64;
+                        current.copied += chunk.len() as u64;
                         let _ = progress
                             .send(TransferProgress::Rows {
                                 table: label.clone(),
-                                copied,
+                                copied: current.copied,
                             })
                             .await;
                     }
                 }
                 QueryEvent::Error { message } => {
                     let _ = source.queries.cancel(&handle.task_id).await;
-                    let _ = sink.rollback().await;
+                    current.undo(sink, &mut outcome).await;
                     outcome.error = Some(transfer_error(&label, message));
                     let _ = progress
                         .send(TransferProgress::Finished(outcome.clone()))
@@ -522,10 +633,10 @@ pub async fn run_transfer(
                 }
                 QueryEvent::Completed { .. } => break,
                 QueryEvent::Cancelled => {
-                    let _ = sink.rollback().await;
                     if cancel.is_requested() {
-                        outcome.cancelled = true;
+                        current.stop(sink, &mut outcome).await;
                     } else {
+                        current.undo(sink, &mut outcome).await;
                         outcome.error = Some(transfer_error(&label, STOPPED_EARLY));
                     }
                     let _ = progress
@@ -540,8 +651,7 @@ pub async fn run_transfer(
         if !buffer.is_empty() {
             if cancel.is_requested() {
                 let _ = source.queries.cancel(&handle.task_id).await;
-                let _ = sink.rollback().await;
-                outcome.cancelled = true;
+                current.stop(sink, &mut outcome).await;
                 let _ = progress
                     .send(TransferProgress::Finished(outcome.clone()))
                     .await;
@@ -555,28 +665,34 @@ pub async fn run_transfer(
                 times: &times,
             };
             let written = batch
-                .insert(sink, &buffer, &mut outcome.warnings, &mut non_finite_warned)
+                .insert(
+                    sink,
+                    &buffer,
+                    &mut outcome.warnings,
+                    &mut non_finite_warned,
+                    &mut current.sent,
+                )
                 .await;
             if let Err(err) = written {
-                let _ = sink.rollback().await;
+                current.undo(sink, &mut outcome).await;
                 outcome.error = Some(err);
                 let _ = progress
                     .send(TransferProgress::Finished(outcome.clone()))
                     .await;
                 return outcome;
             }
-            copied += buffer.len() as u64;
+            current.copied += buffer.len() as u64;
             let _ = progress
                 .send(TransferProgress::Rows {
                     table: label.clone(),
-                    copied,
+                    copied: current.copied,
                 })
                 .await;
         }
 
         for sql in &stmts.post {
             if let Err(err) = sink.execute(sql, &[]).await {
-                let _ = sink.rollback().await;
+                current.undo(sink, &mut outcome).await;
                 outcome.error = Some(transfer_error(&label, err));
                 let _ = progress
                     .send(TransferProgress::Finished(outcome.clone()))
@@ -585,9 +701,25 @@ pub async fn run_transfer(
             }
         }
 
+        // Stop may have come since the last row, and an empty source has none.
+        // After `post`, so that the session's settings are back either way.
+        // Where the old rows are gone for good, all the new ones are worth
+        // more than none, and Stop counts before the next table.
+        let stopped = cancel.is_requested();
+        if stopped && current.rollback == Rollback::Whole {
+            current.stop(sink, &mut outcome).await;
+            break;
+        }
         if let Err(err) = sink.commit().await {
-            // The connection may have gone after the server had saved them.
-            outcome.error = Some(
+            #[cfg(not(target_arch = "wasm32"))]
+            let not_saved = crate::own_tds::is_not_saved(&err);
+            #[cfg(target_arch = "wasm32")]
+            let not_saved = false;
+            // Otherwise the connection may have gone after the server had
+            // saved them.
+            outcome.error = Some(if not_saved {
+                transfer_error(&label, err)
+            } else {
                 sqlly_core::DisplayMessage::new(
                     "services.transfer.errors.commit_unknown",
                     format!(
@@ -595,14 +727,26 @@ pub async fn run_transfer(
                     ),
                 )
                 .with_arg("table_name", label)
-                .with_arg("detail", err.to_string()),
-            );
+                .with_arg("detail", err.to_string())
+            });
             let _ = progress
                 .send(TransferProgress::Finished(outcome.clone()))
                 .await;
             return outcome;
         }
 
+        if stopped {
+            outcome.warnings.push(
+                sqlly_core::DisplayMessage::new(
+                    "services.transfer.warnings.finished_after_stop",
+                    format!(
+                        "{label}: Stop came when SQLly could not be sure of putting this table back as it was, so it finished the table."
+                    ),
+                )
+                .with_arg("table_name", &label),
+            );
+        }
+        let copied = current.copied;
         outcome.tables.push((label.clone(), copied));
         let _ = progress
             .send(TransferProgress::TableFinished {

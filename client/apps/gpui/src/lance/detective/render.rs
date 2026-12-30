@@ -191,7 +191,7 @@ impl RetrievalDetectiveView {
                     .child(field(
                         "lance.detective.metric_label",
                         Select::new(&self.metric_select)
-                            .w(px(Theme::scaled(130.0)))
+                            .w(px(Theme::scaled(200.0)))
                             .into_any_element(),
                     ))
                     .child(field(

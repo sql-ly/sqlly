@@ -20,7 +20,13 @@ pub mod replay;
 pub mod server_activity;
 pub mod sql_intel;
 pub mod store_view;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod table_lists_tests;
+// Most of it serves the host, which the browser build does not have.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub mod table_policy;
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+mod table_reader;
 pub mod windowing;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -29,6 +35,7 @@ pub mod agent_database;
 pub mod break_glass;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod broker;
+mod clickhouse_engines;
 #[cfg(not(target_arch = "wasm32"))]
 mod explore;
 #[cfg(not(target_arch = "wasm32"))]
@@ -52,6 +59,10 @@ mod schema_model;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod simulate;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod table_access;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod table_catalog;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod workspace;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -60,5 +71,6 @@ pub use explore::ConnectionFilter;
 pub use investigate::{ChangeQuestion, Trace};
 #[cfg(not(target_arch = "wasm32"))]
 pub use lance::{
-    LanceDiagnoseHit, LanceDiagnoseMissInput, LanceDiagnoseMissResult, diagnose_lance_miss,
+    LanceDiagnoseHit, LanceDiagnoseMissInput, LanceDiagnoseMissResult, LanceMissError,
+    diagnose_lance_miss,
 };

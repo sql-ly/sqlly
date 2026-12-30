@@ -424,6 +424,16 @@ impl SafetyFeatures {
     }
 }
 
+/// The rules `profile` has by now, inherited ones included: a tool that is
+/// open keeps the copy it was opened with, while the saved connection or its
+/// client, project or environment can be protected in another window. `None`
+/// if the connection is gone or leads elsewhere.
+fn current_rules(profile: &ConnectionProfile) -> Option<SafetyFeatures> {
+    let store = crate::connection::ConnectionStore::global();
+    let current = store.current(profile)?;
+    Some(SafetyFeatures::effective_for_profile(&current, store))
+}
+
 /// Whether `profile`, or a client, project or environment it belongs to,
 /// takes data changes only through an approved change request.
 pub fn requires_approved_changes(profile: &ConnectionProfile) -> bool {
@@ -433,11 +443,49 @@ pub fn requires_approved_changes(profile: &ConnectionProfile) -> bool {
             crate::connection::ConnectionStore::global(),
         )
         .require_approved_changes
+        || current_rules(profile).is_some_and(|rules| rules.require_approved_changes)
 }
 
 /// `profile` carrying an inherited approved-request rule itself, for tools
 /// that hand it to a driver without going through the editor's run path.
 pub fn with_approved_changes_policy(mut profile: ConnectionProfile) -> ConnectionProfile {
+    profile.require_approved_changes = requires_approved_changes(&profile);
+    profile
+}
+
+/// Whether `profile`, or a client, project or environment it belongs to,
+/// allows SELECT only. A connection that is gone counts as such.
+pub fn allows_select_only(profile: &ConnectionProfile) -> bool {
+    profile.block_all_but_select
+        || current_rules(profile).is_none_or(|rules| rules.only_allow_select)
+}
+
+/// Whether everything that runs on `profile` is rolled back, by its own rule
+/// or by that of its client, project or environment.
+pub fn rolls_back(profile: &ConnectionProfile) -> bool {
+    profile.auto_wrap_rollback
+        || current_rules(profile).is_some_and(|rules| rules.use_outer_transaction_rollback_scope)
+}
+
+/// Why a write that goes straight to `profile` is refused: it allows SELECT
+/// only, takes changes only through an approved request, or is gone.
+pub fn direct_write_refusal(profile: &ConnectionProfile) -> Option<String> {
+    if current_rules(profile).is_none() {
+        Some(crate::localization::text(
+            "results.data_transfer.target_gone",
+        ))
+    } else if allows_select_only(profile) {
+        Some(crate::localization::text("shell.transactions.select_only"))
+    } else {
+        requires_approved_changes(profile).then(approved_changes_refusal)
+    }
+}
+
+/// `profile` for one run that may write, carrying the rules it has by now
+/// itself so the driver applies them. Not for a tool's own reads: the driver
+/// would refuse the procedures some of them call.
+pub fn with_write_rules(mut profile: ConnectionProfile) -> ConnectionProfile {
+    profile.block_all_but_select = allows_select_only(&profile);
     profile.require_approved_changes = requires_approved_changes(&profile);
     profile
 }
@@ -475,6 +523,94 @@ pub fn apply_inherited_execution_policy(
     profile.auto_wrap_rollback |= safety.use_outer_transaction_rollback_scope;
 }
 
+/// Connections of every kind the SELECT-only rule can come from, each with
+/// whether it allows SELECT only, and the store that hands the rule down.
+#[cfg(test)]
+pub(crate) fn select_only_cases(
+    db: sqlly_core::DatabaseType,
+) -> (
+    tempfile::TempDir,
+    crate::connection::TestStoreGuard,
+    Vec<(&'static str, ConnectionProfile, bool)>,
+) {
+    let safety = crate::connection::SafetyFeatures {
+        only_allow_select: true,
+        ..Default::default()
+    };
+    rule_cases(db, safety, |p| p.block_all_but_select = true)
+}
+
+/// [`select_only_cases`] for the rule in `safety`; `own` sets it on the
+/// connection itself.
+#[cfg(test)]
+pub(crate) fn rule_cases(
+    db: sqlly_core::DatabaseType,
+    safety: crate::connection::SafetyFeatures,
+    own: fn(&mut ConnectionProfile),
+) -> (
+    tempfile::TempDir,
+    crate::connection::TestStoreGuard,
+    Vec<(&'static str, ConnectionProfile, bool)>,
+) {
+    use crate::connection::{
+        ClientEntity, ConnectionStore, EnvironmentEntity, ProjectEntity, TestStoreGuard,
+    };
+    use sqlly_core::connection::ConnectionEnvironment;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = ConnectionStore::from_path(dir.path().join("connections.json"));
+    let (id, name) = (uuid::Uuid::new_v4, || "Reporting".to_string());
+    store.upsert_client(ClientEntity {
+        id: id(),
+        name: name(),
+        color_hex: None,
+        image_path: None,
+        safety: safety.clone(),
+    });
+    store.upsert_project(ProjectEntity {
+        id: id(),
+        name: name(),
+        color_hex: None,
+        image_path: None,
+        safety: safety.clone(),
+    });
+    let staging = store
+        .environments()
+        .into_iter()
+        .find(|env| env.name.eq_ignore_ascii_case("staging"));
+    store.upsert_environment(EnvironmentEntity {
+        id: staging.map_or_else(id, |env| env.id),
+        name: "Staging".into(),
+        color_hex: None,
+        image_path: None,
+        safety,
+    });
+    let case = |from: &'static str, ruled: bool, set: fn(&mut ConnectionProfile)| {
+        let mut profile = crate::tool_dialog::unreachable_tool_context(db).profile;
+        profile.id = sqlly_core::ConnectionId::new();
+        profile.environment = ConnectionEnvironment::Dev;
+        set(&mut profile);
+        store.add(profile.clone());
+        (from, profile, ruled)
+    };
+    // Opened without the rule, which the saved connection got since.
+    let mut since = case("switched on since", true, |_| {});
+    let mut saved = since.1.clone();
+    own(&mut saved);
+    store.update(saved.id.0, saved);
+    since.1.name = "opened earlier".into();
+    let cases = vec![
+        since,
+        case("no rule", false, |_| {}),
+        case("own", true, own),
+        case("client", true, |p| p.client = Some("reporting".into())),
+        case("project", true, |p| p.project = Some("Reporting".into())),
+        case("environment", true, |p| {
+            p.environment = ConnectionEnvironment::Staging;
+        }),
+    ];
+    (dir, TestStoreGuard::with(store), cases)
+}
+
 #[cfg(test)]
 mod effective_safety_tests {
     use super::*;
@@ -498,6 +634,54 @@ mod effective_safety_tests {
             safety,
         });
         (dir, store)
+    }
+
+    #[test]
+    fn an_open_tool_follows_its_connection() {
+        let db = sqlly_core::DatabaseType::Postgres;
+        let (_dir, _store, cases) = select_only_cases(db);
+        let store = crate::connection::ConnectionStore::global();
+        let (_, held, _) = cases.iter().find(|case| case.0 == "no rule").unwrap();
+        assert_eq!(direct_write_refusal(held), None);
+        let mut saved = held.clone();
+        saved.require_approved_changes = true;
+        store.update(saved.id.0, saved);
+        assert!(requires_approved_changes(held));
+        assert_eq!(direct_write_refusal(held), Some(approved_changes_refusal()));
+        store.remove(held.id.0);
+        assert!(allows_select_only(held) && direct_write_refusal(held).is_some());
+        // One that was never saved has no other rules than its own.
+        let mut unsaved = held.clone();
+        unsaved.id = sqlly_core::ConnectionId::new();
+        assert_eq!(direct_write_refusal(&unsaved), None);
+    }
+
+    #[test]
+    fn select_only_counts_wherever_it_comes_from() {
+        let db = sqlly_core::DatabaseType::Postgres;
+        let (_dir, _store, cases) = select_only_cases(db);
+        let services = sqlly_services::Services::new();
+        for (from, profile, select_only) in cases {
+            let policy = |profile: &ConnectionProfile, sql: &str| {
+                sqlly_intel::query::safety::apply_connection_policy_for(profile, sql)
+            };
+            assert_eq!(allows_select_only(&profile), select_only, "{from}");
+            assert_eq!(direct_write_refusal(&profile).is_some(), select_only);
+            let run = with_write_rules(profile.clone());
+            assert_eq!(policy(&run, "DELETE FROM t").is_err(), select_only);
+            policy(&run, "SELECT 1").expect("reads still run");
+
+            // Run and the tools agree, and only the run's copy is changed.
+            let store = crate::connection::ConnectionStore::global();
+            let saved = store.get(profile.id.0).expect("saved");
+            assert_eq!(saved == profile, from != "switched on since");
+            let mut ran = saved.clone();
+            apply_inherited_execution_policy(&mut ran, store, None, now());
+            assert_eq!(ran.block_all_but_select, select_only, "{from}");
+            let context =
+                crate::tool_dialog::ToolDialogContext::new(profile.clone(), services.clone());
+            assert!(context.profile == profile, "{from}");
+        }
     }
 
     #[test]

@@ -280,18 +280,21 @@ fn ac02_ac03_transitive_and_alternate_grant_paths() {
     add_schema_and_table(&mut snap, "HR", "Payroll", "dbo");
 
     snap.memberships.push(Membership {
+        grantor: None,
         member: NativeId::new("alice"),
         role: NativeId::new("hr_analyst"),
         options: MembershipOptions::default(),
         provenance: None,
     });
     snap.memberships.push(Membership {
+        grantor: None,
         member: NativeId::new("hr_analyst"),
         role: NativeId::new("hr_reader"),
         options: MembershipOptions::default(),
         provenance: None,
     });
     snap.memberships.push(Membership {
+        grantor: None,
         member: NativeId::new("alice"),
         role: NativeId::new("audit_reader"),
         options: MembershipOptions::default(),
@@ -356,6 +359,7 @@ fn ac04_membership_cycle_terminates_and_flags_cycle() {
         ("role_c", "role_a"),
     ] {
         snap.memberships.push(Membership {
+            grantor: None,
             member: NativeId::new(m),
             role: NativeId::new(r),
             options: MembershipOptions::default(),
@@ -399,6 +403,7 @@ fn ac06_ac07_sqlserver_deny_precedence_and_column_exception() {
     add_role(&mut snap, "blocked_role", false);
     add_schema_and_table(&mut snap, "HR", "Payroll", "dbo");
     snap.memberships.push(Membership {
+        grantor: None,
         member: NativeId::new("alice"),
         role: NativeId::new("blocked_role"),
         options: MembershipOptions::default(),
@@ -450,6 +455,7 @@ fn ac08_sqlserver_fixed_role_implicit_authority() {
     add_role(&mut snap, "db_datareader", true);
     add_schema_and_table(&mut snap, "HR", "Payroll", "dbo");
     snap.memberships.push(Membership {
+        grantor: None,
         member: NativeId::new("reader_user"),
         role: NativeId::new("db_datareader"),
         options: MembershipOptions::default(),
@@ -710,6 +716,7 @@ fn ac13_to_ac19_postgresql_authorization_and_rls_semantics() {
 
     // Non-inherited role membership requiring SET ROLE (AC14).
     snap.memberships.push(Membership {
+        grantor: None,
         member: NativeId::new("alice"),
         role: NativeId::new("activatable_admin"),
         options: MembershipOptions {
@@ -927,6 +934,7 @@ fn ac20_ac21_mysql_distinct_accounts_active_roles_and_partial_revoke() {
 
     for r in ["'r_read'@'%'", "'r_write'@'%'"] {
         snap.memberships.push(Membership {
+            grantor: None,
             member: NativeId::new("'app'@'10.0.0.5'"),
             role: NativeId::new(r),
             options: MembershipOptions {
@@ -1035,6 +1043,7 @@ fn role_activation_fixture(db: DatabaseType, version: &str) -> SecuritySnapshot 
     add_schema_and_table(&mut snap, "sales", "orders", "root");
     for r in ["r_read", "r_write"] {
         snap.memberships.push(Membership {
+            grantor: None,
             member: NativeId::new("'app'@'%'"),
             role: NativeId::new(r),
             options: MembershipOptions {
@@ -1106,6 +1115,7 @@ fn ac23_ac24_ac25_oracle_current_schema_definer_roles_and_vpd() {
     // HR holds SELECT on another schema's table ONLY via a role, not a direct grant.
     add_schema_and_table(&mut snap, "FIN", "LEDGER", "FIN");
     snap.memberships.push(Membership {
+        grantor: None,
         member: NativeId::new("HR"),
         role: NativeId::new("HR_SELECT_ROLE"),
         options: MembershipOptions::default(),
@@ -1249,6 +1259,7 @@ fn ac47_ac48_fallback_and_iam_with_warehouse_semantics_on_pg_and_sqlserver_analo
     add_role(&mut snap, "sec_role", false);
     add_schema_and_table(&mut snap, "mart", "revenue", "postgres");
     snap.memberships.push(Membership {
+        grantor: None,
         member: NativeId::new("analyst"),
         role: NativeId::new("sec_role"),
         options: MembershipOptions {
@@ -2154,6 +2165,7 @@ fn what_if_grant_replaces_only_the_same_scope_deny() {
     // DENY through a role survives a direct GRANT.
     let mut via_role = snap.clone();
     via_role.memberships.push(Membership {
+        grantor: None,
         member: NativeId::new("alice"),
         role: NativeId::new("blocked_role"),
         options: MembershipOptions::default(),
@@ -2354,6 +2366,7 @@ fn policy_lab_bypass_is_not_inherited_and_sql_server_has_none() {
         .attributes
         .bypass_rls = true;
     snap.memberships.push(Membership {
+        grantor: None,
         member: NativeId::new("api_worker"),
         role: NativeId::new("rls_admins"),
         options: MembershipOptions::default(),
@@ -2415,6 +2428,7 @@ fn dense_role_graph(layers: usize, width: usize) -> SecuritySnapshot {
     }
     for w in 0..width {
         snap.memberships.push(Membership {
+            grantor: None,
             member: NativeId::new("u"),
             role: NativeId::new(format!("r0_{w}")),
             options: MembershipOptions::default(),
@@ -2425,6 +2439,7 @@ fn dense_role_graph(layers: usize, width: usize) -> SecuritySnapshot {
         for a in 0..width {
             for b in 0..width {
                 snap.memberships.push(Membership {
+                    grantor: None,
                     member: NativeId::new(format!("r{l}_{a}")),
                     role: NativeId::new(format!("r{}_{b}", l + 1)),
                     options: MembershipOptions::default(),
@@ -2452,6 +2467,7 @@ fn shared_closure_honours_per_grant_inherit_option() {
         p.attributes.inherit_privileges = false;
     }
     snap.memberships.push(Membership {
+        grantor: None,
         member: NativeId::new("noinh"),
         role: NativeId::new("r_data"),
         options: MembershipOptions::default(),
@@ -2509,12 +2525,14 @@ fn membership_closure_keeps_noinherit_roles_activatable() {
     add_role(&mut snap, "gated", false);
     add_role(&mut snap, "beyond", false);
     snap.memberships.push(Membership {
+        grantor: None,
         member: NativeId::new("u"),
         role: NativeId::new("direct"),
         options: MembershipOptions::default(),
         provenance: None,
     });
     snap.memberships.push(Membership {
+        grantor: None,
         member: NativeId::new("direct"),
         role: NativeId::new("gated"),
         options: MembershipOptions {
@@ -2524,6 +2542,7 @@ fn membership_closure_keeps_noinherit_roles_activatable() {
         provenance: None,
     });
     snap.memberships.push(Membership {
+        grantor: None,
         member: NativeId::new("gated"),
         role: NativeId::new("beyond"),
         options: MembershipOptions::default(),
@@ -2556,6 +2575,7 @@ fn cycle_detection_survives_very_long_chains() {
     let n = 200_000;
     for i in 0..n {
         snap.memberships.push(Membership {
+            grantor: None,
             member: NativeId::new(format!("c{i}")),
             role: NativeId::new(format!("c{}", i + 1)),
             options: MembershipOptions::default(),
@@ -2563,6 +2583,7 @@ fn cycle_detection_survives_very_long_chains() {
         });
     }
     snap.memberships.push(Membership {
+        grantor: None,
         member: NativeId::new(format!("c{n}")),
         role: NativeId::new(format!("c{}", n - 2)),
         options: MembershipOptions::default(),

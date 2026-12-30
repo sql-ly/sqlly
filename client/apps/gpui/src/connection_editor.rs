@@ -364,6 +364,10 @@ pub enum ConnectionEditorEvent {
     /// used to sit unread until the next launch, because the running session
     /// holds its own clone of the profile it connected with.
     Saved(Box<ConnectionProfile>),
+    /// Save was pressed, and the changes to this profile need a new
+    /// connection. Nothing is saved yet: the app first settles what is open
+    /// on the old one and then calls [`ConnectionEditor::save_and_reconnect`].
+    ReconnectNeeded(Uuid),
     Cancelled,
     RefreshAzureServersRequested,
     ManageTunnelProfiles,
@@ -512,6 +516,8 @@ pub struct ConnectionEditor {
     tls_mode_select_stale: bool,
     block_select: bool,
     approved_changes: bool,
+    /// AI may read local files (DuckDB).
+    ai_files: bool,
     rollback: bool,
     confirm_changes: bool,
     allow_unbounded: bool,
@@ -1867,6 +1873,7 @@ impl ConnectionEditor {
             tls_mode_select_stale: false,
             block_select: false,
             approved_changes: false,
+            ai_files: false,
             rollback: false,
             confirm_changes: false,
             // Unbounded-statement protections are opt-in: new connections
@@ -2065,6 +2072,7 @@ impl ConnectionEditor {
             .unwrap_or_default();
         editor.block_select = profile.block_all_but_select;
         editor.approved_changes = profile.require_approved_changes;
+        editor.ai_files = profile.ai_may_read_files;
         editor.rollback = profile.auto_wrap_rollback;
         editor.confirm_changes = profile.confirm_data_changes;
         editor.allow_unbounded = profile.allow_unbounded_mutations;
@@ -3062,6 +3070,7 @@ impl ConnectionEditor {
             tls_direct: self.tls_direct,
             block_select: self.block_select,
             approved_changes: self.approved_changes,
+            ai_files: self.ai_files,
             rollback: self.rollback,
             confirm_changes: self.confirm_changes,
             allow_unbounded: self.allow_unbounded,
@@ -3238,6 +3247,7 @@ impl ConnectionEditor {
             tls_direct: self.tls_direct,
             block_select: self.block_select,
             approved_changes: self.approved_changes,
+            ai_files: self.ai_files,
             rollback: self.rollback,
             confirm_changes: self.confirm_changes,
             allow_unbounded: self.allow_unbounded,
@@ -3327,6 +3337,7 @@ impl ConnectionEditor {
             environment: self.environment,
             block_select: self.block_select,
             approved_changes: self.approved_changes,
+            ai_files: self.ai_files && self.database_type == DatabaseType::DuckDb,
             rollback: self.rollback,
             confirm_changes: self.confirm_changes,
             allow_unbounded: self.allow_unbounded,
@@ -3377,13 +3388,60 @@ impl ConnectionEditor {
 
     /// Shows a Save/Test failure in the footer and reopens any closed
     /// section that holds settings, so the field at fault is reachable.
-    fn show_error(&mut self, error: String, cx: &mut Context<Self>) {
+    pub(crate) fn show_error(&mut self, error: String, cx: &mut Context<Self>) {
         self.error = Some(error);
         self.sections.reveal_content();
         cx.notify();
     }
 
     fn handle_save(&mut self, cx: &mut Context<Self>) {
+        self.save(false, cx);
+    }
+
+    /// Saves after [`ConnectionEditorEvent::ReconnectNeeded`].
+    pub(crate) fn save_and_reconnect(&mut self, cx: &mut Context<Self>) {
+        self.save(true, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn error_for_test(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Changes one field and saves, as a click on Save does.
+    #[cfg(test)]
+    pub(crate) fn save_with(&mut self, field: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match field {
+            "name" => self.name = "Renamed".into(),
+            "server" => self.server = "other.example".into(),
+            "database" => self.database = "archive".into(),
+            "login" => self.username = "someone".into(),
+            "read-only" => self.block_select = !self.block_select,
+            "password" => self
+                .password_input
+                .update(cx, |input, cx| input.set_value("typed", window, cx)),
+            other => panic!("no field {other}"),
+        }
+        self.save(false, cx);
+        assert_eq!(self.error, None, "{field}");
+    }
+
+    /// Whether a secret was typed, which the profile itself does not show.
+    fn secret_typed(&self, cx: &gpui::App) -> bool {
+        let mask = password_mask();
+        [
+            &self.password_input,
+            &self.ssh_secret_input,
+            &self.proxy_secret_input,
+        ]
+        .into_iter()
+        .any(|input| {
+            let value = input.read(cx).value();
+            !value.is_empty() && value.as_ref() != mask
+        })
+    }
+
+    fn save(&mut self, may_reconnect: bool, cx: &mut Context<Self>) {
         if self.read_only_proxied() {
             self.show_error(
                 crate::localization::text("connections.editor.proxy_save_read_only"),
@@ -3409,10 +3467,17 @@ impl ConnectionEditor {
             }
         };
 
-        // Cloud Lance secrets go to the keychain before the profile (which
-        // holds only their references) is stored.
         let store = ConnectionStore::global();
         let previous_profile = self.editing_id.and_then(|id| store.get(id));
+        if !may_reconnect
+            && let Some(previous) = &previous_profile
+            && (self.secret_typed(cx) || needs_new_connection(previous, &profile))
+        {
+            cx.emit(ConnectionEditorEvent::ReconnectNeeded(previous.id.0));
+            return;
+        }
+        // Cloud Lance secrets go to the keychain before the profile (which
+        // holds only their references) is stored.
         let previous_cloud = previous_profile
             .as_ref()
             .and_then(|saved| saved.lance_remote.clone());
@@ -4105,6 +4170,8 @@ impl ConnectionEditor {
         // apply_engine only follows the picker; opened from the palette, the
         // picker must show Lance too.
         let engine_label = crate::engine_form::picker_label(DatabaseType::Lance, false);
+        // The picker draws the committed label, not the select's own value.
+        self.engine_committed.set(engine_label.clone());
         self.engine_select.update(cx, |state, cx| {
             state.set_selected_value(&engine_label, window, cx)
         });
@@ -4429,6 +4496,11 @@ impl ConnectionEditor {
 
     fn toggle_approved_changes(&mut self, checked: bool, _: &mut Window, cx: &mut Context<Self>) {
         self.approved_changes = checked;
+        cx.notify();
+    }
+
+    fn toggle_ai_files(&mut self, checked: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.ai_files = checked;
         cx.notify();
     }
 
@@ -7242,6 +7314,28 @@ fn entra_env_token_available(
         .any(|name| lookup(name).is_some_and(|value| !value.trim().is_empty()))
 }
 
+/// Whether a session opened with `before` does not fit `after`. Only what
+/// merely names or sorts a connection in the app is known not to matter.
+pub(crate) fn needs_new_connection(before: &ConnectionProfile, after: &ConnectionProfile) -> bool {
+    let mut same = before.clone();
+    same.name.clone_from(&after.name);
+    same.client.clone_from(&after.client);
+    same.project.clone_from(&after.project);
+    same.notes.clone_from(&after.notes);
+    same.favorite = after.favorite;
+    same.status = after.status.clone();
+    // The editor writes the mode that an older profile's switches stand for.
+    if before.effective_tls_mode() == after.effective_tls_mode() {
+        same.tls_mode = after.tls_mode;
+        // There the mode says it all. SQL Server also checks the certificate
+        // when only the login is encrypted.
+        if crate::engine_form::uses_tls_modes(after.database_type) {
+            same.trust_server_certificate = after.trust_server_certificate;
+        }
+    }
+    same != *after
+}
+
 /// A non-reversible stand-in for a secret field's text, for change
 /// detection and the dirty fingerprint.
 fn secret_hash(text: &str) -> u64 {
@@ -7268,7 +7362,7 @@ impl ConnectionEditor {
             "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|\
              {:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|\
              {:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|\
-             {:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+             {:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             self.name,
             self.server,
             self.port,
@@ -7301,6 +7395,7 @@ impl ConnectionEditor {
             self.tls_client_key_file,
             self.block_select,
             self.approved_changes,
+            self.ai_files,
             self.rollback,
             self.confirm_changes,
             self.allow_unbounded,
@@ -7424,6 +7519,7 @@ impl Render for ConnectionEditor {
         let trust = self.trust_certificate;
         let block_select = self.block_select;
         let approved_changes = self.approved_changes;
+        let ai_files = self.ai_files;
         let rollback = self.rollback;
         let confirm_changes = self.confirm_changes;
         let allow_unbounded = self.allow_unbounded;
@@ -7757,6 +7853,26 @@ impl Render for ConnectionEditor {
                         cx,
                         Self::toggle_allow_unbounded,
                     ))
+                    .when(database_type == DatabaseType::DuckDb, |group| {
+                        group
+                            .child(Self::render_checkbox(
+                                "ce-cb-ai-files",
+                                &crate::localization::text("connections.editor.ai_files_label"),
+                                ai_files,
+                                false,
+                                cx,
+                                Self::toggle_ai_files,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(Theme::font_size_ratio(0.85)))
+                                    .text_color(Theme::text_dim())
+                                    .whitespace_normal()
+                                    .child(crate::localization::text(
+                                        "connections.editor.ai_files_hint",
+                                    )),
+                            )
+                    })
                     .child(Self::labeled_field(
                         &crate::localization::text("connections.editor.production_mode_label"),
                         Self::render_production_override(production_override, cx),
@@ -8960,6 +9076,9 @@ fn summary_text(key: &str, args: &[(&'static str, String)]) -> String {
         "connections.editor.summary_approved_changes" => {
             crate::localization::text("connections.editor.summary_approved_changes")
         }
+        "connections.editor.summary_ai_files" => {
+            crate::localization::text("connections.editor.summary_ai_files")
+        }
         "connections.editor.summary_sentinel" => {
             crate::localization::text("connections.editor.summary_sentinel")
         }
@@ -9043,6 +9162,8 @@ struct ProfileInputs {
     tls_direct: bool,
     block_select: bool,
     approved_changes: bool,
+    /// AI may read local files (DuckDB).
+    ai_files: bool,
     rollback: bool,
     confirm_changes: bool,
     allow_unbounded: bool,
@@ -9413,6 +9534,8 @@ fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
     };
     profile.block_all_but_select = input.block_select;
     profile.require_approved_changes = input.approved_changes;
+    // Not kept for an engine whose form does not show it.
+    profile.ai_may_read_files = input.ai_files && input.database_type == DatabaseType::DuckDb;
     profile.auto_wrap_rollback = input.rollback;
     profile.confirm_data_changes = input.confirm_changes;
     profile.allow_unbounded_mutations = input.allow_unbounded;
@@ -10755,6 +10878,7 @@ mod tests {
             tls_direct: false,
             block_select: false,
             approved_changes: false,
+            ai_files: false,
             rollback: false,
             confirm_changes: false,
             allow_unbounded: false,
@@ -12141,6 +12265,28 @@ mod tests {
     }
 
     #[test]
+    fn assemble_profile_keeps_files_for_ai_on_duckdb_only() {
+        for (database_type, server, wanted) in [
+            (DatabaseType::DuckDb, "/tmp/lake.duckdb", true),
+            (DatabaseType::Postgres, "localhost", false),
+        ] {
+            let built = |ai_files| {
+                assemble_profile(ProfileInputs {
+                    database_type,
+                    name: "Lake".into(),
+                    server: server.into(),
+                    ai_files,
+                    ..inputs()
+                })
+                .unwrap()
+                .ai_may_read_files
+            };
+            assert!(!built(false), "{database_type:?}");
+            assert_eq!(built(true), wanted, "{database_type:?}");
+        }
+    }
+
+    #[test]
     fn assemble_profile_keeps_the_approved_request_rule_apart_from_select_only() {
         for (database_type, server) in [
             (DatabaseType::Postgres, "localhost"),
@@ -12375,6 +12521,10 @@ mod tests {
             editor.select_lance(window, cx);
             assert_eq!(editor.database_type, DatabaseType::Lance);
             assert_eq!(
+                editor.engine_committed.get(),
+                Some(crate::engine_form::picker_label(DatabaseType::Lance, false).into())
+            );
+            assert_eq!(
                 editor.engine_select.read(cx).selected_value(),
                 Some(&crate::engine_form::picker_label(
                     DatabaseType::Lance,
@@ -12484,6 +12634,70 @@ mod tests {
         profile
     }
 
+    /// Otherwise a new name would ask to end an open transaction.
+    #[gpui::test]
+    fn an_untouched_form_builds_the_connection_it_shows(cx: &mut gpui::TestAppContext) {
+        keyring::mock::install();
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let _store = crate::connection::TestStoreGuard::with(ConnectionStore::from_path(
+            dir.path().join("connections.json"),
+        ));
+        let store = ConnectionStore::global();
+        let engines = [
+            DatabaseType::SqlServer,
+            DatabaseType::AzureSqlDatabase,
+            DatabaseType::Postgres,
+            DatabaseType::MySql,
+            DatabaseType::MariaDb,
+            DatabaseType::Sqlite,
+            DatabaseType::DuckDb,
+        ];
+        for engine in engines {
+            for (encrypt, trust) in [(true, false), (true, true), (false, false), (false, true)] {
+                let account = Uuid::new_v4();
+                crate::sql_credentials::store_password(account, "secret").unwrap();
+                let mut old = keychain_login_profile("Reporting", account);
+                old.database_type = engine;
+                old.encrypt = encrypt;
+                old.trust_server_certificate = trust;
+                if crate::engine_form::is_file_engine(engine) {
+                    let file = dir.path().join("data.db").display().to_string();
+                    old = ConnectionStore::create_sql_login(
+                        "File", &file, 0, None, "", "", encrypt, trust,
+                    );
+                    old.database_type = engine;
+                }
+                store.add_unsaved(old.clone());
+                let registry =
+                    EntraAccountRegistryStore::from_path(dir.path().join("accounts.json")).unwrap();
+                let (view, cx) = cx.add_window_view(|window, cx| {
+                    ConnectionEditor::from_profile(
+                        ServiceRouter::new(sqlly_services::Services::new()),
+                        crate::log_console::DiagnosticLog::new(
+                            crate::log_console::DiagnosticLogLevel::Error,
+                        ),
+                        registry,
+                        old.clone(),
+                        window,
+                        cx,
+                    )
+                });
+                let built = view
+                    .update(cx, |editor, cx| editor.build_profile(cx))
+                    .unwrap();
+                assert!(
+                    !needs_new_connection(&old, &built),
+                    "{engine:?}, encrypted {encrypt}, trusted {trust}\n{old:#?}\n{built:#?}"
+                );
+            }
+        }
+    }
+
     /// Saving an edit, and duplicating, once dropped every mask.
     #[gpui::test]
     fn saving_or_duplicating_a_connection_keeps_its_masks(cx: &mut gpui::TestAppContext) {
@@ -12498,7 +12712,9 @@ mod tests {
             dir.path().join("connections.json"),
         ));
         let store = ConnectionStore::global();
-        let mut old = keychain_login_profile("Reporting", Uuid::new_v4());
+        let account = Uuid::new_v4();
+        crate::sql_credentials::store_password(account, "secret").unwrap();
+        let mut old = keychain_login_profile("Reporting", account);
         crate::connection::override_masking(&mut old.masking, "email", true);
         crate::connection::override_masking(&mut old.masking, "city", false);
         old.statement_timeout_seconds = Some(90);

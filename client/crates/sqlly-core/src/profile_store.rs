@@ -703,6 +703,8 @@ impl ExportedProfile {
             auto_wrap_rollback: self.auto_wrap_rollback,
             block_all_but_select: self.block_all_but_select,
             require_approved_changes: self.require_approved_changes,
+            // Not in the file: a shared connection cannot open files to AI.
+            ai_may_read_files: false,
             confirm_data_changes: self.confirm_data_changes,
             allow_unbounded_mutations: self.allow_unbounded_mutations,
             confirm_redis_flush_commands: true,
@@ -1337,6 +1339,28 @@ mod tests {
         assert!(saved.get("tls_direct").is_none());
         let old: crate::connection::ConnectionProfile = serde_json::from_value(saved).unwrap();
         assert!(!old.tls_direct);
+    }
+
+    /// A person turns it on for this computer. A file from someone else, or an
+    /// older one, does not.
+    #[test]
+    fn files_for_ai_are_never_exported_and_off_when_missing() {
+        let mut profile = sql_profile("duck", "/data/x.duckdb");
+        assert!(!profile.ai_may_read_files);
+        let saved = serde_json::to_value(&profile).unwrap();
+        assert!(saved.get("ai_may_read_files").is_none(), "{saved}");
+
+        profile.ai_may_read_files = true;
+        let saved = serde_json::to_value(&profile).unwrap();
+        let loaded: crate::connection::ConnectionProfile = serde_json::from_value(saved).unwrap();
+        assert!(loaded.ai_may_read_files);
+
+        let mut shared = serde_json::to_value(export_profile(&profile)).unwrap();
+        assert!(!shared.to_string().contains("ai_may_read_files"));
+        shared["ai_may_read_files"] = true.into();
+        if let Ok(read) = serde_json::from_value::<ExportedProfile>(shared) {
+            assert!(!read.into_profile().ai_may_read_files);
+        }
     }
 
     #[test]

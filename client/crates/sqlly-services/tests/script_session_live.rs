@@ -473,6 +473,7 @@ async fn a_mysql_dump_restores_under_another_name() {
     )
     .await
     .expect("dumps");
+    let path = report.saved_to.clone().expect("a file");
     let warnings: Vec<_> = report.warnings.iter().map(|w| w.fallback()).collect();
     assert_eq!(warnings.len(), 3 + usize::from(mariadb), "{warnings:?}");
     let left_out = if mariadb { ": ev, pk" } else { ": ev" };

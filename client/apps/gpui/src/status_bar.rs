@@ -158,12 +158,26 @@ impl ProductionChip {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransactionChip {
     pub pending: u32,
+    /// It is still on the server from before a tunnel edit.
+    pub on_earlier_server: bool,
+    /// Where it is open, when the tab points somewhere else by now.
+    pub elsewhere: Option<String>,
 }
 
 impl TransactionChip {
     pub fn label(&self) -> String {
+        if let Some(place) = &self.elsewhere {
+            return crate::localization::format(
+                "status_bar.transaction.pending_elsewhere",
+                &[("count", &self.pending.to_string()), ("place", place)],
+            );
+        }
         crate::localization::format(
-            "status_bar.transaction.pending",
+            if self.on_earlier_server {
+                "status_bar.transaction.pending_earlier_server"
+            } else {
+                "status_bar.transaction.pending"
+            },
             &[("count", &self.pending.to_string())],
         )
     }
@@ -444,6 +458,8 @@ pub fn resolve_transaction_chip(tab: Option<&crate::tabs::QueryTab>) -> Option<T
     }
     Some(TransactionChip {
         pending: tx.statements,
+        on_earlier_server: tx.on_earlier_server,
+        elsewhere: tx.elsewhere.then(|| tx.place()),
     })
 }
 
@@ -455,19 +471,25 @@ pub fn resolve_read_only_chip(
     now: sqlly_intel::query::safety::Instant,
 ) -> Option<ReadOnlyChip> {
     let profile = profile?;
-    if crate::mutation_review::SafetyFeatures::effective_for_profile(profile, store)
-        .require_approved_changes
-    {
+    let effective = crate::mutation_review::SafetyFeatures::effective_for_profile(profile, store);
+    if effective.require_approved_changes {
         return Some(ReadOnlyChip {
             unlocked_remaining: None,
             approved_changes_only: true,
         });
     }
-    if !profile.block_all_but_select {
+    if !effective.only_allow_select {
         return None;
     }
+    // An unlock lifts the connection's own rule only, not an inherited one.
+    let inherited = || {
+        let mut bare = profile.clone();
+        bare.block_all_but_select = false;
+        crate::mutation_review::SafetyFeatures::effective_for_profile(&bare, store)
+            .only_allow_select
+    };
     let unlocked_remaining = unlock
-        .filter(|u| u.is_active(now))
+        .filter(|u| u.is_active(now) && !inherited())
         .map(|u| u.remaining_label(now));
     Some(ReadOnlyChip {
         unlocked_remaining,
@@ -1712,21 +1734,20 @@ mod tests {
 
     #[test]
     fn transaction_chip_reflects_pending_count() {
-        use std::time::Instant;
-
-        use crate::tabs::ManualTxTabState;
-
-        let tx = ManualTxTabState {
-            begun_at: Instant::now(),
-            last_activity: Instant::now(),
-            statements: 2,
-            lost: false,
-        };
+        let mut tx = crate::tabs::ManualTxTabState::new(profile("My DB", "host", None), "t".into());
+        assert!(!tx.dirty());
+        tx.statements = 2;
         assert!(tx.dirty());
-        let chip = TransactionChip {
+        let mut chip = TransactionChip {
             pending: tx.statements,
+            on_earlier_server: tx.on_earlier_server,
+            elsewhere: None,
         };
         assert_eq!(chip.label(), "Manual · 2 pending");
+        chip.on_earlier_server = true;
+        assert_eq!(chip.label(), "Manual · 2 pending on the previous server");
+        chip.elsewhere = Some("Shop / sales".into());
+        assert_eq!(chip.label(), "Manual · 2 pending on Shop / sales");
     }
 
     #[test]
@@ -1751,6 +1772,32 @@ mod tests {
         for unlock in [None, Some(&unlock)] {
             let chip = resolve_read_only_chip(Some(&profile), &store, unlock, now).expect("chip");
             assert_eq!(chip.label(), "Approved changes only");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_read_only_chip_shows_an_inherited_select_only_rule() {
+        use sqlly_intel::query::safety::{UnlockWindow, WriteUnlock};
+        let db = sqlly_core::DatabaseType::Postgres;
+        let (_dir, _store, cases) = crate::mutation_review::select_only_cases(db);
+        let store = crate::connection::ConnectionStore::global();
+        let now = std::time::Instant::now();
+        let unlock = WriteUnlock::start(UnlockWindow::FiveMinutes, now);
+        for (from, mut profile, select_only) in cases {
+            if from == "switched on since" {
+                continue; // The status bar is given the saved connection.
+            }
+            let label = |profile: &ConnectionProfile, unlock| {
+                resolve_read_only_chip(Some(profile), store, unlock, now).map(|chip| chip.label())
+            };
+            let shown = select_only.then(|| "Read-only".to_string());
+            assert_eq!(label(&profile, None), shown, "{from}");
+            if from != "own" {
+                assert_eq!(label(&profile, Some(&unlock)), shown, "{from}");
+                profile.block_all_but_select = select_only;
+                assert_eq!(label(&profile, Some(&unlock)), shown, "{from} and own");
+            }
         }
     }
 

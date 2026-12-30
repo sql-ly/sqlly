@@ -698,6 +698,8 @@ mod tests {
             filter: None,
             filter_stage: None,
             rrf_rank_constant: None,
+            linear_vector_weight: None,
+            reranker: None,
         };
         let save = |name: &str, table: &str, version: Option<u64>| {
             let search = SavedSearch::new(

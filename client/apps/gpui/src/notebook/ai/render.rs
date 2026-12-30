@@ -442,6 +442,10 @@ fn consent_panel(
     for exclusion in &preview.excluded {
         let text = match exclusion {
             Exclusion::Credentials => t("notebook.ai.consent.excluded_credentials"),
+            Exclusion::HeldBackResult { cell } => crate::localization::format(
+                "notebook.ai.consent.excluded_result",
+                &[("cell_name", cell_label(view, cell))],
+            ),
             Exclusion::SensitiveParameter { name } => crate::localization::format(
                 "notebook.ai.consent.excluded_parameter",
                 &[("name", name.as_str())],
@@ -916,12 +920,35 @@ fn queries_panel(
                     ],
                 ),
             };
-            panel = panel
-                .child(small(line))
-                .child(mono(query.sql.clone(), Theme::text()));
+            panel = panel.child(small(line));
+            if refused_by_table_list(query.error.as_deref()) {
+                panel = panel.child(small(why_refused(query.error.as_deref())));
+            }
+            panel = panel.child(mono(query.sql.clone(), Theme::text()));
         }
     }
     panel.into_any_element()
+}
+
+/// Why the table lists refused a query, in the user's language.
+fn why_refused(error: Option<&str>) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    if error.is_some_and(sqlly_services::mcp::table_access::is_unreadable) {
+        return crate::mcp_settings::unreadable_text();
+    }
+    let _ = error;
+    t("notebook.ai.queries.table_list")
+}
+
+/// Whether the table lists refused a query. The browser has none.
+fn refused_by_table_list(error: Option<&str>) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    return error.is_some_and(sqlly_services::mcp::table_access::is_refusal);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = error;
+        false
+    }
 }
 
 /// Explain changes' two run pickers: what to compare (the last time this

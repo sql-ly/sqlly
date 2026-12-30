@@ -797,6 +797,7 @@ mod tests {
         let mut doc = NotebookDoc::new("t", &mut SeededIds(7));
         doc.cells = cells;
         NotebookContext {
+            held_back: Default::default(),
             masked: Default::default(),
             trust: TrustDecision::untrusted(&doc),
             doc,

@@ -315,6 +315,9 @@ impl NotebookView {
             .collect();
         self.forget_run_steps(&gone, cx);
         for id in &gone {
+            if let Some(results) = self.cells.get(id).and_then(|rt| rt.results.clone()) {
+                cx.emit(super::view::NotebookEvent::CellRemoved(results));
+            }
             let state = removed.remove(id);
             self.park(id.clone(), state);
         }

@@ -119,13 +119,16 @@ impl AppView {
                     .is_some_and(|tab| tab.is_tool_tab())
     }
 
-    /// The connection the status bar describes: none while the translator
-    /// or Fabric Studio is the active tab. Neither uses the active
-    /// connection, so the previous query tab's server, database and
+    /// The connection the status bar describes: none while the translator,
+    /// Fabric Studio, Report Servers or an access review is the active tab.
+    /// None of them uses the active connection, so the previous query tab's server, database and
     /// environment there would read as its own.
     pub(super) fn status_bar_profile(&self) -> Option<&ConnectionProfile> {
         if self.active_tab().is_some_and(|tab| {
-            tab.sql_to_kql.is_some() || tab.fabric_studio.is_some() || tab.is_report_servers()
+            tab.sql_to_kql.is_some()
+                || tab.fabric_studio.is_some()
+                || tab.is_report_servers()
+                || tab.access_review_view().is_some()
         }) {
             return None;
         }
@@ -159,6 +162,7 @@ impl AppView {
                 database: p.database.clone(),
             });
             tab.restored_connection_inert = tab.connection_target.is_some();
+            tab.connection_unchosen = true;
         }
         let database_type = active_kql
             .or(kusto.map(|p| p.database_type))

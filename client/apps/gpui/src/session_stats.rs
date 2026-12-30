@@ -45,33 +45,11 @@ pub fn wrap_mysql_session_stats(sql: &str) -> String {
     format!("SHOW SESSION STATUS LIKE 'Handler%';\n{body}\n;\nSHOW SESSION STATUS LIKE 'Handler%'")
 }
 
-/// The T-SQL sentinel: this session's cumulative work counters, reshaped to
-/// the same `Variable_name`/`Value` rows the filter consumes.
-fn tds_sentinel_sql() -> String {
-    let counters = [
-        ("cpu_time", "cpu_time"),
-        ("reads", "reads"),
-        ("writes", "writes"),
-        ("logical_reads", "logical_reads"),
-        ("row_count", "row_count"),
-        ("memory_usage_pages", "memory_usage"),
-    ];
-    counters
-        .iter()
-        .map(|(label, column)| {
-            format!(
-                "SELECT '{label}' AS [Variable_name], CAST({column} AS NVARCHAR(32)) AS [Value] FROM sys.dm_exec_sessions WHERE session_id = @@SPID"
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\nUNION ALL\n")
-}
-
 /// Wrap `sql` for SQL Server / Azure SQL. The sentinels ride in their own
 /// `GO` batches so a user script whose batches begin with batch-lead DDL
 /// (`CREATE PROCEDURE`, …) is left structurally untouched.
 pub fn wrap_tds_session_stats(sql: &str) -> String {
-    let sentinel = tds_sentinel_sql();
+    let sentinel = sqlly_intel::query::safety::session_counters_sql();
     format!("{sentinel}\nGO\n{sql}\nGO\n{sentinel}")
 }
 

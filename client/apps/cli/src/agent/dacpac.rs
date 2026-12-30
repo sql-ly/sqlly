@@ -1344,7 +1344,7 @@ fn connection_profile(
         ));
     }
     if writes {
-        super::connections::ensure_direct_writes(&profile)?;
+        super::connections::ensure_direct_writes(&store, &profile)?;
     }
     Ok((store, profile))
 }

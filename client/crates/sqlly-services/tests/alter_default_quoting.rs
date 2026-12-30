@@ -3,7 +3,7 @@
 //! #5059: `DEFAULT a` instead of `DEFAULT 'a'`), while expressions stay as
 //! typed.
 
-use sqlly_lang::sqlmodel::DatabaseType;
+use sqlly_lang::sqlmodel::{ConnectionKind, DatabaseType};
 use sqlly_services::alter::{
     ColumnDef, DraftColumn, RenderOptions, TableDraft, TableSnapshot, diff, render,
 };
@@ -57,7 +57,19 @@ fn draft_of(snapshot: &TableSnapshot) -> TableDraft {
 
 fn script(db: DatabaseType, snapshot: &TableSnapshot, draft: &TableDraft) -> String {
     let set = diff(snapshot, draft);
-    render(db, snapshot, draft, &set, &RenderOptions::default())
+    let mut draft = draft.clone();
+    if db.connection_kind() == ConnectionKind::MySqlWire {
+        // What `SHOW CREATE TABLE` says: a rebuilt column needs it.
+        let lines = snapshot
+            .columns
+            .iter()
+            .map(|c| format!("  `{}` {},\n", c.name, c.data_type));
+        let lines: String = lines.collect();
+        draft.source_ddl = Some(format!(
+            "CREATE TABLE `t` (\n{lines}  PRIMARY KEY (`id`)\n)"
+        ));
+    }
+    render(db, snapshot, &draft, &set, &RenderOptions::default())
         .expect("render")
         .sql
         .replace("\r\n", "\n")

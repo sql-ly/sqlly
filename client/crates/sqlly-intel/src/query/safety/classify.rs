@@ -533,10 +533,15 @@ const READ_LEADS: &[&str] = &[
 /// cannot rule out a second verb — pair it with a SELECT-only or compile-only
 /// execution when that matters. Statements chained with `->>` on Snowflake
 /// are several.
+///
+/// Callers put `EXPLAIN` or `DESCRIBE` in front of the text. DuckDB and libSQL
+/// take one statement at a time, and a change in parentheses is more than one
+/// there: `EXPLAIN ANALYZE WITH a AS (DELETE …) SELECT …` would run it.
 pub fn is_single_statement_for(db: DatabaseType, sql: &str) -> bool {
     let units = unit_views(sql, Destination::Engine(db));
     let chains = db.connection_kind() == sqlly_core::ConnectionKind::SnowflakeHttp;
     units.len() == 1
+        && !sqlly_lang::seclex::unit_holds_nested_change(sql, db)
         && units.iter().all(|u| {
             u.views.ambiguity().is_none()
                 && u.views.views.iter().all(|view| {

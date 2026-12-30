@@ -15,15 +15,41 @@ impl IndexLabView {
         }
         self.lane_inputs.clear();
         for lane in self.form.lanes.iter() {
+            let default_name = lane.id.clone();
+            let name = cx.new(|cx| {
+                let placeholder =
+                    crate::localization::input_placeholder_with(window, cx, move || {
+                        super::text::configuration_label(&default_name)
+                    });
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .default_value(&lane.name)
+            });
             let nprobes = text_input(cx, window, &lane.nprobes);
             let refine = text_input(cx, window, &lane.refine_factor);
             let ef = text_input(cx, window, &lane.ef);
             self.lane_inputs.push(LaneInputs {
                 id: lane.id.clone(),
+                name: name.clone(),
                 nprobes: nprobes.clone(),
                 refine: refine.clone(),
                 ef: ef.clone(),
             });
+            let name_id = lane.id.clone();
+            self._subscriptions.push(change_subscription(
+                &name,
+                window,
+                cx,
+                move |this, value, _cx| {
+                    if let Some(lane) = this.form.lanes.iter_mut().find(|lane| lane.id == name_id) {
+                        lane.name = value.to_owned();
+                    }
+                    this.validation = None;
+                    // The next run takes the new name. Finished results stay:
+                    // a name does not change what was measured.
+                    this.prepared = None;
+                },
+            ));
             let nprobes_id = lane.id.clone();
             self._subscriptions.push(change_subscription(
                 &nprobes,

@@ -26,6 +26,7 @@ Commands:
   notebook         Run, check, compare, schedule and export notebooks (.sqllynb, .sqlnb.json, .ipynb)
   migration-check  Prove that a migrated database holds the same data as the original: compare whole databases across engines and write a sign-off report
   security-sim     Explain database permissions, run multi-tenant policy scenarios, and export redacted security reviews
+  access-review    Collect who can access what, compare it with last time, record decisions and write audit evidence
   migrate-ads      Show what would come over from Azure Data Studio, and what would not. Reads only
   profiler         Watch the statements a SQL Server is running, and read saved captures
   mcp              Model Context Protocol server over stdio or Streamable HTTP/SSE for external coding agents (Claude Code, Cursor, …). Read-only by default; policy file under Settings ▸ AI ▸ MCP. Never prints secrets; logs go to stderr only
@@ -36,4 +37,4 @@ Options:
   -h, --help     Print help
   -V, --version  Print version
 
-Exit codes: 0 ok, 1 error, 2 usage, 3 policy refused, 4 suite gate/assertion failed, 5 project invalid, 130 cancelled. Pass --json for a machine-readable envelope on stdout.
+Exit codes: 0 ok, 1 error, 2 usage, 3 policy refused, 4 suite gate, assertion or access change failed, 5 project invalid or access review incomplete, 130 cancelled. Pass --json for a machine-readable envelope on stdout.

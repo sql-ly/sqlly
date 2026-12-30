@@ -779,7 +779,12 @@ fn rust_header(
         writeln!(code, "// {comment}").expect("writing to a String cannot fail");
     }
     if let Some(meta) = &config.reranker_metadata {
-        writeln!(code, "// {}", reranker_comment(meta)).expect("writing to a String cannot fail");
+        writeln!(
+            code,
+            "// {}\n// This Rust example does not call the reranker: its rows are in fused order.",
+            reranker_comment(meta)
+        )
+        .expect("writing to a String cannot fail");
     }
     code.push_str("// Stable identity: _rowid at the resolved dataset version.\n// Runtime execution was not performed by SQLLY's code generator.\n");
     code

@@ -111,11 +111,15 @@ where
 }
 
 /// The error a native driver's `execute_on_client` returns when the client's
-/// connection was already gone before the server answered anything for this
-/// run: a reset or closed socket, an end-of-file on the first read, a TLS
-/// failure on a stale socket, or a connection the server had already
-/// terminated. No statement of the run started, so a pooled caller may
-/// rerun it on a fresh connection.
+/// connection was gone before the server answered anything for this run: a
+/// reset or closed socket, an end-of-file on the first read, a TLS failure on
+/// a stale socket, or a connection the server had already terminated.
+///
+/// PostgreSQL and Redshift raise it only when nothing was sent, so a pooled
+/// caller may rerun the text on a fresh connection. SQL Server and MySQL
+/// cannot tell: the server may have received the text and run it, so only a
+/// certain read may be rerun
+/// (`sqlly_intel::query::safety::is_certain_read`).
 ///
 /// Every other failure (a server error such as permission denied, a syntax
 /// error or a constraint violation, a policy refusal, a failure once the
@@ -128,7 +132,17 @@ pub fn connection_lost(detail: impl std::fmt::Display) -> sqlly_core::StudioErro
     ))
 }
 
-/// Whether an `execute_on_client` error is [`connection_lost`]. The
+/// The same for a connection that broke after the statement was sent
+/// (PostgreSQL), or in the middle of the answer: the statement may have run.
+/// By then the run has published an event, so no caller repeats it.
+pub fn connection_lost_after_sending(detail: impl std::fmt::Display) -> sqlly_core::StudioError {
+    sqlly_core::StudioError::Connection(format!(
+        "the connection was lost before the statement had finished: {detail}"
+    ))
+}
+
+/// Whether an `execute_on_client` error is [`connection_lost`] or
+/// [`connection_lost_after_sending`]. The
 /// execute paths of the pooled drivers raise
 /// [`sqlly_core::StudioError::Connection`] for nothing else (connect-time
 /// errors come from `open_client`, never from a run). SQLite, DuckDB and
@@ -158,6 +172,17 @@ pub struct QueryStreamer<'a> {
 impl<'a> QueryStreamer<'a> {
     /// Publish `QueryStarted` and hand back the streamer.
     pub fn begin(events: &'a EventBus, rows_tx: Option<&'a RowSender>) -> StudioResult<Self> {
+        Self::begin_at(events, rows_tx, Instant::now())
+    }
+
+    /// [`Self::begin`] for a driver that can only publish once the server has
+    /// answered: `started` is when it sent the batch, so the elapsed time
+    /// covers the wait for that first answer.
+    pub fn begin_at(
+        events: &'a EventBus,
+        rows_tx: Option<&'a RowSender>,
+        started: Instant,
+    ) -> StudioResult<Self> {
         let session_id = SessionId::new();
         events.publish(EventPayload::QueryStarted {
             session_id: session_id.clone(),
@@ -166,7 +191,7 @@ impl<'a> QueryStreamer<'a> {
             events,
             rows_tx,
             session_id,
-            started: Instant::now(),
+            started,
             result_set_index: 0,
             current_result_set: None,
             current_row_count: 0,

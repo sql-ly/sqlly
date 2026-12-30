@@ -12,6 +12,7 @@ use sqlly_lance::search_modes::{
     FullTextSearchRequest, FusionStrategy, HybridSearchRequest, ReciprocalRankFusion,
 };
 use sqlly_lance::{DistanceMetric, IndexList, IndexMetadata, SearchMode, SearchRequest};
+use sqlly_retrieval::RerankerMetadata;
 use sqlly_services::retrieval_lab::saved_search::{
     SavedFilterStage, SavedSearch, SavedSearchConfig, SavedSearchInputs, SavedSearchMode,
 };
@@ -88,6 +89,23 @@ impl PlaygroundRerankerProvider {
             Self::Jina => Some("JINA_API_KEY"),
             Self::None | Self::BgeLocal | Self::CrossEncoderCompatible => None,
         }
+    }
+
+    /// The provider name copied code and saved searches store.
+    pub fn stored_name(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Cohere => Some("cohere"),
+            Self::Jina => Some("jina"),
+            Self::BgeLocal => Some("bge"),
+            Self::CrossEncoderCompatible => Some("cross_encoder"),
+        }
+    }
+
+    pub fn from_stored_name(name: &str) -> Option<Self> {
+        PLAYGROUND_RERANKER_PROVIDERS
+            .into_iter()
+            .find(|provider| provider.stored_name() == Some(name))
     }
 
     pub fn label_key(self) -> &'static str {
@@ -240,14 +258,7 @@ pub fn stage_semantics_key(stage: FilterStage) -> &'static str {
     }
 }
 
-pub fn metric_label(metric: DistanceMetric) -> &'static str {
-    match metric {
-        DistanceMetric::L2 => "L2",
-        DistanceMetric::Cosine => "Cosine",
-        DistanceMetric::Dot => "Dot",
-        DistanceMetric::Hamming => "Hamming",
-    }
-}
+pub(in crate::lance) use crate::lance::view_support::metric_label;
 
 /// The same recognition rule `sqlly-lance` applies before a full-text search.
 pub fn is_full_text_index(index: &IndexMetadata) -> bool {
@@ -289,7 +300,7 @@ pub fn full_text_columns(indexes: Option<&IndexList>) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IndexMetric {
     Known(DistanceMetric),
-    /// A metric the search form cannot run (for example Hamming).
+    /// A metric a float vector column cannot use (for example Hamming).
     Other(String),
     /// The index details do not name a metric (older indices report `{}`).
     Unreported,
@@ -320,6 +331,8 @@ pub enum MetricNote {
     NotUsed,
     /// Exact search compares every row, so every metric is valid.
     ExactAll,
+    /// A binary vector column compares bits, so only Hamming applies.
+    BinaryColumn,
     /// The index list has not loaded (or failed); nothing is hidden.
     IndexesUnknown,
     /// No vector index covers the column; the search runs as a flat scan.
@@ -351,7 +364,26 @@ impl MetricChoice {
     }
 }
 
-/// The metrics the playground offers for this column, mode and execution.
+/// [`compatible_metrics`], except that a binary vector column always and
+/// only offers Hamming in the modes that search vectors.
+pub fn column_metrics(
+    binary: bool,
+    indexes: Option<&IndexList>,
+    column: Option<&str>,
+    execution: SearchMode,
+    mode: PlaygroundMode,
+) -> MetricChoice {
+    if binary && mode.uses_vector() {
+        return MetricChoice {
+            allowed: vec![DistanceMetric::Hamming],
+            hidden: Vec::new(),
+            note: MetricNote::BinaryColumn,
+        };
+    }
+    compatible_metrics(indexes, column, execution, mode)
+}
+
+/// The metrics the playground offers for this float column, mode and execution.
 /// Exact search accepts every metric; approximate search only the metric
 /// the column's vector index was built with, when the index reports it.
 pub fn compatible_metrics(
@@ -438,6 +470,10 @@ pub enum PlaygroundError {
     RerankerEndpoint,
     RerankerModel,
     RerankerApiKey,
+    RerankerTopN,
+    /// The endpoint address holds a password or key, which must not be
+    /// written to a file or copied code.
+    RerankerEndpointSecret,
 }
 
 impl PlaygroundError {
@@ -453,6 +489,10 @@ impl PlaygroundError {
             Self::RerankerEndpoint => "lance.search.playground.error_reranker_endpoint",
             Self::RerankerModel => "lance.search.playground.error_reranker_model",
             Self::RerankerApiKey => "lance.search.playground.error_reranker_api_key",
+            Self::RerankerTopN => "lance.search.playground.error_reranker_top_n",
+            Self::RerankerEndpointSecret => {
+                "lance.search.playground.error_reranker_endpoint_secret"
+            }
         }
     }
 }
@@ -471,6 +511,8 @@ pub struct PlaygroundDraft {
     pub reranker_provider: PlaygroundRerankerProvider,
     pub reranker_model: String,
     pub reranker_endpoint: String,
+    /// How many reranked rows to keep; empty keeps Top K.
+    pub reranker_top_n: String,
     /// Session-only reranker API key; never persisted in saved search JSON.
     pub reranker_api_key: String,
 }
@@ -489,12 +531,47 @@ impl Default for PlaygroundDraft {
             reranker_provider: PlaygroundRerankerProvider::None,
             reranker_model: String::new(),
             reranker_endpoint: String::new(),
+            reranker_top_n: String::new(),
             reranker_api_key: String::new(),
         }
     }
 }
 
+/// `true` when an address carries a user name, a password or a query
+/// parameter named like a key.
+fn endpoint_holds_secret(endpoint: &str) -> bool {
+    let Ok(url) = url::Url::parse(endpoint) else {
+        return false;
+    };
+    !url.username().is_empty()
+        || url.password().is_some()
+        || url.query_pairs().any(|(name, _)| {
+            let name = name.to_ascii_lowercase();
+            [
+                "key",
+                "token",
+                "secret",
+                "password",
+                "sig",
+                "auth",
+                "credential",
+            ]
+            .iter()
+            .any(|part| name.contains(part))
+        })
+}
+
 impl PlaygroundDraft {
+    /// The hybrid settings as they can be saved: an invalid one is an error
+    /// rather than being left out of the file.
+    pub fn check_saveable(&self) -> Result<(), PlaygroundError> {
+        if self.mode == PlaygroundMode::Hybrid {
+            self.fusion()?;
+            self.reranker_metadata()?;
+        }
+        Ok(())
+    }
+
     /// Keeps the chosen text column only while it still has an FTS index.
     pub fn set_full_text_columns(&mut self, columns: &[String]) {
         if self
@@ -570,6 +647,68 @@ impl PlaygroundDraft {
         }
     }
 
+    /// Switches to another reranker. The key, address and model all belong to
+    /// the provider they were entered for, so none of them carries over.
+    pub fn switch_reranker(&mut self, provider: PlaygroundRerankerProvider) {
+        self.reranker_provider = provider;
+        self.reranker_api_key.clear();
+        self.reranker_endpoint = provider.default_endpoint().to_owned();
+        self.reranker_model = provider.default_model().to_owned();
+    }
+
+    /// How many reranked rows to keep, `None` when left empty.
+    pub fn reranker_top_n(&self) -> Result<Option<usize>, PlaygroundError> {
+        let raw = self.reranker_top_n.trim();
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        raw.parse::<usize>()
+            .ok()
+            .filter(|value| *value > 0)
+            .map(Some)
+            .ok_or(PlaygroundError::RerankerTopN)
+    }
+
+    /// The reranker's endpoint and model, with the provider's defaults for
+    /// the ones left empty.
+    fn reranker_target(&self) -> Result<(String, String), PlaygroundError> {
+        let or_default = |typed: &str, default: &'static str| {
+            let typed = typed.trim();
+            let chosen = if typed.is_empty() { default } else { typed };
+            chosen.to_owned()
+        };
+        let endpoint = or_default(
+            &self.reranker_endpoint,
+            self.reranker_provider.default_endpoint(),
+        );
+        if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
+            return Err(PlaygroundError::RerankerEndpoint);
+        }
+        let model = or_default(&self.reranker_model, self.reranker_provider.default_model());
+        if model.is_empty() {
+            return Err(PlaygroundError::RerankerModel);
+        }
+        Ok((endpoint, model))
+    }
+
+    /// The reranker as copied code and saved searches describe it: never
+    /// the API key, and no error when the key is missing.
+    pub fn reranker_metadata(&self) -> Result<Option<RerankerMetadata>, PlaygroundError> {
+        let Some(provider) = self.reranker_provider.stored_name() else {
+            return Ok(None);
+        };
+        let (endpoint, model) = self.reranker_target()?;
+        if endpoint_holds_secret(&endpoint) {
+            return Err(PlaygroundError::RerankerEndpointSecret);
+        }
+        Ok(Some(RerankerMetadata {
+            provider: provider.to_owned(),
+            model,
+            endpoint: Some(endpoint),
+            top_n: self.reranker_top_n()?,
+        }))
+    }
+
     /// Builds an `sqlly_ai::rerank::RerankConfig` when a reranker provider is
     /// selected. Falls back to the provider's standard environment variable
     /// (`COHERE_API_KEY` / `JINA_API_KEY`) when the masked input is blank.
@@ -577,28 +716,7 @@ impl PlaygroundDraft {
         let Some(provider) = self.reranker_provider.ai_provider() else {
             return Ok(None);
         };
-        let endpoint = {
-            let trimmed = self.reranker_endpoint.trim();
-            if trimmed.is_empty() {
-                provider.default_endpoint().to_owned()
-            } else {
-                trimmed.to_owned()
-            }
-        };
-        if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
-            return Err(PlaygroundError::RerankerEndpoint);
-        }
-        let model = {
-            let trimmed = self.reranker_model.trim();
-            if trimmed.is_empty() {
-                provider.default_model().to_owned()
-            } else {
-                trimmed.to_owned()
-            }
-        };
-        if model.is_empty() {
-            return Err(PlaygroundError::RerankerModel);
-        }
+        let (endpoint, model) = self.reranker_target()?;
         let api_key = {
             let trimmed = self.reranker_api_key.trim();
             if !trimmed.is_empty() {
@@ -713,6 +831,14 @@ pub fn saved_config(draft: &PlaygroundDraft, vector: &VectorSnapshot) -> SavedSe
         rrf_rank_constant: (mode == PlaygroundMode::Hybrid)
             .then(|| draft.rank_constant().ok())
             .flatten(),
+        linear_vector_weight: (mode == PlaygroundMode::Hybrid
+            && draft.fusion_strategy == PlaygroundFusionStrategy::Linear)
+            .then(|| draft.linear_vector_weight().ok())
+            .flatten(),
+        reranker: (mode == PlaygroundMode::Hybrid)
+            .then(|| draft.reranker_metadata().ok())
+            .flatten()
+            .flatten(),
     }
 }
 
@@ -757,6 +883,11 @@ pub struct LoadedSearch {
 pub fn load_saved(search: &SavedSearch, rerun: RerunVersion) -> LoadedSearch {
     let config = &search.config;
     let inputs = search.inputs.as_ref();
+    let defaults = PlaygroundDraft::default();
+    let reranker = config.reranker.as_ref().and_then(|reranker| {
+        PlaygroundRerankerProvider::from_stored_name(&reranker.provider)
+            .map(|provider| (provider, reranker))
+    });
     let draft = PlaygroundDraft {
         mode: config.mode,
         text_query: inputs
@@ -769,7 +900,27 @@ pub fn load_saved(search: &SavedSearch, rerun: RerunVersion) -> LoadedSearch {
             .rrf_rank_constant
             .unwrap_or(DEFAULT_RRF_RANK_CONSTANT)
             .to_string(),
-        ..PlaygroundDraft::default()
+        fusion_strategy: if config.linear_vector_weight.is_some() {
+            PlaygroundFusionStrategy::Linear
+        } else {
+            PlaygroundFusionStrategy::Rrf
+        },
+        vector_weight: config
+            .linear_vector_weight
+            .map_or(defaults.vector_weight, |weight| weight.to_string()),
+        reranker_provider: reranker
+            .map_or(PlaygroundRerankerProvider::None, |(provider, _)| provider),
+        reranker_model: reranker
+            .map(|(_, reranker)| reranker.model.clone())
+            .unwrap_or_default(),
+        reranker_endpoint: reranker
+            .and_then(|(_, reranker)| reranker.endpoint.clone())
+            .unwrap_or_default(),
+        reranker_top_n: reranker
+            .and_then(|(_, reranker)| reranker.top_n)
+            .map(|top_n| top_n.to_string())
+            .unwrap_or_default(),
+        reranker_api_key: String::new(),
     };
     let vector_json = inputs
         .and_then(|inputs| inputs.vector.as_ref())

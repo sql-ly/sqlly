@@ -178,7 +178,7 @@ impl LanceMenuFacts {
 pub fn profile_writable(profile: &ConnectionProfile) -> bool {
     !(profile.selects_only()
         || profile.enforce_read_only
-        || crate::mutation_review::requires_approved_changes(profile))
+        || crate::mutation_review::direct_write_refusal(profile).is_some())
 }
 
 /// The first loaded column whose name marks it as a media or source path.

@@ -40,7 +40,9 @@ pub mod tools;
 #[cfg(test)]
 mod catalog_tests;
 #[cfg(test)]
-mod eval_tests;
+pub(crate) mod eval_tests;
+#[cfg(test)]
+mod file_tests;
 
 pub use agent::{
     INSTRUCTIONS_ECHOED_DETAIL, NO_MODEL_DETAIL, NotebookAgentEvent, is_stub_provider,

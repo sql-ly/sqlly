@@ -101,6 +101,11 @@ impl Focusable for SecuritySimulatorView {
 }
 
 impl SecuritySimulatorView {
+    /// The connection this simulator reads. It stays the same for as long as the tab is open.
+    pub fn profile(&self) -> Option<&ConnectionProfile> {
+        self.tool_ctx.as_ref().map(|ctx| &ctx.profile)
+    }
+
     pub fn new(
         tool_ctx: Option<ToolDialogContext>,
         production_locked: bool,

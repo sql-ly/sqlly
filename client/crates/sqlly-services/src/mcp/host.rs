@@ -30,7 +30,8 @@ mod imp {
     use crate::mcp::rate_limit::{RateClass, RateLimiter};
     use crate::mcp::rules::{FileRules, MASKED, RulesSource};
     use crate::mcp::store_view::{StoreView, hydrate_profile};
-    use crate::mcp::table_policy::TablePolicy;
+    use crate::mcp::table_catalog::{TableLists, rows_of};
+    use crate::mcp::table_policy::{Place, TablePolicy, TableRules};
     use crate::mcp::windowing::{
         McpWarehouseStats, WindowSpec, Windowed, clamp_limit, render_table,
     };
@@ -201,7 +202,7 @@ mod imp {
         pub database: String,
         pub masking: MaskingRules,
         pub tenant: TenantScopePolicy,
-        pub tables: TablePolicy,
+        pub tables: TableRules,
         pub pii: PiiPolicy,
     }
 
@@ -235,6 +236,7 @@ mod imp {
         /// of them.
         proposed: Mutex<Vec<Uuid>>,
         pub(in crate::mcp) schemas: crate::mcp::explore::SchemaCache,
+        pub(in crate::mcp) lists: TableLists,
     }
 
     impl McpHost {
@@ -261,6 +263,7 @@ mod imp {
         ) -> Self {
             let policy_loaded = policy.load();
             Self {
+                lists: TableLists::new(&services),
                 services,
                 store,
                 policy,
@@ -388,43 +391,35 @@ mod imp {
             Some(format!("[break-glass: {}]", grant.reason))
         }
 
-        pub(in crate::mcp) fn check_table_allowed(
-            tp: &TablePolicy,
-            table: &str,
-        ) -> Result<(), String> {
-            if tp.is_empty() {
-                return Ok(());
+        pub(in crate::mcp) fn table_rules(
+            &self,
+            policy: &McpPolicy,
+            profile: &ConnectionProfile,
+        ) -> TableRules {
+            TableRules {
+                policy: self.effective_table_policy(policy, profile.id.0),
+                place: Place::of(profile.database_type, profile.database.as_deref()),
             }
-            let (schema_opt, bare) = split_schema_object(table);
-            if !tp.allows_table(schema_opt, bare) {
-                return Err(format!(
-                    "refused: table `{table}` is denied by the MCP table policy"
-                ));
-            }
-            Ok(())
         }
 
-        pub(in crate::mcp) fn check_sql_tables_allowed(
-            tp: &TablePolicy,
+        /// Refuse a table that a tool was given by name, if the lists deny it.
+        pub(in crate::mcp) async fn check_table_allowed(
+            &self,
+            tp: &TableRules,
+            profile: &ConnectionProfile,
+            table: &str,
+        ) -> Result<(), String> {
+            self.lists.check_table(tp, profile, table).await
+        }
+
+        /// Refuse a statement that names a table the lists deny, or may do so.
+        pub(in crate::mcp) async fn check_sql_tables_allowed(
+            &self,
+            tp: &TableRules,
+            profile: &ConnectionProfile,
             sql: &str,
         ) -> Result<(), String> {
-            if tp.is_empty() {
-                return Ok(());
-            }
-            for (schema_opt, table_name) in
-                crate::mcp::table_policy::extract_table_references_from_sql(sql)
-            {
-                if !tp.allows_table(schema_opt.as_deref(), &table_name) {
-                    let full = match &schema_opt {
-                        Some(s) => format!("{s}.{table_name}"),
-                        None => table_name.clone(),
-                    };
-                    return Err(format!(
-                        "refused: table `{full}` is denied by the MCP table policy"
-                    ));
-                }
-            }
-            Ok(())
+            self.lists.check_sql(tp, profile, sql).await
         }
 
         fn sync_rate_limiter(&self, policy: &McpPolicy) {
@@ -446,6 +441,8 @@ mod imp {
 
         fn check_rate_limit_n(&self, class: RateClass, n: u32) -> Result<(), String> {
             let policy = self.policy.load();
+            // Its limits are not known then, and waiting does not help.
+            policy.readable()?;
             self.sync_rate_limiter(&policy);
             let now = Instant::now();
             let limiter = self.rate_limits.lock().unwrap();
@@ -710,6 +707,8 @@ mod imp {
                 self.check_rate_limit(RateClass::Query)?;
                 let store = self.store.load()?;
                 let policy = self.policy.load();
+                // It can lock connections, too.
+                policy.readable()?;
                 let out = self
                     .visible_connections(&store)
                     .into_iter()
@@ -762,18 +761,7 @@ mod imp {
             self.audited("list_databases", Some(connection), None, None, async {
                 self.check_rate_limit(RateClass::Query)?;
                 let profile = self.resolve_runtime_profile_without_database(connection)?;
-                let names: Vec<String> = if crate::mcp::broker::needs_app(&profile) {
-                    self.databases_through_app(&profile).await?
-                } else {
-                    self.services
-                        .connections
-                        .list_databases(&profile)
-                        .await
-                        .map_err(|error| error.to_string())?
-                        .into_iter()
-                        .map(|db| db.name)
-                        .collect()
-                };
+                let names = self.lists.database_names(&profile).await?;
                 if names.is_empty() {
                     Ok(("(no databases)".into(), Some(0)))
                 } else {
@@ -794,7 +782,7 @@ mod imp {
                 let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                let tp = self.effective_table_policy(&policy, profile.id.0);
+                let tp = self.table_rules(&policy, &profile);
                 let schemas: Vec<String> = self
                     .services
                     .metadata
@@ -830,9 +818,9 @@ mod imp {
                     let policy = self.policy.load();
                     let (profile, db, _) =
                         self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                    let tp = self.effective_table_policy(&policy, profile.id.0);
+                    let tp = self.table_rules(&policy, &profile);
                     if let Some(t) = table.map(str::trim).filter(|t| !t.is_empty()) {
-                        Self::check_table_allowed(&tp, t)?;
+                        self.check_table_allowed(&tp, &profile, t).await?;
                     }
                     let text = self.format_relationships(&profile, &db, table, &tp).await?;
                     Ok((text, None))
@@ -846,7 +834,7 @@ mod imp {
             profile: &ConnectionProfile,
             db: &str,
             table: Option<&str>,
-            tp: &TablePolicy,
+            tp: &TableRules,
         ) -> Result<String, String> {
             let fks = match self.services.metadata.list_foreign_keys(profile, db).await {
                 Ok(fks) => fks,
@@ -954,9 +942,15 @@ mod imp {
                         "refused: get_sample_rows is only supported on SQL connections".into(),
                     );
                 }
-                let tp = self.effective_table_policy(&policy, profile.id.0);
-                Self::check_table_allowed(&tp, table)?;
-                let sql = build_sample_rows_sql(profile.database_type, table, row_limit)?;
+                let tp = self.table_rules(&policy, &profile);
+                self.check_table_allowed(&tp, &profile, table).await?;
+                let sql = if profile.database_type.is_kql() {
+                    let kql = build_sample_rows_kql(profile.database.as_deref(), table, row_limit)?;
+                    self.check_sql_tables_allowed(&tp, &profile, &kql).await?;
+                    kql
+                } else {
+                    build_sample_rows_sql(profile.database_type, table, row_limit)?
+                };
                 let (columns, mut rows, more) = self
                     .collect_readonly_rows(&profile, &sql, row_limit)
                     .await?;
@@ -1011,8 +1005,8 @@ mod imp {
                     if profile.database_type.is_command_engine() {
                         return Err("refused: explain_query is not supported on this engine".into());
                     }
-                    let tp = self.effective_table_policy(&policy, profile.id.0);
-                    Self::check_sql_tables_allowed(&tp, sql)?;
+                    let tp = self.table_rules(&policy, &profile);
+                    self.check_sql_tables_allowed(&tp, &profile, sql).await?;
                     let classification = classify_select_only_for(profile.database_type, sql);
                     if !classification.select_only {
                         let reason = classification
@@ -1134,7 +1128,7 @@ mod imp {
                                 .into(),
                         );
                     }
-                    let tp = self.effective_table_policy(&policy, profile.id.0);
+                    let tp = self.table_rules(&policy, &profile);
                     let pii_policy = self.effective_pii_policy(&policy, bg.is_some());
                     if self.rules.tenant_scope(&profile.server, &db).fail_closed {
                         return Err(
@@ -1182,11 +1176,13 @@ mod imp {
                         }
                     });
 
-                    let search_future = crate::database_search::run_search(
+                    let may_read = |schema: Option<&str>, table: &str| tp.allows_table(schema, table);
+                    let search_future = crate::database_search::run_search_in(
                         &self.services,
                         &profile,
                         &db,
                         &options,
+                        &may_read,
                         progress_tx,
                         cancel,
                     );
@@ -1201,7 +1197,11 @@ mod imp {
                             let _ = progress_task.await;
                             match res {
                                 Ok(Ok(summary)) => summary,
-                                Ok(Err(error)) => return Err(error.to_string()),
+                                // Which table it was about is not known.
+                                Ok(Err(error)) => {
+                                    let error = error.to_string();
+                                    return Err(self.error_for_agent(&profile, "SELECT *", error));
+                                }
                                 Err(_) => {
                                     cancel_for_timeout.cancel();
                                     let text = "0 hits (search timed out after 30s)".to_string();
@@ -1279,24 +1279,32 @@ mod imp {
                     }
                     let count = lines.len();
                     let truncated = total_hits > max_hits_cap || summary.truncated_tables;
+                    let errors: Vec<(String, String)> = summary
+                        .errors
+                        .into_iter()
+                        .map(|failed| {
+                            let told = self.error_for_agent(&profile, &failed.sql, failed.message);
+                            (failed.table, told)
+                        })
+                        .collect();
                     let structured = json!({
                         "value": needle,
                         "tables_searched": summary.tables_searched,
                         "total_hits": total_hits,
                         "truncated": truncated,
                         "hits": hits_json,
-                        "errors": summary.errors.iter().map(|(t, e)| json!({"table": t, "error": e})).collect::<Vec<_>>(),
+                        "errors": errors.iter().map(|(t, e)| json!({"table": t, "error": e})).collect::<Vec<_>>(),
                         "masked_columns": masked_cols,
                         "masked_cells": masked_cells,
                     });
                     if lines.is_empty() {
-                        let err_note = if summary.errors.is_empty() {
+                        let err_note = if errors.is_empty() {
                             String::new()
                         } else {
-                            let first = &summary.errors[0];
+                            let first = &errors[0];
                             format!(
                                 " ({} table errors; first: {}: {})",
-                                summary.errors.len(),
+                                errors.len(),
                                 first.0,
                                 first.1
                             )
@@ -1349,7 +1357,7 @@ mod imp {
                 let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, None, Purpose::Read)?;
-                let tp = self.effective_table_policy(&policy, profile.id.0);
+                let tp = self.table_rules(&policy, &profile);
                 let text = self
                     .build_schema_context(&profile, &db, None, 2_000, &tp)
                     .await?;
@@ -1368,8 +1376,8 @@ mod imp {
                 let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, None, Purpose::Read)?;
-                let tp = self.effective_table_policy(&policy, profile.id.0);
-                Self::check_table_allowed(&tp, table)?;
+                let tp = self.table_rules(&policy, &profile);
+                self.check_table_allowed(&tp, &profile, table).await?;
                 let host = self.tool_host(profile.clone());
                 let columns = host.get_columns(table).await?;
                 let relationships = self
@@ -1394,8 +1402,8 @@ mod imp {
                 let policy = self.policy.load();
                 let (profile, db, bg) =
                     self.resolve_runtime_profile_ex(connection, None, Purpose::Read)?;
-                let tp = self.effective_table_policy(&policy, profile.id.0);
-                Self::check_table_allowed(&tp, table)?;
+                let tp = self.table_rules(&policy, &profile);
+                self.check_table_allowed(&tp, &profile, table).await?;
                 let pii_policy = self.effective_pii_policy(&policy, bg.is_some());
                 let out = self
                     .build_table_profile_output(
@@ -1423,8 +1431,8 @@ mod imp {
                 let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, None, Purpose::Read)?;
-                let tp = self.effective_table_policy(&policy, profile.id.0);
-                Self::check_table_allowed(&tp, object)?;
+                let tp = self.table_rules(&policy, &profile);
+                self.check_table_allowed(&tp, &profile, object).await?;
                 let text = self.fetch_object_ddl(&profile, &db, object, None).await?;
                 Ok((text, None))
             })
@@ -1501,8 +1509,8 @@ mod imp {
                         right_database,
                         Purpose::Read,
                     )?;
-                    let left_tp = self.effective_table_policy(&policy, left_profile.id.0);
-                    let right_tp = self.effective_table_policy(&policy, right_profile.id.0);
+                    let left_tp = self.table_rules(&policy, &left_profile);
+                    let right_tp = self.table_rules(&policy, &right_profile);
                     let left_label = format!("{left_connection}/{left_db}");
                     let right_label = format!("{right_connection}/{right_db}");
                     control.report(0, Some(3), format!("Snapshotting {left_label}"));
@@ -1640,10 +1648,12 @@ mod imp {
                         right_database,
                         Purpose::Read,
                     )?;
-                    let left_tp = self.effective_table_policy(&policy, left_profile.id.0);
-                    let right_tp = self.effective_table_policy(&policy, right_profile.id.0);
-                    Self::check_table_allowed(&left_tp, left_table)?;
-                    Self::check_table_allowed(&right_tp, right_table)?;
+                    let left_tp = self.table_rules(&policy, &left_profile);
+                    let right_tp = self.table_rules(&policy, &right_profile);
+                    self.check_table_allowed(&left_tp, &left_profile, left_table)
+                        .await?;
+                    self.check_table_allowed(&right_tp, &right_profile, right_table)
+                        .await?;
 
                     let cap = max_rows.clamp(1, 1_000);
                     let left_sql = build_ordered_select_sql(
@@ -1798,8 +1808,8 @@ mod imp {
                 let policy = self.policy.load();
                 let (profile, db, bg) =
                     self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                let tp = self.effective_table_policy(&policy, profile.id.0);
-                Self::check_table_allowed(&tp, table)?;
+                let tp = self.table_rules(&policy, &profile);
+                self.check_table_allowed(&tp, &profile, table).await?;
                 let pii_policy = self.effective_pii_policy(&policy, bg.is_some());
                 let limit = sample_limit.clamp(10, 2_000);
                 let out = self
@@ -1848,9 +1858,9 @@ mod imp {
                     let policy = self.policy.load();
                     let (profile, _, _) =
                         self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                    let tp = self.effective_table_policy(&policy, profile.id.0);
-                    Self::check_sql_tables_allowed(&tp, baseline_sql)?;
-                    Self::check_sql_tables_allowed(&tp, candidate_sql)?;
+                    let tp = self.table_rules(&policy, &profile);
+                    self.check_sql_tables_allowed(&tp, &profile, baseline_sql).await?;
+                    self.check_sql_tables_allowed(&tp, &profile, candidate_sql).await?;
                     sqlly_intel::query::safety::check_connection_policy_for(
                         &profile,
                         baseline_sql,
@@ -1972,9 +1982,9 @@ mod imp {
                 let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                let tp = self.effective_table_policy(&policy, profile.id.0);
+                let tp = self.table_rules(&policy, &profile);
                 if let Some(t) = table.map(str::trim).filter(|t| !t.is_empty()) {
-                    Self::check_table_allowed(&tp, t)?;
+                    self.check_table_allowed(&tp, &profile, t).await?;
                 }
                 let tables_raw = self
                     .services
@@ -2036,10 +2046,12 @@ mod imp {
                     .unwrap_or_default();
                 let mut fks = Vec::new();
                 for fk in raw_fks {
-                    if !tp.allows_table(
-                        (!fk.from_schema.is_empty()).then_some(fk.from_schema.as_str()),
-                        &fk.from_table,
-                    ) {
+                    let shown = |schema: &str, table: &str| {
+                        tp.allows_table((!schema.is_empty()).then_some(schema), table)
+                    };
+                    if !shown(&fk.from_schema, &fk.from_table)
+                        || !shown(&fk.to_schema, &fk.to_table)
+                    {
                         continue;
                     }
                     let from_table = if fk.from_schema.is_empty() {
@@ -2115,11 +2127,15 @@ mod imp {
                     self.check_rate_limit(RateClass::Query)?;
                     let (profile, db, _) =
                         self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
+                    let tp = self.table_rules(&self.policy.load(), &profile);
                     let want = kind.map(|k| k.trim().to_ascii_lowercase());
                     let schema_filter = schema.map(|s| s.trim().to_ascii_lowercase());
-                    let matches_schema = |sc: Option<&str>| match &schema_filter {
-                        None => true,
-                        Some(f) => sc.is_some_and(|s| s.eq_ignore_ascii_case(f)),
+                    let matches_schema = |sc: Option<&str>| {
+                        sc.is_none_or(|own| tp.is_empty() || tp.allows_schema(own))
+                            && match &schema_filter {
+                                None => true,
+                                Some(f) => sc.is_some_and(|s| s.eq_ignore_ascii_case(f)),
+                            }
                     };
 
                     let mut lines = Vec::new();
@@ -2128,7 +2144,9 @@ mod imp {
                             self.services.metadata.list_views(&profile, &db, None).await
                         {
                             for v in views {
-                                if matches_schema(v.schema.as_deref()) {
+                                if matches_schema(v.schema.as_deref())
+                                    && tp.allows_table(v.schema.as_deref(), &v.name)
+                                {
                                     lines.push(format!("view | {}", v.qualified_name()));
                                 }
                             }
@@ -2140,7 +2158,9 @@ mod imp {
                             .await
                         {
                             for v in mviews {
-                                if matches_schema(v.schema.as_deref()) {
+                                if matches_schema(v.schema.as_deref())
+                                    && tp.allows_table(v.schema.as_deref(), &v.name)
+                                {
                                     lines.push(format!(
                                         "materialized_view | {}",
                                         v.qualified_name()
@@ -2217,8 +2237,8 @@ mod imp {
                 let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                let tp = self.effective_table_policy(&policy, profile.id.0);
-                Self::check_table_allowed(&tp, object)?;
+                let tp = self.table_rules(&policy, &profile);
+                self.check_table_allowed(&tp, &profile, object).await?;
                 let text = self.fetch_object_ddl(&profile, &db, object, kind).await?;
                 Ok((text, None))
             })
@@ -2250,8 +2270,8 @@ mod imp {
                 let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                let tp = self.effective_table_policy(&policy, profile.id.0);
-                Self::check_table_allowed(&tp, table)?;
+                let tp = self.table_rules(&policy, &profile);
+                self.check_table_allowed(&tp, &profile, table).await?;
                 let (schema_opt, bare_table) = split_schema_object(table);
                 let table_norm = bare_table.to_ascii_lowercase();
                 let col_norm = column.map(|c| c.trim().to_ascii_lowercase());
@@ -2264,7 +2284,15 @@ mod imp {
                     .list_foreign_keys(&profile, &db)
                     .await
                 {
+                    let shown = |schema: &str, table: &str| {
+                        tp.allows_table(Some(schema).filter(|own| !own.is_empty()), table)
+                    };
                     for fk in fks {
+                        if !shown(&fk.from_schema, &fk.from_table)
+                            || !shown(&fk.to_schema, &fk.to_table)
+                        {
+                            continue;
+                        }
                         let to_match = fk.to_table.eq_ignore_ascii_case(bare_table)
                             && col_norm
                                 .as_deref()
@@ -2324,7 +2352,10 @@ mod imp {
                 let mut candidates: Vec<(&'static str, String, String, Option<&'static str>)> =
                     Vec::new();
                 if let Ok(views) = self.services.metadata.list_views(&profile, &db, None).await {
-                    for v in views.into_iter().take(25) {
+                    let shown = views
+                        .into_iter()
+                        .filter(|v| tp.allows_table(v.schema.as_deref(), &v.name));
+                    for v in shown.take(25) {
                         candidates.push((
                             "view",
                             v.schema.clone().unwrap_or_default(),
@@ -2339,7 +2370,11 @@ mod imp {
                     .list_programmable_objects(&profile, &db, None)
                     .await
                 {
-                    for p in progs.into_iter().take(15) {
+                    let shown = progs.into_iter().filter(|p| {
+                        let schema = p.schema.as_deref();
+                        schema.is_none_or(|own| tp.is_empty() || tp.allows_schema(own))
+                    });
+                    for p in shown.take(15) {
                         let k = match p.kind {
                             sqlly_core::ObjectKind::StoredProcedure => "procedure",
                             _ => "function",
@@ -2425,7 +2460,7 @@ mod imp {
                 let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                let tp = self.effective_table_policy(&policy, profile.id.0);
+                let tp = self.table_rules(&policy, &profile);
                 let nodes: Vec<MetadataNode> = self
                     .services
                     .metadata
@@ -2496,8 +2531,8 @@ mod imp {
                 let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                let tp = self.effective_table_policy(&policy, profile.id.0);
-                Self::check_table_allowed(&tp, table)?;
+                let tp = self.table_rules(&policy, &profile);
+                self.check_table_allowed(&tp, &profile, table).await?;
                 let (schema_opt, bare) = split_schema_object(table);
                 let schema = schema_opt
                     .map(str::to_string)
@@ -2550,7 +2585,7 @@ mod imp {
                     let policy = self.policy.load();
                     let (profile, db, _) =
                         self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                    let tp = self.effective_table_policy(&policy, profile.id.0);
+                    let tp = self.table_rules(&policy, &profile);
                     let text = self
                         .build_schema_context(&profile, &db, schema, budget_tokens, &tp)
                         .await?;
@@ -2566,7 +2601,7 @@ mod imp {
             db: &str,
             schema_filter: Option<&str>,
             budget_tokens: usize,
-            tp: &TablePolicy,
+            tp: &TableRules,
         ) -> Result<String, String> {
             let budget = budget_tokens.clamp(256, 8_000);
             let tables = self
@@ -2708,10 +2743,10 @@ mod imp {
                         .min(MAX_CELL_CHARS_HARD_CAP);
                     let (profile, _, bg) =
                         self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                    let tp = self.effective_table_policy(&policy, profile.id.0);
+                    let tp = self.table_rules(&policy, &profile);
                     check_read_only(&profile, sql)?;
                     if !profile.database_type.is_command_engine() {
-                        Self::check_sql_tables_allowed(&tp, sql)?;
+                        self.check_sql_tables_allowed(&tp, &profile, sql).await?;
                     }
                     let notes = self.tenant_notes(&profile, sql).await?;
                     let (columns, mut rows, more, warehouse_stats) = self
@@ -2773,8 +2808,8 @@ mod imp {
                     self.check_rate_limit(RateClass::Query)?;
                     let (profile, _, _) =
                         self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                    let tp = self.effective_table_policy(&self.policy.load(), profile.id.0);
-                    Self::check_sql_tables_allowed(&tp, sql)?;
+                    let tp = self.table_rules(&self.policy.load(), &profile);
+                    self.check_sql_tables_allowed(&tp, &profile, sql).await?;
                     match profile.database_type {
                         DatabaseType::BigQuery => {
                             let client = sqlly_engines::bigquery::open_client(&profile)
@@ -2838,7 +2873,7 @@ mod imp {
             .await
         }
 
-        pub fn propose(
+        pub async fn propose(
             &self,
             kind: ProposalKind,
             connection: &str,
@@ -2846,9 +2881,10 @@ mod imp {
             sql: Option<&str>,
         ) -> Result<Proposal, String> {
             self.propose_with_client(kind, connection, database, sql, None)
+                .await
         }
 
-        pub fn propose_with_client(
+        pub async fn propose_with_client(
             &self,
             kind: ProposalKind,
             connection: &str,
@@ -2865,7 +2901,7 @@ mod imp {
             };
             let start = Instant::now();
             let (connection_id, connection_name) = self.audit_connection(Some(connection));
-            let result: Result<Proposal, String> = (|| match kind {
+            let result: Result<Proposal, String> = async { match kind {
                 ProposalKind::Write => {
                     let ws = self.workspace();
                     if ws.config.read_only == Some(true) {
@@ -2874,6 +2910,7 @@ mod imp {
                         );
                     }
                     let policy = self.policy.load();
+                    policy.readable()?;
                     if !policy.allows_writes() {
                         return Err(
                             "refused: SQLLY MCP policy is read-only; change it under Settings ▸ AI ▸ MCP"
@@ -2915,8 +2952,8 @@ mod imp {
                                 "refused: SELECT statements must use run_readonly_query".into()
                             );
                         }
-                        let tp = self.effective_table_policy(&policy, profile.id.0);
-                        Self::check_sql_tables_allowed(&tp, sql)?;
+                        let tp = self.table_rules(&policy, &profile);
+                        self.check_sql_tables_allowed(&tp, &profile, sql).await?;
                     }
                     let proposal = crate::mcp::proposals::new_proposal_with_client(
                         kind.clone(),
@@ -2946,7 +2983,7 @@ mod imp {
                 ProposalKind::Diagram | ProposalKind::Results | ProposalKind::Command => {
                     Err("use the dedicated workspace tools for this".into())
                 }
-            })();
+            }}.await;
             let duration_ms = start.elapsed().as_millis() as u64;
             match result {
                 Ok(proposal) => {
@@ -3018,6 +3055,7 @@ mod imp {
                         );
                     }
                     let policy = self.policy.load();
+                    policy.readable()?;
                     if !policy.allows_writes() {
                         return Err(
                             "refused: SQLLY MCP policy is read-only; change it under Settings ▸ AI ▸ MCP"
@@ -3041,9 +3079,9 @@ mod imp {
                     {
                         return Err(reason.into());
                     }
-                    let tp = self.effective_table_policy(&policy, profile.id.0);
+                    let tp = self.table_rules(&policy, &profile);
                     if !profile.database_type.is_command_engine() {
-                        Self::check_sql_tables_allowed(&tp, sql)?;
+                        self.check_sql_tables_allowed(&tp, &profile, sql).await?;
                     }
                     let max_sample = policy.max_rows.clamp(1, 20);
                     let mut sim = crate::mcp::simulate::simulate_write(
@@ -3053,6 +3091,12 @@ mod imp {
                         max_sample,
                     )
                     .await;
+                    sim.error = sim
+                        .error
+                        .map(|error| self.error_for_agent(&profile, sql, error));
+                    if !sim.supported {
+                        return Err(format!("refused: {}", sim.error.unwrap_or_default()));
+                    }
                     let hidden = self
                         .hidden_columns(&profile, sql, &sim.sample_columns)
                         .await;
@@ -3114,8 +3158,8 @@ mod imp {
                         right_database,
                         Purpose::Read,
                     )?;
-                    let left_tp = self.effective_table_policy(&policy, left_profile.id.0);
-                    let right_tp = self.effective_table_policy(&policy, right_profile.id.0);
+                    let left_tp = self.table_rules(&policy, &left_profile);
+                    let right_tp = self.table_rules(&policy, &right_profile);
                     let left_label = format!("{left_connection}/{left_db}");
                     let right_label = format!("{right_connection}/{right_db}");
                     let control = McpExecControl::default();
@@ -3176,9 +3220,9 @@ mod imp {
                 let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                let tp = self.effective_table_policy(&policy, profile.id.0);
-                Self::check_table_allowed(&tp, from_table)?;
-                Self::check_table_allowed(&tp, to_table)?;
+                let tp = self.table_rules(&policy, &profile);
+                self.check_table_allowed(&tp, &profile, from_table).await?;
+                self.check_table_allowed(&tp, &profile, to_table).await?;
                 let fks = self
                     .services
                     .metadata
@@ -3231,9 +3275,9 @@ mod imp {
                                 .into(),
                         );
                     }
-                    let tp = self.effective_table_policy(&policy, profile.id.0);
+                    let tp = self.table_rules(&policy, &profile);
                     if let Some(t) = table.map(str::trim).filter(|t| !t.is_empty()) {
-                        Self::check_table_allowed(&tp, t)?;
+                        self.check_table_allowed(&tp, &profile, t).await?;
                     }
                     let pii_policy = self.effective_pii_policy(&policy, bg.is_some());
                     let fks: Vec<_> = self
@@ -3422,6 +3466,26 @@ mod imp {
                         }
                     }
 
+                    let tp = self.table_rules(&self.policy.load(), &profile);
+                    if !tp.is_empty() {
+                        let engine = profile.database_type;
+                        let may_show = |database: Option<&str>, sql: &str| {
+                            TableLists::may_share(&tp.policy, engine, database, sql)
+                        };
+                        let held_back: usize =
+                            [&mut active_queries, &mut lock_waits, &mut slow_queries]
+                                .into_iter()
+                                .map(|rows| {
+                                    crate::mcp::server_activity::hold_back_queries(rows, may_show)
+                                })
+                                .sum();
+                        if held_back > 0 {
+                            notes.push(format!(
+                                "{held_back} query texts are not shown: they read a table that the MCP table policy does not allow, or SQLLY cannot tell which tables they read."
+                            ));
+                        }
+                    }
+
                     let report = crate::mcp::server_activity::ServerActivityReport {
                         connection: profile.name.clone(),
                         engine: format!("{:?}", profile.database_type),
@@ -3472,9 +3536,9 @@ mod imp {
                 let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                let tp = self.effective_table_policy(&policy, profile.id.0);
+                let tp = self.table_rules(&policy, &profile);
                 if let Some(ft) = focus_table.map(str::trim).filter(|t| !t.is_empty()) {
-                    Self::check_table_allowed(&tp, ft)?;
+                    self.check_table_allowed(&tp, &profile, ft).await?;
                 }
                 let cols = self.load_bulk_columns(&profile, &db, &tp).await;
                 let pks = self
@@ -3541,7 +3605,7 @@ mod imp {
                     let policy = self.policy.load();
                     let (profile, db, _) =
                         self.resolve_runtime_profile_ex(conn, database, Purpose::Read)?;
-                    let tp = self.effective_table_policy(&policy, profile.id.0);
+                    let tp = self.table_rules(&policy, &profile);
                     let bulk = self.load_bulk_columns(&profile, &db, &tp).await;
                     let mut grouped: std::collections::BTreeMap<(String, String), Vec<String>> =
                         std::collections::BTreeMap::new();
@@ -3594,6 +3658,34 @@ mod imp {
             self.policy.load().expose_saved_resources
         }
 
+        /// What the table lists say to queries that the person ran or saved.
+        pub(in crate::mcp) fn lists_for_shared_text(&self) -> Result<SharedText, String> {
+            let policy = self.policy.load();
+            policy.readable()?;
+            let workspace = &self.workspace().config.table_policy;
+            let any = !policy.global_table_policy.is_empty()
+                || policy.table_policies.values().any(|own| !own.is_empty())
+                || workspace.as_ref().is_some_and(|own| !own.is_empty());
+            if !any {
+                return Ok(SharedText::default());
+            }
+            let connections = self
+                .store
+                .load()?
+                .profiles
+                .iter()
+                .map(|own| {
+                    let rules = self.table_rules(&policy, own);
+                    (
+                        [own.server.clone(), own.name.clone()],
+                        own.database_type,
+                        rules,
+                    )
+                })
+                .collect();
+            Ok(SharedText { any, connections })
+        }
+
         pub fn read_resource_saved_queries(&self) -> Result<String, String> {
             self.audited_sync("resource:saved_queries", None, None, None, || {
                 if !self.policy.load().expose_saved_resources {
@@ -3603,7 +3695,9 @@ mod imp {
                     );
                 }
                 self.check_rate_limit(RateClass::Query)?;
-                let items = crate::mcp::saved_resources::load_saved_queries();
+                let mut items = crate::mcp::saved_resources::load_saved_queries();
+                let lists = self.lists_for_shared_text()?;
+                items.retain(|item| lists.show(&item.server, item.database.as_deref(), &item.sql));
                 let count = items.len();
                 Ok((
                     crate::mcp::saved_resources::format_saved_queries_markdown(&items),
@@ -3640,7 +3734,9 @@ mod imp {
                 }
                 self.check_rate_limit(RateClass::Query)?;
                 let cap = limit.clamp(1, 200);
-                let items = crate::mcp::saved_resources::load_recent_history(cap);
+                let mut items = crate::mcp::saved_resources::load_recent_history(cap);
+                let lists = self.lists_for_shared_text()?;
+                items.retain(|item| lists.show(&item.server, item.database.as_deref(), &item.sql));
                 let count = items.len();
                 Ok((
                     crate::mcp::saved_resources::format_history_markdown(&items),
@@ -3653,7 +3749,7 @@ mod imp {
             &self,
             profile: &ConnectionProfile,
             database: &str,
-            tp: &TablePolicy,
+            tp: &TableRules,
         ) -> Vec<crate::metadata::BulkColumnRow> {
             if let Ok(rows) = self
                 .services
@@ -3754,6 +3850,7 @@ mod imp {
                 }
                 return Err("refused: connection not allowed by the SQLLY MCP policy".into());
             }
+            self.effective_table_policy(&policy, id).readable()?;
             let rules = store.effective_rules(profile);
             let mut break_glass = None;
             if rules.production && purpose == Purpose::Simulate {
@@ -3858,7 +3955,7 @@ mod imp {
             Session {
                 masking: self.rules.masking(),
                 tenant: self.rules.tenant_scope(&profile.server, &database),
-                tables: self.effective_table_policy(&policy, profile.id.0),
+                tables: self.table_rules(&policy, profile),
                 pii: self.effective_pii_policy(&policy, break_glass),
                 profile: profile.clone(),
                 database,
@@ -3925,12 +4022,13 @@ mod imp {
             traced.hide(may_be_masked)
         }
 
-        fn check_session_sql(session: &Session, sql: &str) -> Result<(), String> {
+        async fn check_session_sql(&self, session: &Session, sql: &str) -> Result<(), String> {
             check_read_only(&session.profile, sql)?;
             if session.profile.database_type.is_command_engine() {
                 return Ok(());
             }
-            Self::check_sql_tables_allowed(&session.tables, sql)
+            self.check_sql_tables_allowed(&session.tables, &session.profile, sql)
+                .await
         }
 
         /// Run one SELECT for an agent: refused unless every statement the
@@ -3942,7 +4040,7 @@ mod imp {
             sql: &str,
             limit: usize,
         ) -> Result<Table, String> {
-            Self::check_session_sql(session, sql)?;
+            self.check_session_sql(session, sql).await?;
             let mut notes = Box::pin(self.tenant_notes(&session.profile, sql)).await?;
             // Boxed: a tool may run several of these, and together they would
             // not fit on a worker thread's stack.
@@ -3973,7 +4071,7 @@ mod imp {
             session: &Session,
             sql: &str,
         ) -> Result<Table, String> {
-            Self::check_session_sql(session, sql)?;
+            self.check_session_sql(session, sql).await?;
             let notes = Box::pin(self.tenant_notes(&session.profile, sql)).await?;
             let (columns, rows, more) = self
                 .collect_counts(&session.profile, sql, &McpExecControl::default())
@@ -3987,44 +4085,6 @@ mod imp {
                 more,
                 notes,
             })
-        }
-
-        async fn databases_through_app(
-            &self,
-            profile: &ConnectionProfile,
-        ) -> Result<Vec<String>, String> {
-            // Where to ask when the connection does not name a database.
-            let start = profile
-                .database
-                .clone()
-                .filter(|name| !name.is_empty())
-                .or_else(|| {
-                    use sqlly_lang::sqlmodel::Dialect;
-                    match profile.database_type.family() {
-                        Dialect::SqlServer => Some("master".into()),
-                        Dialect::Postgres => Some("postgres".into()),
-                        Dialect::MySql => Some("information_schema".into()),
-                        _ => None,
-                    }
-                })
-                .unwrap_or_default();
-            let rows = self
-                .services
-                .metadata
-                .run_metadata_query(
-                    profile,
-                    &start,
-                    &sqlly_intel::metadata::MetadataQuery::Databases,
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-            Ok(rows
-                .iter()
-                .filter_map(|row| match row.first() {
-                    Some(CellValue::String(name)) => Some(name.clone()),
-                    _ => None,
-                })
-                .collect())
         }
 
         async fn collect_readonly_rows(
@@ -4155,10 +4215,9 @@ mod imp {
         ) -> String {
             // Masked first: a stored value or the statement can hold the words
             // of a refusal.
-            let message = crate::masking::mask_error_values_on(
-                profile.database_type,
-                &self.rules.masking(),
-                &profile.masking,
+            let message = crate::mcp::rules::error_without_masked_values(
+                self.rules.masking_for_errors().as_ref(),
+                profile,
                 sql,
                 &message,
             );
@@ -4319,7 +4378,7 @@ mod imp {
             Box::pin(self.collect_unmasked(profile, sql, 1, control)).await
         }
 
-        async fn collect_unmasked(
+        pub(in crate::mcp) async fn collect_unmasked(
             &self,
             profile: &ConnectionProfile,
             sql: &str,
@@ -4342,63 +4401,53 @@ mod imp {
             sqlly_intel::query::safety::check_connection_policy_for(&profile, sql)
                 .map_err(|error| error.to_string())?;
             self.run_guard(&profile, sql).await?;
-            let handle = self
-                .services
-                .queries
-                .execute(&profile, sql, 256)
-                .await
-                .map_err(|error| explain(error.to_string()))?;
-            let task_id = handle.task_id.clone();
-            let mut events = handle.events;
-            let mut columns: Vec<sqlly_core::ResultColumn> = Vec::new();
-            let mut rows: Vec<Vec<sqlly_core::CellValue>> = Vec::new();
-            let mut more = false;
-            loop {
-                let next_event = tokio::select! {
-                    biased;
-                    _ = control.cancel.cancelled() => {
-                        let _ = self.services.queries.cancel(&task_id).await;
-                        return Err("Request cancelled by client.".into());
-                    }
-                    ev = events.recv() => ev,
-                };
-                let Some(event) = next_event else {
-                    break;
-                };
-                match event {
-                    QueryEvent::ResultSet {
-                        index,
-                        columns: cols,
-                    } => {
-                        if index > 0 {
-                            more = true;
-                            break;
-                        }
-                        columns = cols;
-                    }
-                    QueryEvent::Rows { index, rows: batch } => {
-                        if index > 0 {
-                            more = true;
-                            break;
-                        }
-                        for row in batch {
-                            if rows.len() >= limit {
-                                more = true;
-                                let _ = self.services.queries.cancel(&task_id).await;
-                                break;
-                            }
-                            rows.push(row);
-                        }
-                        if more {
-                            break;
-                        }
-                    }
-                    QueryEvent::Error { message } => return Err(explain(message)),
-                    QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
-                    _ => {}
-                }
+            let queries = self.services.queries.as_ref();
+            rows_of(queries, &profile, sql, limit, control, explain).await
+        }
+
+        /// What SQL Server says about each column beyond its type, by schema,
+        /// table and column. A column that is missing here is one nothing is
+        /// known about. `None` on other engines; an error is safe to show.
+        async fn column_properties(
+            &self,
+            profile: &ConnectionProfile,
+            database: &str,
+        ) -> Option<
+            Result<
+                std::collections::HashMap<
+                    (String, String, String),
+                    sqlly_intel::metadata::column_properties::ColumnProperties,
+                >,
+                String,
+            >,
+        > {
+            use sqlly_intel::metadata::column_properties::{
+                ColumnProperties, column_properties_sql,
+            };
+            if profile.database_type.connection_kind() != sqlly_core::ConnectionKind::Tds {
+                return None;
             }
-            Ok((columns, rows, more))
+            let sql = column_properties_sql(None);
+            let rows = crate::ddl::collect_rows(
+                self.services.queries.as_ref(),
+                crate::metadata::profile_with_db(profile, database),
+                &sql,
+            )
+            .await;
+            let rows = match rows {
+                Ok(rows) => rows,
+                Err(error) => {
+                    let reason = crate::masking::catalog_error(&sql, &error.to_string());
+                    tracing::warn!(%reason, "cannot read masks and SPARSE");
+                    return Some(Err(self.error_for_agent(profile, &sql, reason)));
+                }
+            };
+            let found = rows
+                .iter()
+                .filter_map(|row| ColumnProperties::from_row(row));
+            Some(Ok(found
+                .map(|c| ((c.schema.clone(), c.table.clone(), c.column.clone()), c))
+                .collect()))
         }
 
         async fn snapshot_schema_with_control(
@@ -4407,7 +4456,7 @@ mod imp {
             database: &str,
             label: &str,
             schema_filter: Option<&str>,
-            tp: &TablePolicy,
+            tp: &TableRules,
             control: &McpExecControl,
         ) -> Result<crate::mcp::diff::SchemaSnapshot, String> {
             if control.is_cancelled() {
@@ -4416,6 +4465,7 @@ mod imp {
             let mut snap = crate::mcp::diff::SchemaSnapshot {
                 label: label.to_string(),
                 tables: std::collections::BTreeMap::new(),
+                unread: None,
             };
             let tables = self
                 .services
@@ -4451,6 +4501,13 @@ mod imp {
                 .take(100)
                 .collect();
             let total_tables = filtered_tables.len() as u64;
+            let server = self.column_properties(profile, database).await;
+            let server = server.map(|read| {
+                read.unwrap_or_else(|reason| {
+                    snap.unread = Some(reason);
+                    std::collections::HashMap::new()
+                })
+            });
 
             for (idx, t) in filtered_tables.into_iter().enumerate() {
                 if control.is_cancelled() {
@@ -4472,10 +4529,15 @@ mod imp {
                     .into_iter()
                     .map(|c| {
                         let (data_type, nullable) = parse_column_detail(c.detail.as_deref());
+                        let server = server.as_ref().map(|known| {
+                            let key = (schema_arg.to_string(), t.name.clone(), c.name.clone());
+                            known.get(&key).cloned().unwrap_or_default()
+                        });
                         crate::mcp::diff::ColumnSnapshot {
                             name: c.name,
                             data_type,
                             nullable,
+                            server,
                         }
                     })
                     .collect();
@@ -4735,6 +4797,27 @@ mod imp {
         }
     }
 
+    /// As [`build_sample_rows_sql`]. The table may have the connection's own
+    /// database in front.
+    fn build_sample_rows_kql(
+        database: Option<&str>,
+        table: &str,
+        limit: usize,
+    ) -> Result<String, String> {
+        let table = table.trim();
+        let own = database.and_then(|own| table.strip_prefix(own)?.strip_prefix('.'));
+        let bare = own.unwrap_or(table);
+        let bare = bare
+            .strip_prefix("['")
+            .and_then(|own| own.strip_suffix("']"))
+            .unwrap_or(bare);
+        let is_plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | ' ');
+        if bare.is_empty() || !bare.chars().all(is_plain) {
+            return Err("refused: give the plain name of a table in this database".into());
+        }
+        Ok(format!("['{bare}'] | take {limit}"))
+    }
+
     fn build_sample_rows_sql(
         db: DatabaseType,
         table: &str,
@@ -4910,16 +4993,30 @@ mod imp {
             .collect()
     }
 
+    /// `text` up to the first comma that is not inside parentheses or quotes, as
+    /// in `decimal(10,2), nullable` and `enum('a,b')`.
+    fn first_part(text: &str) -> &str {
+        let (mut depth, mut quoted) = (0usize, false);
+        for (at, c) in text.char_indices() {
+            match c {
+                '\'' => quoted = !quoted,
+                _ if quoted => {}
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => return &text[..at],
+                _ => {}
+            }
+        }
+        text
+    }
+
     fn parse_column_detail(detail: Option<&str>) -> (String, bool) {
         let Some(raw) = detail else {
             return ("unknown".into(), true);
         };
         let upper = raw.to_ascii_uppercase();
         let nullable = !upper.contains("NOT NULL");
-        let ty = raw
-            .split(',')
-            .next()
-            .unwrap_or(raw)
+        let ty = first_part(raw)
             .replace("NOT NULL", "")
             .replace("not null", "")
             .replace("NULL", "")
@@ -5397,6 +5494,38 @@ mod imp {
         left
     }
 
+    /// The table lists for queries of which only the server's name is known.
+    #[derive(Default)]
+    pub(in crate::mcp) struct SharedText {
+        /// Whether there is any list.
+        any: bool,
+        /// Server and name of each: the history has the one, a file in the
+        /// library the other.
+        connections: Vec<([String; 2], sqlly_core::DatabaseType, TableRules)>,
+    }
+
+    impl SharedText {
+        /// Every connection to that server has to allow the query, or every
+        /// connection if the query was saved without one. That of a server
+        /// that no connection has any more is not shown.
+        pub(in crate::mcp) fn show(&self, server: &str, database: Option<&str>, sql: &str) -> bool {
+            if !self.any {
+                return true;
+            }
+            let mut own = self
+                .connections
+                .iter()
+                .filter(|(names, ..)| {
+                    server.is_empty() || names.iter().any(|own| own.eq_ignore_ascii_case(server))
+                })
+                .peekable();
+            own.peek().is_some()
+                && own.all(|(_, engine, rules)| {
+                    rules.is_empty() || TableLists::may_share(&rules.policy, *engine, database, sql)
+                })
+        }
+    }
+
     fn rows_to_json_objects(columns: &[String], rows: &[Vec<String>]) -> Vec<serde_json::Value> {
         rows.iter()
             .map(|row| {
@@ -5416,6 +5545,9 @@ mod imp {
             "right_label": report.right_label,
             "identical": report.is_identical(),
             "identical_tables": report.identical_tables,
+            "unread_tables": report.unread_tables,
+            "unread_reasons": report.unread_reasons,
+            "ambiguous_tables": report.ambiguous_tables,
             "tables_only_left": report.tables_only_left,
             "tables_only_right": report.tables_only_right,
             "table_changes": report.table_changes.iter().map(|tc| json!({
@@ -5434,6 +5566,8 @@ mod imp {
                 "indexes_only_right": tc.indexes_only_right,
                 "fks_only_left": tc.fks_only_left,
                 "fks_only_right": tc.fks_only_right,
+                "column_notes": tc.column_notes,
+                "ambiguous_columns": tc.ambiguous_columns,
             })).collect::<Vec<_>>(),
         })
     }
@@ -5455,6 +5589,23 @@ mod imp {
         use sqlly_lang::sqlmodel::DatabaseType;
         use std::sync::Mutex;
         use tokio::sync::mpsc;
+
+        #[test]
+        fn a_column_type_keeps_its_commas() {
+            for (detail, data_type, nullable) in [
+                ("decimal(10,2), not null", "decimal(10,2)", false),
+                ("decimal(10,2), nullable", "decimal(10,2)", true),
+                ("decimal(10, 2) NOT NULL", "decimal(10, 2)", false),
+                ("int, not null, identity", "int", false),
+                ("nvarchar(max), nullable", "nvarchar(max)", true),
+                ("enum('a,b','c)'), nullable", "enum('a,b','c)')", true),
+                ("Nullable(Decimal(10, 2))", "Nullable(Decimal(10, 2))", true),
+            ] {
+                let read = parse_column_detail(Some(detail));
+                assert_eq!(read, (data_type.to_string(), nullable), "{detail}");
+            }
+            assert_eq!(parse_column_detail(None), ("unknown".to_string(), true));
+        }
 
         struct MemStore(StoreView);
         impl StoreSource for MemStore {
@@ -6045,6 +6196,7 @@ mod imp {
             );
             let open_err = host
                 .propose(ProposalKind::Open, "prod", Some("app"), None)
+                .await
                 .unwrap_err();
             assert!(open_err.contains("Production"));
             let write_err = host
@@ -6054,6 +6206,7 @@ mod imp {
                     Some("app"),
                     Some("DELETE FROM t"),
                 )
+                .await
                 .unwrap_err();
             assert!(write_err.contains("Production"));
             assert!(queries.executed.lock().unwrap().is_empty());
@@ -6194,8 +6347,8 @@ mod imp {
             assert!(windowed.truncated_rows);
         }
 
-        #[test]
-        fn write_proposal_refused_in_read_only_mode() {
+        #[tokio::test]
+        async fn write_proposal_refused_in_read_only_mode() {
             let (host, _) = host_with(
                 StoreView {
                     profiles: vec![dev_profile()],
@@ -6221,6 +6374,7 @@ mod imp {
                     Some("app"),
                     Some("UPDATE t SET x = 1"),
                 )
+                .await
                 .unwrap_err();
             assert!(err.contains("read-only"));
         }
@@ -6250,6 +6404,7 @@ mod imp {
             );
             let err = host
                 .propose(ProposalKind::Write, "dev", Some("app"), Some("SELECT 1"))
+                .await
                 .unwrap_err();
             assert!(err.contains("run_readonly_query"));
         }
@@ -6415,8 +6570,8 @@ mod imp {
             assert_eq!(audit.lock().unwrap().len(), 2);
         }
 
-        #[test]
-        fn ddl_proposal_uses_ddl_bucket() {
+        #[tokio::test]
+        async fn ddl_proposal_uses_ddl_bucket() {
             let (host, _) = host_with(
                 StoreView {
                     profiles: vec![dev_profile()],
@@ -6446,6 +6601,7 @@ mod imp {
                     Some("app"),
                     Some("CREATE TABLE t (id int)"),
                 )
+                .await
                 .unwrap_err();
             assert!(ddl_err.starts_with("rate_limited:"));
             assert!(crate::mcp::rate_limit::parse_retry_after_ms(&ddl_err).is_some());
@@ -6455,6 +6611,7 @@ mod imp {
                 Some("app"),
                 Some("INSERT INTO t VALUES (1)"),
             )
+            .await
             .unwrap();
         }
 
@@ -6492,8 +6649,8 @@ mod imp {
             assert!(err.contains("locked"));
         }
 
-        #[test]
-        fn readonly_connection_refuses_write_proposal_under_global_rwc() {
+        #[tokio::test]
+        async fn readonly_connection_refuses_write_proposal_under_global_rwc() {
             let id = dev_profile().id.0;
             let (host, _) = host_with(
                 StoreView {
@@ -6527,6 +6684,7 @@ mod imp {
                     Some("app"),
                     Some("UPDATE t SET x = 1"),
                 )
+                .await
                 .unwrap_err();
             assert!(err.contains("read-only for MCP"));
         }
@@ -6665,6 +6823,28 @@ mod imp {
             }
         }
 
+        /// The answer to the question that precedes a trial run.
+        fn server_kind(kind: &str) -> crate::query::QueryHandle {
+            let (tx, events) = mpsc::channel(4);
+            let columns = vec![sqlly_core::ResultColumn {
+                name: "server_kind".into(),
+                data_type: "text".into(),
+                nullable: false,
+            }];
+            let rows = vec![vec![CellValue::String(kind.into())]];
+            for event in [
+                QueryEvent::ResultSet { index: 0, columns },
+                QueryEvent::Rows { index: 0, rows },
+                QueryEvent::Completed { elapsed_ms: 1 },
+            ] {
+                tx.try_send(event).expect("room");
+            }
+            crate::query::QueryHandle {
+                task_id: "server-kind".into(),
+                events,
+            }
+        }
+
         struct CustomQueries {
             columns: Vec<sqlly_core::ResultColumn>,
             rows: Vec<Vec<CellValue>>,
@@ -6681,6 +6861,9 @@ mod imp {
                 sql: &str,
                 _row_buffer: usize,
             ) -> sqlly_core::StudioResult<crate::query::QueryHandle> {
+                if let Some(kind) = crate::mcp::simulate::kind_answer(sql) {
+                    return Ok(server_kind(kind));
+                }
                 self.executed.lock().unwrap().push(sql.to_string());
                 let (tx, rx) = mpsc::channel(16);
                 let cols = self.columns.clone();
@@ -6888,6 +7071,7 @@ mod imp {
                 global_table_policy: TablePolicy {
                     allow: vec![],
                     deny: vec!["hr.*".into()],
+                    ..TablePolicy::default()
                 },
                 ..Default::default()
             };
@@ -6939,6 +7123,235 @@ mod imp {
             .await
             .unwrap();
             assert_eq!(queries.executed.lock().unwrap().len(), 1);
+        }
+
+        fn kusto_host(tables: TablePolicy) -> (McpHost, Arc<CustomQueries>) {
+            let queries = Arc::new(CustomQueries {
+                columns: vec![sqlly_core::ResultColumn {
+                    name: "id".into(),
+                    data_type: "int".into(),
+                    nullable: false,
+                }],
+                rows: vec![vec![CellValue::I64(1)]],
+                executed: Mutex::new(vec![]),
+                cancelled: Mutex::new(vec![]),
+                delay_ms: 0,
+            });
+            let meta = Arc::new(RichMetadata {
+                schemas: vec![],
+                tables: vec![],
+                columns: vec![],
+                bulk_columns: vec![],
+                pks: vec![],
+                fks: vec![],
+            });
+            let mut profile = dev_profile();
+            profile.database_type = DatabaseType::Kusto;
+            let store = StoreView {
+                profiles: vec![profile],
+                ..Default::default()
+            };
+            let policy = McpPolicy {
+                mode: crate::mcp::policy::McpMode::ReadWriteConfirm,
+                global_table_policy: tables,
+                ..Default::default()
+            };
+            let (host, _) = host_with_custom(store, policy, meta, queries.clone());
+            (host, queries)
+        }
+
+        #[tokio::test]
+        async fn sample_rows_of_a_kusto_table_are_read_with_kql() {
+            let (host, queries) = kusto_host(TablePolicy {
+                allow: vec![],
+                deny: vec!["Secret".into()],
+                ..TablePolicy::default()
+            });
+            for table in ["T", "app.T", "['T']"] {
+                let ran = host
+                    .get_sample_rows("dev", Some("app"), table, Some(3))
+                    .await;
+                assert!(ran.is_ok(), "{table}: {:?}", ran.err());
+                let sent = std::mem::take(&mut *queries.executed.lock().unwrap());
+                assert_eq!(sent.len(), 1, "{table}");
+                assert!(format!("{sent:?}").contains("['T'] | take 3"), "{sent:?}");
+            }
+            for table in [
+                "Secret",
+                "app.Secret",
+                "['Secret']",
+                "T | union Secret",
+                "T'] | union ['Secret",
+                "other.T",
+                "S*",
+                "",
+            ] {
+                let ran = host
+                    .get_sample_rows("dev", Some("app"), table, Some(3))
+                    .await;
+                assert!(ran.is_err(), "{table}");
+                assert!(queries.executed.lock().unwrap().is_empty(), "{table}");
+            }
+            // Only the check of the KQL reads this rule from the right.
+            let (host, queries) = kusto_host(TablePolicy {
+                allow: vec![],
+                deny: vec!["app.Secret".into()],
+                ..TablePolicy::default()
+            });
+            let ran = host
+                .get_sample_rows("dev", Some("app"), "Secret", Some(3))
+                .await;
+            assert!(ran.is_err() && queries.executed.lock().unwrap().is_empty());
+        }
+
+        /// Each tool that takes a query checks the lists, also a workspace's.
+        #[tokio::test]
+        async fn every_tool_applies_the_table_policy_to_kusto() {
+            let deny = TablePolicy {
+                allow: vec![],
+                deny: vec!["Secret".into()],
+                ..TablePolicy::default()
+            };
+            let tmp = tempfile::tempdir().unwrap();
+            let file = tmp
+                .path()
+                .join(crate::mcp::workspace::WORKSPACE_CONFIG_FILENAME);
+            std::fs::write(file, r#"{ "table_policy": { "deny": ["Secret"] } }"#).unwrap();
+            for from_workspace in [false, true] {
+                let own = if from_workspace {
+                    TablePolicy::default()
+                } else {
+                    deny.clone()
+                };
+                let (host, queries) = kusto_host(own);
+                if from_workspace {
+                    host.set_workspace_roots(&[tmp.path().to_path_buf()]);
+                }
+                let (db, kql, fine) = (Some("app"), "Secret | take 5", "T | take 5");
+                let write = ".set-or-append T <| Secret";
+                let session = host.session("dev", db).unwrap();
+                let said = [
+                    host.run_readonly_query("dev", db, kql, None, None)
+                        .await
+                        .err(),
+                    host.run_readonly_query("dev", db, ".show table Secret details", None, None)
+                        .await
+                        .err(),
+                    host.explain_query("dev", db, kql, false).await.err(),
+                    host.compare_query_plans("dev", db, kql, fine).await.err(),
+                    host.compare_query_plans("dev", db, fine, kql).await.err(),
+                    host.estimate_query("dev", db, kql).await.err(),
+                    host.propose(ProposalKind::Write, "dev", db, Some(write))
+                        .await
+                        .err(),
+                    host.simulate_write("dev", db, write).await.err(),
+                    host.preflight_query("dev", db, kql).await.err(),
+                    host.open_result_window("dev", db, kql, &[], None)
+                        .await
+                        .err(),
+                    host.read(&session, kql, 5).await.err(),
+                    host.count(&session, kql).await.err(),
+                ];
+                for (at, said) in said.into_iter().enumerate() {
+                    let said = said.unwrap_or_else(|| panic!("tool {at} ran"));
+                    assert!(said.contains("MCP table policy"), "tool {at}: {said}");
+                }
+                assert!(queries.executed.lock().unwrap().is_empty());
+            }
+        }
+
+        /// KQL has no FROM in front of a table.
+        #[tokio::test]
+        async fn table_policy_covers_kusto_queries() {
+            let run = |allow: &[&str], deny: &[&str], sql: &'static str| {
+                let list = |own: &[&str]| own.iter().map(ToString::to_string).collect();
+                let (host, queries) = kusto_host(TablePolicy {
+                    allow: list(allow),
+                    deny: list(deny),
+                    ..TablePolicy::default()
+                });
+                async move {
+                    let ran = host
+                        .run_readonly_query("dev", Some("app"), sql, None, None)
+                        .await;
+                    let sent = !queries.executed.lock().unwrap().is_empty();
+                    (ran, sent)
+                }
+            };
+            for sql in [
+                "Secret",
+                "secret | take 5",
+                "['Secret'] | take 5",
+                "['Sec' 'ret'] | take 5",
+                "table('Secret') | take 5",
+                "database('app').Secret | take 5",
+                "T | union Secret",
+                "T | join kind=inner (Secret) on id",
+                "let s = Secret; s | take 5",
+                "union S* | take 5",
+                "union (union A | take 1), S*",
+                "union (union A | take 1), *",
+                "T | union (union A | take 1), S*",
+                "union (A | union B | take 1), S*",
+                "union (T | join (union A | take 1) on id), S*",
+                "search 'x'",
+                "find where id == 1",
+                "OwnFunction() | take 5",
+                "T | extend a = typeof(') | union Secret //')",
+                "SELECT * FROM Secret",
+                ".show tables details",
+                // It lists the denied names.
+                ".show tables",
+                "table(strcat('Sec', 'ret')) | take 5",
+                "let t = substring('xSecret', 1); table(t) | take 5",
+                "let t = 'Secret'; table(t) | take 5",
+                "T | union (table(tolower('SECRET')))",
+                "database(strcat('a', 'pp')).Other | take 5",
+                "union database('*').T",
+                "union (T | partition by id { union A | take 1 }), S*",
+                "union A, ['S*']",
+                "T | union ['S*']",
+                "database('app').* | take 5",
+            ] {
+                for deny in ["Secret", "app.Secret", "sec*", "c.other.Secret", "app.*"] {
+                    let (ran, sent) = run(&[], &[deny], sql).await;
+                    let said = ran.expect_err(sql);
+                    assert!(said.contains("MCP table policy"), "{deny} {sql}: {said}");
+                    assert!(!sent, "{deny} {sql}");
+                }
+            }
+            for sql in [
+                "database('People').T | take 5",
+                "cluster('app').database('app').T | take 5",
+            ] {
+                let (ran, sent) = run(&[], &["hr.*"], sql).await;
+                let said = ran.expect_err(sql);
+                assert!(said.contains("may be another name"), "{sql}: {said}");
+                assert!(!sent, "{sql}");
+            }
+            for deny in ["Secret", "other.*"] {
+                for sql in [
+                    "T",
+                    "T | summarize arg_max(Timestamp, *) by id",
+                    "T | partition by id { take 1 } | extend a = b * 2",
+                    "T | extend total = price * 2",
+                    "database('app').T | take 5",
+                    "table('T') | extend a = b * 2",
+                    "union (union A | take 1), B | extend a = b * 2",
+                    "T | where id > 1 | summarize count() by city",
+                ] {
+                    let (ran, sent) = run(&[], &[deny], sql).await;
+                    assert!(ran.is_ok() && sent, "{deny} {sql}: {:?}", ran.err());
+                }
+            }
+            let (ran, sent) = run(&["T"], &[], "T | take 5").await;
+            assert!(ran.is_err() && !sent, "an allow list cannot be checked");
+            let (ran, sent) = run(&["*"], &["Secret"], "T | take 5").await;
+            assert!(ran.is_ok() && sent, "{:?}", ran.err());
+            let (ran, sent) = run(&["*"], &["Secret"], "Secret | take 5").await;
+            assert!(ran.is_err() && !sent, "a denied table under `*`");
+            let (ran, _) = run(&[], &[], "OwnFunction() | take 5").await;
+            assert!(ran.is_ok(), "{:?}", ran.err());
         }
 
         #[tokio::test]
@@ -7012,6 +7425,7 @@ mod imp {
                     Some("app"),
                     Some("DELETE FROM users"),
                 )
+                .await
                 .unwrap_err();
             assert!(write_err.contains("Production"), "{write_err}");
 
@@ -7105,6 +7519,7 @@ mod imp {
                     Some("app"),
                     Some("UPDATE t SET a = 1"),
                 )
+                .await
                 .unwrap_err();
             assert!(write_err.contains("read-only"), "{write_err}");
 
@@ -7204,8 +7619,13 @@ mod imp {
         #[tokio::test]
         async fn simulate_write_executes_dry_run_batch_and_respects_policy() {
             let queries = Arc::new(CustomQueries {
-                columns: vec![],
-                rows: vec![],
+                // The report at the end of a batch on SQL Server.
+                columns: vec![sqlly_core::ResultColumn {
+                    name: "sqlly_open_transactions".into(),
+                    data_type: "int".into(),
+                    nullable: true,
+                }],
+                rows: vec![vec![CellValue::I64(0)]],
                 executed: Mutex::new(vec![]),
                 cancelled: Mutex::new(vec![]),
                 delay_ms: 0,
@@ -7653,6 +8073,15 @@ mod imp {
             columns: &[&str],
             queries: Arc<dyn QueryExecutor>,
         ) -> McpHost {
+            email_masked_host(engine, columns, McpPolicy::default(), queries)
+        }
+
+        fn email_masked_host(
+            engine: DatabaseType,
+            columns: &[&str],
+            policy: McpPolicy,
+            queries: Arc<dyn QueryExecutor>,
+        ) -> McpHost {
             let mut profile = dev_profile();
             profile.name = "db".into();
             profile.database_type = engine;
@@ -7666,7 +8095,7 @@ mod imp {
                 profiles: vec![profile],
                 ..Default::default()
             };
-            host_with_executor(store, McpPolicy::default(), Arc::new(metadata), queries).0
+            host_with_executor(store, policy, Arc::new(metadata), queries).0
         }
 
         fn plan_server(doc: &str) -> Arc<StatsQueries> {
@@ -7818,9 +8247,12 @@ mod imp {
             async fn execute(
                 &self,
                 _profile: &ConnectionProfile,
-                _sql: &str,
+                sql: &str,
                 _row_buffer: usize,
             ) -> sqlly_core::StudioResult<crate::query::QueryHandle> {
+                if let Some(kind) = crate::mcp::simulate::kind_answer(sql) {
+                    return Ok(server_kind(kind));
+                }
                 let message = self.message.to_string();
                 if self.at_once {
                     return Err(sqlly_core::StudioError::InvalidInput(message));
@@ -7896,6 +8328,122 @@ mod imp {
         #[tokio::test]
         async fn errors_of_an_estimate_hide_masked_values() {
             hides_values_in_errors("estimate", DatabaseType::Snowflake).await;
+        }
+
+        /// Errors that quote a stored value, as each server words them, with
+        /// the value and what stays of the text.
+        const QUOTING_ERRORS: [(DatabaseType, &str, &str, &str); 4] = [
+            (
+                DatabaseType::Postgres,
+                "duplicate key value violates unique constraint \"uq_people\"\nDETAIL: Key (api_token)=(zebrafinch-tok-1) already exists.",
+                "zebrafinch",
+                "uq_people",
+            ),
+            (
+                DatabaseType::Postgres,
+                "invalid input syntax for type integer: \"zebrafinch-tok-1\"",
+                "zebrafinch",
+                "invalid input syntax for type integer",
+            ),
+            (
+                DatabaseType::SqlServer,
+                "Violation of UNIQUE KEY constraint 'UQ_people'. Cannot insert duplicate key in object 'dbo.people'. The duplicate key value is (zebrafinch-tok-1).",
+                "zebrafinch",
+                "UQ_people",
+            ),
+            (
+                DatabaseType::SqlServer,
+                "Conversion failed when converting the nvarchar value 'zebrafinch-tok-1' to data type int.",
+                "zebrafinch",
+                "Conversion failed",
+            ),
+        ];
+
+        fn may_write() -> McpPolicy {
+            McpPolicy {
+                mode: crate::mcp::policy::McpMode::ReadWriteConfirm,
+                ..Default::default()
+            }
+        }
+
+        #[tokio::test]
+        async fn a_simulated_write_hides_masked_values_in_its_error() {
+            for (engine, message, value, stays) in QUOTING_ERRORS {
+                for at_once in [true, false] {
+                    let server = Arc::new(FailingQueries { at_once, message });
+                    let columns = ["api_token", "city"];
+                    let host = email_masked_host(engine, &columns, may_write(), server);
+                    let sql = "UPDATE people SET city = api_token";
+                    let out = host.simulate_write("db", Some("main"), sql).await.unwrap();
+                    let error = out.structured["error"].as_str().expect("an error");
+                    for shown in [&out.text, error, &out.structured.to_string()] {
+                        assert!(!shown.contains(value), "{engine:?}: {shown}");
+                        assert!(shown.contains(stays), "{engine:?}: {shown}");
+                    }
+                }
+            }
+        }
+
+        /// A database with the one table `people`, whose `api_token` the built-in rules mask.
+        fn searched_host(engine: DatabaseType, queries: Arc<dyn QueryExecutor>) -> McpHost {
+            let column = |name: &str| crate::metadata::BulkColumnRow {
+                schema: "public".into(),
+                object: "people".into(),
+                column: name.into(),
+                type_name: Some("text".into()),
+                nullable: None,
+                is_identity: false,
+            };
+            let mut table = MetadataNode::new("people", ObjectKind::Table);
+            table.schema = Some("public".into());
+            let metadata = RichMetadata {
+                schemas: vec!["public".into()],
+                tables: vec![table],
+                columns: vec![],
+                bulk_columns: vec![column("api_token"), column("city")],
+                pks: vec![],
+                fks: vec![],
+            };
+            let mut profile = dev_profile();
+            profile.name = "db".into();
+            profile.database_type = engine;
+            let store = StoreView {
+                profiles: vec![profile],
+                ..Default::default()
+            };
+            host_with_executor(store, McpPolicy::default(), Arc::new(metadata), queries).0
+        }
+
+        #[tokio::test]
+        async fn a_search_across_tables_hides_masked_values_in_its_errors() {
+            for (engine, message, value, stays) in QUOTING_ERRORS {
+                let server = Arc::new(FailingQueries {
+                    at_once: false,
+                    message,
+                });
+                let host = searched_host(engine, server);
+                let out = host
+                    .search_across_tables_structured("db", Some("main"), "Oslo", None, None, None)
+                    .await
+                    .unwrap();
+                let error = out.structured["errors"][0]["error"].as_str().unwrap();
+                for shown in [&out.text, error, &out.structured.to_string()] {
+                    assert!(!shown.contains(value), "{engine:?}: {shown}");
+                    assert!(shown.contains(stays), "{engine:?}: {shown}");
+                }
+                // The search did not start at all.
+                let server = Arc::new(FailingQueries {
+                    at_once: true,
+                    message,
+                });
+                let host = searched_host(engine, server);
+                let shown = host
+                    .search_across_tables_structured("db", Some("main"), "Oslo", None, None, None)
+                    .await
+                    .unwrap_err();
+                assert!(!shown.contains(value), "{engine:?}: {shown}");
+                assert!(shown.contains(stays), "{engine:?}: {shown}");
+            }
         }
 
         #[tokio::test]
@@ -8475,6 +9023,75 @@ mod imp {
                 .await
                 .unwrap_err();
             assert!(error.contains("denied by the MCP table policy"), "{error}");
+        }
+
+        /// The error of a cast that fails on the stored `body` values.
+        async fn failed_cast(host: &McpHost, tool: &str) -> String {
+            let filter = Some("CAST(body AS INT) = 1".to_owned());
+            match tool {
+                "sql" => {
+                    let sql = "SELECT CAST(body AS INT) AS n FROM chunks";
+                    host.lance_sql("lance_dev", sql, None, None).await
+                }
+                "full text" => {
+                    host.lance_fts_search(
+                        "lance_dev",
+                        "chunks",
+                        "policy".into(),
+                        None,
+                        5,
+                        filter,
+                        None,
+                    )
+                    .await
+                }
+                _ => {
+                    host.lance_vector_search(
+                        "lance_dev",
+                        "chunks",
+                        vec![1.0, 0.0],
+                        None,
+                        5,
+                        None,
+                        filter,
+                        true,
+                        true,
+                        None,
+                        None,
+                        None,
+                        false,
+                        None,
+                        None,
+                    )
+                    .await
+                }
+            }
+            .unwrap_err()
+        }
+
+        #[tokio::test]
+        async fn lance_errors_tell_their_cause_only_when_nothing_is_masked() {
+            let (dir, _) = build_lance_mcp_fixture().await;
+            let plain = lance_host(&dir, McpPolicy::default(), |_| {});
+            let masked = lance_host(&dir, McpPolicy::default(), |profile| {
+                profile.masking.include.push(sqlly_core::MaskRule {
+                    pattern: "body".into(),
+                    scope: sqlly_core::RuleScope::ColumnName,
+                });
+            });
+            let mut policy = McpPolicy::default();
+            policy.pii_masking.enabled = true;
+            policy.pii_masking.sensitive_columns.push("body".into());
+            let sensitive = lance_host(&dir, policy, |_| {});
+            for tool in ["sql", "full text", "vector"] {
+                let error = failed_cast(&plain, tool).await;
+                assert!(error.contains(" policy"), "{tool} tells no cause: {error}");
+                for host in [&masked, &sensitive] {
+                    let error = failed_cast(host, tool).await;
+                    assert!(!error.contains(" policy"), "{tool}: {error}");
+                    assert!(error.contains("The cause is left out"), "{tool}: {error}");
+                }
+            }
         }
 
         #[tokio::test]

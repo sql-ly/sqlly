@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent_grant::{GrantError, WriteGrant};
 use std::ops::Range;
 
 /// Whether [`AppView::execute_query`] is a fresh Run or the confirm path for an
@@ -35,6 +36,18 @@ impl ExecuteOrigin {
     }
 }
 
+/// Takes over the sign-in a run renewed or loaded, and nothing else: the
+/// run's profile also carries what was meant for that run alone, such as a
+/// notebook cell's read-only mode or timeout.
+pub(super) fn keep_sign_in(active: &mut ConnectionProfile, run: &ConnectionProfile) {
+    active.authentication = run.authentication.clone();
+    active.redis_sentinel = run.redis_sentinel.clone();
+    active.ssh_tunnel = run.ssh_tunnel.clone();
+    active.runtime_entra_access_token = run.runtime_entra_access_token.clone();
+    active.runtime_cloud_iam_token = run.runtime_cloud_iam_token.clone();
+    active.runtime_database_user = run.runtime_database_user.clone();
+}
+
 /// What the Run action should do before executing SQL: proceed, or park the
 /// batch behind the destructive-change confirmation dialog.
 #[derive(Debug, PartialEq, Eq)]
@@ -55,6 +68,15 @@ pub(super) enum RunGateDecision {
     },
     BlockedPendingReview,
     BlockAutoRefresh,
+}
+
+/// Why something is not sent outside of a run.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum NotSent {
+    /// Run would refuse it too, or ask first.
+    Gate(RunGateDecision),
+    /// The connection takes only queries, or only approved changes.
+    OnlyReads,
 }
 
 /// Pure gate for [`AppView::execute_query`]: a batch needs confirmation only
@@ -599,6 +621,44 @@ impl AppView {
         mcp_write_unlock(self.mcp_production_write.as_ref(), tab_id, sql, profile)
     }
 
+    /// Takes the approval of the agent's change in this tab, if it is for this
+    /// text, connection and database.
+    fn take_agent_write_grant(
+        &mut self,
+        tab_id: &str,
+        sql: &str,
+        profile: &ConnectionProfile,
+    ) -> Result<WriteGrant, GrantError> {
+        let grant = self.agent_write_grant.take_if(|(tab, _)| tab == tab_id);
+        let (_, grant) = grant.ok_or(GrantError::NoApproval)?;
+        grant.check(sql, profile).map(|()| grant)
+    }
+
+    /// Ends an agent's change of this tab that is not what was approved.
+    pub(super) fn refuse_agent_write(&mut self, tab_id: &str, why: &GrantError) {
+        let review = self.pending.mutation_review.as_ref();
+        if review.is_some_and(|review| review.tab_id == tab_id) {
+            self.pending.mutation_review = None;
+        }
+        let person = match why {
+            GrantError::DatabaseMismatch { approved, open } => {
+                let name = |database: &Option<String>| {
+                    database.clone().unwrap_or_else(|| {
+                        crate::localization::text("shell.execute.log_default_database")
+                    })
+                };
+                crate::localization::format(
+                    "shell.execute.agent_grant_database",
+                    &[("approved", &name(approved)), ("open", &name(open))],
+                )
+            }
+            _ => crate::localization::text("shell.execute.agent_grant_mismatch"),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        self.mcp_write_not_sent(tab_id, &super::mcp_proposals::not_approved_note(why));
+        self.set_status(StatusLevel::Error, person);
+    }
+
     /// A tab that shows a saved result has nothing to run.
     pub(super) fn say_snapshot_is_read_only(&mut self) {
         self.set_status(
@@ -662,10 +722,33 @@ impl AppView {
             .tabs
             .get(index)
             .is_some_and(|tab| tab.transaction_mode == crate::tabs::TransactionMode::Manual);
-        if task_id.is_none() && multi_run.is_none() && !proc_was_running {
-            return notebook_stopped || lance_stopped;
+        let starting = self
+            .tabs
+            .get_mut(index)
+            .map(|tab| std::mem::take(&mut tab.starting_runs))
+            .unwrap_or_default();
+        starting.iter().for_each(crate::tabs::StartingRun::stop);
+        #[cfg(not(target_arch = "wasm32"))]
+        let begin_stopped = self.stop_beginning_run(index);
+        #[cfg(target_arch = "wasm32")]
+        let begin_stopped = false;
+        let wait_stopped = self
+            .tabs
+            .get_mut(index)
+            .is_some_and(|tab| tab.stop_waiting_runs(|_| true));
+        #[cfg(not(target_arch = "wasm32"))]
+        if wait_stopped || begin_stopped {
+            let tab_id = self.tabs[index].id.clone();
+            self.mcp_write_not_sent(&tab_id, "user declined");
         }
-        let services = if index == self.active_tab {
+        if task_id.is_none() && multi_run.is_none() && !proc_was_running && starting.is_empty() {
+            return notebook_stopped || lance_stopped || begin_stopped || wait_stopped;
+        }
+        let transaction = self.tabs.get(index).and_then(|tab| tab.manual_tx.as_ref());
+        let services = if let Some(tx) = transaction {
+            // The tab may point elsewhere by now.
+            self.services_for_profile(&tx.profile)
+        } else if index == self.active_tab {
             self.active_profile
                 .as_ref()
                 .map(|p| self.services_for_profile(p))
@@ -720,6 +803,11 @@ impl AppView {
                     .ok();
             })
             .detach();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let tab_id = self.tabs[index].id.clone();
+            self.agent_write_run_stopped(&tab_id);
         }
         if manual_cancel {
             self.note_manual_tx_cancel(index, cx);
@@ -994,6 +1082,77 @@ impl AppView {
         self.execute_query(tab_idx, cx);
     }
 
+    /// Runs `origin` and returns the error it put in the status line, never
+    /// one that was there before.
+    pub(super) fn execute_or_refusal(
+        &mut self,
+        tab_idx: usize,
+        origin: ExecuteOrigin,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        self.refusal_of(|app| app.execute_query_with_origin(tab_idx, origin, cx))
+    }
+
+    /// The rules that `profile` takes from its client, project and environment,
+    /// and the unlocks that are active. Whatever is sent for the user needs
+    /// them, since the drivers go by the profile alone.
+    pub(super) fn apply_effective_rules(
+        &self,
+        profile: &mut ConnectionProfile,
+        mcp_unlock: Option<&sqlly_intel::query::safety::WriteUnlock>,
+    ) {
+        let now = sqlly_intel::query::safety::Instant::now();
+        // Its own, whatever connection is active by now.
+        let read_only_unlock = self.read_only_unlocks.get(&profile.id.0.to_string());
+        crate::mutation_review::apply_read_only_unlock(profile, read_only_unlock, now);
+        crate::mutation_review::apply_inherited_execution_policy(
+            profile,
+            ConnectionStore::global(),
+            mcp_unlock.or(self.production_unlock.as_ref()),
+            now,
+        );
+    }
+
+    /// The profile to send `sql` with outside of a run, or why it is not to be
+    /// sent.
+    pub(super) fn profile_to_send(
+        &self,
+        tab_idx: Option<usize>,
+        mut profile: ConnectionProfile,
+        sql: &str,
+        cx: &App,
+    ) -> Result<ConnectionProfile, NotSent> {
+        let tab = tab_idx.and_then(|at| self.tabs.get(at));
+        let tenant = tab.and_then(|tab| {
+            crate::tenant_scoping::execute_block_for_fail_closed(
+                &profile,
+                tab.editor.read(cx).validation_diagnostics(),
+            )
+        });
+        let decision = run_gate_decision(
+            sql,
+            &ExecuteOrigin::UserRun,
+            tab.map_or("", |tab| tab.id.as_str()),
+            self.pending.mutation_review.as_ref(),
+            Some(&profile),
+            tenant.as_deref(),
+            ConnectionStore::global(),
+            self.production_unlock.as_ref(),
+            sqlly_intel::query::safety::Instant::now(),
+        );
+        self.apply_effective_rules(&mut profile, None);
+        let read = sqlly_intel::query::safety::classify_select_only_for(profile.database_type, sql);
+        let refuses = profile.selects_only() && !read.select_only;
+        match decision {
+            // A change is asked about first, but would then be refused.
+            RunGateDecision::Proceed | RunGateDecision::ConfirmMutation { .. } if refuses => {
+                Err(NotSent::OnlyReads)
+            }
+            RunGateDecision::Proceed => Ok(profile),
+            _ => Err(NotSent::Gate(decision)),
+        }
+    }
+
     pub(super) fn execute_query_with_origin(
         &mut self,
         tab_idx: usize,
@@ -1023,7 +1182,10 @@ impl AppView {
             return;
         }
         // Translated KQL never goes to a connection that does not speak it.
-        if self.refuse_kql_tab_on_foreign_connection(tab_idx, cx) {
+        // One with its own connection does not go to the window's anyway.
+        if self.other_connection(tab_idx, cx).is_none()
+            && self.refuse_kql_tab_on_foreign_connection(tab_idx, cx)
+        {
             return;
         }
         // A timer set on another engine must not start billed runs after the
@@ -1087,6 +1249,14 @@ impl AppView {
                     tab.has_pending_resume_confirmation = false;
                 }
             }
+        }
+
+        if self.keeps_run_from_other_connection(tab_idx, &origin, cx) {
+            return;
+        }
+        // Its own connection, opened just now, may not speak KQL either.
+        if self.refuse_kql_tab_on_foreign_connection(tab_idx, cx) {
+            return;
         }
 
         // A notebook cell runs on its own target (another profile, or the
@@ -1228,6 +1398,12 @@ impl AppView {
                 production,
                 redis_wholesale,
             } => {
+                // A question of the person's own in the tab of an agent's change.
+                #[cfg(not(target_arch = "wasm32"))]
+                self.agent_write_to_send(
+                    &tab_id,
+                    matches!(origin, ExecuteOrigin::AgentGrant { .. }),
+                );
                 self.mutation_review_generation += 1;
                 let generation = self.mutation_review_generation;
                 // A notebook cell's review names the connection it writes to.
@@ -1259,11 +1435,13 @@ impl AppView {
                     production,
                     ai_explanation: None,
                     ai_generation: generation,
+                    agents: matches!(origin, ExecuteOrigin::AgentGrant { .. }),
                     notebook_cell: match &origin {
                         ExecuteOrigin::NotebookCell { cell_id, .. } => Some(cell_id.clone()),
                         _ => None,
                     },
                     notebook_target: notebook_target.clone(),
+                    run_on: Some(super::own_connection::AskedFor::of(&profile)),
                     debugger: false,
                     multi_targets: None,
                     redis_wholesale,
@@ -1309,20 +1487,26 @@ impl AppView {
             RunGateDecision::Proceed => {}
         }
 
-        if let Some(grant) = self.agent_write_grant.as_mut() {
-            if let Err(_error) = grant.consume(&user_sql, &profile) {
-                self.agent_write_grant = None;
-                let tab_id = self.tabs[tab_idx].id.clone();
-                #[cfg(not(target_arch = "wasm32"))]
-                self.reject_mcp_pending_write_if_tab(&tab_id, "could not execute MCP proposal");
-                self.set_status(
-                    StatusLevel::Error,
-                    crate::localization::text("shell.execute.agent_grant_mismatch"),
-                );
-                cx.notify();
-                return;
+        // An agent's change runs only with its approval, which belongs to this
+        // tab. Without one there is nothing that allows it.
+        let review = self.pending.mutation_review.as_ref();
+        let agents = match &origin {
+            ExecuteOrigin::AgentGrant { .. } => true,
+            ExecuteOrigin::MutationConfirm { .. } => {
+                review.is_some_and(|review| review.agents && review.tab_id == tab_id)
             }
-            self.agent_write_grant = None;
+            _ => false,
+        };
+        let mut approved_for = None;
+        if agents {
+            match self.take_agent_write_grant(&tab_id, &user_sql, &profile) {
+                Ok(grant) => approved_for = Some(grant),
+                Err(why) => {
+                    self.refuse_agent_write(&tab_id, &why);
+                    cx.notify();
+                    return;
+                }
+            }
         }
 
         // "Include statistics": applied only after the run gate so SELECT-only
@@ -1373,6 +1557,11 @@ impl AppView {
         // execute_query) does not drop it. The active profile is left
         // untouched — only the profile handed to this run drops the wrap.
         let bypass_rollback = std::mem::take(&mut self.execute_rollback_bypass_once);
+        let confirmed = matches!(origin, ExecuteOrigin::MutationConfirm { .. });
+        #[cfg(not(target_arch = "wasm32"))]
+        let approved = confirmed || matches!(origin, ExecuteOrigin::AgentGrant { .. });
+        let by_person =
+            confirmed || matches!(origin, ExecuteOrigin::UserRun | ExecuteOrigin::AiRun);
         let history_provenance = match origin {
             ExecuteOrigin::AiRun | ExecuteOrigin::AgentRead => {
                 crate::query_history::HistoryProvenance::Ai
@@ -1381,6 +1570,21 @@ impl AppView {
         };
         let tab_id = self.tabs[tab_idx].id.clone();
         let question_tab = tab_id.clone();
+        let results = results_entity.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let proposal = self.agent_write_to_send(&tab_id, approved);
+        #[allow(unused_mut)]
+        let mut held = self.hold_run(tab_idx, &results, profile.id.0, cx);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            held.proposal = proposal;
+        }
+        held.approved_for = approved_for;
+        let saved_as = super::own_connection::SavedAs::now(profile.id.0);
+        // What the person runs is for the connection the tab has now.
+        let chosen = self
+            .connection_choice(tab_idx)
+            .filter(|_| by_person && !agents && notebook_target.is_none());
         let then = move |app: &mut Self, mut profile: ConnectionProfile, cx: &mut Context<Self>| {
             // The token mint may have gone async (Entra browser/device-code,
             // cloud IAM), and a stopped warehouse asks first: re-resolve the
@@ -1394,11 +1598,22 @@ impl AppView {
                 cx.notify();
                 return;
             };
+            if app.settings_are_old(&profile, saved_as.as_ref(), cx) {
+                #[cfg(not(target_arch = "wasm32"))]
+                app.mcp_write_not_sent(&tab_id, super::mcp_proposals::SETTINGS_CHANGED);
+                return;
+            }
+            if chosen.is_some() && app.connection_choice(tab_idx) != chosen {
+                app.say_connection_changed(cx);
+                return;
+            }
             // Keep the active profile's token fresh for later reads
             // (completion refresh, database switch) — but only if the user
             // hasn't switched connections during an async re-mint.
-            if app.active_profile.as_ref().map(|p| p.id) == Some(profile.id) {
-                app.active_profile = Some(profile.clone());
+            if let Some(active) = app.active_profile.as_mut()
+                && active.id == profile.id
+            {
+                keep_sign_in(active, &profile);
             }
             if bypass_rollback && profile.auto_wrap_rollback {
                 profile.auto_wrap_rollback = false;
@@ -1407,23 +1622,11 @@ impl AppView {
                     crate::localization::text("shell.execute.rollback_bypassed"),
                 );
             }
-            let store = ConnectionStore::global();
-            let now = sqlly_intel::query::safety::Instant::now();
-            let read_only_unlock = app
-                .active_profile
-                .as_ref()
-                .and_then(|p| app.read_only_unlocks.get(&p.id.0.to_string()));
-            crate::mutation_review::apply_read_only_unlock(&mut profile, read_only_unlock, now);
             let mcp_unlock = app.mcp_write_unlock(&tab_id, &run_sql_for_locate, &profile);
             if mcp_unlock.is_some() {
                 app.mcp_production_write = None;
             }
-            crate::mutation_review::apply_inherited_execution_policy(
-                &mut profile,
-                store,
-                mcp_unlock.as_ref().or(app.production_unlock.as_ref()),
-                now,
-            );
+            app.apply_effective_rules(&mut profile, mcp_unlock.as_ref());
             app.toolbar.apply_to_run_profile(&mut profile);
             if notebook_read_only {
                 crate::notebook::connection::apply_read_only(&mut profile);
@@ -1432,49 +1635,49 @@ impl AppView {
                 .tabs
                 .get(tab_idx)
                 .is_some_and(|t| t.transaction_mode == crate::tabs::TransactionMode::Manual);
+            if is_manual && proc_header.is_some() {
+                app.set_status(
+                    StatusLevel::Error,
+                    crate::localization::text("shell.transactions.procedure_outside"),
+                );
+                cx.notify();
+                return;
+            }
             if is_manual {
                 if let Some(reason) = app.manual_mode_availability(tab_idx).reason() {
                     app.set_status(StatusLevel::Error, reason);
                     cx.notify();
                     return;
                 }
-                profile.auto_wrap_rollback = false;
-                if let Some(header) = proc_header {
-                    app.run_with_manual_transaction_if_needed(
-                        tab_idx,
-                        profile,
-                        cx,
-                        move |app, profile, cx| {
-                            app.execute_proc_query(
-                                tab_idx,
-                                sql,
-                                header,
-                                profile,
-                                results_entity,
-                                cx,
-                            );
-                        },
-                    );
-                } else {
-                    app.run_with_manual_transaction_if_needed(
-                        tab_idx,
-                        profile,
-                        cx,
-                        move |app, profile, cx| {
-                            app.spawn_query_execution(
-                                tab_idx,
-                                sql,
-                                profile,
-                                results_entity,
-                                stats_dialect,
-                                history_provenance,
-                                run_sql_for_locate,
-                                run_region,
-                                cx,
-                            );
-                        },
-                    );
+                // The database's own read-only mode wraps a run in a transaction
+                // that is rolled back, and the tab's changes would go with it.
+                if profile.enforces_read_only() {
+                    let refusal = super::transactions::read_only_run(notebook_read_only);
+                    app.set_status(StatusLevel::Error, refusal);
+                    cx.notify();
+                    return;
                 }
+                profile.auto_wrap_rollback = false;
+                app.run_with_manual_transaction_if_needed(
+                    tab_idx,
+                    profile,
+                    &results_entity.clone(),
+                    by_person,
+                    cx,
+                    move |app, profile, cx| {
+                        app.spawn_query_execution(
+                            tab_idx,
+                            sql,
+                            profile,
+                            results_entity,
+                            stats_dialect,
+                            history_provenance,
+                            run_sql_for_locate,
+                            run_region,
+                            cx,
+                        );
+                    },
+                );
                 return;
             }
             if let Some(header) = proc_header {
@@ -1495,9 +1698,14 @@ impl AppView {
         };
         // Policy and write unlocks are read inside `then`, after any answer:
         // an unlock that ends while the question is open no longer counts.
+        let sent_sql = user_sql.clone();
         self.with_entra_sql_token(profile, cx, move |app, profile, cx| {
-            app.with_running_warehouse(profile, question_tab, cx, then);
+            app.with_running_warehouse(profile, question_tab, cx, move |app, profile, cx| {
+                held.sends = Some((sent_sql, profile.clone()));
+                app.go_on(held, cx, move |app, cx| then(app, profile, cx));
+            });
         });
+        self.note_waiting_run(tab_idx, &results, confirmed);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1586,6 +1794,8 @@ impl AppView {
         run_region: crate::execution_error::RunRegion,
         cx: &mut Context<Self>,
     ) {
+        // `sql` may carry the counters of Include Statistics around it.
+        self.note_manual_tx_run(tab_idx, &run_sql);
         let history_sql = self
             .notebook_history_redactions
             .remove(&run_sql)
@@ -1599,6 +1809,8 @@ impl AppView {
             .get(tab_idx)
             .map(|tab| tab.id.clone())
             .unwrap_or_default();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.agent_write_run_starts(&tab_id);
         // The run stamp ties every event this pump forwards to THIS run: if
         // the user re-runs while this query is still draining, the stale
         // pump's events (Rows, SpillWindow, SpillManifest, ...) are dropped
@@ -1729,6 +1941,24 @@ impl AppView {
                 let id = nb.read(cx).cell_for_results(&results_entity)?;
                 Some((nb, id))
             });
+        let starting = crate::tabs::StartingRun {
+            results: results_entity.entity_id(),
+            run,
+            stop: Default::default(),
+        };
+        let stop_when_started = starting.stop.clone();
+        if let Some(tab) = self.tabs.get_mut(tab_idx) {
+            tab.starting_runs.retain(|earlier| {
+                let replaced = earlier.results == starting.results;
+                if replaced {
+                    earlier.stop();
+                }
+                !replaced
+            });
+            tab.starting_runs.push(starting);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.refresh_manual_tx(tab_idx, false, cx);
         let prior_query = match &notebook_cell {
             Some((nb, _)) => nb.read(cx).cell_query(results_entity.entity_id()),
             None => self
@@ -1806,6 +2036,8 @@ impl AppView {
         let changes_schema =
             sqlly_intel::query::safety::changes_schema_for(profile.database_type, &sql);
         let locate_sql = std::sync::Arc::<str>::from(run_sql);
+        #[cfg(not(target_arch = "wasm32"))]
+        let agent_profile = profile.clone();
         let locate_region = run_region;
         let locate_db_type = profile.database_type;
         let locate_auto_wrap = profile.auto_wrap_rollback;
@@ -1815,7 +2047,12 @@ impl AppView {
         // SESSION_CONTEXT stay tab-local), matching the engine's
         // `connection_key` isolation.
         // Cells in one notebook session group share a lane of their own.
+        // In manual mode they all run in the tab's one transaction.
+
         let tab_lane = self.tabs.get(tab_idx).map(|tab| {
+            if tab.transaction_mode == crate::tabs::TransactionMode::Manual {
+                return Self::tab_session(tab);
+            }
             match notebook_cell
                 .as_ref()
                 .and_then(|(nb, id)| nb.read(cx).session_lane(id))
@@ -1828,6 +2065,15 @@ impl AppView {
         // `execute` mints the cancellation task id; route it back to the tab
         // so `query.cancel` has something to act on.
         let (id_tx, id_rx) = tokio::sync::oneshot::channel::<String>();
+        // Whether a statement that failed may have been carried out.
+        #[cfg(not(target_arch = "wasm32"))]
+        let (failure_tx, mut failure_rx) =
+            tokio::sync::oneshot::channel::<Option<sqlly_services::RunFailure>>();
+        #[cfg(not(target_arch = "wasm32"))]
+        let engine_kind = profile.database_type.connection_kind();
+        // Whether a run that worked still has to be committed.
+        #[cfg(not(target_arch = "wasm32"))]
+        let (open_tx, mut open_rx) = tokio::sync::oneshot::channel::<bool>();
 
         cx.background_spawn(async move {
             crate::tokio_handle()
@@ -1840,12 +2086,20 @@ impl AppView {
                         Ok(handle) => {
                             let _ = id_tx.send(handle.task_id.clone());
                             let mut events = handle.events;
+                            #[cfg(not(target_arch = "wasm32"))]
+                            let mut failure_tx = Some(failure_tx);
                             // Include Statistics: peel the sentinel snapshot
                             // sets and emit the counter-delta summary as a
                             // message.
                             let mut stats_filter =
                                 stats_dialect.map(crate::session_stats::SessionStatsFilter::new);
                             'pump: while let Some(event) = events.recv().await {
+                                #[cfg(not(target_arch = "wasm32"))]
+                                if matches!(event, sqlly_services::QueryEvent::Error { .. })
+                                    && let Some(tx) = failure_tx.take()
+                                {
+                                    let _ = tx.send(services.queries.run_failure(&handle.task_id));
+                                }
                                 let outputs = match &mut stats_filter {
                                     Some(filter) => filter.process(event),
                                     None => vec![event],
@@ -1856,8 +2110,15 @@ impl AppView {
                                     }
                                 }
                             }
+                            #[cfg(not(target_arch = "wasm32"))]
+                            let _ = open_tx.send(tab_lane.as_deref().is_some_and(|lane| {
+                                services.queries.leaves_transaction_open(&profile, lane)
+                            }));
                         }
                         Err(e) => {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            let _ = failure_tx
+                                .send(Some(sqlly_services::RunFailure::of(&e, engine_kind)));
                             let _ = tx
                                 .send(sqlly_services::QueryEvent::Error {
                                     message: e.to_string(),
@@ -1875,6 +2136,7 @@ impl AppView {
         let weak_self = cx.weak_entity();
         let log = self.log.clone();
         let tab_id_for_pump = tab_id.clone();
+        let connection_at_start = self.connection_choice(tab_idx);
         let pump_notebook = notebook_cell.as_ref().map(|(nb, _)| nb.clone());
         let pump_cell = notebook_cell.map(|(_, id)| id);
         cx.spawn(async move |_this, _cx| {
@@ -1882,10 +2144,32 @@ impl AppView {
             // Store the task id for cancellation — but only while this run is
             // still current, so a slow superseded pump can't clobber the id
             // of the run that replaced it.
-            if let Ok(task_id) = id_rx.await {
-                let mut cx = async_cx.clone();
+            let started = id_rx.await;
+            let mut cx = async_cx.clone();
+            weak_self
+                .update(&mut cx, |this, _| {
+                    if let Some(tab_idx) = this.tab_index_by_id(&tab_id_for_pump) {
+                        let results = results_entity.entity_id();
+                        this.tabs[tab_idx]
+                            .starting_runs
+                            .retain(|start| (start.results, start.run) != (results, run));
+                    }
+                })
+                .ok();
+            if let Ok(task_id) = started {
+                let stopped = stop_when_started.load(std::sync::atomic::Ordering::SeqCst);
+                if stopped {
+                    let queries = route_services.queries.clone();
+                    let task_id = task_id.clone();
+                    crate::tokio_handle().spawn(async move {
+                        let _ = queries.cancel(&task_id).await;
+                    });
+                }
                 weak_self
                     .update(&mut cx, |this, cx| {
+                        if stopped {
+                            return;
+                        }
                         let Some(tab_idx) = this.tab_index_by_id(&tab_id_for_pump) else {
                             return;
                         };
@@ -2160,6 +2444,13 @@ impl AppView {
                             this.fail_pending_database_rename(&message);
                             this.arm_firewall_prompt(&message, None, cx);
                         }
+                        if let Some(name) = &db_changed
+                            && results_entity.read(cx).run_generation() == run
+                        {
+                            results_entity.update(cx, |results, _| {
+                                results.note_rows_database(name.clone());
+                            });
+                        }
                         // Retarget the session db — but only while this run
                         // is still current, still on the connection it started
                         // on, the completing tab is still focused, and the
@@ -2171,6 +2462,8 @@ impl AppView {
                                 .tabs
                                 .get(this.active_tab)
                                 .is_some_and(|t| t.id == tab_id_for_pump)
+                            // The person's later choice stays.
+                            && this.connection_choice(this.active_tab) == connection_at_start
                             && database_change_retargets(
                                 this.active_profile
                                     .as_ref()
@@ -2178,7 +2471,8 @@ impl AppView {
                                 &name,
                             )
                         {
-                            this.switch_database(name, cx);
+                            let by_script = super::connection::ConnectionFor::Return;
+                            this.switch_database_for(by_script, Some(name), cx);
                         }
                     })
                     .is_err()
@@ -2253,11 +2547,14 @@ impl AppView {
                             nb.update(cx, |nb, _| {
                                 nb.set_cell_query(results_entity.entity_id(), None)
                             });
+                            if let Some(tab_idx) = this.tab_index_by_id(&tab_id_for_pump) {
+                                this.touch_manual_tx(tab_idx, cx);
+                            }
                         } else if let Some(tab_idx) = this.tab_index_by_id(&tab_id_for_pump)
                             && let Some(tab) = this.tabs.get_mut(tab_idx)
                         {
                             tab.active_query_id = None;
-                            this.touch_manual_tx(tab_idx);
+                            this.touch_manual_tx(tab_idx, cx);
                         }
                         if let Some(ref message) = last_error {
                             this.refresh_explorer_after_run = false;
@@ -2300,7 +2597,7 @@ impl AppView {
                             this.refresh_explorer_after_run = false;
                             this.pending_database_rename = None;
                             #[cfg(not(target_arch = "wasm32"))]
-                            this.reject_mcp_pending_write_if_tab(&tab_id_for_pump, "user declined");
+                            this.agent_write_run_lost(&tab_id_for_pump);
                             this.query_cancelled_status(cx);
                         } else {
                             let rows = results_entity.read(cx).total_rows();
@@ -2347,11 +2644,17 @@ impl AppView {
                         // MCP pending-write bookkeeping is a native-only feature
                         // (the `mcp_proposals` module is not built for wasm).
                         #[cfg(not(target_arch = "wasm32"))]
-                        if last_error.is_some() {
-                            this.complete_mcp_pending_write_if_tab(
+                        if let Some(error) = &last_error {
+                            this.agent_write_run_failed(
                                 &tab_id_for_pump,
-                                last_error.as_ref().map(|error| format!("failed: {error}")),
+                                failure_rx.try_recv().ok().flatten(),
+                                &agent_profile,
+                                &locate_sql,
+                                error,
                             );
+                        } else if completed_ms.is_none() {
+                            // No end and no error: the answer got lost.
+                            this.agent_write_run_lost(&tab_id_for_pump);
                         } else if !saw_cancel {
                             let note = affected_rows.map(|rows| {
                                 crate::localization::format(
@@ -2363,7 +2666,16 @@ impl AppView {
                                     &[("count", &rows.to_string())],
                                 )
                             });
-                            this.complete_mcp_pending_write_if_tab(&tab_id_for_pump, note);
+                            let kept = this.agent_write_is_kept_note(
+                                &tab_id_for_pump,
+                                &agent_profile,
+                                open_rx.try_recv().unwrap_or(false),
+                            );
+                            let note = match (note, kept) {
+                                (Some(rows), Some(kept)) => Some(format!("{rows}. {kept}")),
+                                (rows, kept) => rows.or(kept.map(Into::into)),
+                            };
+                            this.agent_write_run_ended(&tab_id_for_pump, note);
                         }
                         cx.notify();
                     }
@@ -2543,8 +2855,10 @@ impl AppView {
                     production: false,
                     ai_explanation: None,
                     ai_generation: generation,
+                    agents: false,
                     notebook_cell: None,
                     notebook_target: None,
+                    run_on: None,
                     redis_wholesale: false,
                     skip_flush: false,
                     profile_id: None,
@@ -3065,6 +3379,11 @@ impl AppView {
         };
         let tab_id = tab.id.clone();
         let results = tab.results.clone();
+        if let Some(pin) = self.other_connection(tab_idx, cx) {
+            let refused = crate::results::TotalCount::Failed(self.elsewhere_text(&pin, cx));
+            results.update(cx, |view, cx| view.set_total_row_count(slot, refused, cx));
+            return;
+        }
         let Some(profile) = self.active_profile.clone() else {
             results.update(cx, |view, cx| {
                 view.set_total_row_count(
@@ -3315,7 +3634,7 @@ impl AppView {
         }));
     }
 
-    fn auto_refresh_tick(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn auto_refresh_tick(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.tabs.iter().any(|tab| tab.auto_refresh_secs.is_some()) {
             self.auto_refresh_ticker = None;
             return false;
@@ -3327,7 +3646,7 @@ impl AppView {
         let input = crate::auto_refresh::TickInput {
             interval_secs: tab.auto_refresh_secs,
             tab_is_active: true,
-            run_in_flight: tab.active_query_id.is_some() || tab.results.read(cx).is_running(),
+            run_in_flight: tab.can_cancel() || tab.results.read(cx).is_running(),
             mutation_review_pending: self
                 .pending
                 .mutation_review
@@ -3423,8 +3742,10 @@ mod run_gate_tests {
             production: false,
             ai_explanation: None,
             ai_generation: 1,
+            agents: false,
             notebook_cell: None,
             notebook_target: None,
+            run_on: None,
             debugger: false,
             multi_targets: None,
             redis_wholesale: false,
@@ -4140,6 +4461,63 @@ mod run_gate_tests {
         );
     }
 
+    /// The warning about a missing WHERE, the production lock and "Run on
+    /// several connections" find a change in parentheses, whatever the rest
+    /// of the statement looks like.
+    #[test]
+    fn a_change_inside_a_with_meets_the_run_gate() {
+        use sqlly_core::DatabaseType as D;
+        let unbounded = [
+            "WITH a AS (DELETE FROM t RETURNING *) SELECT count(*) FROM a;",
+            "WITH a AS (UPDATE t SET x = 1 RETURNING *) SELECT count(*) FROM a WHERE id = 1;",
+            "WITH a AS (UPDATE t SET x = 1 RETURNING id) UPDATE u SET x = 2 WHERE id = 1;",
+            "INSERT INTO log SELECT id FROM (DELETE FROM t OUTPUT deleted.id) AS x WHERE id = 1;",
+        ];
+        let bounded = "WITH a AS (UPDATE t SET x = 1 WHERE id = 2 RETURNING id) UPDATE t SET x = 2 WHERE id = 1;";
+        let store = production_store();
+        for db in [
+            D::Postgres,
+            D::SqlServer,
+            D::Sqlite,
+            D::LibSql,
+            D::DuckDb,
+            D::MySql,
+            D::Redshift,
+        ] {
+            let mut asks = profile();
+            asks.database_type = db;
+            asks.confirm_data_changes = true;
+            let mut production = asks.clone();
+            production.environment = ConnectionEnvironment::Production;
+            let gate = |sql: &str, targets: &[sqlly_core::ConnectionProfile]| {
+                super::multi_run_gate_decision(
+                    sql,
+                    &ExecuteOrigin::UserRun,
+                    "tab-a",
+                    None,
+                    targets,
+                    None,
+                    &store,
+                    None,
+                    now(),
+                )
+            };
+            for sql in unbounded.into_iter().chain([bounded]) {
+                match gate(sql, std::slice::from_ref(&asks)) {
+                    super::MultiRunGate::Confirm { has_unbounded, .. } => {
+                        assert_eq!(has_unbounded, sql != bounded, "{db:?}: {sql}");
+                    }
+                    other => panic!("{db:?}: {sql}: {other:?}"),
+                }
+                let locked = gate(sql, &[asks.clone(), production.clone()]);
+                assert!(
+                    matches!(locked, super::MultiRunGate::Refuse { .. }),
+                    "{db:?}, production: {sql}: {locked:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn multi_gate_delete_on_any_target_confirms_and_lists_names() {
         let mut a = profile();
@@ -4409,6 +4787,34 @@ mod execute_sql_resolution_tests {
         // statement is "SELECT 2;" starting just past "SELECT 1;\n".
         assert_eq!(statement, "SELECT 2;");
         assert_eq!(statement_start, "SELECT 1;\n".len());
+    }
+
+    /// The "current statement" option goes by the caret; the play button and
+    /// "Run Statement" by the offset they pass, without the option.
+    #[test]
+    fn a_statement_with_a_change_inside_runs_whole() {
+        let statement = "WITH a AS (\n  UPDATE t SET note = 'first' WHERE id = 2 RETURNING id\n)\n\
+             UPDATE t SET note = 'changed' WHERE id = 1;";
+        let buffer = format!("SELECT 1;\n{statement}");
+        let start = "SELECT 1;\n".len();
+        for at in [start, start + 20, buffer.len() - 5, buffer.len()] {
+            for (option, forced) in [(true, None), (false, Some(at))] {
+                let input = BufferSqlInput {
+                    command_lines: false,
+                    origin: &ExecuteOrigin::UserRun,
+                    proc_mode_active: false,
+                    selection_range: None,
+                    buffer_text: &buffer,
+                    cursor_offset: at,
+                    run_current_statement: option,
+                    forced_statement_offset: forced,
+                    selected_batch: None,
+                    dialect: sqlly_lang::sqlmodel::Dialect::Postgres,
+                };
+                let (sql, _) = resolve_buffer_sql(&input);
+                assert_eq!(sql.trim(), statement, "at {at}, option {option}");
+            }
+        }
     }
 
     #[test]
@@ -4923,6 +5329,9 @@ impl AppView {
                 cx.notify();
                 return;
             }
+            if self.drops_review_for_other_connection(&review, cx) {
+                return;
+            }
             self.log.log_error(
                 "mutation",
                 &format!("User confirmed mutation: {}", review.bottom_line),
@@ -4947,6 +5356,7 @@ impl AppView {
                 return;
             }
             if let Some(tab_idx) = self.tab_index_by_id(&review.tab_id) {
+                let mut refused = None;
                 if let Some(ids) = review.multi_targets.clone() {
                     let target_ids: Vec<String> = ids.iter().map(|u| u.to_string()).collect();
                     self.execute_query_on_targets(
@@ -4958,7 +5368,7 @@ impl AppView {
                         cx,
                     );
                 } else {
-                    self.execute_query_with_origin(
+                    refused = self.execute_or_refusal(
                         tab_idx,
                         ExecuteOrigin::MutationConfirm {
                             sql: review.sql.clone(),
@@ -4966,14 +5376,14 @@ impl AppView {
                         cx,
                     );
                 }
-                self.notebook_review_confirmed(tab_idx, &review, cx);
+                self.notebook_review_confirmed(tab_idx, &review, refused, cx);
             }
         }
     }
 
     /// A notebook cell's review closed without running it: the cell did
     /// not start, so its notebook moves on instead of waiting for it.
-    fn notebook_review_dropped(
+    pub(super) fn notebook_review_dropped(
         &mut self,
         review: &PendingMutationReview,
         message: sqlly_core::DisplayMessage,
@@ -5004,6 +5414,7 @@ impl AppView {
         &mut self,
         tab_idx: usize,
         review: &PendingMutationReview,
+        refused: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let Some(cell) = review.notebook_cell.clone() else {
@@ -5016,15 +5427,26 @@ impl AppView {
         else {
             return;
         };
-        let running = nb
+        let results = nb
             .read(cx)
             .cell_run_targets(&cell, &editor)
-            .is_some_and(|(_, results)| results.read(cx).is_running());
-        if running {
-            nb.update(cx, |nb, cx| {
-                nb.dispatch_result(&cell, crate::notebook::view::DispatchOutcome::Started, cx)
-            });
-        }
+            .map(|(_, results)| results);
+        let outcome = if results.is_some_and(|r| self.is_under_way(tab_idx, &r, cx)) {
+            crate::notebook::view::DispatchOutcome::Started
+        } else if self.tabs[tab_idx].transaction_mode == crate::tabs::TransactionMode::Manual
+            && let Some(reason) = refused
+        {
+            // Execute there would now run the cell outside the notebook's run.
+            self.pending.mutation_review = None;
+            // As on Cancel: not for the next, unrelated run.
+            self.execute_rollback_bypass_once = false;
+            crate::notebook::view::DispatchOutcome::NotStarted(sqlly_core::DisplayMessage::raw(
+                reason,
+            ))
+        } else {
+            return;
+        };
+        nb.update(cx, |nb, cx| nb.dispatch_result(&cell, outcome, cx));
     }
 
     /// Generate the ADR-008 AI review for an armed mutation dialog on the

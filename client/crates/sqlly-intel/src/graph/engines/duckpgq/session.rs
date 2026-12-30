@@ -38,6 +38,18 @@ pub fn probe_query() -> CatalogQuery {
     )
 }
 
+/// The same where DuckDB can't list its extensions: with files closed it may not
+/// look into the folder they are in. Loaded is then what has functions here, and
+/// what is only installed stays unknown.
+pub fn probe_query_without_list() -> CatalogQuery {
+    CatalogQuery::new(
+        PROBE_ID,
+        "SELECT version() AS server_version, NULL AS extensions, false AS duckpgq_installed, \
+         EXISTS (SELECT 1 FROM duckdb_functions() WHERE function_name IN ('pagerank', 'iterativelength', 'shortestpath')) AS duckpgq_loaded, \
+         EXISTS (SELECT 1 FROM duckdb_tables() WHERE table_name = '__duckpgq_internal' AND database_name = current_database()) AS has_graph_catalog",
+    )
+}
+
 /// What the probe found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DuckPgqProbe {

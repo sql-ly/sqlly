@@ -250,6 +250,28 @@ impl ExplainOptions {
         if self.pg.generic_plan {
             self.pg.analyze = false;
         }
+        // Older servers take BUFFERS only together with ANALYZE.
+        if v < PG13 && !self.pg.analyze {
+            self.pg.buffers = false;
+        }
+        self
+    }
+
+    /// The options as they count for one kind of plan. An estimated plan only
+    /// asks the optimizer, whatever is chosen for actual ones: without
+    /// `ANALYZE`, and without what belongs to it.
+    pub fn for_kind(mut self, kind_is_actual: bool) -> Self {
+        if !kind_is_actual {
+            self.pg.analyze = false;
+            // It follows `ANALYZE`, so it is on by default for actual plans.
+            self.pg.summary = false;
+            self.mysql.analyze = false;
+        }
+        if !self.pg.analyze {
+            // PostgreSQL refuses these without `ANALYZE`.
+            self.pg.timing = false;
+            self.pg.wal = false;
+        }
         self
     }
 
@@ -272,11 +294,12 @@ impl ExplainOptions {
         ]
     }
 
-    /// Does this capture execute the statement? PG: pg.analyze; MySQL: mysql.analyze; MariaDB: analyze (ANALYZE FORMAT=JSON); SQL Server: actual (kind); SQLite: never.
+    /// Does this capture execute the statement? Never for an estimated plan. PG: pg.analyze; MySQL: mysql.analyze; MariaDB: analyze (ANALYZE FORMAT=JSON); SQL Server: actual (kind); SQLite: never.
     pub fn executes_statement(&self, dialect: PlanDialect, kind_is_actual: bool) -> bool {
+        let opts = self.for_kind(kind_is_actual);
         match dialect {
-            PlanDialect::Postgres => self.pg.analyze,
-            PlanDialect::MySql | PlanDialect::MariaDb => self.mysql.analyze,
+            PlanDialect::Postgres => opts.pg.analyze,
+            PlanDialect::MySql | PlanDialect::MariaDb => opts.mysql.analyze,
             PlanDialect::SqlServer => kind_is_actual,
             PlanDialect::Sqlite => false,
             // `EXPLAIN ANALYZE` runs the statement; plain `EXPLAIN` does not.
@@ -301,13 +324,15 @@ impl ExplainOptions {
 /// server default (`COSTS` default true → `COSTS OFF` when false; `TIMING` and
 /// `SUMMARY` follow ANALYZE → `TIMING OFF`/`SUMMARY OFF` only when analyze is
 /// on and the flag is off). Actual defaults therefore serialize to
-/// `EXPLAIN (ANALYZE, FORMAT JSON)`.
+/// `EXPLAIN (ANALYZE, FORMAT JSON)`. An estimated plan never gets ANALYZE, see
+/// [`ExplainOptions::for_kind`].
 pub fn explain_sql_with_options(
     dialect: PlanDialect,
     opts: &ExplainOptions,
     kind_is_actual: bool,
     sql: &str,
 ) -> String {
+    let opts = opts.for_kind(kind_is_actual);
     match dialect {
         PlanDialect::SqlServer => {
             if kind_is_actual {
@@ -398,8 +423,6 @@ fn pg_explain_sql(pg: &PgExplainOptions, sql: &str) -> String {
     }
     if pg.analyze && !pg.timing {
         flags.push("TIMING OFF".to_string());
-    } else if !pg.analyze && pg.timing {
-        flags.push("TIMING".to_string());
     }
     if pg.analyze && !pg.summary {
         flags.push("SUMMARY OFF".to_string());
@@ -706,5 +729,71 @@ mod tests {
         assert!(!estimated.executes_statement(PlanDialect::ClickHouse, false));
         assert!(actual.executes_statement(PlanDialect::Oracle, true));
         assert!(!estimated.executes_statement(PlanDialect::Oracle, false));
+    }
+
+    /// Whatever is saved, also from before.
+    #[test]
+    fn an_estimated_plan_only_asks_the_optimizer() {
+        let mut saved = ExplainOptions::profile_defaults(
+            Some(ServerVersion {
+                major: 17,
+                minor: 0,
+            }),
+            PlanDialect::Postgres,
+        );
+        saved.pg.memory = true;
+        for (dialect, estimated, actual) in [
+            (
+                PlanDialect::Postgres,
+                "EXPLAIN (VERBOSE, BUFFERS, SETTINGS, MEMORY, FORMAT JSON) SELECT 1",
+                "EXPLAIN (ANALYZE, VERBOSE, BUFFERS, SETTINGS, WAL, MEMORY, FORMAT JSON) SELECT 1",
+            ),
+            (
+                PlanDialect::MySql,
+                "EXPLAIN FORMAT=JSON SELECT 1",
+                "EXPLAIN ANALYZE SELECT 1",
+            ),
+            (
+                PlanDialect::MariaDb,
+                "EXPLAIN FORMAT=JSON SELECT 1",
+                "ANALYZE FORMAT=JSON SELECT 1",
+            ),
+            (
+                PlanDialect::DuckDb,
+                "EXPLAIN (FORMAT JSON) SELECT 1",
+                "EXPLAIN (ANALYZE, FORMAT JSON) SELECT 1",
+            ),
+            (
+                PlanDialect::Redshift,
+                "EXPLAIN SELECT 1",
+                "EXPLAIN SELECT 1",
+            ),
+        ] {
+            let text = |actual| explain_sql_with_options(dialect, &saved, actual, "SELECT 1");
+            assert_eq!(text(false), estimated, "{dialect:?}");
+            assert_eq!(text(true), actual, "{dialect:?}");
+            assert!(!saved.executes_statement(dialect, false), "{dialect:?}");
+            let runs = dialect != PlanDialect::Redshift;
+            assert_eq!(saved.executes_statement(dialect, true), runs, "{dialect:?}");
+        }
+    }
+
+    #[test]
+    fn flags_that_need_analyze_go_with_it() {
+        let mut opts = ExplainOptions::profile_defaults(None, PlanDialect::Postgres);
+        opts.pg.analyze = false;
+        opts.pg.wal = true;
+        let text = |opts: ExplainOptions, major| {
+            let version = Some(ServerVersion { major, minor: 0 });
+            let opts = opts.clamped(PlanDialect::Postgres, version);
+            explain_sql_with_options(PlanDialect::Postgres, &opts, true, "SELECT 1")
+        };
+        for (major, flag) in [(12, "TIMING"), (17, "TIMING"), (17, "WAL"), (12, "BUFFERS")] {
+            let text = text(opts, major);
+            assert!(!text.contains(flag), "{major}: {text}");
+        }
+        assert!(text(opts, 13).contains("BUFFERS"));
+        opts.pg.analyze = true;
+        assert!(text(opts, 12).contains("BUFFERS"));
     }
 }

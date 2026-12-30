@@ -6,6 +6,7 @@ use crate::lance::view_support::DisabledEdge as _;
 use crate::lance::view_support::WholePointSize as _;
 use crate::lance::view_support::{
     beside_inputs, cancel_button, disabled_because, primary_row_button, sub_tab_bar,
+    vector_metric_label,
 };
 
 impl SearchLabView {
@@ -535,7 +536,7 @@ impl SearchLabView {
                     .child(field(
                         "lance.search_lab.metric_label",
                         Select::new(&self.lane_metric_select)
-                            .w(px(Theme::scaled(130.0)))
+                            .w(px(Theme::scaled(200.0)))
                             .into_any_element(),
                     ))
                     .child(field(
@@ -696,7 +697,7 @@ impl SearchLabView {
     fn render_metric_mismatch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let lane = self.draft.lanes.get(self.selected_lane)?;
         let mismatch = search_lab_model::lane_metric_mismatch(lane, &self.vector_index_metrics)?;
-        let index_metric = metric_label(mismatch.index_metric);
+        let index_metric = vector_metric_label(mismatch.index_metric);
         Some(
             div()
                 .flex()
@@ -708,8 +709,8 @@ impl SearchLabView {
                     crate::localization::format(
                         "lance.search_lab.lane_metric_mismatch",
                         &[
-                            ("index_metric", index_metric),
-                            ("lane_metric", metric_label(mismatch.lane_metric)),
+                            ("index_metric", index_metric.clone()),
+                            ("lane_metric", vector_metric_label(mismatch.lane_metric)),
                         ],
                     ),
                 ))
@@ -996,16 +997,6 @@ fn run_summary_text(summary: RunSummary, section: LabSection) -> String {
                 ("runs", &runs),
             ],
         ),
-    }
-}
-
-/// The lane metric select's own words for a metric.
-fn metric_label(metric: VectorMetric) -> &'static str {
-    match metric {
-        VectorMetric::Euclidean => "L2",
-        VectorMetric::Cosine => "Cosine",
-        VectorMetric::DotProduct => "Dot",
-        VectorMetric::Hamming => "Hamming",
     }
 }
 

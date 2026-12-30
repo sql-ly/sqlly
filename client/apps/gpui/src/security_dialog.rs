@@ -646,12 +646,30 @@ struct SecurityPlan {
 struct QueryOutcome {
     sets: Vec<Vec<Vec<CellValue>>>,
     error: Option<String>,
+    /// The run says that its changes were not kept, or may not have been.
+    not_kept: Option<String>,
 }
 
 impl QueryOutcome {
     fn set(&self, index: usize) -> &[Vec<CellValue>] {
         self.sets.get(index).map(Vec::as_slice).unwrap_or(&[])
     }
+}
+
+/// Runs the statements in order and stops at the first that failed or whose
+/// change was not kept: how many are done, and why it stopped.
+async fn apply_statements(
+    services: &Services,
+    profile: &ConnectionProfile,
+    statements: &[String],
+) -> (usize, Option<String>) {
+    for (done, sql) in statements.iter().enumerate() {
+        let outcome = execute_collect(services, profile, sql).await;
+        if let Some(error) = outcome.error.or(outcome.not_kept) {
+            return (done, Some(error));
+        }
+    }
+    (statements.len(), None)
 }
 
 async fn execute_collect(
@@ -685,6 +703,9 @@ async fn collect(mut handle: sqlly_services::QueryHandle) -> QueryOutcome {
             }
             QueryEvent::Error { message } => {
                 outcome.error = Some(message);
+            }
+            QueryEvent::Message { text } if sqlly_services::query::says_changes_not_kept(&text) => {
+                outcome.not_kept = Some(text);
             }
             QueryEvent::Completed { .. } => break,
             QueryEvent::Cancelled => {
@@ -768,6 +789,8 @@ pub struct SecurityDialog {
     profile: ConnectionProfile,
     dialect: Option<SecurityDialect>,
     production_read_only: bool,
+    /// Asked again before each write: an unlock can end meanwhile.
+    production: crate::tool_dialog::ProductionLock,
     tab: SecurityTab,
 
     databases: Vec<String>,
@@ -914,7 +937,7 @@ impl SecurityDialog {
     pub fn new(
         services: Services,
         profile: ConnectionProfile,
-        production_read_only: bool,
+        production: crate::tool_dialog::ProductionLock,
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
@@ -1138,7 +1161,8 @@ impl SecurityDialog {
             services,
             profile,
             dialect,
-            production_read_only,
+            production_read_only: production.locked_at_open,
+            production,
             tab: default_tab,
             databases: Vec::new(),
             server_roles: Vec::new(),
@@ -2751,11 +2775,16 @@ impl SecurityDialog {
         if self.applying {
             return;
         }
-        if self.production_read_only {
+        if self.production_read_only || self.production.is_locked(cx) {
             self.set_status(
                 StatusKind::Error,
                 crate::localization::text("explorer.security.apply.production_read_only"),
             );
+            cx.notify();
+            return;
+        }
+        if let Some(reason) = crate::mutation_review::direct_write_refusal(&self.profile) {
+            self.set_status(StatusKind::Error, reason);
             cx.notify();
             return;
         }
@@ -2806,20 +2835,11 @@ impl SecurityDialog {
         cx.background_spawn(async move {
             crate::tokio_handle()
                 .spawn(async move {
-                    let mut failed = None;
-                    for (i, statement) in statements.iter().enumerate() {
-                        let outcome = execute_collect(
-                            &services,
-                            &profile,
-                            &statement.batch_text(&*admin, db_type),
-                        )
-                        .await;
-                        if let Some(error) = outcome.error {
-                            failed = Some((i, Some(error)));
-                            break;
-                        }
-                    }
-                    let result = failed.unwrap_or((statements.len(), None));
+                    let texts: Vec<_> = statements
+                        .iter()
+                        .map(|statement| statement.batch_text(&*admin, db_type))
+                        .collect();
+                    let result = apply_statements(&services, &profile, &texts).await;
                     let _ = tx.send(result).await;
                 })
                 .await
@@ -5971,6 +5991,58 @@ mod tests {
         }
     }
 
+    /// Completes every statement, after saying that the first was not kept.
+    #[derive(Default)]
+    struct NotKept(std::sync::Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl sqlly_services::QueryExecutor for NotKept {
+        async fn execute(
+            &self,
+            _: &ConnectionProfile,
+            sql: &str,
+            _: usize,
+        ) -> sqlly_core::StudioResult<sqlly_services::QueryHandle> {
+            self.0.lock().unwrap().push(sql.into());
+            let (tx, events) = tokio::sync::mpsc::channel(2);
+            let text = NOTE.into();
+            tx.send(QueryEvent::Message { text }).await.unwrap();
+            let done = QueryEvent::Completed { elapsed_ms: 1 };
+            tx.send(done).await.unwrap();
+            Ok(sqlly_services::QueryHandle {
+                task_id: "t".into(),
+                events,
+            })
+        }
+
+        async fn cancel(&self, _: &str) -> sqlly_core::StudioResult<()> {
+            Ok(())
+        }
+    }
+
+    const NOTE: &str = "Rolled back a transaction that this run left open. \
+                        To commit in a later run, use manual commit mode.";
+
+    #[tokio::test]
+    async fn a_change_that_was_not_kept_is_a_failure_and_ends_the_apply() {
+        let server = std::sync::Arc::new(NotKept::default());
+        let mut services = Services::new();
+        services.queries = server.clone();
+        let profile = ConnectionProfile::sql_login(
+            "t",
+            "127.0.0.1",
+            "sa",
+            sqlly_core::SecretRef {
+                provider: sqlly_core::SecretProvider::InMemory,
+                key: String::new(),
+            },
+        );
+        let statements = ["first".to_string(), "second".to_string()];
+        let result = apply_statements(&services, &profile, &statements).await;
+        assert_eq!(result, (0, Some(NOTE.into())));
+        assert_eq!(*server.0.lock().unwrap(), ["first"]);
+    }
+
     #[test]
     fn script_all_users_shows_for_sql_server_too() {
         for dialect in [
@@ -6689,5 +6761,65 @@ mod tests {
             tabs_for(Some(SecurityDialect::MariaDb), false),
             vec![SecurityTab::Accounts]
         );
+    }
+
+    #[gpui::test]
+    fn accounts_of_a_select_only_connection_stay_as_they_are(cx: &mut gpui::TestAppContext) {
+        // The server doesn't exist: its refusal arrives from a Tokio thread.
+        cx.dispatcher.allow_parking();
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let db = sqlly_core::DatabaseType::Postgres;
+        let (_dir, _store, cases) = crate::mutation_review::select_only_cases(db);
+        let reason = crate::localization::text("shell.transactions.select_only");
+        for (from, profile, select_only) in cases {
+            let services = Services::new();
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let (production, _) = crate::tool_dialog::test_production_lock();
+                SecurityDialog::new(services, profile, production, window, cx)
+            });
+            view.update(cx, |view, cx| {
+                view.apply(cx);
+                assert_eq!(
+                    view.status == reason,
+                    select_only,
+                    "{from}: {}",
+                    view.status
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn accounts_stay_as_they_are_once_production_is_locked_again(cx: &mut gpui::TestAppContext) {
+        use sqlly_intel::query::safety::ProductionDecision;
+        cx.dispatcher.allow_parking();
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let db = sqlly_core::DatabaseType::Postgres;
+        let profile = crate::tool_dialog::unreachable_tool_context(db).profile;
+        let (production, now) = crate::tool_dialog::test_production_lock();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            SecurityDialog::new(Services::new(), profile, production, window, cx)
+        });
+        let locked = crate::localization::text("explorer.security.apply.production_read_only");
+        for (decision, refused) in [
+            (ProductionDecision::NotProduction, false),
+            (ProductionDecision::WritesUnlocked, false),
+            (ProductionDecision::ReadOnly, true),
+            (ProductionDecision::WritesUnlocked, false),
+        ] {
+            now.set(decision);
+            view.update(cx, |view, cx| {
+                view.apply(cx);
+                assert_eq!(view.status == locked, refused, "{decision:?}");
+            });
+        }
     }
 }

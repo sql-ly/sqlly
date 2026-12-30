@@ -29,7 +29,7 @@ use gpui::{
 use gpui_component::input::InputState;
 use sqlly_core::DisplayMessage;
 use sqlly_lang::sqlmodel::DatabaseType;
-use sqlly_services::notebook::plan::{Limits, StepAction, StepStatus, merge_plan};
+use sqlly_services::notebook::plan::{BlockReason, Limits, StepAction, StepStatus, merge_plan};
 use sqlly_services::notebook::run_record::new_run_id;
 use sqlly_services::notebook::{
     CellEvent, CellFingerprint, ConnectionRef, NotebookDoc, RandomIds, RunPlan, Schedule,
@@ -247,6 +247,14 @@ impl RunProgress {
         }
     }
 
+    /// Whether a cell was started that is not held back and not over.
+    fn has_launched(&self) -> bool {
+        let steps = self.plan.steps.iter().zip(&self.status);
+        steps
+            .filter(|(_, status)| **status == StepStatus::Running)
+            .any(|(step, _)| !self.held.contains(&step.cell_id))
+    }
+
     fn is_running(&self, id: &str) -> bool {
         self.step_of(id)
             .is_some_and(|i| self.status[i] == StepStatus::Running)
@@ -320,6 +328,8 @@ pub enum NotebookEvent {
     ConvertToScriptRequested,
     /// The file changed on disk and the user chose to reload it.
     ReloadRequested,
+    /// A cell left the document; its results, shown or still to come.
+    CellRemoved(Entity<ResultsView>),
     /// Run the AI cell's agent; `consented` once the user approved sharing
     /// its context with a cloud model.
     AiRunRequested {
@@ -350,6 +360,8 @@ pub struct NotebookView {
     pub(super) pending_reveal: Option<super::reveal::PendingReveal>,
     focus_root_pending: bool,
     requested: HashSet<String>,
+    /// All cells run in the tab's one transaction, so none beside another.
+    one_by_one: bool,
     lru_tick: u64,
     pub(super) run: Option<RunProgress>,
     pub(super) run_mode: RunMode,
@@ -435,6 +447,20 @@ pub enum NotebookOpening {
     Recovered,
 }
 
+/// What to say if `slot` was saved with another file than its connection opens.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn names_another_file(slot: &ConnectionRef) -> Option<String> {
+    let file = slot.database.as_deref()?;
+    let id = uuid::Uuid::parse_str(slot.profile_id.as_deref()?).ok()?;
+    let own = crate::connection::ConnectionStore::global().get(id)?;
+    sqlly_services::mcp::agent_database::names_another_file(&own, file).then(|| {
+        crate::localization::format(
+            "notebook.shell.remap.other_file_run",
+            &[("connection_name", slot.label.as_str()), ("file", file)],
+        )
+    })
+}
+
 impl NotebookView {
     pub fn open(model: NotebookDoc, opening: NotebookOpening, cx: &mut Context<Self>) -> Self {
         Self::with_choices(
@@ -482,6 +508,7 @@ impl NotebookView {
             requested: HashSet::new(),
             lru_tick: 0,
             run: None,
+            one_by_one: false,
             run_mode: RunMode::default(),
             activity: VecDeque::new(),
             layout: NotebookLayout::default(),
@@ -1259,6 +1286,27 @@ impl NotebookView {
         }
     }
 
+    /// The local profile that `slot` runs on, or why it runs on none.
+    pub(super) fn slot_profile(&self, slot: &ConnectionRef) -> Result<uuid::Uuid, String> {
+        let unresolved = || {
+            crate::localization::format(
+                "notebook.shell.remap.unresolved_run",
+                &[("connection_name", slot.label.as_str())],
+            )
+        };
+        let profile = slot.profile_id.as_deref().ok_or_else(unresolved)?;
+        if !self.is_resolved(profile) {
+            return Err(unresolved());
+        }
+        let id = uuid::Uuid::parse_str(profile).map_err(|_| unresolved())?;
+        // It would run on the connection's own file without a word.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(refusal) = names_another_file(slot) {
+            return Err(refusal);
+        }
+        Ok(id)
+    }
+
     pub(crate) fn is_resolved(&self, profile_id: &str) -> bool {
         self.choices.iter().any(|c| c.profile_id == profile_id)
     }
@@ -1319,6 +1367,11 @@ impl NotebookView {
     /// The cell's state from the core reducer.
     pub fn cell_state(&self, id: &str) -> CellStatus {
         self.doc.status(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cell_message(&self, id: &str) -> Option<String> {
+        self.cells.get(id).and_then(CellRuntime::message_text)
     }
 
     /// A result exists but no longer matches the cell's inputs (the core's
@@ -1574,20 +1627,6 @@ impl NotebookView {
                 return;
             };
             let mut schedule = Schedule::resume(&run.plan, limits, std::mem::take(&mut run.status));
-            let unreachable: Vec<(String, String)> = schedule
-                .skip_unreachable()
-                .into_iter()
-                .filter_map(|step| {
-                    let s = &run.plan.steps[step];
-                    let by = s.depends_on.iter().find(|d| {
-                        matches!(
-                            schedule.status(**d),
-                            StepStatus::Failed | StepStatus::Skipped
-                        )
-                    })?;
-                    Some((s.cell_id.clone(), run.plan.steps[*by].cell_id.clone()))
-                })
-                .collect();
             let ready = schedule.start_ready();
             let mut settled = false;
             for step in ready {
@@ -1607,12 +1646,7 @@ impl NotebookView {
             }
             let finished = schedule.is_finished();
             run.status = schedule.statuses().to_vec();
-            for (id, by) in unreachable {
-                if self.doc.status(&id) == CellStatus::Queued {
-                    self.doc.apply(&id, CellEvent::Blocked { by });
-                    self.remeasure_cell(&id);
-                }
-            }
+            self.block_skipped();
             let Some(run) = self.run.as_mut() else {
                 return;
             };
@@ -1643,6 +1677,40 @@ impl NotebookView {
         cx.notify();
     }
 
+    /// Cells the schedule skips do not stay queued: a data dependent of the
+    /// failed cell, and also a write that was only to run after it.
+    fn block_skipped(&mut self) {
+        let Some(run) = self.run.as_ref() else {
+            return;
+        };
+        // The failed step it waits for, maybe through others that were skipped.
+        let failed = |mut step: usize| loop {
+            let not_run =
+                |d: &&usize| matches!(run.status[**d], StepStatus::Failed | StepStatus::Skipped);
+            step = *run.plan.steps[step].depends_on.iter().find(not_run)?;
+            if run.status[step] == StepStatus::Failed {
+                return Some(run.plan.steps[step].cell_id.clone());
+            }
+        };
+        let skipped: Vec<(String, String)> = (0..run.status.len())
+            .filter(|step| run.status[*step] == StepStatus::Skipped)
+            .filter_map(|step| Some((run.plan.steps[step].cell_id.clone(), failed(step)?)))
+            .collect();
+        for (id, by) in skipped {
+            let cell = self.cell_label(&by);
+            match self.doc.status(&id) {
+                CellStatus::Queued => {
+                    self.doc.apply(&id, CellEvent::Blocked { by });
+                }
+                CellStatus::Blocked => {}
+                _ => continue,
+            }
+            let rt = self.cells.entry(id.clone()).or_default();
+            rt.message = Some(BlockReason::UpstreamBlocked { cell }.message());
+            self.remeasure_cell(&id);
+        }
+    }
+
     /// The schedule started `id`: hold it while a review is open, prepare
     /// local data for cells that read it, then hand it to the host.
     fn start_cell(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1656,13 +1724,23 @@ impl NotebookView {
         self.note_run(id);
         self.local.truncated.remove(id);
         self.remeasure_cell(id);
-        if self.awaiting_review() {
+        if self.one_by_one || self.awaiting_review() {
             if let Some(run) = self.run.as_mut() {
                 run.held.push_back(id.to_string());
             }
             return;
         }
         self.launch_cell(id, cx);
+    }
+
+    /// Whether the next cell has to wait for one that was started before.
+    fn next_waits(&self) -> bool {
+        let in_turn = self.one_by_one && self.run.as_ref().is_some_and(RunProgress::has_launched);
+        in_turn || self.awaiting_review()
+    }
+
+    pub(crate) fn set_one_by_one(&mut self, one_by_one: bool) {
+        self.one_by_one = one_by_one;
     }
 
     /// Check a started cell's authorization and hand it to whoever runs it:
@@ -1719,7 +1797,7 @@ impl NotebookView {
     }
 
     fn release_held(&mut self, cx: &mut Context<Self>) {
-        while !self.awaiting_review() {
+        while !self.next_waits() {
             let Some(id) = self.run.as_mut().and_then(|run| run.held.pop_front()) else {
                 return;
             };
@@ -1820,19 +1898,7 @@ impl NotebookView {
         }
         let profile_id = match self.doc.effective_connection(id) {
             _ if local => None,
-            Some(slot) => {
-                let unresolved = || {
-                    crate::localization::format(
-                        "notebook.shell.remap.unresolved_run",
-                        &[("connection_name", slot.label.as_str())],
-                    )
-                };
-                let profile = slot.profile_id.as_deref().ok_or_else(unresolved)?;
-                if !self.is_resolved(profile) {
-                    return Err(unresolved());
-                }
-                Some(uuid::Uuid::parse_str(profile).map_err(|_| unresolved())?)
-            }
+            Some(slot) => Some(self.slot_profile(slot)?),
             None => None,
         };
         if let Some(message) = self.run_refusal(&self.run_decision(id)) {
@@ -1919,7 +1985,7 @@ impl NotebookView {
                 if self
                     .run
                     .as_ref()
-                    .is_some_and(|r| r.dispatching.contains(id))
+                    .is_some_and(|r| r.dispatching.contains(id) || r.is_running(id))
                 {
                     if let Some(run) = self.run.as_mut() {
                         run.rerun.remove(id);

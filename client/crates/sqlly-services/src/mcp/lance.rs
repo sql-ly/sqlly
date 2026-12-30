@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sqlly_lance::search_modes::{FullTextSearchRequest, HybridSearchRequest};
 use sqlly_lance::{
     CancellationToken, DistanceMetric, ExplainMode, ExplainRequest, ExplainTarget, FusionStrategy,
-    LanceAdapter, RecordBatch, SearchMode, SearchRequest, SqlRequest, SqlTable,
+    LanceAdapter, LanceError, RecordBatch, SearchMode, SearchRequest, SqlRequest, SqlTable,
     batches_to_json_rows, referenced_tables,
 };
 
@@ -18,10 +18,14 @@ use super::policy::MAX_CELL_CHARS_HARD_CAP;
 use super::rate_limit::RateClass;
 use super::rules::{MASKED, column_is_masked};
 use super::windowing::clamp_limit;
+use crate::lance_util::redact_adapter_path;
 use crate::masking::columns_for_ai_by_name;
 
 /// Rows one search or query may return, whatever the policy allows.
 const MAX_LANCE_ROWS: usize = 100;
+
+const CAUSE_LEFT_OUT: &str =
+    "The cause is left out: it can quote stored values that are hidden from AI tools here.";
 
 /// An open Lance connection and the rules that apply to it.
 struct LanceRead {
@@ -43,14 +47,73 @@ fn to_text(value: &impl serde::Serialize) -> Result<String, String> {
     serde_json::to_string_pretty(value).map_err(|error| error.to_string())
 }
 
-async fn collect_rows<E: ToString>(
-    mut stream: impl Stream<Item = Result<RecordBatch, E>> + Unpin,
-) -> Result<Vec<Value>, String> {
+async fn collect_rows(
+    mut stream: impl Stream<Item = Result<RecordBatch, LanceError>> + Unpin,
+) -> Result<Vec<Value>, LanceError> {
     let mut batches = Vec::new();
     while let Some(batch) = stream.next().await {
-        batches.push(batch.map_err(|error| error.to_string())?);
+        batches.push(batch?);
     }
-    batches_to_json_rows(&batches).map_err(|error| error.to_string())
+    batches_to_json_rows(&batches)
+}
+
+/// Hides what looks like personal data in a message: whole quoted values and
+/// long numbers first, which may hold spaces, then single words.
+fn protect_words(message: &str, pii: &PiiPolicy) -> String {
+    use std::sync::LazyLock;
+    // An apostrophe inside a word opens nothing.
+    static QUOTED: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?s)(^|\W)(?:'([^']*)'|"([^"]*)")"#).expect("a valid pattern")
+    });
+    static LONG_NUMBER: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\d(?:[ -]?\d){8,}").expect("a valid pattern"));
+    static WORD: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r#"[^\s(),;=\[\]{}<>'"]+"#).expect("a valid pattern"));
+    let hidden = |text: &str| mask_value(text, None, pii).0;
+    let message = QUOTED.replace_all(message, |found: &regex::Captures| {
+        let (quote, value) = match (found.get(2), found.get(3)) {
+            (Some(value), _) => ("'", value.as_str()),
+            (_, value) => ("\"", value.map_or("", |value| value.as_str())),
+        };
+        format!("{}{quote}{}{quote}", &found[1], hidden(value))
+    });
+    let message = LONG_NUMBER.replace_all(&message, |found: &regex::Captures| hidden(&found[0]));
+    WORD.replace_all(&message, |found: &regex::Captures| {
+        let word = &found[0];
+        let outer = |c: char| !c.is_alphanumeric();
+        let end = word.trim_end_matches(outer).len();
+        let start = end - word[..end].trim_start_matches(outer).len();
+        format!(
+            "{}{}{}",
+            &word[..start],
+            hidden(&word[start..end]),
+            &word[end..]
+        )
+    })
+    .into_owned()
+}
+
+/// An error with its causes, for a statement no table was opened for yet.
+fn with_causes(error: &LanceError) -> String {
+    let mut text = error.to_string();
+    let mut cause = std::error::Error::source(error);
+    while let Some(error) = cause {
+        let next = error.to_string();
+        if !text.contains(&next) {
+            text = format!("{text}: {next}");
+        }
+        cause = error.source();
+    }
+    text
+}
+
+/// Whether the error came before any row was read, so that it can only speak
+/// of the statement and the column names.
+fn is_about_the_statement(error: &LanceError) -> bool {
+    matches!(
+        error,
+        LanceError::DataFusion { operation, .. } if matches!(*operation, "parse SQL" | "plan SQL")
+    )
 }
 
 /// Masks `value` in place and says whether anything was hidden. Embeddings and
@@ -241,7 +304,8 @@ impl McpHost {
             );
         }
         for table in tables {
-            Self::check_table_allowed(&session.tables, table)?;
+            self.check_table_allowed(&session.tables, &session.profile, table)
+                .await?;
         }
         self.run_guard(&session.profile, sql).await?;
         session.profile.enforce_read_only = true;
@@ -263,8 +327,77 @@ impl McpHost {
         table: &str,
         filter: Option<&str>,
     ) -> Result<LanceRead, String> {
-        self.open_lance(connection, &[table.to_owned()], &as_select(table, filter))
-            .await
+        let read = self
+            .open_lance(connection, &[table.to_owned()], &as_select(table, filter))
+            .await?;
+        // The engine in SQLLY takes no subquery in a filter. A server behind a
+        // remote connection may.
+        if let Some(filter) = filter.filter(|filter| !filter.trim().is_empty()) {
+            let session = &read.session;
+            let alone = format!("SELECT 1 WHERE {filter}");
+            self.check_sql_tables_allowed(&session.tables, &session.profile, &alone)
+                .await?;
+        }
+        Ok(read)
+    }
+
+    /// Whether `tables` hold values an agent may not see.
+    /// Assumes so when their columns cannot be read.
+    async fn has_hidden_columns(
+        &self,
+        read: &LanceRead,
+        tables: &[String],
+        version: Option<u64>,
+    ) -> bool {
+        let session = &read.session;
+        // A failed read may have met another tenant's row.
+        if !session.tenant.disabled {
+            return true;
+        }
+        for table in tables {
+            let Ok(schema) = read.adapter.schema(table, version, &read.cancel).await else {
+                return true;
+            };
+            let hidden = schema.arrow_schema.flattened_fields().iter().any(|field| {
+                column_is_masked(&session.masking, &session.profile, table, field.name())
+                    || (session.pii.enabled && is_sensitive_column(field.name(), &session.pii))
+            });
+            if hidden {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `result` with an error an agent may see. The cause of an error can
+    /// quote stored values in any wording, so it is only told about tables
+    /// that hide nothing.
+    async fn told<T>(
+        &self,
+        read: &LanceRead,
+        tables: &[String],
+        version: Option<u64>,
+        result: Result<T, LanceError>,
+    ) -> Result<T, String> {
+        let error = match result {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        let short = match &error {
+            // Its message is what the server said, like the cause of others.
+            LanceError::Remote {
+                operation, failure, ..
+            } => format!("{operation} failed ({failure})"),
+            error => redact_adapter_path(&read.adapter, error),
+        };
+        let whole = redact_adapter_path(&read.adapter, read.adapter.describe_error(&error));
+        if whole != short
+            && !is_about_the_statement(&error)
+            && self.has_hidden_columns(read, tables, version).await
+        {
+            return Err(format!("{short}. {CAUSE_LEFT_OUT}"));
+        }
+        Err(protect_words(&whole, &read.session.pii))
     }
 
     fn lance_limit(&self, requested: usize) -> usize {
@@ -457,6 +590,7 @@ impl McpHost {
             let read = self
                 .open_lance_table(connection, table, filter.as_deref())
                 .await?;
+            let tables = [table.to_owned()];
             let column = read.vector_column(table, version, column).await?;
             let mut req = SearchRequest::new(table, column, vector);
             req.k = self.lance_limit(limit);
@@ -470,12 +604,10 @@ impl McpHost {
             req.fast_search = fast_search;
             req.distance_range = distance_range;
             req.version = version;
-            let result = read
-                .adapter
-                .search(req, read.cancel.clone())
-                .await
-                .map_err(|error| error.to_string())?;
-            let mut rows = collect_rows(result.stream).await?;
+            let result = read.adapter.search(req, read.cancel.clone()).await;
+            let result = self.told(&read, &tables, version, result).await?;
+            let rows = collect_rows(result.stream).await;
+            let mut rows = self.told(&read, &tables, version, rows).await?;
             let masked = self
                 .protect_rows(&read.session, &[table.to_owned()], None, &mut rows)
                 .await;
@@ -514,6 +646,7 @@ impl McpHost {
             let read = self
                 .open_lance_table(connection, table, filter.as_deref())
                 .await?;
+            let tables = [table.to_owned()];
             let column = read.text_column(table, version, column).await?;
             let mut req = FullTextSearchRequest::new(table, column, query);
             req.k = self.lance_limit(limit);
@@ -522,9 +655,10 @@ impl McpHost {
             let result = read
                 .adapter
                 .search_full_text(req, read.cancel.clone())
-                .await
-                .map_err(|error| error.to_string())?;
-            let mut rows = collect_rows(result.stream).await?;
+                .await;
+            let result = self.told(&read, &tables, version, result).await?;
+            let rows = collect_rows(result.stream).await;
+            let mut rows = self.told(&read, &tables, version, rows).await?;
             let masked = self
                 .protect_rows(&read.session, &[table.to_owned()], None, &mut rows)
                 .await;
@@ -570,6 +704,7 @@ impl McpHost {
             let read = self
                 .open_lance_table(connection, table, filter.as_deref())
                 .await?;
+            let tables = [table.to_owned()];
             let column = read.vector_column(table, version, column).await?;
             let mut req = SearchRequest::new(table, column, vector);
             req.k = self.lance_limit(limit);
@@ -590,11 +725,8 @@ impl McpHost {
                 },
                 verbose: false,
             };
-            let plan = read
-                .adapter
-                .explain(request, &read.cancel)
-                .await
-                .map_err(|error| error.to_string())?;
+            let plan = read.adapter.explain(request, &read.cancel).await;
+            let plan = self.told(&read, &tables, version, plan).await?;
             Ok((to_text(&plan)?, None))
         });
         self.audited(
@@ -634,6 +766,7 @@ impl McpHost {
             let read = self
                 .open_lance_table(connection, table, filter.as_deref())
                 .await?;
+            let tables = [table.to_owned()];
             let vector_column = read.vector_column(table, version, vector_column).await?;
             let text_column = read.text_column(table, version, text_column).await?;
             let mut search = SearchRequest::new(table, vector_column, vector);
@@ -662,12 +795,10 @@ impl McpHost {
                 req.rrf.rank_constant = k;
                 req.fusion = Some(FusionStrategy::Rrf { k: k as f32 });
             }
-            let result = read
-                .adapter
-                .search_hybrid(req, read.cancel.clone())
-                .await
-                .map_err(|error| error.to_string())?;
-            let mut rows = collect_rows(result.stream).await?;
+            let result = read.adapter.search_hybrid(req, read.cancel.clone()).await;
+            let result = self.told(&read, &tables, version, result).await?;
+            let rows = collect_rows(result.stream).await;
+            let mut rows = self.told(&read, &tables, version, rows).await?;
             let masked = self
                 .protect_rows(&read.session, &[table.to_owned()], None, &mut rows)
                 .await;
@@ -745,7 +876,14 @@ impl McpHost {
                 version,
             };
             let mut diagnosis =
-                diagnose_lance_miss(&read.adapter, input, read.cancel.clone()).await?;
+                match diagnose_lance_miss(&read.adapter, input, read.cancel.clone()).await {
+                    Ok(diagnosis) => diagnosis,
+                    Err(LanceMissError::Refused(why)) => return Err(why),
+                    Err(LanceMissError::Read(error)) => {
+                        let tables = [table.to_owned()];
+                        self.told(&read, &tables, version, Err(error)).await?
+                    }
+                };
             diagnosis.returned_hits.truncate(self.policy().max_rows);
             let rows = diagnosis.returned_hits.len();
             let mut report = serde_json::to_value(&diagnosis).map_err(|error| error.to_string())?;
@@ -772,9 +910,10 @@ impl McpHost {
         let work = Box::pin(async {
             self.check_rate_limit(RateClass::Query)?;
             let limit = clamp_limit(limit, self.policy().max_rows.min(MAX_LANCE_ROWS));
-            let names = referenced_tables(sql).map_err(|error| error.to_string())?;
+            let names = referenced_tables(sql).map_err(|error| with_causes(&error))?;
             let read = self.open_lance(connection, &names, sql).await?;
-            Self::check_sql_tables_allowed(&read.session.tables, sql)?;
+            self.check_sql_tables_allowed(&read.session.tables, &read.session.profile, sql)
+                .await?;
             let notes = self.tenant_notes(&read.session.profile, sql).await?;
             let tables = names
                 .iter()
@@ -787,8 +926,8 @@ impl McpHost {
             let result = read
                 .adapter
                 .execute_sql(SqlRequest::new(sql.to_owned(), tables), read.cancel.clone())
-                .await
-                .map_err(|error| error.to_string())?;
+                .await;
+            let result = self.told(&read, &names, version, result).await?;
             let columns: Vec<String> = result
                 .schema
                 .fields()
@@ -799,8 +938,8 @@ impl McpHost {
             let mut truncated = false;
             let mut stream = result.stream;
             while let Some(batch) = stream.next().await {
-                let batch = batch.map_err(|error| error.to_string())?;
-                rows.extend(batches_to_json_rows(&[batch]).map_err(|error| error.to_string())?);
+                let more = batch.and_then(|batch| batches_to_json_rows(&[batch]));
+                rows.extend(self.told(&read, &names, version, more).await?);
                 if rows.len() > limit {
                     rows.truncate(limit);
                     truncated = true;
@@ -878,11 +1017,27 @@ pub struct LanceDiagnoseMissResult {
     pub counterfactual_queries: Vec<sqlly_retrieval::detective::CounterfactualQuery>,
 }
 
+/// Why a missed record could not be looked into.
+#[derive(Debug, thiserror::Error)]
+pub enum LanceMissError {
+    #[error("{0}")]
+    Refused(String),
+    /// The database's own error, which can quote stored values.
+    #[error("{0}")]
+    Read(LanceError),
+}
+
+impl From<String> for LanceMissError {
+    fn from(why: String) -> Self {
+        Self::Refused(why)
+    }
+}
+
 pub async fn diagnose_lance_miss(
     adapter: &sqlly_lance::LanceAdapter,
     input: LanceDiagnoseMissInput,
     cancel: sqlly_lance::CancellationToken,
-) -> Result<LanceDiagnoseMissResult, String> {
+) -> Result<LanceDiagnoseMissResult, LanceMissError> {
     use sqlly_retrieval::detective::{
         CHECK_TARGET_EXISTS, CHECK_TARGET_TEXT, CHECK_TARGET_VECTOR, DetectiveCase, DetectiveTarget,
     };
@@ -894,28 +1049,28 @@ pub async fn diagnose_lance_miss(
     };
 
     if input.expected_id.trim().is_empty() {
-        return Err("expected_id must not be empty".to_owned());
+        return Err("expected_id must not be empty".to_owned().into());
     }
     if input.id_column.trim().is_empty() {
-        return Err("id_column must not be empty".to_owned());
+        return Err("id_column must not be empty".to_owned().into());
     }
     if input.vector.is_empty() {
-        return Err("vector must not be empty".to_owned());
+        return Err("vector must not be empty".to_owned().into());
     }
     if input.vector.iter().any(|v| !v.is_finite()) {
-        return Err("vector values must all be finite floats".to_owned());
+        return Err("vector values must all be finite floats".to_owned().into());
     }
 
     let schema = adapter
         .schema(&input.table, input.version, &cancel)
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(LanceMissError::Read)?;
     let resolved_version = schema.resolved_version;
     let vector_column = match input.vector_column.filter(|c| !c.trim().is_empty()) {
         Some(col) => col,
         None => match schema.vector_candidates.as_slice() {
             [only] => only.path.clone(),
-            [] => return Err(format!("table '{}' has no vector columns", input.table)),
+            [] => return Err(format!("table '{}' has no vector columns", input.table).into()),
             many => {
                 let names = many
                     .iter()
@@ -925,7 +1080,8 @@ pub async fn diagnose_lance_miss(
                 return Err(format!(
                     "table '{}' has multiple vector columns ({names}); pass vector_column",
                     input.table
-                ));
+                )
+                .into());
             }
         },
     };
@@ -953,13 +1109,13 @@ pub async fn diagnose_lance_miss(
     let search_res = adapter
         .search(search_req, cancel.clone())
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(LanceMissError::Read)?;
     let mut batches = Vec::new();
     let mut stream = search_res.stream;
     while let Some(batch) = futures::StreamExt::next(&mut stream).await {
-        batches.push(batch.map_err(|error| error.to_string())?);
+        batches.push(batch.map_err(LanceMissError::Read)?);
     }
-    let rows = sqlly_lance::batches_to_json_rows(&batches).map_err(|error| error.to_string())?;
+    let rows = sqlly_lance::batches_to_json_rows(&batches).map_err(LanceMissError::Read)?;
 
     let mut returned_hits = Vec::with_capacity(rows.len());
     let mut search_hits = Vec::with_capacity(rows.len());
@@ -1119,4 +1275,101 @@ pub async fn diagnose_lance_miss(
         checks: report.evidence().to_vec(),
         counterfactual_queries: report.counterfactual_queries().to_vec(),
     })
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+
+    #[test]
+    fn personal_data_is_hidden_in_error_text() {
+        let pii = PiiPolicy::default();
+        for (value, secret) in [
+            ("'4111 1111 1111 1111'", "4111 1111 1111 1111"),
+            ("\"4111 1111 1111 1111\"", "4111 1111 1111 1111"),
+            ("'ann@example.org'", "ann@example.org"),
+            ("ann@example.org.", "ann@example.org"),
+            ("<ann@example.org>:", "ann@example.org"),
+            ("(123-45-6789),", "123-45-6789"),
+            ("GCD(4111111111111111, 5)", "4111111111111111"),
+            ("Int64(4111111111111111)", "4111111111111111"),
+            ("'7,ann@example.org,NY'", "ann@example.org"),
+            ("4111 1111 1111 1111", "4111 1111 1111 1111"),
+        ] {
+            let message = format!("Cannot cast string {value} to value of Int32 type");
+            let shown = protect_words(&message, &pii);
+            assert!(!shown.contains(secret), "{shown}");
+            assert!(shown.starts_with("Cannot cast string "), "{shown}");
+            assert!(shown.ends_with(" to value of Int32 type"), "{shown}");
+        }
+        // The apostrophe does not count as an opening quote.
+        let shown = protect_words("Can't cast field 'a': '4111 1111 1111 1111' is bad", &pii);
+        assert!(!shown.contains("4111 1111 1111"), "{shown}");
+        let plain = "No field named 'bdy'. Did you mean \"body\"? It has 384 dimensions,\nnot 2.";
+        assert_eq!(protect_words(plain, &pii), plain);
+    }
+
+    /// An agent's view of the one connection `lance` to `folder`.
+    fn lance_host(folder: &std::path::Path) -> McpHost {
+        use crate::mcp::host::{PolicySource, StoreSource};
+        struct One(crate::mcp::store_view::StoreView);
+        impl StoreSource for One {
+            fn load(&self) -> Result<crate::mcp::store_view::StoreView, String> {
+                Ok(self.0.clone())
+            }
+        }
+        struct Usual;
+        impl PolicySource for Usual {
+            fn load(&self) -> crate::mcp::policy::McpPolicy {
+                Default::default()
+            }
+        }
+        struct Nowhere;
+        impl crate::mcp::host::AuditSink for Nowhere {
+            fn record(&self, _: crate::mcp::audit::AuditRecord) {}
+        }
+        let profile = sqlly_core::ConnectionProfile::lance_local(
+            "lance",
+            folder,
+            sqlly_core::DatabaseType::LanceDb,
+        );
+        let store = One(crate::mcp::store_view::StoreView {
+            profiles: vec![profile.unwrap()],
+            ..Default::default()
+        });
+        let services = crate::remote::unavailable_services("test");
+        let (store, policy) = (std::sync::Arc::new(store), std::sync::Arc::new(Usual));
+        McpHost::with_audit(services, store, policy, std::sync::Arc::new(Nowhere))
+    }
+
+    /// A server's error is one text, with no cause apart from it. The table
+    /// here cannot be read, so it counts as one that hides columns.
+    #[tokio::test]
+    async fn the_error_of_a_server_is_told_like_one_with_a_cause() {
+        let folder = tempfile::tempdir().unwrap();
+        let host = lance_host(folder.path());
+        let read = host
+            .open_lance("lance", &["people".into()], "SELECT * FROM people")
+            .await
+            .unwrap();
+        let server = LanceError::Remote {
+            operation: "search",
+            failure: sqlly_lance::remote::RemoteFailure::Other,
+            message: "cannot cast value Oslo Harbour to Int32".into(),
+        };
+        let told = host
+            .told::<()>(&read, &["people".into()], None, Err(server))
+            .await
+            .unwrap_err();
+        assert!(!told.contains("Oslo"), "{told}");
+        assert!(told.starts_with("search failed (remote error)"), "{told}");
+        assert!(told.ends_with(CAUSE_LEFT_OUT), "{told}");
+    }
+
+    #[test]
+    fn a_syntax_error_says_what_is_wrong() {
+        let error = referenced_tables("SELEC id FROM chunks").unwrap_err();
+        assert!(is_about_the_statement(&error), "{error:?}");
+        assert!(with_causes(&error).len() > error.to_string().len());
+    }
 }

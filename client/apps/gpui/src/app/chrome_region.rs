@@ -285,4 +285,65 @@ mod tests {
              (settled, after notify, after MAX_AGE, after idle): {outcomes:?}"
         );
     }
+
+    #[gpui::test]
+    fn an_export_that_failed_or_lacks_rows_is_listed_under_the_bell(cx: &mut TestAppContext) {
+        use crate::app::StatusLevel;
+        use crate::notification_center::NotificationKind;
+        let (app, cx) = open_app(cx);
+        let mut ended = |level: StatusLevel, message: &str| {
+            let event = crate::tool_dialog::ToolDialogEvent::DumpCompleted {
+                message: message.into(),
+                level,
+                primary_path: None,
+                cancelled: false,
+            };
+            app.update(cx, |app, cx| {
+                app.apply_tool_dialog_event(&event, cx);
+                let items = app.notifications.items().iter();
+                let of_it: Vec<_> = items.filter(|n| n.message == message).collect();
+                assert_eq!(of_it.len(), 1, "{message}");
+                of_it[0].kind
+            })
+        };
+        let incomplete = ended(StatusLevel::Error, "rows of main.orders are missing");
+        assert_eq!(incomplete, NotificationKind::ExportFailed);
+        let saved = ended(StatusLevel::Success, "saved 5500 rows");
+        assert_eq!(saved, NotificationKind::ExportSaved);
+
+        let cancelled = crate::tool_dialog::ToolDialogEvent::DumpCompleted {
+            message: "export cancelled".into(),
+            level: StatusLevel::Info,
+            primary_path: None,
+            cancelled: true,
+        };
+        let restore = crate::tool_dialog::ToolDialogEvent::RestoreCompleted {
+            message: "restore broke".into(),
+            level: StatusLevel::Error,
+            cancelled: false,
+        };
+        app.update(cx, |app, cx| {
+            let before = app.notifications.items().len();
+            app.apply_tool_dialog_event(&cancelled, cx);
+            assert_eq!(app.notifications.items().len(), before);
+            app.apply_tool_dialog_event(&restore, cx);
+            let items = app.notifications.items().iter();
+            let of_it: Vec<_> = items.filter(|n| n.message == "restore broke").collect();
+            assert_eq!(of_it.len(), 1);
+            assert_eq!(of_it[0].kind, NotificationKind::RestoreFailed);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                app.scheduled_run_failed("shop", "pg_dump is missing");
+                let items = app.notifications.items().iter();
+                let of_it: Vec<_> = items.filter(|n| n.message.contains("pg_dump")).collect();
+                assert_eq!(of_it.len(), 1);
+                assert_eq!(of_it[0].kind, NotificationKind::ExportFailed);
+                app.scheduled_run_skipped("billing");
+                let items = app.notifications.items().iter();
+                let of_it: Vec<_> = items.filter(|n| n.message.contains("billing")).collect();
+                assert_eq!(of_it.len(), 1);
+                assert_eq!(of_it[0].kind, NotificationKind::ExportFailed);
+            }
+        });
+    }
 }

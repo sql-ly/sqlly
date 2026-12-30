@@ -315,14 +315,14 @@ const SQLSERVER_SMART_QUERY: &str = r#"SELECT
   ) AS tables,
   (
     SELECT s.name AS [schema], o.name AS [table], c.name AS [name],
-           c.column_id AS [ordinal], ty.name AS [data_type],
+           c.column_id AS [ordinal], COALESCE(ty.name, TYPE_NAME(c.system_type_id)) AS [data_type],
            c.max_length AS [length], c.precision AS [precision], c.scale AS [scale],
            c.is_nullable AS [nullable], c.is_identity AS [identity],
            dc.definition AS [default], c.collation_name AS [collation]
     FROM sys.columns c
     JOIN sys.objects o ON o.object_id = c.object_id
     JOIN sys.schemas s ON s.schema_id = o.schema_id
-    JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+    LEFT JOIN sys.types ty ON ty.user_type_id = c.user_type_id
     LEFT JOIN sys.default_constraints dc ON dc.object_id = c.default_object_id
     WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0
     FOR JSON PATH

@@ -351,6 +351,8 @@ impl Sidebar {
 
     pub fn refresh_connections(&mut self, cx: &mut Context<Self>) {
         let (connections, grouping, entities) = Self::load_store();
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::access_review::saved_connections_changed(connections.clone(), cx);
         self.connections = connections.clone();
         self.grouping = grouping;
         self.entities = entities.clone();

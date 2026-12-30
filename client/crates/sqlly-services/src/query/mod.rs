@@ -18,12 +18,15 @@ mod manual_tx;
 pub mod multi_target;
 #[cfg(not(target_arch = "wasm32"))]
 mod producer;
+mod run_failure;
 #[cfg(not(target_arch = "wasm32"))]
 mod script_session;
 mod spill;
 // Used by the browser build; compiled natively for its tests.
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod spill_stage;
+#[cfg(not(target_arch = "wasm32"))]
+mod unstopped;
 #[cfg(not(target_arch = "wasm32"))]
 mod warehouse;
 
@@ -33,15 +36,27 @@ mod warehouse;
 pub const EPHEMERAL_LANE_PREFIX: &str = "ephemeral:";
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use manual_tx::{ManualTxState, TransactionEnd};
+pub(crate) use manual_tx::commit_failed;
+#[cfg(not(target_arch = "wasm32"))]
+pub use manual_tx::{ManualTxNotes, ManualTxState, TransactionEnded, transaction_session};
+
+/// How a tab's transaction is to end. The browser build's tabs name it too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransactionEnd {
+    Commit,
+    Rollback,
+}
 
 pub use large_cells::{CellLimits, TruncatedCell, TruncatedKind, truncate_rows};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use producer::disarm;
 #[cfg(not(target_arch = "wasm32"))]
 pub use producer::{
     CancelHook, CancelSlot, register_duckdb_cancel, register_libsql_cancel, register_mysql_cancel,
     register_oracle_cancel, register_pg_cancel, register_sqlite_cancel, register_tds_cancel,
     run_query_producer,
 };
+pub use run_failure::RunFailure;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) use spill::estimate_row_bytes;
 pub use spill::{
@@ -49,6 +64,8 @@ pub use spill::{
     result_memory_budget_bytes, set_result_memory_budget_bytes, set_spill_row_threshold,
     spill_row_threshold, take_spilled_rows,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use unstopped::{Cancelled, Unstopped, cancels_answered, unstopped_statements};
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
@@ -191,6 +208,19 @@ pub struct QueryHandle {
     pub events: mpsc::Receiver<QueryEvent>,
 }
 
+/// Whether this [`QueryEvent::Message`] says that the run's changes were, or
+/// may have been, rolled back at its end. Always `false` in the browser.
+pub fn says_changes_not_kept(message: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    let not_kept = sqlly_engines::tds::says_changes_not_kept(message);
+    #[cfg(target_arch = "wasm32")]
+    let not_kept = {
+        let _ = message;
+        false
+    };
+    not_kept
+}
+
 /// Port: streaming query execution with cancellation.
 ///
 /// `execute` opens a bounded channel the caller drains while the engine pulls
@@ -199,6 +229,19 @@ pub struct QueryHandle {
 /// mirroring the CLI engine path but emitting native [`QueryEvent`]s.
 #[async_trait]
 pub trait QueryExecutor: Send + Sync {
+    /// What is known about a run whose stream has ended with an error. `None`
+    /// where only the text arrives, as from another machine.
+    fn run_failure(&self, _task_id: &str) -> Option<RunFailure> {
+        None
+    }
+
+    /// Whether the connection of this tab still has a transaction open that
+    /// was begun in a run, once its stream has ended. `false` where that is
+    /// not known.
+    fn leaves_transaction_open(&self, _profile: &ConnectionProfile, _session: &str) -> bool {
+        false
+    }
+
     async fn execute(
         &self,
         profile: &ConnectionProfile,
@@ -286,6 +329,11 @@ pub trait QueryExecutor: Send + Sync {
         let _ = profile;
     }
 
+    /// Like [`Self::evict_profile`], but open transactions stay.
+    fn evict_idle_connections(&self, profile: &ConnectionProfile) {
+        let _ = profile;
+    }
+
     /// Close the warm connections of every session whose name starts with
     /// `prefix`, and those still busy as soon as their statement ends. For a
     /// job that named its sessions after itself and is over; the prefix must
@@ -324,9 +372,16 @@ pub trait QueryExecutor: Send + Sync {
         profile: &ConnectionProfile,
         session: &str,
         end: TransactionEnd,
-    ) -> StudioResult<()> {
+    ) -> StudioResult<TransactionEnded> {
         let _ = (profile, session, end);
         Err(manual_commit_unavailable())
+    }
+
+    /// Lets go of the transaction without waiting for a statement that still
+    /// runs in it: the server rolls back when its connection closes.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn abandon_manual_transaction(&self, profile: &ConnectionProfile, session: &str) {
+        let _ = (profile, session);
     }
 
     /// Current pinned-session state for `session`, if any. Pure lookup.
@@ -338,6 +393,17 @@ pub trait QueryExecutor: Send + Sync {
     ) -> Option<ManualTxState> {
         let _ = (profile, session);
         None
+    }
+
+    /// More about the transaction of `session` than its state. Pure lookup.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn manual_transaction_notes(
+        &self,
+        profile: &ConnectionProfile,
+        session: &str,
+    ) -> ManualTxNotes {
+        let _ = (profile, session);
+        ManualTxNotes::default()
     }
 
     /// Pins one connection for a script run under `session`, so batches share
@@ -357,6 +423,13 @@ pub trait QueryExecutor: Send + Sync {
     /// Whether the pinned script session's connection was lost (the server
     /// then rolled back what it had open).
     fn script_session_lost(&self, profile: &ConnectionProfile, session: &str) -> bool {
+        let _ = (profile, session);
+        false
+    }
+
+    /// Whether SQLly itself closed the lost session: the time limit ran out
+    /// just as a statement ended, and the cancel could have hit the next.
+    fn script_session_let_go(&self, profile: &ConnectionProfile, session: &str) -> bool {
         let _ = (profile, session);
         false
     }
@@ -397,7 +470,20 @@ pub trait QueryExecutor: Send + Sync {
 struct RunningQuery {
     producer: JoinHandle<()>,
     cancel: CancelSlot,
+    /// Key of the kept session this may run on.
+    pinned_key: Option<String>,
+    /// Ends the events of a run that is left to end by itself.
+    stop_events: Arc<tokio::sync::Notify>,
 }
+
+/// How long a cancelled statement gets to end by itself when its session is
+/// kept for a transaction.
+#[cfg(not(target_arch = "wasm32"))]
+const CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long a tab waits for the answer to a ROLLBACK.
+#[cfg(not(target_arch = "wasm32"))]
+const ROLLBACK_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Real query executor backed by `sqlly-tds`.
 ///
@@ -412,11 +498,11 @@ struct RunningQuery {
 /// the client back in, and any error/cancellation drops it. This is the
 /// primary latency win for Microsoft Entra profiles: every fresh Entra
 /// connection pays AAD token validation at the Azure SQL gateway, which
-/// dominates small-query latency. A warm client whose query fails before any
-/// event was published (provably pre-execution, e.g. a socket the server
-/// dropped while idle) is retried once on a fresh connection; after any
-/// event has been emitted there is no retry, so side effects and streamed
-/// rows are never duplicated.
+/// dominates small-query latency. A read whose warm client turns out to be
+/// dead before any event was published is retried once on a fresh connection.
+/// On SQL Server and MySQL anything else is sent only after the warm client
+/// has shown that it is alive, and never a second time, because the server may
+/// have run it; PostgreSQL repeats only what was never sent.
 ///
 /// [`cancel`]: QueryExecutor::cancel
 #[cfg(not(target_arch = "wasm32"))]
@@ -426,6 +512,7 @@ pub struct DefaultQueryExecutor {
     pg_pool: crate::tds_pool::PgPool,
     mysql_pool: crate::tds_pool::MySqlPool,
     pinned: manual_tx::PinnedSessions,
+    failures: run_failure::RunFailures,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -448,6 +535,7 @@ impl DefaultQueryExecutor {
             pg_pool,
             mysql_pool,
             pinned: manual_tx::PinnedSessions::default(),
+            failures: Default::default(),
         }
     }
 
@@ -475,18 +563,46 @@ impl DefaultQueryExecutor {
             }
             ConnectionKind::PostgresWire => {
                 let key = crate::tds_pool::PgPool::pool_key(Some(session), profile);
-                if let Some(client) = self.pg_pool.checkout(&key) {
+                let begun = producer::BegunByHand::before_run(
+                    &self.pg_pool,
+                    Some(session),
+                    &key,
+                    profile,
+                    "",
+                )?;
+                if let Some(client) = self.pg_pool.checkout(&key).filter(|c| !c.is_closed()) {
+                    // From here on the transaction is the manual one.
+                    begun.note(None);
                     return Ok(manual_tx::PinnedClient::Pg(client));
                 }
+                begun.check_new_connection()?;
                 sqlly_engines::pg::open_client(profile)
                     .await
                     .map(manual_tx::PinnedClient::Pg)
             }
             ConnectionKind::MySqlWire => {
                 let key = crate::tds_pool::MySqlPool::pool_key(Some(session), profile);
-                if let Some(client) = self.mysql_pool.checkout(&key) {
+                let begun = producer::BegunByHand::before_run(
+                    &self.mysql_pool,
+                    Some(session),
+                    &key,
+                    profile,
+                    "",
+                )?;
+                if let Some(client) =
+                    producer::checkout_live_mysql_client(&self.mysql_pool, &key, false).await
+                {
+                    // The check before was a question for the status too.
+                    let status = sqlly_engines::mysql::session_status(&client).await;
+                    if begun.is_known() && status.is_none_or(|status| status.in_transaction) {
+                        // `START TRANSACTION` would commit it.
+                        self.mysql_pool.checkin(key, client);
+                        return Err(manual_tx::transaction_already_open());
+                    }
+                    begun.note(None);
                     return Ok(manual_tx::PinnedClient::MySql(client));
                 }
+                begun.check_new_connection()?;
                 sqlly_engines::mysql::open_client(profile)
                     .await
                     .map(manual_tx::PinnedClient::MySql)
@@ -550,8 +666,10 @@ impl DefaultQueryExecutor {
         // is in an unknown state and must not be reused. On clean completion
         // a TDS client is checked back into its lane for reuse. Rows +
         // lifecycle events are published as they arrive.
+        let failures = self.failures.clone();
+        let failed_id = task_id.clone();
         let producer = tokio::spawn(async move {
-            if let Err(error) = producer::run_query_producer_with_pinned(
+            let end = producer::run_query_producer_with_pinned(
                 &producer_profile,
                 &producer_sql,
                 &producer_events,
@@ -564,8 +682,14 @@ impl DefaultQueryExecutor {
                 &producer_cancel_slot,
                 values == Values::Exact,
             )
-            .await
-            {
+            .await;
+            // Before the event, whose reader may ask at once. A driver that
+            // ends well and reports an error passes on the server's.
+            let failure = end.as_ref().err().map_or(RunFailure::Answered, |error| {
+                RunFailure::of(error, producer_profile.database_type.connection_kind())
+            });
+            failures.note(&failed_id, failure);
+            if let Err(error) = end {
                 // A driver may return Err without publishing an
                 // EventPayload::Error (e.g. when a SQL syntax error surfaces
                 // before any events are emitted). Publish the error here so
@@ -579,6 +703,8 @@ impl DefaultQueryExecutor {
             // both channels and emits the terminal event.
         });
 
+        let stop_events = Arc::new(tokio::sync::Notify::new());
+
         // Track the producer so cancel() can stop it (server-side hook
         // first, then task abort).
         self.tasks.lock().expect("task table poisoned").insert(
@@ -586,6 +712,9 @@ impl DefaultQueryExecutor {
             RunningQuery {
                 producer,
                 cancel: cancel_slot,
+                pinned_key: session
+                    .map(|session| crate::tds_pool::TdsPool::pinned_key(session, profile)),
+                stop_events: stop_events.clone(),
             },
         );
 
@@ -601,7 +730,13 @@ impl DefaultQueryExecutor {
                     SpillTracker::new(spill_row_threshold(), result_memory_budget_bytes())
                 }
             };
-            drain_query_stream_with(subscription, rows_rx, event_tx, spill).await;
+            let last_word = event_tx.clone();
+            tokio::select! {
+                () = drain_query_stream_with(subscription, rows_rx, event_tx, spill) => {}
+                () = stop_events.notified() => {
+                    let _ = last_word.send(QueryEvent::Cancelled).await;
+                }
+            }
             drain_tasks
                 .lock()
                 .expect("task table poisoned")
@@ -618,6 +753,25 @@ impl DefaultQueryExecutor {
 #[cfg(not(target_arch = "wasm32"))]
 #[async_trait]
 impl QueryExecutor for DefaultQueryExecutor {
+    fn run_failure(&self, task_id: &str) -> Option<RunFailure> {
+        self.failures.of(task_id)
+    }
+
+    fn leaves_transaction_open(&self, profile: &ConnectionProfile, session: &str) -> bool {
+        use crate::tds_pool::{MySqlPool, PgPool};
+        use sqlly_core::ConnectionKind;
+        let tab = producer::tab_of(session, profile);
+        match profile.database_type.connection_kind() {
+            ConnectionKind::PostgresWire => self
+                .pg_pool
+                .has_transaction(&tab, &PgPool::pool_key(Some(session), profile)),
+            ConnectionKind::MySqlWire => self
+                .mysql_pool
+                .has_transaction(&tab, &MySqlPool::pool_key(Some(session), profile)),
+            _ => false,
+        }
+    }
+
     async fn execute(
         &self,
         profile: &ConnectionProfile,
@@ -665,7 +819,7 @@ impl QueryExecutor for DefaultQueryExecutor {
         tracing::debug!(closed, "warm pool: closed the clients of a finished job");
     }
 
-    fn evict_profile(&self, profile: &ConnectionProfile) {
+    fn evict_idle_connections(&self, profile: &ConnectionProfile) {
         let identity = profile.pool_identity();
         let evicted = self.pool.evict_identity(&identity)
             + self.pg_pool.evict_identity(&identity)
@@ -673,18 +827,19 @@ impl QueryExecutor for DefaultQueryExecutor {
         if evicted > 0 {
             tracing::debug!(evicted, "warm pool: evicted clients for profile");
         }
+    }
+
+    fn evict_profile(&self, profile: &ConnectionProfile) {
+        self.evict_idle_connections(profile);
         let kind = profile.database_type.connection_kind();
-        let rollback_sql = manual_tx::end_sql(kind, manual_tx::TransactionEnd::Rollback);
-        for (_key, client) in self
+        let rollback_sql = manual_tx::end_sql(kind, TransactionEnd::Rollback);
+        for mut client in self
             .pinned
             .drain_identity_clients(&crate::tds_pool::TdsPool::pinned_identity(profile))
         {
-            if let Some(mut client) = client {
-                let sql = rollback_sql;
-                tokio::spawn(async move {
-                    let _ = client.batch(sql).await;
-                });
-            }
+            tokio::spawn(async move {
+                let _ = client.batch(rollback_sql).await;
+            });
         }
     }
 
@@ -718,10 +873,14 @@ impl QueryExecutor for DefaultQueryExecutor {
             self.pinned.close(&key);
         }
         // Named before it is opened: that is the tunnel it goes through.
-        let home = crate::tds_pool::TdsPool::pool_key(Some(session), profile);
-        let mut client = self.checkout_manual_client(profile, session, kind).await?;
-        client.batch(manual_tx::begin_sql(kind)).await?;
+        let lane = manual_tx::home_lane(session);
+        let home = crate::tds_pool::TdsPool::pool_key(Some(lane), profile);
+        let mut client = self.checkout_manual_client(profile, lane, kind).await?;
+        let restore = script_session::begin_manual(&mut client, profile).await?;
         self.pinned.open(key.clone(), client, home);
+        if restore {
+            self.pinned.restore_autocommit(&key);
+        }
         Ok(self
             .pinned
             .state(&key)
@@ -733,17 +892,56 @@ impl QueryExecutor for DefaultQueryExecutor {
         profile: &ConnectionProfile,
         session: &str,
         end: TransactionEnd,
-    ) -> StudioResult<()> {
-        let kind = profile.database_type.connection_kind();
+    ) -> StudioResult<TransactionEnded> {
         let key = crate::tds_pool::TdsPool::pinned_key(session, profile);
-        let Some(mut client) = self.pinned.take(&key)? else {
+        self.pinned.wait_until_idle(&key).await;
+        let Some(mut held) = self.pinned.take(&key)? else {
+            let nothing = self.pinned.nothing_to_commit(&key);
+            let ended = if self.pinned.notes(&key).maybe_saved {
+                TransactionEnded::Unknown
+            } else {
+                TransactionEnded::Whole
+            };
             self.pinned.close(&key);
-            return Ok(());
+            return match end {
+                TransactionEnd::Commit => Err(nothing),
+                TransactionEnd::Rollback => Ok(ended),
+            };
         };
-        let result = client.batch(manual_tx::end_sql(kind, end)).await;
+        let nothing_open = held.nothing_open;
+        let in_doubt = held.in_doubt;
+        let ending = script_session::end_manual(held.client(), end, nothing_open, in_doubt);
+        let (result, after) = if end == TransactionEnd::Rollback {
+            // Closing the connection rolls back too. A COMMIT has no limit:
+            // giving up on it would not tell what became of it.
+            tokio::time::timeout(ROLLBACK_GRACE, ending)
+                .await
+                .unwrap_or((Ok(!nothing_open), script_session::After::Close))
+        } else {
+            ending.await
+        };
+        let result = result.map(|was_open| match (was_open, in_doubt) {
+            (false, _) => TransactionEnded::NothingOpen,
+            (true, true) => TransactionEnded::InDoubt,
+            (true, false) => TransactionEnded::Whole,
+        });
+        if after == script_session::After::StillOpen {
+            held.put_back();
+            return result;
+        }
+        let restore_autocommit = self.pinned.restores_autocommit(&key);
         let home = self.pinned.home(&key);
-        self.pinned.close(&key);
-        if let (Ok(()), Some(home)) = (&result, home) {
+        let mut client = held.close();
+        let autocommit_is_back = if restore_autocommit {
+            Some(
+                after == script_session::After::Clean
+                    && client.batch("SET autocommit = 1").await.is_ok(),
+            )
+        } else {
+            None
+        };
+        let reuse = script_session::can_be_reused(after, profile.database_type, autocommit_is_back);
+        if let (true, Some(home)) = (reuse, home) {
             match client {
                 manual_tx::PinnedClient::Tds(c) => self.pool.checkin(home, c),
                 manual_tx::PinnedClient::Pg(c) => self.pg_pool.checkin(home, c),
@@ -755,6 +953,11 @@ impl QueryExecutor for DefaultQueryExecutor {
         result
     }
 
+    fn abandon_manual_transaction(&self, profile: &ConnectionProfile, session: &str) {
+        self.pinned
+            .close(&crate::tds_pool::TdsPool::pinned_key(session, profile));
+    }
+
     fn manual_transaction_state(
         &self,
         profile: &ConnectionProfile,
@@ -762,6 +965,15 @@ impl QueryExecutor for DefaultQueryExecutor {
     ) -> Option<ManualTxState> {
         let key = crate::tds_pool::TdsPool::pinned_key(session, profile);
         self.pinned.state(&key)
+    }
+
+    fn manual_transaction_notes(
+        &self,
+        profile: &ConnectionProfile,
+        session: &str,
+    ) -> ManualTxNotes {
+        self.pinned
+            .notes(&crate::tds_pool::TdsPool::pinned_key(session, profile))
     }
 
     async fn open_script_session(
@@ -800,17 +1012,15 @@ impl QueryExecutor for DefaultQueryExecutor {
         ending: bool,
     ) -> StudioResult<Option<ScriptTransactionState>> {
         let key = crate::tds_pool::TdsPool::pinned_key(session, profile);
-        let Some(mut client) = self.pinned.take(&key)? else {
+        let Some(mut held) = self.pinned.take(&key)? else {
             return Err(StudioError::Connection(
                 "the script's connection was lost".into(),
             ));
         };
         let single = self.pinned.single(&key);
-        let state = script_session::transaction_state(&mut client, single.as_ref(), ending).await;
+        let state = script_session::transaction_state(held.client(), single.as_ref(), ending).await;
         if state.is_ok() {
-            self.pinned.put_back(&key, client);
-        } else {
-            self.pinned.mark_lost(&key);
+            held.keep();
         }
         state.map(Some)
     }
@@ -818,6 +1028,11 @@ impl QueryExecutor for DefaultQueryExecutor {
     fn script_session_lost(&self, profile: &ConnectionProfile, session: &str) -> bool {
         let key = crate::tds_pool::TdsPool::pinned_key(session, profile);
         !matches!(self.pinned.state(&key), Some(ManualTxState::Open { .. }))
+    }
+
+    fn script_session_let_go(&self, profile: &ConnectionProfile, session: &str) -> bool {
+        let key = crate::tds_pool::TdsPool::pinned_key(session, profile);
+        self.pinned.was_let_go(&key)
     }
 
     async fn close_script_session(
@@ -829,7 +1044,7 @@ impl QueryExecutor for DefaultQueryExecutor {
         let key = crate::tds_pool::TdsPool::pinned_key(session, profile);
         let taken = self.pinned.take(&key);
         self.pinned.close(&key);
-        let Ok(Some(mut client)) = taken else {
+        let Ok(Some(mut held)) = taken else {
             // The connection is gone: the server rolled its transaction back.
             if commit == Some(true) {
                 return Err(StudioError::QueryExecution(
@@ -840,7 +1055,7 @@ impl QueryExecutor for DefaultQueryExecutor {
         };
         // Dropped afterwards, not pooled: a USE may have moved it off its
         // pool key.
-        script_session::finish(&mut client, commit).await
+        script_session::finish(held.client(), commit).await
     }
 
     async fn cancel(&self, task_id: &str) -> StudioResult<()> {
@@ -854,10 +1069,28 @@ impl QueryExecutor for DefaultQueryExecutor {
             // abort the local producer. Order matters — aborting first drops
             // the client, after which some backends have nothing to address
             // the cancel request at.
-            if let Some(hook) = running.cancel.lock().expect("cancel slot poisoned").take() {
+            let hook = running.cancel.lock().expect("cancel slot poisoned").take();
+            if let Some(hook) = hook {
                 hook();
             }
-            running.producer.abort();
+            let keeps_transaction = running
+                .pinned_key
+                .as_deref()
+                .is_some_and(|key| self.pinned.rides_out_cancel(key));
+            if !keeps_transaction {
+                running.producer.abort();
+                return Ok(());
+            }
+            running.stop_events.notify_one();
+            let mut producer = running.producer;
+            tokio::spawn(async move {
+                if tokio::time::timeout(CANCEL_GRACE, &mut producer)
+                    .await
+                    .is_err()
+                {
+                    producer.abort();
+                }
+            });
         }
         Ok(())
     }
@@ -1061,6 +1294,50 @@ mod tests {
         );
     }
 
+    /// Otherwise the statement ran on another connection, committed at once,
+    /// and Commit reported changes that were gone as committed.
+    #[tokio::test]
+    async fn nothing_runs_or_commits_for_a_transaction_that_is_gone() {
+        let profile = sqlite_memory_profile();
+        let queries = DefaultQueryExecutor::new();
+        let key = crate::tds_pool::TdsPool::pinned_key("tab", &profile);
+        let lose = async || {
+            let client = sqlly_engines::sqlite::open_client(&profile).await.unwrap();
+            queries.pinned.open(
+                key.clone(),
+                manual_tx::PinnedClient::Sqlite(client),
+                "home".into(),
+            );
+            drop(queries.pinned.take(&key).unwrap().expect("open"));
+        };
+        lose().await;
+        let mut events = queries
+            .execute_in_session(&profile, Some("tab"), "SELECT 1", 4)
+            .await
+            .unwrap()
+            .events;
+        let mut seen = Vec::new();
+        while let Some(event) = events.recv().await {
+            seen.push(event);
+        }
+        assert!(
+            matches!(&seen[..], [QueryEvent::Error { message }] if message.contains("was not run")),
+            "{seen:?}"
+        );
+
+        let commit = queries
+            .end_manual_transaction(&profile, "tab", TransactionEnd::Commit)
+            .await;
+        assert!(commit.is_err_and(|error| error.to_string().contains("Nothing was committed")));
+        assert_eq!(queries.manual_transaction_state(&profile, "tab"), None);
+
+        lose().await;
+        queries
+            .end_manual_transaction(&profile, "tab", TransactionEnd::Rollback)
+            .await
+            .expect("there is nothing left to roll back");
+    }
+
     fn sqlite_memory_profile() -> ConnectionProfile {
         let mut profile = ConnectionProfile::sql_login(
             "sqlite-test",
@@ -1073,6 +1350,28 @@ mod tests {
         );
         profile.database_type = sqlly_core::DatabaseType::Sqlite;
         profile
+    }
+
+    #[tokio::test]
+    async fn a_failed_run_says_whether_the_database_answered() {
+        let executor = DefaultQueryExecutor::new();
+        let mut gone = sqlite_memory_profile();
+        gone.server = "/no/such/folder/shop.sqlite".into();
+        for (profile, failure) in [
+            (sqlite_memory_profile(), RunFailure::Answered),
+            (gone, RunFailure::Unknown),
+        ] {
+            let sql = "UPDATE missing SET a = 1";
+            let mut run = executor.execute(&profile, sql, 4).await.unwrap();
+            let failed = loop {
+                match run.events.recv().await.expect("an end") {
+                    QueryEvent::Error { .. } => break executor.run_failure(&run.task_id),
+                    QueryEvent::Completed { .. } => panic!("it has to fail"),
+                    _ => {}
+                }
+            };
+            assert_eq!(failed, Some(failure));
+        }
     }
 
     /// Collect every `Rows` cell and every `TruncatedCells` entry of a run.

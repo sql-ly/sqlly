@@ -202,6 +202,19 @@ impl McpHost {
         ))
     }
 
+    /// The table called `name`. One that the lists deny is refused, not called
+    /// unknown, and so is a view that reads it.
+    pub(in crate::mcp) async fn find_table(
+        &self,
+        session: &Session,
+        model: &Model,
+        name: &str,
+    ) -> Result<usize, String> {
+        self.check_table_allowed(&session.tables, &session.profile, name)
+            .await?;
+        model.find(name)
+    }
+
     async fn whole_schema(&self, session: &Session) -> Result<Arc<Model>, String> {
         let key = (session.profile.id.0, session.database.to_lowercase());
         if let Some(model) = cached(&self.schemas.models, &key) {
@@ -428,6 +441,7 @@ impl McpHost {
         self.audited("list_connection_groups", None, None, None, async {
             self.check_rate_limit(RateClass::Query)?;
             let store = self.load_store()?;
+            self.load_policy().readable()?;
             let visible = self.visible_connections(&store);
             let mut out = Vec::new();
             let mut section =
@@ -471,6 +485,7 @@ impl McpHost {
             let policy = self.load_policy();
             let profile = resolve_connection(&store, connection)?;
             let id = profile.id.0;
+            self.effective_table_policy(&policy, id).readable()?;
             if !self.visible_connections(&store).iter().any(|p| p.id == profile.id) {
                 return Err("refused: this connection is not open to MCP in Settings ▸ AI ▸ MCP".into());
             }
@@ -656,7 +671,10 @@ impl McpHost {
             None,
             |session| {
                 let model = self.schema(&session).await?;
-                let only = table.map(|name| model.find(name)).transpose()?;
+                let only = match table {
+                    Some(name) => Some(self.find_table(&session, &model, name).await?),
+                    None => None,
+                };
                 let links: Vec<&Link> = model
                     .links
                     .iter()
@@ -696,7 +714,7 @@ impl McpHost {
             let model = self.schema(&session).await?;
             let mut wanted = Vec::new();
             for name in tables {
-                let table = model.find(name)?;
+                let table = self.find_table(&session, &model, name).await?;
                 if !wanted.contains(&table) {
                     wanted.push(table);
                 }
@@ -848,6 +866,8 @@ impl McpHost {
             database,
             None,
             |session| {
+                self.check_table_allowed(&session.tables, &session.profile, object)
+                    .await?;
                 let model = self.schema(&session).await?;
                 let definitions = self.definitions(&session, &model).await?;
                 let bare = bare_name(object);
@@ -964,7 +984,8 @@ impl McpHost {
             |session| {
                 let engine = session.profile.database_type;
                 if !engine.is_command_engine() {
-                    McpHost::check_sql_tables_allowed(&session.tables, sql)?;
+                    self.check_sql_tables_allowed(&session.tables, &session.profile, sql)
+                        .await?;
                 }
                 let mut out = Vec::new();
                 let read_only = check_read_only(&session.profile, sql);
@@ -1122,7 +1143,7 @@ impl McpHost {
                 require_sql(&session)?;
                 let engine = session.profile.database_type;
                 let model = self.schema(&session).await?;
-                let target = model.find(table)?;
+                let target = self.find_table(&session, &model, table).await?;
                 let info = &model.tables[target];
                 let condition = filter.map(str::trim).filter(|f| !f.is_empty());
                 if let Some(condition) = condition {
@@ -1228,6 +1249,7 @@ impl McpHost {
         text: &str,
     ) -> Result<String, String> {
         tool!(self, "remember", connection, database, None, |session| {
+            crate::pending_reset::may_save()?;
             let note = memory::remember(
                 &memory::memory_path(),
                 session.profile.id.0,
@@ -1326,7 +1348,7 @@ impl McpHost {
         {
             let mut wanted = Vec::new();
             for name in tables {
-                wanted.push(model.find(name)?);
+                wanted.push(self.find_table(&session, &model, name).await?);
             }
             if related {
                 for table in wanted.clone() {
@@ -1344,9 +1366,15 @@ impl McpHost {
         }
         self.audited_sync("open_diagram", Some(connection), database, None, || {
             self.hand_to_app(ProposalKind::Diagram, connection, database, |proposal| {
-                let rules = self.effective_table_policy(&self.load_policy(), proposal.connection);
+                let store = self.load_store()?;
+                let mut profile = resolve_connection(&store, connection)?.clone();
+                if let Some(database) = database.filter(|name| !name.is_empty()) {
+                    let database = crate::mcp::agent_database::chosen(&profile, database)?;
+                    profile.database = Some(database);
+                }
+                let rules = self.table_rules(&self.load_policy(), &profile);
                 for table in &labels {
-                    McpHost::check_table_allowed(&rules, table)?;
+                    rules.check_name(table)?;
                 }
                 proposal.tables = labels;
                 proposal.include_related = related && !expanded_locally;
@@ -1375,9 +1403,15 @@ impl McpHost {
                 if let Ok(session) = self.session(connection, database) {
                     self.tenant_check(&session, sql).await?;
                 }
-                let connection_id = resolve_connection(&self.load_store()?, connection)?.id.0;
-                let tables = self.effective_table_policy(&self.load_policy(), connection_id);
-                McpHost::check_sql_tables_allowed(&tables, sql)?;
+                let store = self.load_store()?;
+                let profile = resolve_connection(&store, connection)?;
+                let mut profile = profile.clone();
+                if let Some(database) = database.filter(|name| !name.is_empty()) {
+                    let database = crate::mcp::agent_database::chosen(&profile, database)?;
+                    profile.database = Some(database);
+                }
+                let tables = self.table_rules(&self.load_policy(), &profile);
+                self.check_sql_tables_allowed(&tables, &profile, sql).await?;
                 self.hand_to_app(ProposalKind::Results, connection, database, |proposal| {
                     let store = self.load_store()?;
                     let profile = resolve_connection(&store, connection)?;
@@ -1473,6 +1507,7 @@ fn judge_tenant_scope(
                     | SqlIssueCode::AmbiguousTable
                     | SqlIssueCode::CrossDatabaseReference
                     | SqlIssueCode::LexicalAmbiguity
+                    | SqlIssueCode::ChangeInsideStatement
             )
         });
         if let Some(issue) = unsure {
@@ -1979,6 +2014,29 @@ mod tests {
             limited(DatabaseType::Postgres, "a", "FROM t", 5),
             "SELECT a FROM t LIMIT 5"
         );
+    }
+
+    /// A change in parentheses is refused there, though each part names its
+    /// tenant.
+    #[test]
+    fn required_tenant_scope_refuses_a_change_in_parentheses() {
+        use sqlly_ai::catalog::validation::{SqlValidationOptions, validate_sql};
+        let sql = "WITH a AS (DELETE FROM t WHERE tenant_id = 1 RETURNING 1) SELECT 1";
+        for engine in [DatabaseType::Postgres, DatabaseType::DuckDb] {
+            let options = SqlValidationOptions {
+                dialect: engine.family(),
+                engine: Some(engine),
+                ..Default::default()
+            };
+            let store = CatalogStore::open_in_memory().unwrap();
+            let mut checked = validate_sql(&store, sql, &options).unwrap();
+            checked
+                .issues
+                .retain(|issue| issue.code == SqlIssueCode::ChangeInsideStatement);
+            assert_eq!(checked.issues.len(), 1, "{engine:?}");
+            let refused = judge_tenant_scope(true, Ok(checked)).unwrap_err();
+            assert!(refused.contains("in parentheses changes data"), "{refused}");
+        }
     }
 
     #[test]

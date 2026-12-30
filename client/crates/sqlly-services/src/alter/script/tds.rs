@@ -1,14 +1,15 @@
 //! SQL Server / Azure SQL ALTER script generation.
 
+use sqlly_intel::metadata::column_properties::LostProperty;
 use sqlly_lang::sqlmodel::DatabaseType;
 
 use std::collections::BTreeSet;
 
 use crate::alter::diff::{Change, ChangeSet};
 use crate::alter::script::{
-    AlterScript, RenderOptions, apply_view_wrap, collect_changes, find_draft_column, header,
-    is_add_col, is_add_fk, is_add_index, is_alter_type, is_drop_col, is_drop_fk, is_drop_index,
-    is_rename, is_replace_pk, qualified_table, render_comment_changes,
+    AlterError, AlterScript, RenderOptions, apply_view_wrap, collect_changes, find_draft_column,
+    header, is_add_col, is_add_fk, is_add_index, is_alter_type, is_drop_col, is_drop_fk,
+    is_drop_index, is_rename, is_replace_pk, qualified_table, render_comment_changes,
 };
 use crate::alter::snapshot::{ColumnDef, ForeignKeyDef, IndexDef, TableDraft, TableSnapshot};
 
@@ -18,7 +19,15 @@ pub fn render(
     draft: &TableDraft,
     set: &ChangeSet,
     _opts: &RenderOptions,
-) -> Result<AlterScript, crate::alter::script::AlterError> {
+) -> Result<AlterScript, AlterError> {
+    for change in &set.changes {
+        if let Change::AlterColumnType { from, .. } = change
+            && let Some(extras) = snapshot.column_extras.get(&from.name)
+            && let Some(lost) = extras.lost_on_alter
+        {
+            return Err(would_lose(&from.name, lost));
+        }
+    }
     let mut warnings = Vec::new();
     let mut manual_review = set.manual_review.clone();
     for change in &set.changes {
@@ -246,6 +255,33 @@ pub fn render(
     })
 }
 
+/// Why there is no script that restates the type of `column`.
+fn would_lose(column: &str, lost: LostProperty) -> AlterError {
+    let (key, fallback) = match lost {
+        LostProperty::Masked => (
+            "services.alter.errors.mssql_column_masked",
+            format!(
+                "SQL Server masks column {column}. Changing its type or NULL removes the mask unless the statement repeats it. No script was written. Write the ALTER COLUMN yourself and repeat MASKED WITH in it."
+            ),
+        ),
+        LostProperty::Sparse => (
+            "services.alter.errors.mssql_column_sparse",
+            format!(
+                "Column {column} is sparse. Changing its type or NULL removes that unless the statement repeats it. No script was written. Write the ALTER COLUMN yourself and repeat SPARSE in it."
+            ),
+        ),
+        LostProperty::Unknown => (
+            "services.alter.errors.mssql_column_unreadable",
+            format!(
+                "SQLly could not read whether column {column} is masked or sparse. Changing its type or NULL could remove the mask. No script was written. Reopen the editor, or write the ALTER COLUMN yourself."
+            ),
+        ),
+    };
+    AlterError::Localized(
+        sqlly_core::DisplayMessage::new(key, fallback).with_arg("column_name", column),
+    )
+}
+
 fn column_object_name(db: DatabaseType, schema: Option<&str>, table: &str, column: &str) -> String {
     match schema.filter(|s| !s.is_empty()) {
         Some(s) => format!(
@@ -325,7 +361,7 @@ pub(crate) fn is_collation_name(name: &str) -> bool {
 }
 
 /// Character types, the only ones a collation applies to.
-fn is_character_type(data_type: &str) -> bool {
+pub(crate) fn is_character_type(data_type: &str) -> bool {
     let base = data_type
         .split('(')
         .next()

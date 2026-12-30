@@ -1123,6 +1123,10 @@ pub fn alter_table_scaffold_sql_for(db: DatabaseType, table: &QualifiedTable) ->
     ];
     match db.connection_kind() {
         ConnectionKind::Tds => {
+            lines.push(
+                "  -- ALTER COLUMN removes MASKED, SPARSE and the column's own collation unless you repeat them."
+                    .to_string(),
+            );
             lines.push(format!(
                 "  -- ALTER COLUMN {} {text_type}",
                 quote_identifier_for(db, "existing_column")
@@ -2656,9 +2660,11 @@ mod tests {
         let t = QualifiedTable::new("Orders").with_schema("dbo");
         let mssql = alter_table_scaffold_sql_for(DatabaseType::SqlServer, &t);
         assert!(mssql.contains("ALTER TABLE [dbo].[Orders]"), "{mssql}");
-        assert!(mssql.contains("-- ALTER COLUMN"), "{mssql}");
+        assert!(mssql.contains("-- ALTER COLUMN ["), "{mssql}");
+        assert!(mssql.contains("removes MASKED, SPARSE"), "{mssql}");
         let pg = alter_table_scaffold_sql_for(DatabaseType::Postgres, &pg_table());
         assert!(pg.contains("TYPE text"), "{pg}");
+        assert!(!pg.contains("MASKED"), "{pg}");
         let my = alter_table_scaffold_sql_for(DatabaseType::MySql, &QualifiedTable::new("orders"));
         assert!(my.contains("-- MODIFY"), "{my}");
         let lite = alter_table_scaffold_sql_for(DatabaseType::Sqlite, &QualifiedTable::new("t"));

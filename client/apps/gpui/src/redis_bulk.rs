@@ -378,7 +378,8 @@ pub fn profile_write_block(
     profile: &sqlly_core::ConnectionProfile,
     production: ProductionDecision,
 ) -> Option<String> {
-    let read_only = profile.enforce_read_only || profile.block_all_but_select;
+    let read_only =
+        profile.enforce_read_only || crate::mutation_review::allows_select_only(profile);
     if !read_only && crate::mutation_review::requires_approved_changes(profile) {
         return Some(crate::mutation_review::approved_changes_refusal());
     }
@@ -1039,6 +1040,17 @@ mod tests {
         profile.require_approved_changes = true;
         let reason = profile_write_block(&profile, ProductionDecision::WritesUnlocked).unwrap();
         assert!(reason.contains("approved change request"), "{reason}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn keys_of_a_select_only_connection_are_not_written() {
+        let db = sqlly_core::DatabaseType::Redis;
+        let (_dir, _store, cases) = crate::mutation_review::select_only_cases(db);
+        for (from, profile, select_only) in cases {
+            let block = profile_write_block(&profile, ProductionDecision::WritesUnlocked);
+            assert_eq!(block.is_some(), select_only, "{from}: {block:?}");
+        }
     }
 
     #[test]

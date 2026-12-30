@@ -3,6 +3,14 @@ use sqlly_services::security::azure_arc_reach::{
     ArcEndpoint, PROBE_TIMEOUT, SystemProber, resolve_arc_endpoint,
 };
 
+#[cfg(test)]
+const SIGNING_IN: &str = "Signing in";
+
+/// Ends a sign-in the test held back: with a token, or with an error.
+#[cfg(test)]
+pub(super) type LateSignIn =
+    Box<dyn FnOnce(&mut AppView, Option<&'static str>, &mut Context<AppView>)>;
+
 impl AppView {
     /// Populate `azure_discoveries` (and the sidebar / connection-management
     /// tree) from the on-disk cache written by the last successful live
@@ -188,6 +196,15 @@ impl AppView {
         // free allowance stay locked until the unlock is bought.
         if !self.ensure_saved_connection_usable(profile.id.0, cx) {
             cx.notify();
+            return;
+        }
+        #[cfg(test)]
+        if let Some(late) = self.late_sign_ins.as_mut() {
+            late.push(Box::new(move |app, error, cx| match error {
+                None => then(app, profile, cx),
+                Some(error) => app.set_status(StatusLevel::Error, error),
+            }));
+            self.set_status(StatusLevel::Busy, SIGNING_IN);
             return;
         }
         let profile = match crate::sql_credentials::hydrate_profile(profile) {
@@ -485,8 +502,20 @@ impl AppView {
             crate::localization::format("shell.azure.connecting", &[("name", &name)]),
         );
         let name_done = name.clone();
+        let this_tab = super::connection::ConnectionFor::ThisTab;
+        let request = self.request_connection(this_tab, profile.id.0, cx);
         self.with_entra_sql_token(profile, cx, move |app, profile, cx| {
+            if !app.still_asked_for(&request) {
+                app.end_busy_status(cx);
+                return;
+            }
+            let Some(for_tab_in_front) = app.takes_connection(request, &profile, cx) else {
+                return;
+            };
             app.active_profile = Some(profile.clone());
+            if for_tab_in_front {
+                app.stamp_active_tab_connection();
+            }
             app.sidebar.update(cx, |s, cx| {
                 s.set_bound_server(Some(profile.id.0), cx);
                 s.load_databases(profile.clone(), cx);

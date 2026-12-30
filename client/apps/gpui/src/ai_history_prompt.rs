@@ -18,12 +18,17 @@ impl AiPrompt {
     /// can come from any column, so none of them is kept.
     pub fn plan_digest(
         masking: &MaskingOverrides,
+        engine: Option<DatabaseType>,
         sql: &str,
         values: &[&str],
         digest: &str,
     ) -> Self {
         let digest = sqlly_services::masking::without_values(digest, values);
-        Self(MaskedText::new(masking, sql, &digest).0)
+        let rules =
+            <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load();
+        Self(sqlly_services::masking::mask_quoted_values(
+            engine, &rules, masking, sql, &digest,
+        ))
     }
 
     /// The same prompt without `values`.
@@ -52,12 +57,21 @@ impl std::ops::Deref for AiPrompt {
 pub struct MaskedText(String);
 
 impl MaskedText {
-    pub fn new(masking: &MaskingOverrides, sql: &str, message: &str) -> Self {
+    /// `engine` is the one that sent `message`, if that is known.
+    pub fn new(
+        masking: &MaskingOverrides,
+        engine: Option<DatabaseType>,
+        sql: &str,
+        message: &str,
+    ) -> Self {
         let rules =
             <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load();
-        Self(sqlly_services::masking::mask_error_values(
-            &rules, masking, sql, message,
-        ))
+        Self(match engine {
+            Some(engine) => {
+                sqlly_services::masking::mask_error_values_on(engine, &rules, masking, sql, message)
+            }
+            None => sqlly_services::masking::mask_error_values(&rules, masking, sql, message),
+        })
     }
 }
 
@@ -155,6 +169,123 @@ fn truncate_sql(sql: &str) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The error of a statement that names no masked column can still quote a
+    /// row or a key with one.
+    #[test]
+    fn an_error_that_quotes_a_key_goes_out_without_it() {
+        let none = MaskingOverrides::default();
+        let error = "Msg 2627, Level 14, State 1, Line 1\nViolation of UNIQUE KEY constraint 'UQ_people'. Cannot insert duplicate key in object 'dbo.people'. The duplicate key value is (078-05-1120).";
+        let sql = "UPDATE people SET city = 'Oslo'";
+        for engine in [Some(DatabaseType::SqlServer), None] {
+            let told = MaskedText::new(&none, engine, sql, error);
+            assert!(!told.contains("1120"), "{}", &*told);
+            assert!(told.contains("UQ_people") && told.contains("dbo.people"));
+        }
+        let missing = "Msg 207, Level 16, State 1, Line 1\nInvalid column name 'ctiy'.";
+        let told = MaskedText::new(&none, Some(DatabaseType::SqlServer), sql, missing);
+        assert_eq!(&*told, missing);
+    }
+
+    /// What Explain Last Error and the prompt about a run say of an error.
+    #[test]
+    fn an_error_about_a_file_goes_out_without_its_values() {
+        let none = MaskingOverrides::default();
+        let duckdb = Some(DatabaseType::DuckDb);
+        let line = "Conversion Error: CSV Error on Line: 2\nOriginal Line: 7,\"harmless\n\nharmless text\",ann@example.com\nError when converting column \"note\". Could not convert string \"harmless text\" to 'INTEGER'";
+        let value = "Conversion Error: Could not convert string 'harmless text' to INT32";
+        for sql in [
+            "SELECT CAST(note AS INTEGER) FROM '/x/fp.csv'",
+            "SELECT CAST(note AS INTEGER) FROM read_csv('/x/fp.csv')",
+            // The file was read earlier in the script.
+            "CREATE TEMP TABLE t AS SELECT * FROM '/x/fp.csv'; SELECT CAST(note AS INTEGER) FROM t",
+        ] {
+            for error in [line, value] {
+                for engine in [duckdb, None] {
+                    let told = MaskedText::new(&none, engine, sql, error);
+                    let input = HistoryAnalysisInput {
+                        engine,
+                        error_text: Some(&told),
+                        ..sample_input(sql)
+                    };
+                    let prompt = build_history_analysis_prompt(&input).to_string();
+                    for text in [&*told, &*prompt] {
+                        assert!(text.contains("Conversion Error"), "{sql}: {text}");
+                        assert!(!text.contains("harmless"), "{engine:?} {sql}: {text}");
+                        assert!(!text.contains("example.com"), "{engine:?} {sql}: {text}");
+                    }
+                }
+            }
+        }
+        // A view of a file: the statement does not say so, the error does.
+        let told = MaskedText::new(&none, duckdb, "SELECT note FROM v", line);
+        assert!(
+            !told.contains("harmless") && !told.contains("example.com"),
+            "{}",
+            &*told
+        );
+        for (engine, sql) in [
+            (duckdb, "SELECT CAST(note AS INTEGER) FROM notes"),
+            (
+                Some(DatabaseType::Postgres),
+                "SELECT CAST(note AS INTEGER) FROM x.csv",
+            ),
+        ] {
+            assert_eq!(&*MaskedText::new(&none, engine, sql, value), value, "{sql}");
+        }
+    }
+
+    /// No rule names what is in a file that DuckDB reads in place of a table.
+    #[test]
+    fn a_plan_of_a_file_goes_out_without_its_values() {
+        let digest = "Filter: note='harmless text'";
+        let none = MaskingOverrides::default();
+        let duckdb = Some(DatabaseType::DuckDb);
+        for (engine, sql, shown) in [
+            (duckdb, "SELECT id FROM 'x.csv'", false),
+            (duckdb, "SELECT id FROM x.csv", false),
+            (duckdb, "SELECT id FROM read_csv('x.csv')", false),
+            (duckdb, "SELECT id FROM notes", true),
+            (Some(DatabaseType::Postgres), "SELECT id FROM x.csv", true),
+            (None, "SELECT id FROM notes", false),
+        ] {
+            let told = AiPrompt::plan_digest(&none, engine, sql, &[], digest);
+            assert_eq!(told.contains("harmless"), shown, "{engine:?} {sql}");
+        }
+    }
+
+    /// Quoted values are hidden unless it is known what a statement reads.
+    #[test]
+    fn what_a_statement_may_read_goes_out_without_its_values() {
+        let none = MaskingOverrides::default();
+        let engine = Some(DatabaseType::Postgres);
+        let row = "Failing row contains (7, harmless text)";
+        let key = "Index Cond: note = 'harmless text', Key (note)=(harmless text)";
+        for (sql, shown) in [
+            ("SELECT id FROM people WHERE city = pick_fn(1)", false),
+            ("TABLE people", false),
+            ("SELECT p FROM people p", false),
+            ("SELECT id FROM people WHERE city = 'Oslo'", true),
+        ] {
+            for digest in [row, key] {
+                let told = AiPrompt::plan_digest(&none, engine, sql, &[], digest);
+                assert_eq!(told.contains("harmless"), shown, "{sql}: {}", &*told);
+            }
+            let error = "invalid input syntax for type integer: \"harmless text\"";
+            let told = MaskedText::new(&none, engine, sql, error);
+            assert_eq!(told.contains("harmless"), shown, "{sql}: {}", &*told);
+        }
+    }
+
+    /// `(a)=(b)` in a plan is a comparison, not a key.
+    #[test]
+    fn a_plan_keeps_its_comparisons() {
+        let digest = "Hash Match: (a.id)=(b.id), then a Clustered Index Scan";
+        let none = MaskingOverrides::default();
+        let sql = "SELECT a.id FROM a JOIN b ON a.id = b.id";
+        let told = AiPrompt::plan_digest(&none, Some(DatabaseType::SqlServer), sql, &[], digest);
+        assert_eq!(&*told, digest);
+    }
 
     fn sample_input(sql: &str) -> HistoryAnalysisInput<'_> {
         HistoryAnalysisInput {

@@ -1737,10 +1737,13 @@ async fn copy(
                 output.run(&sql).await?;
             }
         }
-        output
-            .run(load.commit())
-            .await
-            .map_err(|error| failure_from("errors.commit_unknown", &[], &error))?;
+        output.commit(load.commit()).await.map_err(|error| {
+            if crate::own_tds::is_not_saved(&error) {
+                error
+            } else {
+                failure_from("errors.commit_unknown", &[], &error)
+            }
+        })?;
         output.guard(false);
         if let Some(sql) = load.after_commit() {
             let reset = output.run(sql).await;

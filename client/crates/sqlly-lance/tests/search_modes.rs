@@ -618,3 +618,56 @@ fn collect_files(root: &Path, directory: &Path, files: &mut Snapshot) {
         }
     }
 }
+
+/// A filter is about the rows of the table that is searched. It can't read
+/// another one, which the table lists of an agent rely on.
+#[tokio::test]
+async fn a_filter_reads_no_other_table() {
+    let fixture = Fixture::new(FixtureKind::Embedded).await;
+    let connection = lancedb::connect(fixture.root.to_str().unwrap())
+        .execute()
+        .await
+        .unwrap();
+    connection
+        .create_table("other", reader(batch()))
+        .execute()
+        .await
+        .unwrap();
+    let adapter = fixture.adapter().await;
+    for filter in [
+        "id IN (SELECT id FROM other)",
+        "id = (SELECT max(id) FROM other)",
+        "EXISTS (SELECT 1 FROM other)",
+        "id = ANY (SELECT id FROM other)",
+        "id > 0 UNION SELECT 1 FROM other",
+        "other.id = 1",
+    ] {
+        for prefilter in [true, false] {
+            let mut request = full_text_request();
+            request.filter = Some(filter.to_owned());
+            request.prefilter = prefilter;
+            let read = match adapter
+                .search_full_text(request, CancellationToken::new())
+                .await
+            {
+                Ok(run) => run.stream.try_collect::<Vec<_>>().await.map(|_| ()).is_ok(),
+                Err(_) => false,
+            };
+            assert!(!read, "{filter}");
+        }
+    }
+    // Lance reads one statement and leaves the rest of the text alone.
+    let mut found = Vec::new();
+    for filter in ["id < 3", "id < 3; SELECT id FROM other"] {
+        let mut request = full_text_request();
+        request.filter = Some(filter.to_owned());
+        let run = adapter
+            .search_full_text(request, CancellationToken::new())
+            .await
+            .unwrap();
+        let rows = run.stream.try_collect::<Vec<_>>().await.unwrap();
+        found.push(int32_values(&rows, "id"));
+    }
+    assert!(!found[0].is_empty());
+    assert_eq!(found[0], found[1]);
+}

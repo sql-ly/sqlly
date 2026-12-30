@@ -337,6 +337,7 @@ pub(crate) fn carry_hidden_fields(
         enforce_read_only,
         rollback_policy_defaulted,
         // Only on the dialog.
+        ai_may_read_files,
         route,
         ssh_tunnel,
         tunnel_profile,
@@ -394,6 +395,7 @@ pub(crate) fn carry_hidden_fields(
             profile.display_time_zone = display_time_zone.clone();
             profile.redis_entra_user = redis_entra_user.clone();
             if same_engine {
+                profile.ai_may_read_files = *ai_may_read_files;
                 profile.redis_key_delimiter = redis_key_delimiter.clone();
                 profile.redis_sentinel = redis_sentinel.clone();
                 profile.redis_cluster = redis_cluster.clone();
@@ -1105,6 +1107,7 @@ impl ConnectionStore {
         }
         Some(ConnectionProfile {
             require_approved_changes: saved.require_approved_changes,
+            ai_may_read_files: saved.ai_may_read_files,
             block_all_but_select: saved.block_all_but_select,
             enforce_read_only: held.enforce_read_only || saved.enforce_read_only,
             auto_wrap_rollback: saved.auto_wrap_rollback,
@@ -1117,6 +1120,7 @@ impl ConnectionStore {
     }
 
     fn leads_to_the_same(&self, held: &ConnectionProfile, saved: &ConnectionProfile) -> bool {
+        use crate::service_router::relay_way;
         let named = match saved.tunnel_profile {
             Some(id) => match self.tunnel_profile(id) {
                 Some(tunnel) => Some(tunnel.chain),
@@ -1132,7 +1136,7 @@ impl ConnectionStore {
         hops_text(&held.inline_transport()) == hops_text(&way)
             && same_file
             && held.tunnel_profile == saved.tunnel_profile
-            && held.route == saved.route
+            && relay_way(held) == relay_way(saved)
             && held.database_type == saved.database_type
             && held.server.trim() == saved.server.trim()
             && held.port == saved.port
@@ -1531,6 +1535,7 @@ impl ConnectionStore {
             auto_wrap_rollback: false,
             block_all_but_select: false,
             require_approved_changes: false,
+            ai_may_read_files: false,
             confirm_data_changes: false,
             allow_unbounded_mutations: true,
             confirm_redis_flush_commands: true,
@@ -2417,6 +2422,7 @@ mod tests {
                 auto_wrap_rollback: false,
                 block_all_but_select: false,
                 require_approved_changes: false,
+                ai_may_read_files: false,
                 confirm_data_changes: false,
                 allow_unbounded_mutations: false,
                 confirm_redis_flush_commands: true,
@@ -2605,6 +2611,7 @@ mod tests {
                 auto_wrap_rollback: false,
                 block_all_but_select: false,
                 require_approved_changes: false,
+                ai_may_read_files: false,
                 confirm_data_changes: false,
                 allow_unbounded_mutations: false,
                 confirm_redis_flush_commands: true,
@@ -2701,6 +2708,7 @@ mod tests {
                 auto_wrap_rollback: false,
                 block_all_but_select: false,
                 require_approved_changes: false,
+                ai_may_read_files: false,
                 confirm_data_changes: false,
                 allow_unbounded_mutations: false,
                 confirm_redis_flush_commands: true,
@@ -3460,6 +3468,37 @@ mod tests {
         assert!(store.current(&held).is_none());
     }
 
+    /// The hint of a relay is only advice.
+    #[test]
+    fn another_relay_device_or_pair_leads_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConnectionStore::from_path(dir.path().join("connections.json"));
+        let secret = SecretRef {
+            provider: SecretProvider::InMemory,
+            key: "k".into(),
+        };
+        let mut saved = ConnectionProfile::sql_login("shop", "db", "ann", secret);
+        let through =
+            |device: &str, pair: &str, hint: Option<&str>| sqlly_core::ConnectionRoute::ViaRelay {
+                relay_device_id: device.into(),
+                pair_id: pair.into(),
+                relay_hint: hint.map(Into::into),
+            };
+        saved.route = through("a", "pair", None);
+        store.add(saved.clone());
+        for (route, same) in [
+            (through("a", "pair", None), true),
+            (through("a", "pair", Some("near")), true),
+            (through("b", "pair", None), false),
+            (through("a", "pair2", None), false),
+            (sqlly_core::ConnectionRoute::Direct, false),
+        ] {
+            let mut held = saved.clone();
+            held.route = route;
+            assert_eq!(store.current(&held).is_some(), same, "{:?}", held.route);
+        }
+    }
+
     #[test]
     fn another_sqlite_file_is_another_database() {
         let dir = tempfile::tempdir().unwrap();
@@ -4112,5 +4151,218 @@ mod proxied_tests {
                 assert!(profile.enforce_read_only);
             }
         }
+    }
+}
+
+/// Whether both go through the same tunnel, whatever its passwords are.
+pub(crate) fn same_hops(one: &TransportChain, other: &TransportChain) -> bool {
+    hops_text(one) == hops_text(other)
+}
+
+/// Where a connection leads, who it signs in as and what decides where a bare
+/// name points, for telling whether two are the same. `None` when its saved
+/// tunnel is not there, which is never the same as another. Names, settings,
+/// passwords and tokens are not in it, nor is the database, unless it is the
+/// file.
+pub(crate) fn server_and_login(profile: &ConnectionProfile) -> Option<String> {
+    use sqlly_core::WarehouseSettings;
+    // Looked up as it will be when the connection opens.
+    let mut way = profile.clone();
+    ConnectionStore::resolve_tunnel_profile(&mut way).ok()?;
+    let server = profile.server.trim();
+    let names = match &profile.warehouse {
+        Some(WarehouseSettings::Snowflake(own)) => (own.schema.as_deref(), own.role.as_deref()),
+        Some(WarehouseSettings::BigQuery(own)) => (
+            own.default_dataset.as_deref(),
+            Some(own.billing_project.as_str()),
+        ),
+        Some(WarehouseSettings::Databricks(own)) => (own.schema.as_deref(), None),
+        Some(WarehouseSettings::Redshift(_)) | None => (None, None),
+    };
+    let account = profile.entra_account.as_ref();
+    let mut parts = serde_json::json!([
+        server,
+        profile.port,
+        server.is_empty().then_some(&profile.database),
+        // Found out after connecting, if at all.
+        (!profile.engine_auto_detect).then_some(&profile.database_type),
+        crate::service_router::relay_way(profile),
+        names,
+        profile.startup_sql,
+        profile.clickhouse_native_port,
+        profile.redis_sentinel,
+        profile.redis_cluster,
+        profile.redis_entra_user,
+        profile.lance_remote,
+        profile.oracle_options,
+        profile.authentication,
+        account.map(|account| (&account.account_id, &account.tenant_id)),
+    ]);
+    without_secrets(&mut parts);
+    // Startup SQL can hold a password, so only a hash of it all is kept.
+    let text = format!("{parts} {}", hops_text(&way.inline_transport()));
+    let hash = <sha2::Sha256 as sha2::Digest>::digest(text.as_bytes());
+    Some(hash.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn without_secrets(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::Object(fields) => {
+            fields.retain(|name, _| !name.ends_with("_ref") && !name.ends_with("Ref"));
+            fields.values_mut().for_each(without_secrets);
+        }
+        Value::Array(items) => items.iter_mut().for_each(without_secrets),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod server_and_login_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_server_and_the_login_count() {
+        let login = |username: &str, key: &str| AuthenticationType::SqlLogin {
+            username: username.into(),
+            secret_ref: SecretRef {
+                provider: sqlly_core::SecretProvider::InMemory,
+                key: key.into(),
+            },
+        };
+        let mut shop = ConnectionProfile::sql_login(
+            "Shop",
+            "db1",
+            "sa",
+            sqlly_core::SecretRef::empty_in_memory(),
+        );
+        shop.authentication = login("sa", "zebrafinch-1");
+        let key = server_and_login(&shop).expect("a way");
+        assert!(!key.contains("zebrafinch"), "{key}");
+
+        let same: [fn(&mut ConnectionProfile); 4] = [
+            |p| p.name = "Shop 2".into(),
+            |p| p.timeout_seconds += 5,
+            |p| p.runtime_entra_access_token = Some("zebrafinch-2".into()),
+            |p| p.database = Some("hr".into()),
+        ];
+        for change in same {
+            let mut other = shop.clone();
+            change(&mut other);
+            assert_eq!(server_and_login(&other).expect("a way"), key);
+        }
+        let mut other = shop.clone();
+        other.authentication = login("sa", "zebrafinch-3");
+        assert_eq!(server_and_login(&other).expect("a way"), key);
+
+        other.authentication = login("app", "zebrafinch-1");
+        assert_ne!(server_and_login(&other).expect("a way"), key);
+        let elsewhere: [fn(&mut ConnectionProfile); 3] = [
+            |p| p.server = "db2".into(),
+            |p| p.port += 1,
+            |p| p.authentication = AuthenticationType::Integrated,
+        ];
+        for change in elsewhere {
+            let mut other = shop.clone();
+            change(&mut other);
+            assert_ne!(server_and_login(&other).expect("a way"), key);
+        }
+    }
+
+    #[test]
+    fn what_moves_a_bare_name_counts() {
+        use sqlly_core::ConnectionRoute;
+        use sqlly_core::warehouse::*;
+        let base = ConnectionProfile::sql_login(
+            "Shop",
+            "db1",
+            "sa",
+            sqlly_core::SecretRef::empty_in_memory(),
+        );
+        let with = |change: &dyn Fn(&mut ConnectionProfile)| {
+            let mut profile = base.clone();
+            change(&mut profile);
+            server_and_login(&profile).expect("a way")
+        };
+        let bigquery = |project: &str, dataset: &str, cents: Option<u32>| {
+            let settings = BigQuerySettings {
+                billing_project: project.into(),
+                default_dataset: Some(dataset.into()),
+                cents_per_tib: cents,
+                ..Default::default()
+            };
+            with(&|p| p.warehouse = Some(WarehouseSettings::BigQuery(settings.clone())))
+        };
+        assert_eq!(
+            bigquery("a", "prod", None),
+            bigquery("a", "prod", Some(500))
+        );
+        assert_ne!(bigquery("a", "prod", None), bigquery("a", "test", None));
+        assert_ne!(bigquery("a", "prod", None), bigquery("b", "prod", None));
+        let snowflake = |schema: &str, role: &str, tag: Option<String>| {
+            let settings = SnowflakeSettings {
+                schema: Some(schema.into()),
+                role: Some(role.into()),
+                query_tag: tag,
+                ..Default::default()
+            };
+            with(&|p| p.warehouse = Some(WarehouseSettings::Snowflake(settings.clone())))
+        };
+        assert_eq!(
+            snowflake("s", "r", None),
+            snowflake("s", "r", Some("t".into()))
+        );
+        assert_ne!(snowflake("s", "r", None), snowflake("s2", "r", None));
+        assert_ne!(snowflake("s", "r", None), snowflake("s", "r2", None));
+        let databricks = |schema: &str, starts: bool| {
+            let settings = DatabricksSettings {
+                schema: Some(schema.into()),
+                start_without_asking: starts,
+                ..Default::default()
+            };
+            with(&|p| p.warehouse = Some(WarehouseSettings::Databricks(settings.clone())))
+        };
+        assert_eq!(databricks("s", false), databricks("s", true));
+        assert_ne!(databricks("s", false), databricks("s2", false));
+
+        let relay = |device: &str, hint: Option<String>| {
+            with(&|p| {
+                p.route = ConnectionRoute::ViaRelay {
+                    relay_device_id: device.into(),
+                    pair_id: "pair".into(),
+                    relay_hint: hint.clone(),
+                }
+            })
+        };
+        assert_eq!(relay("d", None), relay("d", Some("near".into())));
+        assert_ne!(relay("d", None), relay("d2", None));
+        assert_ne!(relay("d", None), with(&|_| {}));
+
+        assert_ne!(
+            with(&|_| {}),
+            with(&|p| p.startup_sql = Some("USE hr".into()))
+        );
+        let detected = |engine| {
+            with(&|p| {
+                p.engine_auto_detect = true;
+                p.database_type = engine;
+            })
+        };
+        assert_eq!(
+            detected(sqlly_core::DatabaseType::Redis),
+            detected(sqlly_core::DatabaseType::Valkey)
+        );
+    }
+
+    #[test]
+    fn a_tunnel_that_is_gone_leads_nowhere() {
+        let mut shop = ConnectionProfile::sql_login(
+            "Shop",
+            "db1",
+            "sa",
+            sqlly_core::SecretRef::empty_in_memory(),
+        );
+        shop.tunnel_profile = Some(uuid::Uuid::new_v4());
+        assert_eq!(server_and_login(&shop), None);
     }
 }

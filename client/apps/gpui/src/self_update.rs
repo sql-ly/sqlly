@@ -2839,10 +2839,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(root.join("app")).unwrap(), "new");
         assert!(!root.join("app.sqlly-old").exists());
         assert!(!root.join("scratch").exists());
-        for _ in 0..400 {
-            if marker.exists() {
-                break;
-            }
+        // macOS checks a new program before its first start. On a busy machine
+        // that check has a queue, which can take most of a minute.
+        let started = std::time::Instant::now();
+        while !marker.exists() && started.elapsed().as_secs() < 300 {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         let log = std::fs::read_to_string(root.join("log")).unwrap_or_default();

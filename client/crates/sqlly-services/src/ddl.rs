@@ -28,6 +28,9 @@
 use sqlly_core::{ConnectionProfile, StudioError, StudioResult};
 use sqlly_intel::intellisense::{ClickedRole, NavigationTarget};
 use sqlly_intel::metadata::MetadataQuery;
+use sqlly_intel::metadata::column_properties::{
+    LostProperty, column_properties_sql, lost_property,
+};
 use sqlly_intel::metadata::ddl as ddl_sql;
 use sqlly_intel::metadata::ddl::{PrimaryKeyDdl, TableDdlColumn};
 use sqlly_intel::metadata::dialect::{MetadataDialect, sql_for_engine};
@@ -90,6 +93,9 @@ pub struct DdlDocument {
     pub connection_label: String,
     pub database: String,
     pub error: Option<String>,
+    /// The engine keeps a definition of this table, but it could not be read.
+    /// The source is rebuilt from the catalog and lacks what that leaves out.
+    pub rebuilt: bool,
 }
 
 impl DdlDocument {
@@ -106,6 +112,9 @@ pub struct DdlOptions {
     /// including REVOKEs of PostgreSQL's implicit defaults (see
     /// [`crate::pg_privileges`]). Ignored on other engines.
     pub include_privileges: bool,
+    /// MySQL/MariaDB: name no database in a table that is rebuilt from the
+    /// catalog, so that it restores anywhere. A stored definition names none.
+    pub without_database: bool,
 }
 
 /// Fetch (or generate) the DDL document for `target` on `profile`'s server,
@@ -130,7 +139,8 @@ pub async fn fetch_ddl_document_with(
     target: &NavigationTarget,
     options: DdlOptions,
 ) -> StudioResult<DdlDocument> {
-    let mut document = fetch_definition_document(queries, profile, database, target).await?;
+    let mut document =
+        fetch_definition_document(queries, profile, database, target, options).await?;
     if options.include_privileges {
         append_pg_privileges(queries, profile, database, target, &mut document).await;
     }
@@ -198,6 +208,7 @@ async fn fetch_definition_document(
     profile: &ConnectionProfile,
     database: &str,
     target: &NavigationTarget,
+    options: DdlOptions,
 ) -> StudioResult<DdlDocument> {
     let schema = target.schema().to_string();
     let name = target.name().to_string();
@@ -208,6 +219,7 @@ async fn fetch_definition_document(
         connection_label: profile.name.clone(),
         database: database.to_string(),
         error: None,
+        rebuilt: false,
     };
 
     let dialect = dialect_for(profile);
@@ -300,12 +312,15 @@ async fn fetch_definition_document(
                     } else {
                         let primary_key =
                             fetch_primary_key(queries, profile, database, &schema, &name).await?;
-                        let mut body = ddl_sql::build_create_table_ddl(
+                        let mut body =
+                            left_out_columns(queries, profile, database, &schema, &name, &columns)
+                                .await;
+                        body.push_str(&ddl_sql::build_create_table_ddl(
                             &schema,
                             &name,
                             &columns,
                             primary_key.as_ref(),
-                        );
+                        ));
                         body.push(';');
                         append_table_extras(queries, profile, database, &schema, &name, &mut body)
                             .await?;
@@ -323,6 +338,7 @@ async fn fetch_definition_document(
                         database,
                         &schema,
                         &name,
+                        options,
                         &mut document,
                     )
                     .await?;
@@ -414,10 +430,11 @@ async fn fetch_snapshot_table_document(
     database: &str,
     schema: &str,
     name: &str,
+    options: DdlOptions,
     document: &mut DdlDocument,
 ) -> StudioResult<()> {
     let snapshot_schema = Some(schema).filter(|s| !s.is_empty());
-    let snapshot = crate::table_snapshot::load_table_snapshot(
+    let mut snapshot = crate::table_snapshot::load_table_snapshot(
         queries,
         profile,
         database,
@@ -434,11 +451,28 @@ async fn fetch_snapshot_table_document(
         ));
         return Ok(());
     }
-    let rendered = crate::alter::render_create_tables(
-        profile.database_type,
-        std::slice::from_ref(&snapshot),
-        &std::collections::HashSet::new(),
-    );
+    let render = |snapshot: &crate::alter::TableSnapshot| {
+        crate::alter::render_create_tables(
+            profile.database_type,
+            std::slice::from_ref(snapshot),
+            &std::collections::HashSet::new(),
+        )
+    };
+    let mut rendered = render(&snapshot);
+    document.rebuilt = !rendered.rebuilt.is_empty();
+    if document.rebuilt && options.without_database {
+        for key in &mut snapshot.foreign_keys {
+            if key
+                .ref_schema
+                .as_deref()
+                .is_some_and(|own| own.eq_ignore_ascii_case(schema))
+            {
+                key.ref_schema = None;
+            }
+        }
+        snapshot.schema = None;
+        rendered = render(&snapshot);
+    }
     let mut body = String::new();
     for warning in &rendered.warnings {
         body.push_str(&format!("-- WARNING: {}\n", comment_safe(warning)));
@@ -745,6 +779,66 @@ async fn fetch_external_table_options(
     }))
 }
 
+/// `-- WARNING:` lines for the masks and SPARSE that the generated script of a
+/// SQL Server table does not have. The server's own tables have neither, and
+/// the query does not list them.
+async fn left_out_columns(
+    queries: &dyn QueryExecutor,
+    profile: &ConnectionProfile,
+    database: &str,
+    schema: &str,
+    table: &str,
+    columns: &[TableDdlColumn],
+) -> String {
+    if schema.eq_ignore_ascii_case("sys") {
+        return String::new();
+    }
+    let sql = column_properties_sql(Some((schema, table)));
+    let rows = collect_rows(queries, profile_with_db(profile, database), &sql).await;
+    let (rows, reason) = match rows {
+        Ok(rows) => (Some(rows), String::new()),
+        Err(error) => {
+            let reason = crate::masking::catalog_error(&sql, &error.to_string());
+            tracing::warn!(%reason, "cannot read masks and SPARSE");
+            (None, format!(" ({reason})"))
+        }
+    };
+    let with = |lost: LostProperty| {
+        let found = columns
+            .iter()
+            .filter(|column| lost_property(rows.as_deref(), &column.name) == Some(lost));
+        let names: Vec<&str> = found.map(|column| column.name.as_str()).collect();
+        names.join(", ")
+    };
+    let mut lines = String::new();
+    for (lost, what) in [
+        (
+            LostProperty::Masked,
+            "SQL Server masks these columns; the script leaves the masks out",
+        ),
+        (
+            LostProperty::Sparse,
+            "these columns are sparse; the script leaves that out",
+        ),
+        (
+            LostProperty::Unknown,
+            "could not read whether these columns are masked or sparse; the script names neither",
+        ),
+    ] {
+        let names = with(lost);
+        if !names.is_empty() {
+            let reason = if lost == LostProperty::Unknown {
+                reason.as_str()
+            } else {
+                ""
+            };
+            let line = comment_safe(&format!("{what}{reason}: {names}"));
+            lines.push_str(&format!("-- WARNING: {line}\n"));
+        }
+    }
+    lines
+}
+
 async fn fetch_table_columns(
     queries: &dyn QueryExecutor,
     profile: &ConnectionProfile,
@@ -771,6 +865,7 @@ async fn fetch_table_columns(
             let computed_definition = cell_to_string(cells.next());
             let default_definition = cell_to_string(cells.next());
             let collation = cell_to_string(cells.next());
+            let type_hidden = cell_to_bool(cells.next()).unwrap_or(false);
             Some(TableDdlColumn {
                 name,
                 type_name,
@@ -785,6 +880,7 @@ async fn fetch_table_columns(
                 computed_definition,
                 default_definition,
                 collation,
+                type_hidden,
             })
         })
         .collect())
@@ -1015,6 +1111,7 @@ async fn fetch_type_document(
                     precision: cell_to_i64(cells.next()),
                     scale: cell_to_i64(cells.next()),
                     nullable: cell_to_bool(cells.next()).unwrap_or(false),
+                    type_hidden: cell_to_bool(cells.next()).unwrap_or(false),
                     ..TableDdlColumn::default()
                 })
             })
@@ -1469,6 +1566,57 @@ mod tests {
                 .body
                 .contains("CONSTRAINT [PK_Users] PRIMARY KEY CLUSTERED ([UserId])")
         );
+    }
+
+    #[tokio::test]
+    async fn table_ddl_says_which_masks_it_leaves_out() {
+        let column = |name: &str| vec![s(name), s("int")];
+        let known = |name: &str, masked: i64, sparse: i64| {
+            let mut row = vec![s("dbo"), s("Users"), s(name)];
+            row.extend([masked, sparse, 3, 16].map(CellValue::I64));
+            row
+        };
+        let script = async |schema: &str, answer: Result<Vec<Vec<CellValue>>, String>| {
+            let queries = FakeQueries::new(vec![
+                ("AS is_masked", answer),
+                ("OBJECT_DEFINITION", Ok(vec![vec![CellValue::Null]])),
+                (
+                    "FROM sys.columns c",
+                    Ok(["Id", "Ssn", "Note"].map(column).to_vec()),
+                ),
+            ]);
+            let target = NavigationTarget::Table {
+                catalog: None,
+                schema: schema.into(),
+                name: "Users".into(),
+                clicked: ClickedRole::Table,
+            };
+            let doc = fetch_ddl_document(&queries, &profile(), "appdb", &target)
+                .await
+                .unwrap();
+            doc.primary_source().unwrap().body.clone()
+        };
+        let body = async |answer| script("dbo", answer).await;
+        let plain = [known("Id", 0, 0), known("Ssn", 0, 0), known("Note", 0, 0)];
+        assert!(!body(Ok(plain.to_vec())).await.contains("WARNING"));
+
+        let some = [known("Id", 0, 0), known("Ssn", 1, 0), known("Note", 0, 1)];
+        let told = body(Ok(some.to_vec())).await;
+        assert!(told.contains("leaves the masks out: Ssn\n"), "{told}");
+        assert!(told.contains("sparse; the script leaves that out: Note\n"));
+        assert!(!told.contains("could not read"), "{told}");
+
+        let told = body(Err("permission denied\nline two".into())).await;
+        let line = told.lines().next().unwrap();
+        assert!(line.starts_with("-- WARNING: could not read"), "{told}");
+        assert!(line.contains("line two") && line.ends_with(": Id, Ssn, Note"));
+        assert!(told.contains("\nCREATE TABLE [dbo].[Users]"), "{told}");
+
+        // The query does not list the server's own tables.
+        for answer in [Ok(Vec::new()), Err("permission denied".into())] {
+            let told = script("sys", answer).await;
+            assert!(told.starts_with("CREATE TABLE [sys].[Users]"), "{told}");
+        }
     }
 
     #[tokio::test]
@@ -2824,6 +2972,7 @@ mod tests {
             &pg_routine(),
             DdlOptions {
                 include_privileges: true,
+                ..Default::default()
             },
         )
         .await
@@ -2860,6 +3009,7 @@ mod tests {
             &pg_routine(),
             DdlOptions {
                 include_privileges: true,
+                ..Default::default()
             },
         )
         .await
@@ -2891,6 +3041,7 @@ mod tests {
             &routine_target("p"),
             DdlOptions {
                 include_privileges: true,
+                ..Default::default()
             },
         )
         .await

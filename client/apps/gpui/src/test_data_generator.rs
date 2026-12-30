@@ -899,9 +899,9 @@ pub fn columns_query(db: DatabaseType, schema: &str, table: &str) -> Option<Stri
             let schema = if schema.is_empty() { "dbo" } else { schema };
             let qualified = db.string_literal(&format!("{schema}.{table}"));
             Some(format!(
-                "SELECT c.name AS column_name, t.name AS data_type, c.is_nullable, \
+                "SELECT c.name AS column_name, COALESCE(t.name, TYPE_NAME(c.system_type_id)) AS data_type, c.is_nullable, \
                  CAST(CASE WHEN c.is_identity = 1 OR c.is_computed = 1 THEN 1 ELSE 0 END AS BIT) AS is_skipped \
-                 FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id \
+                 FROM sys.columns c LEFT JOIN sys.types t ON t.user_type_id = c.user_type_id \
                  WHERE c.object_id = OBJECT_ID({qualified}) ORDER BY c.column_id"
             ))
         }

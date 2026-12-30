@@ -446,6 +446,11 @@ impl AppView {
     /// Escape binding is safe to fire globally). Returns whether it closed
     /// something (the run picker or a switcher session).
     pub(crate) fn cancel_tab_switcher(&mut self, cx: &mut Context<Self>) -> bool {
+        // The question about an open transaction is above everything else.
+        if self.pending.transaction_close.is_some() {
+            self.cancel_transaction_close(cx);
+            return true;
+        }
         if self.overlays.run_picker.is_some() {
             self.overlays.run_picker = None;
             cx.notify();

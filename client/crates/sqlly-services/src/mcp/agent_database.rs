@@ -5,7 +5,7 @@ use std::path::Path;
 use sqlly_core::{ConnectionKind, ConnectionProfile};
 
 const OTHER_FILE: &str = "refused: this connection is one file, and `database` cannot name \
-                          another. Leave `database` out, or make a connection for the other file";
+                          another. Write `main`, or make a connection for the other file";
 
 /// `database` for `profile`, if an agent may choose it. Where a connection is
 /// a file, the drivers also take the file from the database, so another path
@@ -36,6 +36,10 @@ pub fn chosen(profile: &ConnectionProfile, database: &str) -> Result<String, Str
     let mut other = profile.clone();
     other.database = Some(database.to_string());
     if file(&other).is_ok_and(|path| path == own) {
+        // The driver would leave another path aside without a word.
+        if looks_like_a_path(kind, database, &own) {
+            return Err(OTHER_FILE.into());
+        }
         // A name in the file, or in DuckDB one that is attached.
         return Ok(database.to_string());
     }
@@ -47,10 +51,33 @@ pub fn chosen(profile: &ConnectionProfile, database: &str) -> Result<String, Str
         }
         _ => !database.trim().is_empty() && !database.contains(['/', '\\', '.', ':']),
     };
-    if is_name {
+    let is_own_file = Path::new(&own).file_name().and_then(|name| name.to_str()) == Some(database);
+    if is_name || is_own_file {
         return Ok(own);
     }
     Err(OTHER_FILE.into())
+}
+
+/// Whether `database`, saved with a notebook, is another file than the one of
+/// the connection.
+pub fn names_another_file(profile: &ConnectionProfile, database: &str) -> bool {
+    let kind = profile.database_type.connection_kind();
+    matches!(
+        kind,
+        ConnectionKind::SqliteFile | ConnectionKind::DuckDbFile
+    ) && !database.trim().is_empty()
+        && chosen(profile, database).is_err()
+}
+
+/// Whether someone who writes `database` means a file. In DuckDB an attached
+/// database can have a dot in its name.
+fn looks_like_a_path(kind: ConnectionKind, database: &str, own: &str) -> bool {
+    let database = database.trim();
+    if database.contains(['/', '\\']) {
+        return true;
+    }
+    let is_own = Path::new(own).file_name().and_then(|name| name.to_str()) == Some(database);
+    kind == ConnectionKind::SqliteFile && !is_own && database.contains(['.', ':'])
 }
 
 /// Whether Windows would take `path` to another computer: two slashes of
@@ -103,7 +130,7 @@ mod tests {
             let in_database = profile(engine, "", Some(file));
             let in_both = profile(engine, file, Some(file));
             for own in [&in_server, &in_database, &in_both] {
-                for name in [file, "main", "shop"] {
+                for name in [file, "main", "shop", "shop.db"] {
                     let path = opened(own, name);
                     assert_eq!(path.as_deref(), Some(file), "{engine:?} {name}");
                 }
@@ -122,13 +149,38 @@ mod tests {
                     assert!(path.is_none_or(|path| path == file), "{engine:?} {other}");
                 }
             }
-            assert!(chosen(&in_database, "/data/other.db").is_err());
+            // It names one that the loop above has opened the file with.
+            let refusal = chosen(&in_database, "/data/other.db").unwrap_err();
+            assert!(refusal.contains("Write `main`"), "{refusal}");
         }
         // An attached database is a name of its own in DuckDB.
         let own = profile(DatabaseType::DuckDb, file, None);
         assert_eq!(chosen(&own, "attached").unwrap(), "attached");
         let own = profile(DatabaseType::DuckDb, "", Some(file));
         assert!(chosen(&own, "attached").is_err());
+    }
+
+    /// Where the driver goes by `server`, another path in `database` would be
+    /// left aside in silence.
+    #[test]
+    fn another_file_is_refused_and_not_ignored() {
+        let file = "/data/shop.db";
+        for engine in [DatabaseType::Sqlite, DatabaseType::DuckDb] {
+            let own = profile(engine, file, None);
+            for other in ["/data/other.db", "../other.db", "C:\\data\\other.db"] {
+                assert_eq!(chosen(&own, other).unwrap_err(), OTHER_FILE, "{engine:?}");
+                assert!(names_another_file(&own, other), "{engine:?} {other}");
+            }
+            for name in [file, "main", "shop", "shop.db", ""] {
+                assert!(!names_another_file(&own, name), "{engine:?} {name}");
+            }
+        }
+        let sqlite = profile(DatabaseType::Sqlite, file, None);
+        assert!(names_another_file(&sqlite, "other.db"));
+        let duck = profile(DatabaseType::DuckDb, file, None);
+        assert_eq!(chosen(&duck, "my.lake").unwrap(), "my.lake");
+        let server = profile(DatabaseType::Postgres, "db", Some("app"));
+        assert!(!names_another_file(&server, "/data/x.db"));
     }
 
     #[test]

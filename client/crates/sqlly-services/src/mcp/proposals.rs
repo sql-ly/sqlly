@@ -65,6 +65,25 @@ const SESSION_APPROVALS_FILE: &str = "session-approvals.json";
 
 pub const PROPOSAL_TTL_SECS: u64 = 600;
 
+/// What an agent reads from the moment its change is sent until SQLly knows
+/// how it ended. Also true if SQLly stopped in between.
+pub const WRITE_STARTED: &str = "SQLly has started this change and has no result yet. Don't send it again; ask the person to check.";
+
+/// What an agent reads when SQLly lost the answer to a change it sent.
+pub const WRITE_UNKNOWN: &str = "SQLly could not confirm the result. The change may have been applied. Check the data before you send it again.";
+
+/// What an agent reads about a change that waited too long.
+const WRITE_EXPIRED: &str = "SQLly did not send this change. It expired while it waited for approval or for another change to end.";
+
+/// Why a proposal was not claimed. Nothing may be sent then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimError {
+    /// It was sent, declined or expired already, here or in another SQLly.
+    Handled,
+    /// The claim could not be written.
+    Failed(String),
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn proposals_dir() -> std::path::PathBuf {
     if let Ok(path) = std::env::var("SQLLY_MCP_PROPOSALS_DIR") {
@@ -99,6 +118,7 @@ fn ensure_proposals_dir(dir: &std::path::Path) -> std::io::Result<()> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_proposal(p: &Proposal) -> Result<std::path::PathBuf, String> {
+    crate::pending_reset::may_save()?;
     write_proposal_in(&proposals_dir(), p)
 }
 
@@ -126,6 +146,25 @@ pub fn read_proposal(id: Uuid) -> Result<Option<Proposal>, String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_proposal_in(dir: &std::path::Path, id: Uuid) -> Result<Option<Proposal>, String> {
+    let mut proposal = read_stored(dir, id)?;
+    // Claimed, and SQLly stopped before it could write that down.
+    if let Some(proposal) = proposal.as_mut()
+        && proposal.status == ProposalStatus::Pending
+        && is_claimed_in(dir, id)
+    {
+        let ended = std::fs::read_to_string(claim_path(dir, id))
+            .ok()
+            .and_then(|text| serde_json::from_str(text.strip_prefix(CLAIMED_TO_END)?).ok());
+        if ended.is_none() {
+            proposal.note = Some(WRITE_STARTED.into());
+        }
+        proposal.status = ended.unwrap_or(ProposalStatus::Opened);
+    }
+    Ok(proposal)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_stored(dir: &std::path::Path, id: Uuid) -> Result<Option<Proposal>, String> {
     let path = dir.join(format!("{id}.json"));
     match std::fs::read_to_string(&path) {
         Ok(text) => serde_json::from_str(&text)
@@ -134,6 +173,120 @@ pub fn read_proposal_in(dir: &std::path::Path, id: Uuid) -> Result<Option<Propos
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.to_string()),
     }
+}
+
+/// In a claim that ends a proposal unsent, before its status. Any other claim
+/// means that the change may have been sent.
+#[cfg(not(target_arch = "wasm32"))]
+const CLAIMED_TO_END: &str = "end ";
+
+/// Not `.json`, which every reader of the folder takes for a proposal.
+#[cfg(not(target_arch = "wasm32"))]
+fn claim_path(dir: &std::path::Path, id: Uuid) -> std::path::PathBuf {
+    dir.join(format!("{id}.claim"))
+}
+
+/// A claim that can't be looked at counts as taken.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn is_claimed_in(dir: &std::path::Path, id: Uuid) -> bool {
+    claim_path(dir, id).try_exists().unwrap_or(true)
+}
+
+/// Whether the proposal still waits for its answer, read fresh.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn is_open_in(dir: &std::path::Path, id: Uuid) -> bool {
+    !is_claimed_in(dir, id)
+        && matches!(read_stored(dir, id), Ok(Some(p)) if p.status == ProposalStatus::Pending)
+}
+
+/// Creates the claim file, which only one caller can do, in any window or
+/// process. Once acted on it is never taken back: it goes when the proposal
+/// goes.
+#[cfg(not(target_arch = "wasm32"))]
+fn take_claim(dir: &std::path::Path, id: Uuid, what_for: &str) -> Result<Proposal, ClaimError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = match options.open(claim_path(dir, id)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(ClaimError::Handled);
+        }
+        Err(error) => return Err(ClaimError::Failed(error.to_string())),
+    };
+    let written =
+        std::io::Write::write_all(&mut file, what_for.as_bytes()).and_then(|()| file.sync_all());
+    // The entry in the folder has to survive a power cut as well.
+    #[cfg(unix)]
+    let written = written.and_then(|()| std::fs::File::open(dir)?.sync_all());
+    if let Err(error) = written {
+        // Nobody acted on it, so the proposal is as open as before.
+        let _ = std::fs::remove_file(claim_path(dir, id));
+        return Err(ClaimError::Failed(error.to_string()));
+    }
+    // Read once more: whoever cleans up removes the proposal before its claim,
+    // and an older version ends proposals without one.
+    match read_stored(dir, id) {
+        Ok(Some(proposal)) if proposal.status == ProposalStatus::Pending => Ok(proposal),
+        Ok(_) => Err(ClaimError::Handled),
+        Err(error) => Err(ClaimError::Failed(error)),
+    }
+}
+
+/// The right to send the change of a proposal, given out once. Until
+/// [`end_claimed_in`] the proposal says that it was started.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn claim_in(dir: &std::path::Path, id: Uuid) -> Result<(), ClaimError> {
+    let mut proposal = take_claim(dir, id, "send")?;
+    // `Opened`, because older versions know it and don't offer it again.
+    proposal.status = ProposalStatus::Opened;
+    proposal.note = Some(WRITE_STARTED.into());
+    store_status(dir, &proposal).map_err(|error| {
+        let _ = std::fs::remove_file(claim_path(dir, id));
+        ClaimError::Failed(error)
+    })
+}
+
+/// How a change ended that this caller claimed. Only the owner of the claim
+/// calls this, once, and it overrules whatever an older version wrote.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn end_claimed_in(
+    dir: &std::path::Path,
+    id: Uuid,
+    status: ProposalStatus,
+    note: Option<String>,
+) -> Result<Proposal, String> {
+    let mut proposal = read_stored(dir, id)?.ok_or("proposal not found")?;
+    proposal.status = status;
+    proposal.note = note;
+    store_status(dir, &proposal)?;
+    Ok(proposal)
+}
+
+/// Ends a proposal whose change was not sent. It can't be sent afterwards.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn end_unsent_in(
+    dir: &std::path::Path,
+    id: Uuid,
+    status: ProposalStatus,
+    note: Option<String>,
+) -> Result<Proposal, ClaimError> {
+    let status_text =
+        serde_json::to_string(&status).map_err(|error| ClaimError::Failed(error.to_string()))?;
+    let mut proposal = take_claim(dir, id, &format!("{CLAIMED_TO_END}{status_text}"))?;
+    proposal.status = status;
+    proposal.note = note;
+    store_status(dir, &proposal).map_err(ClaimError::Failed)?;
+    Ok(proposal)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn store_status(dir: &std::path::Path, proposal: &Proposal) -> Result<(), String> {
+    write_proposal_to(&dir.join(format!("{}.json", proposal.id)), proposal)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -164,7 +317,7 @@ pub fn list_pending_in(dir: &std::path::Path) -> Result<Vec<Proposal>, String> {
             Ok(proposal) => proposal,
             Err(_) => continue,
         };
-        if proposal.status == ProposalStatus::Pending {
+        if proposal.status == ProposalStatus::Pending && !is_claimed_in(dir, proposal.id) {
             proposals.push(proposal);
         }
     }
@@ -184,12 +337,11 @@ pub fn update_status_in(
     status: ProposalStatus,
     note: Option<String>,
 ) -> Result<(), String> {
-    let path = dir.join(format!("{id}.json"));
-    let mut proposal =
-        read_proposal_in(dir, id)?.ok_or_else(|| "proposal not found".to_string())?;
-    proposal.status = status;
-    proposal.note = note;
-    write_proposal_to(&path, &proposal)
+    match end_unsent_in(dir, id, status, note) {
+        Ok(_) => Ok(()),
+        Err(ClaimError::Handled) => Err("the proposal has ended already".into()),
+        Err(ClaimError::Failed(error)) => Err(error),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -211,19 +363,22 @@ pub fn sweep_expired_in(dir: &std::path::Path, now: DateTime<Utc>) -> usize {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let Ok(mut proposal) = serde_json::from_str::<Proposal>(&text) else {
+        let Ok(proposal) = serde_json::from_str::<Proposal>(&text) else {
             continue;
         };
-        let Ok(created) = DateTime::parse_from_rfc3339(&proposal.created_at) else {
-            continue;
-        };
-        let created = created.with_timezone(&Utc);
-        let age = now.signed_duration_since(created);
+        // Without a readable time it would wait for ever: it counts as expired,
+        // and is as old as its file.
+        let created = DateTime::parse_from_rfc3339(&proposal.created_at)
+            .ok()
+            .map(|created| created.with_timezone(&Utc));
+        let age = |since: DateTime<Utc>| now.signed_duration_since(since);
+        let note = (proposal.kind == ProposalKind::Write).then(|| WRITE_EXPIRED.to_string());
         if proposal.status == ProposalStatus::Pending
-            && age.num_seconds() > PROPOSAL_TTL_SECS as i64
+            && created
+                .is_none_or(|created| age(created).num_seconds() > PROPOSAL_TTL_SECS as i64)
+            // One that was claimed meanwhile is not Expired: it may be running.
+            && let Ok(proposal) = end_unsent_in(dir, proposal.id, ProposalStatus::Expired, note)
         {
-            proposal.status = ProposalStatus::Expired;
-            let _ = write_proposal_to(&path, &proposal);
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let record = crate::mcp::audit::AuditRecord {
@@ -248,8 +403,16 @@ pub fn sweep_expired_in(dir: &std::path::Path, now: DateTime<Utc>) -> usize {
             }
             expired += 1;
         }
-        if now.signed_duration_since(created).num_hours() >= 24 {
-            let _ = std::fs::remove_file(&path);
+        let file_time = || {
+            let changed = std::fs::metadata(&path).and_then(|meta| meta.modified());
+            changed.ok().map(DateTime::<Utc>::from)
+        };
+        if created
+            .or_else(file_time)
+            .is_some_and(|since| age(since).num_hours() >= 24)
+            && std::fs::remove_file(&path).is_ok()
+        {
+            let _ = std::fs::remove_file(claim_path(dir, proposal.id));
         }
     }
     expired
@@ -470,6 +633,163 @@ mod tests {
         assert!(list_pending_in(dir.path()).unwrap().is_empty());
         let read = read_proposal_in(dir.path(), proposal.id).unwrap().unwrap();
         assert_eq!(read.status, ProposalStatus::Executed);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn stored(dir: &std::path::Path) -> Proposal {
+        let sql = Some("UPDATE t SET x = 1".to_string());
+        let proposal = new_proposal(ProposalKind::Write, Uuid::new_v4(), None, sql);
+        write_proposal_in(dir, &proposal).unwrap();
+        proposal
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn said(dir: &std::path::Path, id: Uuid) -> (ProposalStatus, Option<String>) {
+        let proposal = read_proposal_in(dir, id).unwrap().unwrap();
+        (proposal.status, proposal.note)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn only_one_of_many_gets_the_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        for _ in 0..20 {
+            let id = stored(dir.path()).id;
+            let start = std::sync::Barrier::new(8);
+            let won = std::thread::scope(|scope| {
+                let tries: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            claim_in(dir.path(), id).is_ok()
+                        })
+                    })
+                    .collect();
+                tries
+                    .into_iter()
+                    .map(|t| t.join().unwrap())
+                    .filter(|won| *won)
+                    .count()
+            });
+            assert_eq!(won, 1);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_claimed_change_is_never_pending_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let id = stored(dir).id;
+        claim_in(dir, id).unwrap();
+        let started = (ProposalStatus::Opened, Some(WRITE_STARTED.to_string()));
+        assert_eq!(said(dir, id), started);
+        assert!(list_pending_in(dir).unwrap().is_empty());
+        // Not by a clock that jumps, a decline elsewhere or another try.
+        for hours in [-30, 1, 23] {
+            sweep_expired_in(dir, Utc::now() + chrono::Duration::hours(hours));
+        }
+        assert_eq!(claim_in(dir, id), Err(ClaimError::Handled));
+        assert!(update_status_in(dir, id, ProposalStatus::Rejected, None).is_err());
+        assert_eq!(said(dir, id), started);
+
+        end_claimed_in(dir, id, ProposalStatus::Executed, None).unwrap();
+        assert!(update_status_in(dir, id, ProposalStatus::Rejected, None).is_err());
+        assert_eq!(said(dir, id), (ProposalStatus::Executed, None));
+
+        // Stopped between the claim and the note about it.
+        let id = stored(dir).id;
+        std::fs::write(claim_path(dir, id), "").unwrap();
+        assert_eq!(said(dir, id), started);
+        assert!(list_pending_in(dir).unwrap().is_empty());
+        assert!(!is_open_in(dir, id));
+        // Declined, and stopped before that was written.
+        std::fs::write(claim_path(dir, id), "end \"rejected\"").unwrap();
+        assert_eq!(said(dir, id), (ProposalStatus::Rejected, None));
+        assert!(!is_open_in(dir, id));
+    }
+
+    /// Its answer got lost: that stays what the agent reads, and nobody sends
+    /// it again, also after a restart, which only has these files.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_change_whose_answer_got_lost_keeps_that_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let id = stored(dir).id;
+        claim_in(dir, id).unwrap();
+        end_claimed_in(dir, id, ProposalStatus::Opened, Some(WRITE_UNKNOWN.into())).unwrap();
+        let unknown = (ProposalStatus::Opened, Some(WRITE_UNKNOWN.to_string()));
+        for hours in [0, 1, 23] {
+            let now = Utc::now() + chrono::Duration::hours(hours);
+            assert_eq!(sweep_expired_in(dir, now), 0);
+            assert_eq!(said(dir, id), unknown);
+            assert!(list_pending_in(dir).unwrap().is_empty());
+            assert!(!is_open_in(dir, id) && is_claimed_in(dir, id));
+            assert_eq!(claim_in(dir, id), Err(ClaimError::Handled));
+            let expired = end_unsent_in(dir, id, ProposalStatus::Expired, None);
+            assert_eq!(expired.unwrap_err(), ClaimError::Handled);
+        }
+        // The claim goes with the proposal, never before it.
+        sweep_expired_in(dir, Utc::now() + chrono::Duration::hours(25));
+        assert_eq!(read_proposal_in(dir, id), Ok(None));
+        assert_eq!(claim_in(dir, id), Err(ClaimError::Handled));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn what_was_declined_or_has_expired_can_not_be_claimed() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let id = stored(dir).id;
+        update_status_in(dir, id, ProposalStatus::Rejected, Some("no".into())).unwrap();
+        assert_eq!(claim_in(dir, id), Err(ClaimError::Handled));
+        assert_eq!(said(dir, id), (ProposalStatus::Rejected, Some("no".into())));
+
+        // By an older version, which makes no claim.
+        let mut old = stored(dir);
+        old.status = ProposalStatus::Executed;
+        write_proposal_in(dir, &old).unwrap();
+        assert_eq!(claim_in(dir, old.id), Err(ClaimError::Handled));
+        assert_eq!(said(dir, old.id).0, ProposalStatus::Executed);
+        assert_eq!(claim_in(dir, Uuid::new_v4()), Err(ClaimError::Handled));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_proposal_without_a_time_expires_and_goes_with_its_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let mut proposal = stored(dir);
+        proposal.created_at = "yesterday".into();
+        write_proposal_in(dir, &proposal).unwrap();
+        sweep_expired_in(dir, Utc::now());
+        let expired = (ProposalStatus::Expired, Some(WRITE_EXPIRED.to_string()));
+        assert_eq!(said(dir, proposal.id), expired);
+        assert!(is_claimed_in(dir, proposal.id));
+        sweep_expired_in(dir, Utc::now() + chrono::Duration::hours(25));
+        assert_eq!(read_proposal_in(dir, proposal.id), Ok(None));
+        assert!(!is_claimed_in(dir, proposal.id));
+        assert_eq!(claim_in(dir, proposal.id), Err(ClaimError::Handled));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_can_not_be_written_gives_no_claim() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let id = stored(dir.path()).id;
+        let mode = |mode| {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        mode(0o500);
+        let claimed = claim_in(dir.path(), id);
+        mode(0o700);
+        assert!(matches!(claimed, Err(ClaimError::Failed(_))), "{claimed:?}");
+        assert!(
+            is_open_in(dir.path(), id),
+            "nothing was sent, so it still waits"
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]

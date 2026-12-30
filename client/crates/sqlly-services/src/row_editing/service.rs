@@ -2,13 +2,14 @@
 //! Server (TDS) implementation of every operation, and the per-engine
 //! dispatch. This whole module is compiled out on wasm (see `mod.rs`).
 
+use crate::query::commit_failed;
 use async_trait::async_trait;
 use sqlly_core::{
     CellValue, ConnectionProfile, DisplayMessage, MaterializedResultSet, SqlParam, StudioError,
     StudioResult,
 };
 use sqlly_engines::tds::{
-    TdsClient, execute_batch_on_client, execute_params_on_client, open_client, query_rows_on_client,
+    TdsClient, execute_batch_on_client, execute_params_on_client, query_rows_on_client,
 };
 
 use super::introspect::{
@@ -37,14 +38,16 @@ use super::types::{
 /// reference this one (result set 6) — plus the columns of every unique,
 /// unfiltered non-primary index (result set 7, used to suggest a row key for a
 /// table without a primary key) for `@P1` = a two-part quoted table name.
+/// `sys.types` leaves out an alias type that the login has no right to; its
+/// columns go by the built-in type below it.
 const TABLE_METADATA_SQL: &str = "\
-SELECT c.name, t.name AS type_name, CONVERT(bigint, c.max_length) AS max_length, \
+SELECT c.name, COALESCE(t.name, TYPE_NAME(c.system_type_id)) AS type_name, CONVERT(bigint, c.max_length) AS max_length, \
 CONVERT(int, c.precision) AS precision, CONVERT(int, c.scale) AS scale, \
 c.is_nullable, c.is_identity, c.is_computed, \
-CONVERT(bit, CASE WHEN t.name IN ('timestamp','rowversion') THEN 1 ELSE 0 END) AS is_rowversion, \
+CONVERT(bit, CASE WHEN COALESCE(t.name, TYPE_NAME(c.system_type_id)) IN ('timestamp','rowversion') THEN 1 ELSE 0 END) AS is_rowversion, \
 dc.definition AS default_definition \
 FROM sys.columns c \
-JOIN sys.types t ON t.user_type_id = c.user_type_id \
+LEFT JOIN sys.types t ON t.user_type_id = c.user_type_id \
 LEFT JOIN sys.default_constraints dc \
 ON dc.parent_object_id = c.object_id AND dc.parent_column_id = c.column_id \
 WHERE c.object_id = OBJECT_ID(@P1) \
@@ -61,9 +64,9 @@ SELECT fk.name AS constraint_name, SCHEMA_NAME(ro.schema_id) AS ref_schema, \
 ro.name AS ref_table, pc.name AS parent_column, rc.name AS ref_column, \
 fkc.constraint_column_id AS ordinal, \
 (SELECT TOP 1 dc.name FROM sys.columns dc \
-JOIN sys.types dty ON dty.user_type_id = dc.user_type_id \
+LEFT JOIN sys.types dty ON dty.user_type_id = dc.user_type_id \
 WHERE dc.object_id = fk.referenced_object_id \
-AND dty.name IN ('varchar','nvarchar','char','nchar','text','ntext','sysname') \
+AND COALESCE(dty.name, TYPE_NAME(dc.system_type_id)) IN ('varchar','nvarchar','char','nchar','text','ntext','sysname') \
 AND LOWER(dc.name) IN ('name','displayname','fullname','title','label','description') \
 ORDER BY CASE LOWER(dc.name) WHEN 'name' THEN 0 WHEN 'displayname' THEN 1 \
 WHEN 'fullname' THEN 2 WHEN 'title' THEN 3 WHEN 'label' THEN 4 \
@@ -151,6 +154,7 @@ impl Drop for LaneCheckout {
     fn drop(&mut self) {
         if self.healthy
             && let Some(client) = self.client.take()
+            && client.outlived_cancel()
         {
             self.pool.checkin(std::mem::take(&mut self.key), client);
         }
@@ -173,6 +177,8 @@ struct WarmCheckout<C: Send + 'static> {
     key: String,
     client: Option<C>,
     healthy: bool,
+    /// Where the cancel of this operation is registered, if it has one.
+    cancel_slot: Option<crate::CancelSlot>,
 }
 
 impl<C: Send + 'static> WarmCheckout<C> {
@@ -189,7 +195,14 @@ impl<C: Send + 'static> WarmCheckout<C> {
 
 impl<C: Send + 'static> Drop for WarmCheckout<C> {
     fn drop(&mut self) {
+        // A cancel that comes from now on must not hit the next operation,
+        // and one already on its way still could.
+        let cancelled = self
+            .cancel_slot
+            .take()
+            .is_some_and(|slot| crate::query::disarm(&slot));
         if self.healthy
+            && !cancelled
             && let Some(client) = self.client.take()
         {
             self.pool.checkin(std::mem::take(&mut self.key), client);
@@ -376,7 +389,9 @@ impl DefaultRowEditingService {
         cancel_slot: &crate::CancelSlot,
     ) {
         if let Ok(handle) = sqlly_engines::tds::cancel_handle(lane.client(), profile).await {
-            crate::register_tds_cancel(cancel_slot, handle);
+            // The operation has a transaction of its own.
+            let run = crate::query::Cancelled::new(profile, true, "");
+            crate::register_tds_cancel(cancel_slot, handle, run);
         }
     }
 
@@ -386,15 +401,20 @@ impl DefaultRowEditingService {
         cancel_slot: &crate::CancelSlot,
     ) {
         match lane {
-            EngineLane::Pg(checkout) => crate::register_pg_cancel(cancel_slot, checkout.client()),
+            EngineLane::Pg(checkout) => {
+                crate::register_pg_cancel(cancel_slot, checkout.client());
+                checkout.cancel_slot = Some(cancel_slot.clone());
+            }
             EngineLane::MySql(checkout) => {
                 crate::register_mysql_cancel(checkout.client(), profile, cancel_slot).await;
+                checkout.cancel_slot = Some(cancel_slot.clone());
             }
             EngineLane::Sqlite(client) => crate::register_sqlite_cancel(cancel_slot, client),
             EngineLane::LibSql(client) => crate::query::register_libsql_cancel(cancel_slot, client),
             EngineLane::Duck(client) => crate::query::register_duckdb_cancel(cancel_slot, client),
             EngineLane::Oracle(checkout) => {
                 crate::register_oracle_cancel(cancel_slot, checkout.client());
+                checkout.cancel_slot = Some(cancel_slot.clone());
             }
         }
     }
@@ -557,7 +577,9 @@ impl DefaultRowEditingService {
                 });
             }
         }
-        execute_batch_on_client(client, "COMMIT TRANSACTION;").await?;
+        crate::own_tds::commit(client)
+            .await
+            .map_err(commit_failed)?;
         lane.mark_healthy();
         Ok(BatchOutcome::Committed {
             statements: statements.len(),
@@ -610,6 +632,7 @@ impl DefaultRowEditingService {
                     key,
                     client: Some(client),
                     healthy: false,
+                    cancel_slot: None,
                 }))
             }
             ConnectionKind::MySqlWire => {
@@ -626,6 +649,7 @@ impl DefaultRowEditingService {
                     key,
                     client: Some(client),
                     healthy: false,
+                    cancel_slot: None,
                 }))
             }
             ConnectionKind::SqliteFile => Ok(EngineLane::Sqlite(
@@ -664,6 +688,7 @@ impl DefaultRowEditingService {
                     key,
                     client: Some(client),
                     healthy: false,
+                    cancel_slot: None,
                 }))
             }
             _ => Err(Self::unsupported(profile)),
@@ -679,7 +704,7 @@ impl DefaultRowEditingService {
         let key = crate::tds_pool::TdsPool::pool_key(Some(crate::tds_pool::ROW_EDIT_LANE), profile);
         let client = match self.pool.checkout(&key) {
             Some(client) => client,
-            None => open_client(profile).await?,
+            None => crate::own_tds::open(profile).await?,
         };
         Ok(LaneCheckout {
             pool: self.pool.clone(),
@@ -1172,7 +1197,9 @@ impl DefaultRowEditingService {
                 let (names, mut rows) = self
                     .fetch_row_on_client(client, &request.target, &request.key)
                     .await?;
-                execute_batch_on_client(client, "COMMIT TRANSACTION;").await?;
+                crate::own_tds::commit(client)
+                    .await
+                    .map_err(commit_failed)?;
                 // COMMIT succeeded — the session is transactionally clean.
                 lane.mark_healthy();
                 let row = if rows.len() == 1 {
@@ -1314,7 +1341,9 @@ impl DefaultRowEditingService {
                 set.rows.len(),
             ));
         }
-        execute_batch_on_client(client, "COMMIT TRANSACTION;").await?;
+        crate::own_tds::commit(client)
+            .await
+            .map_err(commit_failed)?;
         // COMMIT succeeded — the session is transactionally clean.
         lane.mark_healthy();
         let columns = set.columns.iter().map(|c| c.name.clone()).collect();
@@ -1353,7 +1382,9 @@ impl DefaultRowEditingService {
         };
         match affected {
             1 => {
-                execute_batch_on_client(client, "COMMIT TRANSACTION;").await?;
+                crate::own_tds::commit(client)
+                    .await
+                    .map_err(commit_failed)?;
                 // COMMIT succeeded — the session is transactionally clean.
                 lane.mark_healthy();
                 Ok(DeleteRowOutcome::Deleted)

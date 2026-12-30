@@ -27,11 +27,8 @@ pub(crate) fn is_recoverable_server_error(err: &tiberius::error::Error) -> bool 
 }
 
 /// A failure of the socket itself (reset, closed, end of file, a TLS error
-/// on a dead link) rather than anything the server said. When it happens on
-/// a batch's first request, before the server answered at all, nothing of
-/// the run started, so the run is safe to repeat on a fresh connection.
-/// Protocol, decoding and server errors are not: the server may already have
-/// executed the batch.
+/// on a dead link) rather than anything the server said. It does not tell
+/// whether the server received the batch and ran it.
 pub(crate) fn is_transport_failure(err: &tiberius::error::Error) -> bool {
     matches!(
         err,

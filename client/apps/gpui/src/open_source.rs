@@ -34,6 +34,9 @@ const ISC_TEXT: &str = include_str!("../resources/licenses/ISC.txt");
 /// Full text of the SIL Open Font License 1.1 (SPDX: `OFL-1.1`) the bundled
 /// fonts are distributed under.
 const OFL_1_1_TEXT: &str = include_str!("../resources/licenses/OFL-1.1.txt");
+/// Full text of the Unicode License v3 (SPDX: `Unicode-3.0`), as shipped by the
+/// CLDR release whose data DuckDB has built in.
+const UNICODE_3_TEXT: &str = include_str!("../resources/licenses/Unicode-3.0.txt");
 
 /// A named license and its verbatim text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +88,11 @@ pub fn license_texts(spdx: &str) -> Vec<LicenseText> {
                 name: "SIL Open Font License 1.1",
                 spdx: "OFL-1.1",
                 text: OFL_1_1_TEXT,
+            }),
+            "Unicode-3.0" => Some(LicenseText {
+                name: "Unicode License v3",
+                spdx: "Unicode-3.0",
+                text: UNICODE_3_TEXT,
             }),
             _ => None,
         }
@@ -429,6 +437,7 @@ mod tests {
         assert!(!SQLITE_BLESSING_TEXT.is_empty());
         assert!(ISC_TEXT.starts_with("ISC License"));
         assert!(OFL_1_1_TEXT.starts_with("SIL OPEN FONT LICENSE Version 1.1"));
+        assert!(UNICODE_3_TEXT.starts_with("UNICODE LICENSE V3"));
     }
 
     #[test]

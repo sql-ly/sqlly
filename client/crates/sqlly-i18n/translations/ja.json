@@ -5865,6 +5865,10 @@
         "unresolved_run": {
           "value": "このセルを実行する前に、{connection_name} に対応するローカルの接続を選択してください。",
           "location": "SQL notebook → status bar and cell: error shown when a cell's saved connection does not exist on this computer."
+        },
+        "other_file_run": {
+          "value": "{connection_name} は、このセルの保存時に使われていた {file} を開きません。そのファイル用の接続を選択するか、{connection_name} をもう一度選択してその接続のファイルを使用してください。",
+          "location": "SQL notebook → status bar and cell: error shown when a cell was saved with a database file that its connection does not open; {file} is the path of that file."
         }
       },
       "run": {
@@ -7296,6 +7300,10 @@
           "value": "{cell_name} の列 {column} の値",
           "location": "SQL notebook → AI cell → Cloud sharing preview: item in the never-sent list for a sensitive-looking result column; {column} is the column, {cell_name} the cell whose result has it."
         },
+        "excluded_result": {
+          "value": "{cell_name} の結果（[設定] ▸ [AI] ▸ [MCP] のテーブルリストによる）",
+          "location": "SQL notebook → AI cell → Cloud sharing preview: item in the never-sent list for a cell whose whole result is left out because of the table lists; {cell_name} is the cell."
+        },
         "excluded_credentials": {
           "value": "接続の資格情報、およびパスワード・キー・トークンに見えるもの",
           "location": "SQL notebook → AI cell → Cloud sharing preview: item in the never-sent list about credentials and secrets."
@@ -7375,6 +7383,10 @@
         "not_run": {
           "value": "{cell} には現在結果がないため比較できません。",
           "location": "SQL notebook → AI cell → Explain changes findings: finding that a cell has no current result to compare; {cell} is the cell."
+        },
+        "held_back": {
+          "value": "{cell} は比較されません。[設定] ▸ [AI] ▸ [MCP] のテーブルリストにより、結果が AI と共有されないためです。",
+          "location": "SQL notebook → AI cell → Explain changes findings: finding that a cell is not compared because the table lists keep its result from the AI; {cell} is the cell. Settings ▸ AI ▸ MCP is a place in the app."
         },
         "parameters": {
           "value": "{cell} が変わったのは使用するパラメーターが変わったためです。",
@@ -7495,6 +7507,14 @@
         "no_model": {
           "value": "AI モデルが設定されていません。設定 ▸ AI でクラウドプロファイルを選ぶか、Ollama などのローカル実行環境を起動してください。",
           "location": "SQL notebook → AI cell: error shown instead of a result when no AI model is set up (no cloud profile chosen and no local runtime found)."
+        },
+        "checking_results": {
+          "value": "AI と共有できる結果を確認しています…",
+          "location": "SQL notebook → AI cell: status line while SQLLY checks which earlier results of the notebook the AI may see, before the run starts."
+        },
+        "held_back": {
+          "value": "AI と共有されていない結果：{cells}。[設定] ▸ [AI] ▸ [MCP] のテーブルリストで許可されていないテーブルを読み取っているか、どのテーブルを読み取っているかを SQLLY が判断できません。",
+          "location": "SQL notebook → AI cell: note during and after a run that names the cells whose results were left out because of the table lists; {cells} is a comma-separated list of cell names."
         },
         "instructions_echoed": {
           "value": "モデルが回答ではなく自身の指示を返したため、返答は表示されません。設定 ▸ AI で選んだモデルを確認してください。",
@@ -7698,6 +7718,10 @@
           "value": "{query}（{connection}）は失敗しました",
           "location": "SQL notebook → AI cell → Queries the agent ran: line of a query that failed; {query} is its id, {connection} the connection slot."
         },
+        "table_list": {
+          "value": "[設定] ▸ [AI] ▸ [MCP] のテーブルリストにより拒否されました。許可されていないテーブルがあるか、クエリがどのテーブルを読み取るかを SQLLY が判断できません。",
+          "location": "SQL notebook → AI cell → Queries the agent ran: reason below a query that the table lists refused."
+        },
         "hide": {
           "value": "隠す",
           "location": "SQL notebook → AI cell → Queries the agent ran: button that collapses the list."
@@ -7727,6 +7751,10 @@
         "not_runnable": {
           "value": "拒否：{cell} は読み取り専用クエリでもローカルセルでもないため、エージェントのために実行できません。",
           "location": "SQL notebook → AI cell → Proposed changes: why SQLLY refused to run a cell that is not a read-only query or local cell; {cell} is the cell."
+        },
+        "reaches_outside": {
+          "location": "SQL notebook → AI cell → Proposed changes: why SQLLY refused proposed SQL that reads files, a web address or another server.",
+          "value": "拒否されました: このSQLはファイル、Webアドレス、または別のサーバーを読み取りますが、この接続ではAIに許可されていません。DuckDBの場合は、接続設定の「安全機能」でローカルファイルを許可できます。"
         },
         "self_edit": {
           "value": "拒否：エージェントは自分の AI セルを変更できません。",
@@ -9342,6 +9370,10 @@
       "uuid": {
         "value": "セッションとリクエストの一意の識別子。",
         "location": "About SQLLY and Open Source Licenses → Dependencies → uuid: explanation of the credited unique identifier generation."
+      },
+      "unicode_data": {
+        "value": "DuckDB に組み込まれている並べ替え規則とタイムゾーン。",
+        "location": "About SQLLY and Open Source Licenses → Dependencies → Unicode data: explanation of the credited sorting and time zone data."
       }
     },
     "store_update_status": {
@@ -9809,6 +9841,10 @@
         "value": "停止：ターン上限に達しました ({limit})。[設定] ▸ [AI] で上限を引き上げるか、リクエストを調整してください。",
         "location": "AI → Assistant Panel → Generate and Ask → Agent mode: note added when the agent stops after reaching the maximum number of turns; {limit} is that maximum, which can be raised in Settings ▸ AI."
       },
+      "table_list_refused": {
+        "value": "SQLLY は AI からのリクエストを拒否しました。[設定] ▸ [AI] ▸ [MCP] のテーブルリストで許可されていないテーブルが含まれているか、どのテーブルを読み取るかを SQLLY が判断できません。リストはそこで変更できます。クエリを自分で実行することもできます。",
+        "location": "AI → Assistant Panel → Agent mode: note below a tool call that the table lists refused, shown once for each question."
+      },
       "agent_turn_status": {
         "value": "ターン {current}/{total}",
         "location": "AI → Assistant Panel → Generate and Ask → Agent mode: progress note added to the conversation as a local coding-agent CLI starts each turn; {current} is the turn number and {total} is the maximum turns."
@@ -10180,6 +10216,10 @@
       "validation_review_title": {
         "value": "要レビュー",
         "location": "AI → Assistant Panel → Generate and Ask → Conversation → Generated SQL → Validation: amber heading in the validation box when the generated SQL contains an operation, such as a data change, that needs the user's review before running."
+      },
+      "context_cut": {
+        "value": "テーブルリストが変更されました。これより上のメッセージは AI に送信されなくなります。",
+        "location": "AI → Assistant Panel: note in the chat after the table lists changed; messages above it are no longer sent to the model."
       }
     },
     "playground": {
@@ -10378,6 +10418,28 @@
       "optimize_selection_name": {
         "value": "選択範囲の最適化",
         "location": "AI assistant panel → Prompt box → Templates menu: built-in menu item that fills the prompt with a request for a faster rewrite of the selected SQL and switches the panel to the Generate tab; short imperative command name."
+      }
+    },
+    "table_lists": {
+      "read_again": {
+        "value": "ファイルを再読み込み",
+        "location": "Settings → AI → MCP → Which tables AI may read: button below the warning that the settings file can't be read; reads it again after the user repaired it."
+      },
+      "set_aside": {
+        "value": "以前のファイルは {file} に移動しました。このページの設定はすべて既定値に戻り、テーブルリストは空です。",
+        "location": "Settings → AI → MCP → Which tables AI may read: status after Start with a new file; {file} is the full path that the old, unreadable file was moved to."
+      },
+      "start_over": {
+        "value": "新しいファイルで始める",
+        "location": "Settings → AI → MCP → Which tables AI may read: button below the warning that the settings file can't be read; keeps the old file under another name and starts with defaults."
+      },
+      "unreadable": {
+        "value": "SQLLY は設定ファイル {file} を読み取れません。AI が読み取れるテーブルがこのファイルに指定されている可能性があるため、現在 AI にはテーブルを渡しません。ファイルを修復するか、[設定] ▸ [AI] ▸ [MCP] を開いて新しいファイルを作成してください。",
+        "location": "AI Assistant Panel, SQL notebook → AI cell, and Settings → AI → MCP → Which tables AI may read: warning that the settings file with the table lists can't be read; {file} is its full path."
+      },
+      "changed": {
+        "value": "このページを開いた後に設定が変更されたため、最後の変更は保存されませんでした。ファイルを読み込み直してから、もう一度変更してください。",
+        "location": "Settings → AI → MCP → Which tables AI may read: warning, with the button to read the file again, that the settings file was changed elsewhere and the last change on the page was not saved."
       }
     }
   },
@@ -11833,6 +11895,10 @@
         "report_servers": {
           "value": "レポート サーバー",
           "location": "Command palette → Tools: command opening the Report Servers tab for SQL Server Reporting Services and Power BI Report Server."
+        },
+        "access_review": {
+          "value": "アクセスレビュー…",
+          "location": "Command Palette → Commands list → Tools category: command name that opens the Access Review tab, for collecting, deciding on and documenting who can access what."
         }
       },
       "transaction": {
@@ -13005,6 +13071,14 @@
         "value": "データ変更には承認済みの申請が必要",
         "location": "New/Edit Connection dialog → Connection options: checkbox label under “Block all but SELECT”; when ticked, direct data changes are refused on this connection and only an approved change request can change data."
       },
+      "ai_files_label": {
+        "location": "New/Edit Connection dialog → Safety section: checkbox label, shown for DuckDB only; when ticked, queries written by an AI may read files on this computer. Off by default.",
+        "value": "AIがこの接続を通じてローカルファイルを読み取ることを許可する"
+      },
+      "ai_files_hint": {
+        "location": "New/Edit Connection dialog → Safety section: note under the checkbox “AI may read local files through this connection”; says plainly how far the permission goes.",
+        "value": "データファイルだけでなく、このコンピューターであなたが読めるすべてのファイルが対象です。Webアドレスとほかのデータベースは、AIには引き続き開放されません。あなた自身のクエリは、いつでもファイルを読み取れます。マスキングルールがオンの場合、ファイルの値はAIには [masked] と表示されますが、列名は見えたままです。マスキングルールがない場合、AIには実際の値が見えます。その場合、PIIマスキングの対象はMCP経由のエージェントだけで、個人情報と思われる値に限られます。"
+      },
       "browse_private_key_button": {
         "value": "参照…",
         "location": "New/Edit Connection dialog → Tunnel / Proxy → SSH tunnel: button beside the Private key file field (key-file authentication) that opens a file picker to choose the SSH private key."
@@ -13580,6 +13654,10 @@
       "summary_approved_changes": {
         "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: data changes need an approved change request.",
         "value": "承認済みの変更のみ"
+      },
+      "summary_ai_files": {
+        "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: AI may read local files through this connection.",
+        "value": "AIがローカルファイルを読み取り可"
       },
       "summary_rollback": {
         "location": "New/Edit Connection dialog → Collapsible section header summary (shown to the right of the section title, several summaries joined by a dot): Safety section: the guardrail that wraps execution in a transaction and rolls it back is on.",
@@ -16138,6 +16216,10 @@
       "sql_servers_root": {
         "value": "SQL サーバー",
         "location": "Connections & Settings dialog → Connections pane → Connection list: top-level root node of the saved-connection tree, under which connections are grouped by client, project, environment and server."
+      },
+      "files_root": {
+        "value": "SQLite、DuckDB、Lance",
+        "location": "Connections & Settings dialog → Connections pane → connection tree: section heading above connections that open a file or folder (SQLite, DuckDB, Lance and LanceDB)."
       },
       "kusto_root": {
         "value": "Azure Data Explorer",
@@ -22052,8 +22134,8 @@
         "location": "Export Database as SQL → Running: button cancelling the active dump."
       },
       "cancelled": {
-        "value": "ダンプをキャンセルしました — 部分的な出力が {path} にあります",
-        "location": "Export Database as SQL → Completion: status shown after cancellation with partial output."
+        "value": "エクスポートをキャンセルしました。ファイルは書き込まれず、以前のファイルは元のままです",
+        "location": "Export Database as SQL → Completion: status after the person cancelled the export; nothing was written, and an earlier file with the chosen name is unchanged."
       },
       "choose_button": {
         "value": "選択…",
@@ -22392,8 +22474,8 @@
         "value": "オブジェクトごとに 1 ファイルの場合、「トランザクションで囲む」は使用できません。BEGIN と COMMIT が別々のファイルに入り、すべてのファイルを同じセッションで順番に実行しない限り 1 つのトランザクションになりません。"
       },
       "incomplete": {
-        "value": "エクスポートは不完全です — {tables} の一部の行を読み取れませんでした。{path} には不足している行があります",
-        "location": "Export Database as SQL → Completion: error status when the rows of some tables could not be read to the end; {tables} lists them, {path} is the file or folder."
+        "value": "エクスポートは不完全です：{objects} の行または定義を読み取れませんでした。読み取れた内容は {path} にあります",
+        "location": "Export Database as SQL → Completion: error status when rows of some tables, or the definitions of some views or procedures, could not be read; {objects} lists them, {path} is the file or folder with what was read. It is not the chosen name, which only a complete export gets."
       },
       "more_warnings": {
         "value": "表示されていない警告：{count}",
@@ -22603,9 +22685,9 @@
         "value": "まだ何も収集していません — テーブル、ビュー、プロシージャ、または関数を右クリックし、「デプロイ カート ▸ デプロイ カートに追加」を選択してください。",
         "location": "Deploy Cart → Items: empty state explaining how to collect database objects."
       },
-      "export_cancelled_partial": {
-        "value": "キャンセルされました — 一部のファイルが {path} に残っています",
-        "location": "Deploy Cart → Files: cancellation status warning where partial output remains."
+      "export_cancelled": {
+        "value": "キャンセルされました。ファイルは書き込まれていません",
+        "location": "Deploy Cart → Files: reason why the export to files ended when the person cancelled it; no files were written."
       },
       "export_failed": {
         "value": "{group} のデプロイ カートのエクスポートに失敗しました: {error}",
@@ -22712,8 +22794,8 @@
         "location": "Deploy Cart → Target conflicts: warning identifying a group that generation will skip."
       },
       "export_incomplete": {
-        "value": "{tables} の一部の行を読み取れませんでした。{path} のファイルは不完全です",
-        "location": "Deploy Cart → Status: reason why the export to files failed when the rows of some tables could not be read to the end; {tables} lists them, {path} is the folder."
+        "value": "{objects} の行または定義を読み取れませんでした。読み取れた内容は {path} にあります",
+        "location": "Deploy Cart → Status: reason why the export to files failed when rows of some tables, or the definitions of some objects, could not be read; {objects} lists them, {path} is the folder with what was read."
       },
       "data_incomplete": {
         "value": "{tables} の一部の行を読み取れなかったため、スクリプトは作成されませんでした",
@@ -24310,6 +24392,10 @@
       "find_reports": {
         "value": "これを使用するレポートを検索",
         "location": "Explorer object context menu → Tools: item on tables, views, procedures and functions that finds the reports using the object."
+      },
+      "tool_access_review": {
+        "value": "アクセスレビュー…",
+        "location": "Explorer → Server or database context menu → Tools: command opening the Access Review tab."
       }
     },
     "native_restore": {
@@ -25123,9 +25209,37 @@
         "value": "NULL 許容",
         "location": "Object Editor → Columns: column containing NULL or NOT NULL."
       },
+      "nullability_masked": {
+        "location": "Object Editor → Columns: why the NULL checkbox is off for a column that SQL Server masks. MASKED WITH is SQL and stays as it is.",
+        "value": "{name} は SQL Server によってマスクされています。ここで NULL を変更すると、マスクが削除されます。MASKED WITH を含めた ALTER COLUMN を自分で記述してください。"
+      },
+      "nullability_sparse": {
+        "location": "Object Editor → Columns: why the NULL checkbox is off for a SPARSE column. SPARSE is SQL and stays as it is.",
+        "value": "{name} はスパース列です。ここで NULL を変更すると、その設定が削除されます。SPARSE を含めた ALTER COLUMN を自分で記述してください。"
+      },
+      "nullability_type_hidden": {
+        "value": "このログインでは {name} の型を参照できません。ここで NULL を変更すると、組み込み型に置き換わります。",
+        "location": "Object Editor → Columns: why the NULL checkbox is off when the login has no right to see the column's type."
+      },
+      "nullability_unreadable": {
+        "location": "Object Editor → Columns: why the NULL checkbox is off when it could not be read whether SQL Server masks the column.",
+        "value": "{name} がマスクされているか、スパース列かを読み取れませんでした。ここで NULL を変更すると、マスクが削除される可能性があります。エディターを開き直すか、ALTER COLUMN を自分で記述してください。"
+      },
+      "nullability_unreadable_reason": {
+        "location": "Object Editor → Columns: why the NULL checkbox is off when the query for masked columns failed. {reason} is the database's own message.",
+        "value": "{name} がマスクされているか、スパース列かを読み取れませんでした。ここで NULL を変更すると、マスクが削除される可能性があります。理由: {reason}"
+      },
       "nullability_unsupported_engine": {
         "value": "{engine} では列の NULL 許容の変更はサポートされていません。",
         "location": "Object Editor → Apply: error when the engine cannot alter column nullability."
+      },
+      "nullability_whole_definition": {
+        "value": "{engine} では、ここで NULL を変更すると列の定義全体が置き換わります。代わりに「構造を編集…」を使い、スクリプトの警告を確認してください。",
+        "location": "Object Editor → Columns: why the NULL checkbox is off on MySQL and MariaDB."
+      },
+      "nullability_xml_schema": {
+        "value": "{name} は XML スキーマ コレクションに関連付けられています。ここで NULL を変更すると、関連付けが失われます。",
+        "location": "Object Editor → Columns: why the NULL checkbox is off for an xml column with an XML schema collection."
       },
       "order_column": {
         "value": "順序",
@@ -32679,6 +32793,14 @@
         "where_clause_title": {
           "value": "グリッドからWHERE句を作成",
           "location": "Help → Tip of the Day → Build a WHERE clause from the grid: title text for this specific tip."
+        },
+        "access_review_title": {
+          "value": "アクセス監査の準備",
+          "location": "Help → Tip of the Day → Ready for the access audit: title text for this specific tip."
+        },
+        "access_review_body": {
+          "value": "アクセスレビューは、複数のサーバーで誰が何にアクセスできるかを読み取り、前回からの変更点を示し、誰が承認したかを記録します。コマンドパレット、またはサーバーの右クリックメニューの「ツール」から開きます。",
+          "location": "Help → Tip of the Day → Ready for the access audit: body text for this specific tip."
         }
       }
     }
@@ -33403,6 +33525,14 @@
         "value": "ドライランが成功しました（{duration_ms} ms）— ロールバック済み",
         "location": "MCP Approval Modal → Verification card: summary line when a rolled-back dry-run succeeded without reporting an affected row count."
       },
+      "simulation_rolled_back_note": {
+        "value": "このドライランはロールバックされました。ただし、トリガー、シーケンス、自動採番の影響は残っている可能性があります。",
+        "location": "MCP Approval Modal → Verification card: muted note under the dry-run summary, saying what a rolled-back trial run can still leave behind."
+      },
+      "simulation_unconfirmed_note": {
+        "value": "このドライランがロールバックされたことを確認できませんでした。承認する前にデータを確認してください。",
+        "location": "MCP Approval Modal → Verification card: second line of the danger alert when the trial run failed or its connection was lost, so its rollback is not certain."
+      },
       "simulation_sample_rows_label": {
         "value": "変更された行のサンプル（ロールバック済み）",
         "location": "MCP Approval Modal → Verification card: subheading above the sample rows returned by the dry-run simulation."
@@ -34069,6 +34199,10 @@
       "location": "Workbench → Status bar → Notifications dialog: small dim header line above each notification message; {label} is the notification type (e.g. “Query completed”) and {time} is when it happened."
     },
     "kind": {
+      "export_failed": {
+        "value": "エクスポート失敗",
+        "location": "Workbench → Status bar → Notifications dialog: notification type label for an export or a scheduled dump that failed, or whose file lacks rows; shown before the time in the row header."
+      },
       "export_saved": {
         "value": "エクスポート完了",
         "location": "Workbench → Status bar → Notifications dialog: notification type label for a finished file deliverable (result export, table data export or schema documentation); shown before the time."
@@ -34088,6 +34222,14 @@
       "update_available": {
         "value": "アップデートあり",
         "location": "Workbench → Status bar → Notifications dialog: notification type label for a notice that a newer SQLLY version can be installed; shown before the time in the row header."
+      },
+      "restore_finished": {
+        "value": "復元完了",
+        "location": "Workbench → Status bar → Notifications dialog: notification type label for a database restore that ended; shown before the time in the row header."
+      },
+      "restore_failed": {
+        "value": "復元失敗",
+        "location": "Workbench → Status bar → Notifications dialog: notification type label for a database restore that failed; shown before the time in the row header."
       }
     },
     "system_toggle": {
@@ -35701,6 +35843,10 @@
       }
     },
     "sql_validation": {
+      "change_inside_statement": {
+        "value": "括弧内の部分がデータを変更します。その変更は独立したステートメントとして記述してください。",
+        "location": "AI panel → Generated SQL review: the finding shown when generated SQL has an INSERT, UPDATE, DELETE or MERGE in parentheses inside another statement, such as WITH a AS (DELETE …) SELECT …. The SQL is refused."
+      },
       "issue_count_many": {
         "value": "{count}件の問題",
         "location": "Workbench → Status bar → Validate SQL result: plural count of findings inserted into the validation summary; {count} is the number of issues (2+, or 0 in some cases)."
@@ -43592,6 +43738,22 @@
           "value": "現在の説明を読み取れませんでした（{detail}）。変更する前にエディターを開き直してください。",
           "location": "Structure Editor → Description changes: error preventing edits when current server descriptions could not be loaded; preserve the raw detail."
         },
+        "mssql_column_masked": {
+          "location": "Structure Editor → Script on SQL Server: error when a column with a new type or NULL is masked by the server.",
+          "value": "列 {column_name} は SQL Server によってマスクされています。型または NULL を変更するステートメントにマスクの指定がないと、マスクは削除されます。スクリプトは作成していません。MASKED WITH を含めた ALTER COLUMN を自分で記述してください。"
+        },
+        "mssql_column_sparse": {
+          "location": "Structure Editor → Script on SQL Server: error when a column with a new type or NULL is SPARSE.",
+          "value": "列 {column_name} はスパース列です。型または NULL を変更するステートメントに SPARSE の指定がないと、その設定は削除されます。スクリプトは作成していません。SPARSE を含めた ALTER COLUMN を自分で記述してください。"
+        },
+        "mssql_column_unreadable": {
+          "location": "Structure Editor → Script on SQL Server: error when a column with a new type or NULL may be masked, which could not be read.",
+          "value": "列 {column_name} がマスクされているか、スパース列かを読み取れませんでした。型または NULL を変更すると、マスクが削除される可能性があります。スクリプトは作成していません。エディターを開き直すか、ALTER COLUMN を自分で記述してください。"
+        },
+        "mysql_definition_unreadable": {
+          "value": "列 {column_name} の現在の定義を読み取れませんでした。変更すると、文字セットや照合順序などの属性が失われる可能性があるため、スクリプトは作成していません。エディターを開き直すか、ALTER TABLE を自分で記述してください。",
+          "location": "Structure Editor → Script on MySQL and MariaDB: error when the current definition of a changed column could not be read."
+        },
         "unsupported_engine": {
           "value": "構造エディターはまだこのエンジンに対応していません",
           "location": "Structure Editor → Engine capability error: message shown when table structure editing is unavailable for the connected engine."
@@ -44317,7 +44479,33 @@
         "row_history": {
           "value": "{object_name}: エクスポートには、このシステムバージョン管理テーブルの現在の行が含まれますが、行の履歴は含まれません",
           "location": "Database Dump → Warnings: MariaDB, one line per system-versioned table whose rows are exported; {object_name} is its name."
+        },
+        "interrupted_export": {
+          "location": "Database Dump → Export Warnings: warning when an earlier export to the same folder crashed while it replaced files; {path} is the folder with the earlier files it had taken out, which SQLly leaves alone.",
+          "value": "このフォルダーへの以前のエクスポートが、ファイルの置き換え中に中断されました。取り出された以前のファイルは {path} にあります"
         }
+      },
+      "attached_database": {
+        "value": "「{database}」はこの SQLite 接続にアタッチされています。エクスポートするには、そのファイルに直接接続してください。",
+        "location": "Database Dump → Export: error when the chosen database is a second file attached to a SQLite connection, which cannot be exported from there."
+      },
+      "other_database": {
+        "location": "Database Dump → Export: error when the connection ends up in another database than the chosen one, usually because its startup SQL switches; {current} is the database it is in, {database} the chosen one.",
+        "value": "接続先のデータベースは「{database}」ではなく「{current}」になっているため、何もエクスポートされませんでした。起動時 SQL を確認してください。"
+      }
+    },
+    "safe_output": {
+      "not_replaced": {
+        "location": "Any export or dump → Error: the export is complete, but the earlier file with the chosen name could not be replaced, for example because another program has it open; {path} is that file, {detail} the reason from the system, {kept_path} the new file with the complete export.",
+        "value": "{path} を置き換えられませんでした：{detail}。完全なエクスポートは {kept_path} にあります"
+      },
+      "damaged": {
+        "location": "Any export or dump → Error: the export is complete, but copying it over the chosen file stopped halfway, for example because the disk is full, so what the file held before is lost; {path} is that file, {detail} the reason from the system, {kept_path} the file with the complete export.",
+        "value": "{path} を最後まで書き込めませんでした：{detail}。以前の内容は失われました。完全なエクスポートは {kept_path} にあります"
+      },
+      "mixed": {
+        "location": "Export Database as SQL, one file per object → Error: replacing the files of the chosen folder stopped halfway and could not be undone; {path} is the folder, {detail} the reason from the system, {kept_path} the folder with the earlier and new files that are not in it.",
+        "value": "{path} には以前のエクスポートと新しいエクスポートのファイルが混在しています：{detail}。両方の残りのファイルは {kept_path} にあります"
       }
     },
     "embedded": {
@@ -55891,6 +56079,58 @@
         "pooled_connection_timeout": {
           "value": "接続エラー：プールされた接続が {seconds} 秒以内に応答しませんでした",
           "location": "Query tab → Run query → Connection reuse: error when a kept-open SQL Server connection does not answer its health check in time; {seconds} is the time limit."
+        },
+        "change_unknown": {
+          "value": "ステートメントの送信後に接続が失われたため、実行されたかどうかは不明です。自動的な再実行は行われていません。データを変更するステートメントの場合は、もう一度実行する前にデータを確認してください。{detail}",
+          "location": "Query tab → Run query: error in the results when the connection to SQL Server or MySQL broke after a statement that may change data was sent and before the server answered; {detail} is the technical message."
+        },
+        "transaction_lost": {
+          "value": "このタブのトランザクションはもう存在せず、コミットされていない変更は失われました。ステートメントは実行されませんでした。",
+          "location": "Query tab → Manual commit mode → Run: error in the results when the tab's transaction no longer exists on the server; the statement was not run, because it would have been committed at once."
+        },
+        "commit_transaction_lost": {
+          "value": "何もコミットされませんでした。このタブのトランザクションはもう存在せず、コミットされていない変更は失われました。",
+          "location": "Query tab → Manual commit mode → Commit: error when the transaction no longer exists on the server, so there was nothing to commit."
+        },
+        "commit_rolled_back": {
+          "value": "何もコミットされませんでした。このトランザクションのステートメントが失敗したため、サーバーはロールバックしかできませんでした。",
+          "location": "Query tab → Manual commit mode → Commit on PostgreSQL: error when an earlier statement of the transaction had failed, so the server rolled the transaction back instead of committing it."
+        },
+        "commit_no_transaction": {
+          "value": "コミットする開いているトランザクションがありませんでした。ステートメントまたはエラーによってすでに終了していました。",
+          "location": "Query tab → Manual commit mode → Commit: error when the server has no transaction open any more, because a statement or an error had ended it."
+        },
+        "commit_not_confirmed": {
+          "location": "Results grid → Edit Row → Save, Tools → Data Transfer or Tools → Masked Copy on SQL Server: error when the server still had a transaction open after the commit and the rollback was not confirmed.",
+          "value": "変更が保存されたかどうかを SQLly は確認できませんでした。もう一度実行する前にデータを確認してください。"
+        },
+        "commit_not_saved": {
+          "location": "Results grid → Edit Row → Save, Tools → Data Transfer or Tools → Masked Copy on SQL Server: error when the server still had the transaction open after the commit and SQLly rolled it back.",
+          "value": "変更は保存されませんでした。コミット後もサーバーがトランザクションを開いたままにしたため、SQLly がロールバックしました。"
+        },
+        "commit_unknown": {
+          "value": "コミット中に接続が失われたため、変更が保存されたかどうかは不明です。もう一度実行する前にデータを確認してください。{detail}",
+          "location": "Query tab → Manual commit mode → Commit, or saving edited rows: error when the connection broke before the server had answered the commit; {detail} is the technical message."
+        },
+        "transaction_unsure": {
+          "value": "このタブのトランザクションはすでに終了しており、変更が保存されたかどうかを SQLLY は判断できません。これ以上は何も実行もコミットもされていません。変更をやり直す前にデータを確認してください。",
+          "location": "Query tab → Manual commit mode → Run or Commit: error when the tab's transaction has already ended in a run that may have committed it, so SQLLY cannot say whether the changes were saved."
+        },
+        "commit_not_carried_out": {
+          "value": "サーバーはコミットを実行しておらず、トランザクションは開いたままです。このタブで SHOWPLAN、NOEXEC、PARSEONLY のいずれかがオンの場合は、先にオフにしてください。",
+          "location": "Query tab → Manual commit mode → Commit: error when the server answered the commit without carrying it out, for example while SHOWPLAN is on. Keep SHOWPLAN, NOEXEC and PARSEONLY as they are."
+        },
+        "transaction_already_open": {
+          "location": "Query tab → Manual commit mode → Run: error on MySQL and MariaDB when the person typed BEGIN in auto commit mode and then switched the tab to manual mode. (A) is the letter on the mode button.",
+          "value": "このタブには、自動コミット (A) で開始されたトランザクションがすでに開いています。何も実行されませんでした。タブを自動コミット (A) に切り替え、先にコミットまたはロールバックしてください。"
+        },
+        "begin_not_carried_out": {
+          "value": "サーバーがトランザクションを開始しなかったため、何も実行されていません。タブの接続は閉じられ、SHOWPLAN などの設定も失われました。もう一度実行すると、ステートメントは実際に実行されます。",
+          "location": "Query tab → Manual commit mode → Run: error when the server did not begin the tab's transaction, for example because SHOWPLAN was on for the connection. The connection is closed with its settings; the next run uses a new one and really carries out the statement."
+        },
+        "commit_rest_rolled_back": {
+          "value": "ステートメントが失敗したため、サーバーはまだ開いていた変更をロールバックすることしかできませんでした。その前に COMMIT が実行されていた場合、以前の変更はすでに保存されている可能性があります。やり直す前にデータを確認してください。",
+          "location": "Query tab → Manual commit mode → Commit: error on PostgreSQL when a statement had failed after a COMMIT in the same run; the rest was rolled back."
         }
       },
       "exact_values_need_update": {
@@ -57214,6 +57454,10 @@
           "value": "説明を読み込めませんでした：{detail}",
           "location": "Structure Editor → Snapshot Load Warnings: warning shown when table and column descriptions cannot be read; preserve the raw detail."
         },
+        "masks_unreadable": {
+          "location": "Structure Editor → Snapshot Load Warnings: warning when the query for SQL Server's masked and SPARSE columns failed. {detail} is the database's own message.",
+          "value": "マスクされている列やスパース列を読み取れませんでした: {detail}"
+        },
         "oracle_column_fallback": {
           "value": "列のデータ型は共通のカタログ形式（{detail}）で読み込まれました。CHAR/BYTEの長さセマンティクスやINTEGER列は正確に表現されない場合があります",
           "location": "Structure Editor → Oracle Snapshot Warning: lower-fidelity fallback notice after the native column read fails; preserve the raw detail."
@@ -57474,11 +57718,11 @@
         },
         "mysql_delete": {
           "location": "Data Transfer → Plan summary box: note for MySQL and MariaDB targets in the truncate mode, shown before the start. Keep SQL words.",
-          "value": "古い行はコピーと同じトランザクションで削除されるため、失敗すると元に戻ります。AUTO_INCREMENT は続きから数えます。テーブルに削除トリガーがある場合、CASCADE なしで自分自身を参照する外部キーがある場合、エンジンがトランザクションに対応していない場合、またはログインからすべての外部キーが見えない可能性がある場合は、元に戻せない TRUNCATE を使います。"
+          "value": "古い行はコピーと同じトランザクションで削除されるため、失敗または停止すると元に戻ります。AUTO_INCREMENT は続きから数えます。テーブルに削除トリガーがある場合、CASCADE なしで自分自身を参照する外部キーがある場合、エンジンがトランザクションに対応していない場合、またはログインからすべての外部キーが見えない可能性がある場合は、元に戻せない TRUNCATE を使います。"
         },
         "truncate_not_undone": {
           "location": "Data Transfer → Truncate Warnings: notice for one MySQL table, shown before it is emptied and in the summary. Keep TRUNCATE.",
-          "value": "{table_name}: TRUNCATE で空にしました。転送が失敗しても、転送先の古い行は戻りません。"
+          "value": "{table_name}: TRUNCATE で空にしました。転送が失敗または停止しても、転送先の古い行は戻りません。"
         },
         "time_rounded": {
           "location": "Data Transfer → Value Conversion Warnings: notice shown when a source time has more decimal places than the target keeps.",
@@ -57491,6 +57735,34 @@
         "non_finite_null": {
           "value": "非有限の浮動小数点値はNULLとして送信されました",
           "location": "Data Transfer → Value Conversion Warnings: notice shown when non-finite floating-point values are written as NULL."
+        },
+        "no_rollback": {
+          "location": "Data Transfer → Rollback Warnings: notice for one target table without reliable transactions, shown before its rows are written and in the summary.",
+          "value": "{table_name}: このテーブルではロールバックを当てにできません。転送が失敗または停止すると、書き込み済みの行が転送先に残ることがあります。"
+        },
+        "rows_left": {
+          "location": "Data Transfer results window → Outcome report (rows left behind): the transfer failed or was stopped inside a table that cannot be rolled back; {row_count} is the smallest number of rows known to be written.",
+          "value": "{table_name}: すでに行が書き込まれており（少なくとも {row_count} 行）、転送先に残っている可能性があります。転送をもう一度実行する前に確認してください。"
+        },
+        "finished_after_stop": {
+          "location": "Data Transfer results window → Outcome report (late Stop): the user pressed Stop, but the table was completed because undoing it would have lost its old rows. Use the name of the Stop button.",
+          "value": "{table_name}: 「停止」が押された時点で、このテーブルを確実に元の状態へ戻せるとは限りませんでした。そのため、SQLly は最後まで転送しました。"
+        },
+        "rollback_unknown": {
+          "location": "Data Transfer results window → Outcome report (rollback failed): undoing a table after Stop or an error did not succeed, so its state is not known; keep {detail} last.",
+          "value": "{table_name}: このテーブルへの変更が取り消されたことを確認できませんでした。転送をもう一度実行する前に転送先を確認してください。{detail}"
+        },
+        "rows_maybe_left": {
+          "location": "Data Transfer results window → Outcome report (first rows unclear): the first insert into a table that cannot be rolled back failed, so nobody knows whether some of its rows were written.",
+          "value": "{table_name}: 一部の行がすでに書き込まれ、転送先に残っている可能性があります。転送をもう一度実行する前に確認してください。"
+        },
+        "empty_table_left": {
+          "location": "Data Transfer results window → Outcome report (new table left): copying into a table that the transfer had just created failed or was stopped, and its creation cannot be undone.",
+          "value": "{table_name}: 新しいテーブルは、行のない状態で転送先に残ります。"
+        },
+        "new_table_maybe_left": {
+          "location": "Data Transfer results window → Outcome report (new table unclear): as the line for a new table left behind, on servers where nobody knows whether its creation was undone.",
+          "value": "{table_name}: 新しいテーブルが転送先に残る可能性があります。"
         }
       }
     },
@@ -59273,6 +59545,10 @@
             "value": "'{owner}' は '{resource_name}' を所有しており、暗黙の CONTROL を保持しています。所有者に DENY は適用できません。",
             "location": "Security Simulator → Explain access → Grant paths (SQL Server): why this permission path grants or denies the request; message about \"owns holds implicit control deny cannot\". Placeholders: {owner} = owner (user or role) name; {resource_name} = object name."
           },
+          "revoked_columns_block_full_row": {
+            "value": "{resource} の列 {columns_list} で {action_up} が取り消されているため、すべての列の読み取りや変更は失敗します",
+            "location": "Security Simulator → Explain access → Grant paths (SQL Server): why reading or changing every column of a table fails although the table is granted. Placeholders: {action_up} = privilege name such as SELECT; {columns_list} = comma-separated names; {resource} = object name (table, view, routine or schema)."
+          },
           "sysadmin_bypasses_permission_checks": {
             "value": "sysadmin のメンバーシップは DENY を含むすべての権限チェックをバイパスします。ログインは dbo として動作します。",
             "location": "Security Simulator → Explain access → Grant paths (SQL Server): why this permission path grants or denies the request; message about \"sysadmin bypasses permission checks\"."
@@ -59515,6 +59791,10 @@
       }
     },
     "script_runner": {
+      "stopped_at_time_limit": {
+        "value": "停止しました: ステートメントが終わるのと同時に制限時間に達したため、そのステートメントは実行された可能性があります。SQLly が接続を閉じ、コミットされていない変更はサーバーがロールバックします。",
+        "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the statement time limit ran out at the moment a statement ended, so SQLly closed the connection."
+      },
       "connection_lost": {
         "value": "停止しました: サーバーとの接続が失われ、サーバーは開いていたトランザクションをロールバックしました。",
         "location": "File → Run SQL File → Summary: notice (also in Schema Compare deploy and sqlly-cli run-file) when the connection to the server dropped in the middle of the script."
@@ -61421,6 +61701,564 @@
           "value": "このシステムでは、1 つのプログラムが開けるファイルは {count} 個までです。検証中に使い切ると、Oracle クライアントが SQLly を終了させることがあり、レポートは残りません。先に、開けるファイル数のハード リミットを 1024 以上に上げてください"
         }
       }
+    },
+    "access_review": {
+      "read_cancelled": {
+        "value": "読み取りがキャンセルされました",
+        "location": "Access Review → Evidence → What could not be read: cause placed in the {error} part of another message when the read was cancelled."
+      },
+      "result_too_large": {
+        "value": "結果が大きすぎて、すべてを読み取れませんでした",
+        "location": "Access Review → Evidence → What could not be read: cause placed in the {error} part of another message when the answer was too big to load."
+      },
+      "connection_ended": {
+        "value": "結果をすべて受け取る前に接続が切れました",
+        "location": "Access Review → Evidence → What could not be read: cause placed in the {error} part of another message when the connection dropped partway."
+      },
+      "tunnel_changed": {
+        "value": "収集中にこの接続の保存済みトンネルが変更されたため、別のサーバーの可能性があります。もう一度収集してください",
+        "location": "Access Review → Evidence → What could not be read: reason beside a server or database, and cause placed in the {error} part of another message, when the saved tunnel was edited meanwhile."
+      },
+      "no_database_read": {
+        "value": "このサーバーではどのデータベースも読み取れませんでした。",
+        "location": "Access Review → Evidence → What could not be read: reason for a server where every database failed."
+      },
+      "database_unavailable": {
+        "value": "データベースを利用できません ({state})。",
+        "location": "Access Review → Evidence → What could not be read: reason for a database that is offline or restoring; {state} is the server’s own word for its state."
+      },
+      "database_refuses_connections": {
+        "value": "このデータベースは接続を許可していません。",
+        "location": "Access Review → Evidence → What could not be read: reason for a PostgreSQL database set to allow no connections."
+      },
+      "no_database_access": {
+        "value": "収集に使用したアカウントには、このデータベースへのアクセス権がありません。",
+        "location": "Access Review → Evidence → What could not be read: reason for a database the signed-in account may not open."
+      },
+      "database_missing": {
+        "value": "このデータベースは存在しないか、収集に使用したアカウントから見えません。",
+        "location": "Access Review → Evidence → What could not be read: reason for a database asked for by name that no server lists."
+      },
+      "no_accounts_read": {
+        "value": "アカウントを読み取れませんでした。",
+        "location": "Access Review → Evidence → What could not be read: reason when no account list came back."
+      },
+      "object_limit": {
+        "value": "オブジェクトが {limit} 個を超えたため、残りの所有者は読み取っていません。",
+        "location": "Access Review → Evidence → What could not be read: reason when a database has too many objects; {limit} is how many were read."
+      },
+      "effective_limit": {
+        "value": "有効なアクセス権は {limit} 行で打ち切られました。直接の割り当てはすべて含まれています。",
+        "location": "Access Review → Evidence → What could not be read: reason when the list of effective access was too long; {limit} is the row limit."
+      },
+      "database_list_unread": {
+        "value": "データベースの一覧を読み取れませんでした: {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that the list of databases could not be read; {error} is the cause, often the server’s own text."
+      },
+      "login_dates_unread": {
+        "value": "ログインの日付を読み取れませんでした: {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that login creation and password dates could not be read; {error} is the cause, often the server’s own text."
+      },
+      "endpoint_permissions_unread": {
+        "value": "エンドポイントと可用性グループの権限を読み取れませんでした: {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that SQL Server endpoint and availability group permissions could not be read; {error} is the cause, often the server’s own text."
+      },
+      "role_attributes_unread": {
+        "value": "ロールの属性を読み取れませんでした: {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that PostgreSQL role attributes such as SUPERUSER could not be read; {error} is the cause, often the server’s own text."
+      },
+      "password_dates_unread": {
+        "value": "パスワードの日付を読み取れませんでした: {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that MySQL password change dates could not be read; {error} is the cause, often the server’s own text."
+      },
+      "sign_in_dates_unread": {
+        "value": "最終サインイン日を読み取れませんでした: {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that Oracle last sign-in dates could not be read; {error} is the cause, often the server’s own text."
+      },
+      "other_permissions_unread": {
+        "value": "型、証明書、キー、アセンブリに対する権限を読み取れませんでした: {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that SQL Server permissions on types, certificates, keys and assemblies could not be read; {error} is the cause, often the server’s own text."
+      },
+      "database_privileges_unread": {
+        "value": "データベースレベルの権限を読み取れませんでした: {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that PostgreSQL privileges on the database itself could not be read; {error} is the cause, often the server’s own text."
+      },
+      "catalog_unread": {
+        "value": "{source} を読み取れませんでした: {error}",
+        "location": "Access Review → Evidence → What could not be read: warning that one system table or view, named by {source}, could not be read; {error} is the cause, often the server’s own text."
+      },
+      "grants_partly_visible": {
+        "value": "{source} の権限付与は一部しか見えません: {error}",
+        "location": "Access Review → Evidence → What could not be read: reason when the MySQL grant table {source} is closed to the account, so only some grants show; {error} is the server’s text."
+      },
+      "catalog_unexpected_shape": {
+        "value": "{source} に想定した列がないため、その権限付与は読み取っていません。",
+        "location": "Access Review → Evidence → What could not be read: reason when the system table {source} lacks columns SQLly needs."
+      },
+      "partial_revokes_unread": {
+        "value": "partial_revokes は ON ですが、mysql.user の制限を読み取れなかったため、一部のグローバル権限は表示より狭い可能性があります。",
+        "location": "Access Review → Evidence → What could not be read: reason when MySQL partial revokes are on but cannot be read."
+      },
+      "no_view_definition": {
+        "value": "収集に使用したアカウントには、このデータベースの VIEW DEFINITION 権限がないため、アカウントと権限の一部しか見えません。",
+        "location": "Access Review → Evidence → What could not be read: reason when the SQL Server account lacks the VIEW DEFINITION permission."
+      },
+      "no_view_any_definition": {
+        "value": "収集に使用したアカウントには VIEW ANY DEFINITION 権限がないため、自分のログインと固定サーバーロールしか見えません。",
+        "location": "Access Review → Evidence → What could not be read: reason when the SQL Server account lacks the VIEW ANY DEFINITION permission."
+      },
+      "oracle_own_login_only": {
+        "value": "DBA_ ビューを読み取れなかったため ({error})、収集に使用したアカウント自身に見えるものだけを表示しています。",
+        "location": "Access Review → Evidence → What could not be read: reason when the Oracle DBA_ views are closed to the account; {error} is the server’s text."
+      },
+      "oracle_schema_privileges_unread": {
+        "value": "スキーマ全体に付与された権限を読み取れませんでした。",
+        "location": "Access Review → Evidence → What could not be read: reason when Oracle schema-level privileges could not be read."
+      },
+      "accounts_unconfirmed": {
+        "value": "すべてのアカウントを読み取れたかどうか確認できません。",
+        "location": "Access Review → Evidence → What could not be read: reason when the engine never said whether the account list was complete."
+      },
+      "memberships_unconfirmed": {
+        "value": "すべてのロールメンバーシップを読み取れたかどうか確認できません。",
+        "location": "Access Review → Evidence → What could not be read: reason when the engine never said whether role memberships were complete."
+      },
+      "permissions_unconfirmed": {
+        "value": "すべての権限を読み取れたかどうか確認できません。",
+        "location": "Access Review → Evidence → What could not be read: reason when the engine never said whether permissions were complete."
+      },
+      "duplicate_connection": {
+        "value": "{connection} はこのレビューに含まれているサーバーを指しているため、1 回だけ読み取りました。",
+        "location": "Access Review → Evidence → Limits of this review: note that the connection named {connection} leads to a server already covered."
+      },
+      "system_databases_skipped": {
+        "value": "システムデータベースは対象外です: {names}。",
+        "location": "Access Review → Evidence → Limits that may hide access: note listing the system databases {names} that were not collected."
+      },
+      "default_privileges": {
+        "value": "今後作成されるオブジェクトにアクセス権を与えるデフォルト権限ルール (ALTER DEFAULT PRIVILEGES) の数: {count}。アクセス権としては一覧に含まれていません。",
+        "location": "Access Review → Evidence → Limits of this review: note about PostgreSQL default privileges; {count} is the number of rules."
+      },
+      "azure_server_level": {
+        "value": "Azure SQL Database では、データベース内からサーバーレベルのログインやロールは見えず、サーバー管理者は dbo と表示されます。サーバー管理者と Azure ロールの割り当ては Azure で確認してください。",
+        "location": "Access Review → Evidence → Limits that may hide access: note about what Azure SQL Database hides."
+      },
+      "azure_entra_groups": {
+        "value": "Azure SQL Database では、T-SQL から Microsoft Entra グループのメンバーを一覧できません。",
+        "location": "Access Review → Evidence → What this review does not cover: note that Azure SQL Database hides who is in Entra groups."
+      },
+      "sql_server_no_sign_in_dates": {
+        "value": "SQL Server は最終サインイン日を永続的に保持しないため、このレビューから未使用のログインは特定できません。",
+        "location": "Access Review → Evidence → What this review does not cover: note that SQL Server does not keep sign-in dates."
+      },
+      "postgres_no_sign_in_dates": {
+        "value": "PostgreSQL は最終サインイン日を記録しません。",
+        "location": "Access Review → Evidence → What this review does not cover: note that PostgreSQL does not keep sign-in dates."
+      },
+      "mysql_no_sign_in_dates": {
+        "value": "MySQL と MariaDB は最終サインイン日を記録しません。",
+        "location": "Access Review → Evidence → What this review does not cover: note that MySQL and MariaDB do not keep sign-in dates."
+      },
+      "unused_imported_groups": {
+        "value": "メンバーシップファイルに、ここではアクセス権を持たないグループがあります。ドメインを含めて綴りを確認してください: {names}。",
+        "location": "Access Review → Evidence → Limits of this review: note that the imported membership file names groups {names} that matched nothing."
+      },
+      "database_elsewhere": {
+        "value": "{name} はこのサーバーの一覧にないため、存在するサーバーでのみ読み取りました。",
+        "location": "Access Review → Evidence → Limits of this review: note that the database {name}, asked for by name, exists only on another chosen server."
+      },
+      "database_named_twice": {
+        "value": "{name} は、大文字と小文字の違う表記ですでに指定されたデータベースです。このレビューには 1 回だけ含まれます。",
+        "location": "Access Review → Evidence → Limits of this review: note about a database named twice in the choice; {name} is the second spelling."
+      },
+      "entra_group": {
+        "value": "これは Microsoft Entra グループです。メンバーはデータベースからは見えません。一覧するには、Entra からエクスポートしたメンバーシップファイルをインポートしてください。",
+        "location": "Access Review → People → Group members: note under a Microsoft Entra group whose members the database cannot show."
+      },
+      "nested_group_not_in_file": {
+        "value": "{name} はこのグループに入れ子になっていますが、メンバーシップファイルにそのメンバーが載っていません。",
+        "location": "Access Review → People → Group members: note that the nested group {name} is missing from the imported membership file."
+      },
+      "members_without_type": {
+        "value": "種類が指定されていないメンバー: {count}。個人として表示していますが、どれもグループである可能性があり、その場合はメンバーがここに含まれていません。member_type 列に user または group を入力してください。",
+        "location": "Access Review → People → Group members: note that the nested group {name} is missing from the imported membership file. member_type, user and group are typed in a file and stay as they are."
+      },
+      "nested_group_limit": {
+        "value": "入れ子のグループが {limit} 個を超えたため、残りは読み取っていません。",
+        "location": "Access Review → People → Group members: note that a group contains too many nested groups; {limit} is the maximum followed."
+      },
+      "group_read_cancelled": {
+        "value": "このグループを読み取る前に収集がキャンセルされました。",
+        "location": "Access Review → People → Group members: note that collection was stopped before this group was reached."
+      },
+      "group_name_invalid": {
+        "value": "{name} は SQL Server で検索できる名前ではありません。",
+        "location": "Access Review → People → Group members: note that the group name {name} contains characters that cannot be sent to the server."
+      },
+      "group_no_answer": {
+        "value": "SQL Server は {name} のメンバーを返しませんでした。グループが空、グループを読み取れない、またはドメインコントローラーに到達できない可能性があります。",
+        "location": "Access Review → People → Group members: note that SQL Server answered with an empty list for the group {name}."
+      },
+      "group_unread": {
+        "value": "{name} を読み取れませんでした: {error}",
+        "location": "Access Review → People → Group members: note that looking up the group {name} failed; {error} is the cause, often the server’s own text."
+      },
+      "nested_groups_caveat": {
+        "value": "SQL Server は解決できるメンバーを一覧しますが、入れ子のドメイングループやユニバーサルグループが抜けることがあります。確実に確認するには、ディレクトリからメンバーシップファイルをインポートしてください。",
+        "location": "Access Review → People → Group members: note under every group whose members came from SQL Server."
+      },
+      "addition_unconfirmed": {
+        "value": "以前のレビューでは確認できませんでした: {reason}",
+        "location": "Access Review → Changes → Detail column: why new access may not be new; {reason} is another whole message about the earlier review."
+      },
+      "removal_unconfirmed": {
+        "value": "今回は見つかりませんでしたが、削除されたとは確認できません: {reason}",
+        "location": "Access Review → Changes → Detail column: why missing access may still exist; {reason} is another whole message about this review."
+      },
+      "place_not_reviewed": {
+        "value": "この場所はレビューの対象外でした。",
+        "location": "Access Review → Changes → Detail column: reason placed inside another message when the server or database was not in that review."
+      },
+      "not_fully_read": {
+        "value": "完全には読み取れませんでした。",
+        "location": "Access Review → Changes → Detail column: reason placed inside another message when no better cause is known."
+      },
+      "now_elevated": {
+        "value": "このアカウントは以前、このサーバーで高い権限を持っていませんでしたが、現在は持っています。",
+        "location": "Access Review → Changes → Detail column: an account without strong rights has gained an elevated one."
+      },
+      "now_critical": {
+        "value": "このアカウントは以前、このサーバーで高い権限を持っていませんでしたが、現在は重大な権限を持っています。",
+        "location": "Access Review → Changes → Detail column: an account without strong rights has gained a critical one, such as full control of the server."
+      },
+      "elevated_to_critical": {
+        "value": "このサーバーでのこのアカウントの最も強い権限は「高」でしたが、現在は「重大」です。",
+        "location": "Access Review → Changes → Detail column: an account with elevated rights has gained a critical one."
+      },
+      "role_now_elevated": {
+        "value": "{entitlement} に高い権限が含まれるようになりました ({source})。",
+        "location": "Access Review → Changes → Detail column: the role {entitlement} became stronger because it now includes {source}."
+      },
+      "role_now_critical": {
+        "value": "{entitlement} に重大な権限が含まれるようになりました ({source})。",
+        "location": "Access Review → Changes → Detail column: the role {entitlement} became critical because it now includes {source}."
+      },
+      "right_now_elevated": {
+        "value": "{entitlement} は「高」と見なされるようになりました。",
+        "location": "Access Review → Changes → Detail column: the right or role {entitlement} itself now counts as elevated."
+      },
+      "right_now_critical": {
+        "value": "{entitlement} は「重大」と見なされるようになりました。",
+        "location": "Access Review → Changes → Detail column: the right or role {entitlement} itself now counts as critical."
+      },
+      "can_now_grant": {
+        "value": "この権限を他のユーザーに付与できるようになりました。",
+        "location": "Access Review → Changes → Detail column: the account gained the option to grant this right to others."
+      },
+      "was_disabled": {
+        "value": "無効でしたが、サインインできるようになりました。",
+        "location": "Access Review → Changes → Detail column: an account that was disabled is enabled again."
+      },
+      "was_expired": {
+        "value": "期限切れでしたが、サインインできるようになりました。",
+        "location": "Access Review → Changes → Detail column: an account that had expired is valid again."
+      },
+      "could_not_connect": {
+        "value": "以前は接続できませんでしたが、サインインできるようになりました。",
+        "location": "Access Review → Changes → Detail column: an account that lacked permission to connect has it now."
+      },
+      "database_gone": {
+        "value": "このデータベースはサーバーの一覧にもうありません。",
+        "location": "Access Review → Changes → Detail column: why access was removed when its whole database disappeared."
+      },
+      "deny_removed": {
+        "value": "DENY が削除されたため、それがブロックしていたアクセスが可能になっている場合があります。",
+        "location": "Access Review → Changes → Detail column: why a removed DENY counts as more access."
+      },
+      "exception_removed": {
+        "value": "このアカウントに閉じられていた列に、再びアクセスできるようになった可能性があります。",
+        "location": "Access Review → Changes → Detail column: why a column that is no longer closed to the account counts as more access."
+      },
+      "member_through": {
+        "value": "{path} を経由。",
+        "location": "Access Review → Changes → Detail column: the chain of nested groups {path} through which a person belongs to the group."
+      },
+      "earlier_group_unread": {
+        "value": "以前のレビューではこのグループを完全に読み取れませんでした。",
+        "location": "Access Review → Changes → Detail column: why a new group member may not be new."
+      },
+      "current_group_unread": {
+        "value": "今回はこのグループを完全に読み取れませんでした。",
+        "location": "Access Review → Changes → Detail column: why a missing group member may still belong to the group."
+      },
+      "server_added": {
+        "value": "{server} は以前のレビューに含まれていませんでした。",
+        "location": "Access Review → Changes → Notes above the list: the server {server} is new in this review."
+      },
+      "server_missing": {
+        "value": "{server} は以前のレビューに含まれていましたが、今回はありません。",
+        "location": "Access Review → Changes → Notes above the list: the server {server} was reviewed before but not this time."
+      },
+      "server_answers_differently": {
+        "value": "{server} は現在 {now} と応答しますが、以前のレビューでは {before} でした。別のサーバーの可能性がありますが、フェールオーバーやコンテナーの再作成も考えられます。この比較は確認済みではありません。",
+        "location": "Access Review → Changes → Notes above the list: the address {server} now reports the server name {now} instead of {before}."
+      },
+      "server_change_accepted": {
+        "value": "このレビューで別のサーバーを {name} が承認、{time}: {server} は {now} と応答しました。以前は {before} でした。理由: {because}",
+        "location": "Access Review tab → Changes page: note and row detail after someone accepted that another server answered; {name} accepted it, {time} is a UTC timestamp, {now} and {before} are server names, {because} is the reason they typed."
+      },
+      "elsewhere_unread": {
+        "value": "{place} は完全には読み取られていません。アクセス権が現在そこにある可能性があります。",
+        "location": "Access Review → Changes → Detail column: why access that is gone does not count as removed. {place} is a server, or a server and a database."
+      },
+      "collector_changed": {
+        "value": "{server} は {now} として読み取りました。以前のレビューでは {before} を使用しています。2 つのアカウントで見える内容が異なる可能性があります。",
+        "location": "Access Review → Changes → Notes above the list: the account used to read {server} was {before} and is now {now}."
+      },
+      "group_now_from_file": {
+        "value": "{group} のメンバーは、今回はインポートしたファイル、前回はサーバーから取得しました。",
+        "location": "Access Review → Changes → Notes above the list: members of {group} were read from the server before and from an imported file now."
+      },
+      "group_now_from_server": {
+        "value": "{group} のメンバーは、今回はサーバー、前回はインポートしたファイルから取得しました。",
+        "location": "Access Review → Changes → Notes above the list: members of {group} were read from an imported file before and from the server now."
+      },
+      "earlier_is_later": {
+        "value": "以前のレビューのほうが、このレビューより後に収集されています。順序が正しいか確認してください。",
+        "location": "Access Review → Changes → Notes above the list: warning that the two reviews may be swapped."
+      },
+      "database_list_partial": {
+        "value": "サーバーはこのアカウントに一部のデータベースしか表示しないため、このレビューに含まれていないデータベースがある可能性があります。",
+        "location": "Access Review → Evidence → What could not be read: the server hides some of its databases from the signed-in account."
+      },
+      "database_owner_unknown": {
+        "value": "このデータベースの所有者を読み取れませんでした。",
+        "location": "Access Review → Evidence → What could not be read: reason for a database whose owner the server did not return."
+      },
+      "database_filter_ignored": {
+        "value": "MySQL、MariaDB、Oracle のアカウントはサーバー全体のものなので、ここではデータベースの選択は適用されませんでした。",
+        "location": "Access Review → Evidence → Limits of this review: databases were chosen by name for an engine whose accounts belong to the whole server."
+      },
+      "group_member_unnamed": {
+        "value": "SQL Server は {name} のメンバーを名前なしで返しました。",
+        "location": "Access Review → People → Group members: the server listed someone in the group {name} but sent no account name."
+      },
+      "current_incomplete": {
+        "value": "このレビューは不完全なため、表示されていない差分がある可能性があります。",
+        "location": "Access Review → Changes → Notes above the list: the review being looked at has gaps."
+      },
+      "earlier_incomplete": {
+        "value": "以前のレビューは不完全なため、表示されていない差分がある可能性があります。",
+        "location": "Access Review → Changes → Notes above the list: the review being compared with has gaps."
+      },
+      "oracle_pdbs_unread": {
+        "value": "この接続ではルートコンテナーだけを読み取ります。次のプラガブルデータベースは読み取っていません: {names}。それぞれに接続を追加してください。",
+        "location": "Access Review → Evidence → What could not be read: the connection is to the root of an Oracle container database; {names} are pluggable databases nothing in this review read."
+      },
+      "oracle_pdbs_unknown": {
+        "value": "この接続ではルートコンテナーだけを読み取ります。収集に使用したアカウントからはプラガブルデータベースの一覧が見えないため、このレビューに含まれていないものがある可能性があります。",
+        "location": "Access Review → Evidence → What could not be read: the connection is to the root of an Oracle container database and the account cannot list what is in it."
+      },
+      "oracle_one_pdb": {
+        "value": "読み取ったのはプラガブルデータベース {name} だけです。同じコンテナーデータベース内のほかのデータベースには、それぞれ接続が必要です。",
+        "location": "Access Review → Evidence → Limits of this review: the connection is to one Oracle pluggable database, {name}, so its neighbours are outside the review."
+      },
+      "ambiguous_name": {
+        "value": "アカウント名 {name} が別のアカウントの ID と同じ形のため、両者の行が混ざっている可能性があります。",
+        "location": "Access Review → Evidence → What could not be read: reason when an account is named so that it cannot be told apart from another; {name} is that account."
+      },
+      "current_group_unverified": {
+        "value": "SQL Server の一覧からこのメンバーが抜けている可能性があります。ディレクトリで確認してください。",
+        "location": "Access Review → Changes → Detail column: why a missing group member may still belong to a group whose member list came from SQL Server."
+      },
+      "mariadb_role_admin_omitted": {
+        "value": "MariaDB は、10.5 以降で追加された READ_ONLY ADMIN などの管理権限をロールについては表示しません。このサーバーにはロールがあります（{count} 件）。アカウントについては一覧に含まれます。",
+        "location": "Access Review → Evidence → Limits that may hide access: the server has {count} roles whose newer administrative rights cannot be read; READ_ONLY ADMIN is a privilege name."
+      },
+      "possibly_same_server": {
+        "value": "{connection} と {other} は同じサーバーに接続している可能性があります。証明できないため両方を読み取りました。同じアクセス権が 2 回表示されることがあります。",
+        "location": "Access Review → Evidence → Limits of this review: two connections share an address; {connection} and {other} are connection names."
+      },
+      "other_rights_unread": {
+        "value": "組み込みオブジェクトに対する権限や、プロキシアカウントなどのあまり使われない権限を読み取れませんでした: {error}",
+        "location": "Access Review → Evidence → Limits that may hide access: a read of less common rights failed; {error} is the cause."
+      },
+      "way_out_groups": {
+        "value": "ディレクトリからエクスポートしたメンバーシップファイルを使って、もう一度収集してください。",
+        "location": "Access Review → Evidence → Limits that may hide access, line under a limit saying how to close it: about directory groups listed by SQL Server."
+      },
+      "way_out_unread_groups": {
+        "value": "ディレクトリまたはサーバーのオペレーティングシステムでメンバーを調べ、グループメンバーファイルに記載してもう一度収集してください。",
+        "location": "Access Review → Evidence → Limits that may hide access: line under a group whose members could not be read, saying how to close the limit."
+      },
+      "unread_group": {
+        "value": "{group} のメンバーは不明なため、誰が含まれていてもおかしくありません。",
+        "location": "Access Review → Evidence → Limits that may hide access: first line about the directory group {group} whose members could not be read at all."
+      },
+      "unread_group_partly": {
+        "value": "{group} のメンバーは一部しか読み取れなかったため、ほかにもメンバーがいる可能性があります。",
+        "location": "Access Review → Evidence → Limits that may hide access: first line about the directory group {group} when only part of its members could be read."
+      },
+      "unread_group_full_control": {
+        "value": "メンバーは {server} を完全に制御できることになります。",
+        "location": "Access Review → Evidence → Limits that may hide access: added for an unread group that is an administrator of the server {server}; “its” refers to the group named just before."
+      },
+      "unread_group_shut_out": {
+        "value": "{group} は無効になっているかログインを拒否されているため、メンバーは現在このグループを通じてログインできません。",
+        "location": "Access Review → Evidence → Limits that may hide access: added when the unread group {group} has a disabled login or a DENY on connecting."
+      },
+      "group_not_compared": {
+        "value": "{server} の {group} は両方のレビューで完全には読み取れなかったため、誰が加わり、誰が外れたかは不明です。",
+        "location": "Access Review → Changes → note above the list: the members of the directory group {group} on the server {server} cannot be compared."
+      },
+      "way_out_system_databases": {
+        "value": "システムデータベースを含めて、もう一度収集してください。",
+        "location": "Access Review → Evidence → Limits that may hide access, line under a limit saying how to close it: about system databases that were skipped."
+      },
+      "way_out_azure": {
+        "value": "Azure でサーバー管理者、サーバーログイン、ロールの割り当てを確認してください。",
+        "location": "Access Review → Evidence → Limits that may hide access, line under a limit saying how to close it: about Azure SQL Database server logins and the server admin."
+      },
+      "way_out_rights": {
+        "value": "これらの権限を読み取れるアカウントで、サーバー上で確認してください。",
+        "location": "Access Review → Evidence → Limits that may hide access, line under a limit saying how to close it: about kinds of rights this review does not list."
+      },
+      "way_out_other_server": {
+        "value": "このサーバーが以前のサーバーの代わりであることを確認してください (フェールオーバー後のもう一方のノードなど)。そうでない場合は、このサーバーのレビューと比較してください。",
+        "location": "Access Review tab → Evidence page → Limits: what to do instead of accepting that another server answered at this address."
+      },
+      "built_in_rights": {
+        "value": "PUBLIC のシステムオブジェクトに対する権限など、サーバーに最初からある権限（{count} 件）は別の一覧に保存され、1 件ずつのレビューの対象にはなりません。このレビューより前に誰かが追加したものがあるかどうかを、サーバーは示しません。後から追加されたものは、次回の比較で変更として表示されます。",
+        "location": "Access Review → Evidence → What this review does not cover: {count} is a number; PUBLIC is a role name."
+      },
+      "oracle_os_groups": {
+        "value": "オペレーティングシステムの OSDBA グループと OSOPER グループのメンバーは管理者としてサインインできますが、それが誰かを示すクエリはありません。データベースホストでこれらのグループを確認してください。",
+        "location": "Access Review → Evidence → What this review does not cover: Oracle administrators defined in the operating system; OSDBA and OSOPER are group names."
+      },
+      "sql_server_owners": {
+        "value": "所有者が表示されるのは、データベース、スキーマ、テーブル、ビュー、シーケンス、プロシージャ、関数です。ロール、証明書、アセンブリ、シノニム、エンドポイントなど、それ以外の所有者も対象を完全に制御できますが、所有者としては表示されません。",
+        "location": "Access Review → Evidence → What this review does not cover: SQL Server objects whose owner is not read."
+      },
+      "postgres_owners": {
+        "value": "所有者が表示されるのは、データベース、スキーマ、テーブル、ビュー、シーケンス、プロシージャ、関数です。型、集約、テーブルスペース、外部サーバー、拡張機能とその関数など、それ以外の所有者も対象を完全に制御できますが、所有者としては表示されません。",
+        "location": "Access Review → Evidence → What this review does not cover: PostgreSQL objects whose owner is not read."
+      },
+      "oracle_owners": {
+        "value": "Oracle のユーザーはすべて自分と同名のスキーマを所有しますが、そのための行は追加されません。Oracle 自身のアカウントとロールが Oracle 自身のオブジェクトに対して持つ権限と、それらのオブジェクトの個々の列に対する PUBLIC の権限も表示されません。",
+        "location": "Access Review → Evidence → What this review does not cover: Oracle rights that are left out; PUBLIC is a keyword."
+      },
+      "postgres_sign_in_rules": {
+        "value": "アクセスは pg_hba.conf またはクラウドプロバイダーのサインイン規則にも左右されますが、データベースのクエリではそのすべては分かりません。サーバー上またはプロバイダー側で確認してください。",
+        "location": "Access Review → Evidence → What this review does not cover: pg_hba.conf is a file name."
+      },
+      "provider_databases": {
+        "value": "クラウドプロバイダーが自身のために確保しているデータベースで、顧客のアカウントは入れないため、読み取っていません: {names}。",
+        "location": "Access Review → Evidence → What this review does not cover: databases a cloud provider keeps for itself; {names} are database names."
+      },
+      "built_in_changed": {
+        "value": "サーバーに最初からあるロールまたはアカウントの権限です。判断の対象となるアクセス権には含まれません。",
+        "location": "Access Review → Changes → Detail column: a right of a built-in role or account, such as PUBLIC, appeared or disappeared since the earlier review."
+      },
+      "access_reduced": {
+        "value": "これによりアクセスが減ります。",
+        "location": "Access Review → Changes → Detail column: a new DENY, a column taken out of a right, or a role that only takes access away; listed as Removed."
+      },
+      "restriction_left": {
+        "value": "このロールまたはグループはアクセスの制限も行っていたため、アクセスできる範囲が広がっている可能性があります。",
+        "location": "Access Review → Changes → Detail column: why leaving a role or group that had a DENY counts as more access."
+      },
+      "older_format": {
+        "value": "レビュー {name} は古い形式です。SQL Server の権限から除外された列や、ロールが適用される条件は記録されていないため、それらの変更が表示されていない可能性があります。比較するには新しいレビューを収集してください。",
+        "location": "Access Review → Changes → Notes above the list: one of the two reviews was saved by an older version; {name} is the review's name."
+      },
+      "other_match_applies": {
+        "value": "サーバーは最もよく一致するものだけを使います。同じく一致する別の権限やアカウントが今は適用され、より多くを許可する可能性があります。",
+        "location": "Access Review → Changes → Detail column: a MySQL grant or account is gone, and another one that also matches takes its place."
+      },
+      "earlier_restrictions_unknown": {
+        "value": "以前のレビューは {place} を完全には読み取れませんでした。そこにあった DENY などの制限が今はなくなっていても、変更として表示されません。",
+        "location": "Access Review → Changes → Notes above the list: the earlier review could not read this place; {place} is a server, or a server and database or group."
+      },
+      "role_now_applies": {
+        "value": "以前は自動では適用されなかったロールが、今は自動で適用されます。",
+        "location": "Access Review → Changes → Detail column: a role membership that had to be switched on now works in every session."
+      },
+      "role_can_be_switched_on": {
+        "value": "以前はこのロールに切り替えられませんでしたが、今は切り替えられます。",
+        "location": "Access Review → Changes → Detail column: the member may now use SET ROLE to switch to this role."
+      },
+      "login_changed": {
+        "value": "以前は {before} に属していましたが、今は {now} に属し、そのログインがこのアクセスを得ます。",
+        "location": "Access Review → Changes → Detail column: a database user now belongs to another login; {before} and {now} are login names."
+      },
+      "created_again": {
+        "value": "作成日が以前のレビューでは {before}、今回は {now} です。同じ名前の別のアカウントかもしれません。",
+        "location": "Access Review → Changes → Detail column: the creation date of the account differs; {before} and {now} are dates."
+      },
+      "kind_changed": {
+        "value": "種類が {before} から {now} に変わりました。ほかの人がこのアクセスを持つ可能性があります。",
+        "location": "Access Review → Changes → Detail column: the account is of another type; {before} and {now} are type codes such as login or group."
+      },
+      "also_granted_by": {
+        "value": "{grantors} からも付与されるようになりました。その権限には、以前は除外されていた列が含まれる可能性があります。",
+        "location": "Access Review → Changes → Detail column: someone else granted the same right as well; {grantors} is a list of account names."
+      },
+      "now_for_everyone": {
+        "value": "今は全員に適用されます。",
+        "location": "Access Review → Changes → Detail column: the account now stands for everyone."
+      },
+      "also_includes": {
+        "value": "今は {rights} も含みます。",
+        "location": "Access Review → Changes → Detail column: the MySQL ALL PRIVILEGES row stands for more rights than before; {rights} is a list of privilege names."
+      },
+      "access_stays": {
+        "value": "この権限はなくなりましたが、アカウントは同じアクセス、またはその一部を別の経路でまだ持っています: {ways}。",
+        "location": "Access Review → Changes → Detail column: a grant is gone but the review shows the same or a wider right another way; {ways} is a list such as SELECT on hr.pay (staff)."
+      },
+      "another_way_in": {
+        "value": "このアカウントはなくなりましたが、同じ人が今は {ways} として接続できる可能性があります。",
+        "location": "Access Review → Changes → Detail column: an account is gone, but the person may sign in as a group or as guest; {ways} is a list of account names."
+      },
+      "row_policies_may_open": {
+        "value": "行セキュリティ ポリシーはロールと権限を確認できるため、今はより多くの行が見える可能性があります: {policies}。",
+        "location": "Access Review → Changes → Detail column: a grant is gone, and row security policies exist there; {policies} is a list of policy names."
+      },
+      "row_policies_unread": {
+        "value": "行セキュリティ ポリシーはロールと権限を確認できますが、{places} のポリシーは読み取れませんでした。今はより多くの行が見える可能性があります。",
+        "location": "Access Review → Changes → Detail column: a grant is gone, and row security policies could not be read; {places} is a list of databases."
+      },
+      "may_be_taken_over": {
+        "value": "次のアカウントは今、このアカウントのパスワードなどを変更できる可能性があります: {accounts}。",
+        "location": "Access Review → Changes → Detail column: an account lost a powerful right that kept others from changing it; {accounts} is a list of account names."
+      },
+      "removed_means_grant": {
+        "value": "「削除」は、この行がなくなったことを意味します。アカウントには別の経路でまだアクセス権がある可能性があります。",
+        "location": "Access Review → Changes → Notes above the list: shown when something was removed. The quoted word is the label access_review.change.removed."
+      },
+      "sign_in_rules_may_open": {
+        "value": "pg_hba.conf のサインイン規則に {names} が指定されています。今は別の規則が適用され、このアカウントが接続できたり、確認が緩くなったりする可能性があります。",
+        "location": "Access Review → Changes → Detail column: someone left a PostgreSQL role that pg_hba.conf names; {names} is a list of role names."
+      },
+      "row_policies_changed": {
+        "value": "{places} の行セキュリティ ポリシーが以前と異なるか、多すぎて比較できないか、読み取れませんでした。今はより多くの行が見える人がいる可能性があります。",
+        "location": "Access Review → Changes → Notes above the list: row security policies differ between the two reviews, the list may be cut, or they were not read; {places} is a list of servers and databases."
+      },
+      "fixed_role_gone": {
+        "value": "SQLly はロール {role} が与える権限をすべて把握していないため、これによって何が変わったかを判断できません。",
+        "location": "Access Review → Changes → Detail column: someone left a role that came with the server; {role} is the name of the role."
+      },
+      "sign_in_rules_unread": {
+        "value": "pg_hba.conf のサインイン規則は読み取られませんでした。今は別の規則が適用され、アカウントが入れるようになったり、求められる条件が緩くなったりする可能性があります。",
+        "location": "Access Review → Changes → Detail column: someone left a PostgreSQL role and the rules in pg_hba.conf could not be read."
+      },
+      "no_changes_in_what_was_read": {
+        "value": "読み取った範囲に変更はありません。",
+        "location": "Access Review → Changes → Below the notes: shown in place of the list when the reviews are the same but something was not read or is unclear."
+      },
+      "only_row_policies": {
+        "value": "比較した行では、アクセス権の追加も削除もありません。行セキュリティ ポリシーに関する注記を確認してください。",
+        "location": "Access Review → Changes → Below the notes: shown in place of the list when only the row security policies changed or were not read."
+      }
     }
   },
   "settings": {
@@ -61847,7 +62685,7 @@
       },
       "hint": {
         "agent_read_only_safeguards": {
-          "value": "エージェントの照会は二重に読み取り専用です。SQLLYがそれぞれがSELECTであることを確認し、データベースは常にロールバックされる読み取り専用トランザクションで実行します（SQLiteではクエリ専用。SQL Serverには読み取り専用トランザクションがないため、ロールバックされるトランザクションに加えてステートメントのスクリーニングを行います）。",
+          "value": "エージェントの照会は二重に読み取り専用です。SQLLYがそれぞれがSELECTであることを確認し、データベースは常にロールバックされる読み取り専用トランザクションで実行します（SQLiteではクエリ専用。SQL Serverには読み取り専用トランザクションがないため、ロールバックされるトランザクションに加えてステートメントのスクリーニングを行います）。ClickHouse、Snowflake、BigQuery、Databricksでは、SQLLYによるステートメントのチェックが唯一の保護です。",
           "location": "Settings → AI → On device → Agent mode section: help text under Max agent turns explaining the two safeguards that keep the AI agent's database lookups read-only, with per-engine caveats."
         },
         "app_backend_help": {
@@ -65231,7 +66069,7 @@
           "location": "Settings → AI → MCP → External MCP servers → Server row test result: failure text after “✗” when the server's reply to the initialize request is not valid JSON."
         },
         "server_intro": {
-          "value": "Claude CodeやCursorなどのMCPクライアントが、保存済みの接続を読み取り専用で使えるようにします。シークレットはシステムのキーリングに保存されます。本番接続は、下で緊急アクセスによりロックを解除するか、完全なアクセスを許可するまで拒否されます。読み取り専用は、SQLLYのSQLチェックだけでなくデータベース自体でも強制されます。各クエリは、PostgreSQL・MySQL・MariaDBでは常にロールバックされる読み取り専用トランザクション内で、SQLiteではquery-onlyモードで、読み取り専用トランザクションを持たないSQL Serverではロールバックされるトランザクション内でステートメントの事前チェックを行ったうえで実行されます。",
+          "value": "Claude CodeやCursorなどのMCPクライアントが、保存済みの接続を読み取り専用で使えるようにします。シークレットはシステムのキーリングに保存されます。本番接続は、下で緊急アクセスによりロックを解除するか、完全なアクセスを許可するまで拒否されます。読み取り専用は、SQLLYのSQLチェックだけでなくデータベース自体でも強制されます。各クエリは、PostgreSQL・MySQL・MariaDBでは常にロールバックされる読み取り専用トランザクション内で、SQLiteではquery-onlyモードで、読み取り専用トランザクションを持たないSQL Serverではロールバックされるトランザクション内でステートメントの事前チェックを行ったうえで実行されます。ClickHouse、Snowflake、BigQuery、Databricksでは、SQLLYによるステートメントのチェックが唯一の保護です。",
           "location": "Settings → AI → MCP → SQLLY as an MCP server: introductory paragraph under the section title explaining that external AI tools can use saved connections read-only, production is refused, and how each database enforces read-only."
         },
         "server_s_answer_has_no_result": {
@@ -65425,16 +66263,28 @@
           "location": "Settings → AI → MCP → SQLLY as an MCP server: section heading for exposing saved queries and history as MCP resources."
         },
         "table_access_rules": {
-          "value": "スキーマとテーブルの許可/拒否ルール",
-          "location": "Settings → AI → MCP → SQLLY as an MCP server: section heading for global schema and table allow/deny glob rules."
+          "value": "AI が読み取れるテーブル",
+          "location": "Settings → AI → MCP, below SQLLY as an MCP server: heading of the lists of allowed and denied tables, which agents over MCP, agent mode and AI cells in notebooks follow."
         },
         "table_allow_patterns": {
           "value": "許可パターン（カンマ区切り、任意）",
-          "location": "Settings → AI → MCP → SQLLY as an MCP server → Schema & table rules: label above the comma-separated allow patterns input."
+          "location": "Settings → AI → MCP → Which tables AI may read: label above the comma-separated allow patterns input."
         },
         "table_deny_patterns": {
           "value": "拒否パターン（カンマ区切り、常に優先）",
-          "location": "Settings → AI → MCP → SQLLY as an MCP server → Schema & table rules: label above the comma-separated deny patterns input."
+          "location": "Settings → AI → MCP → Which tables AI may read: label above the comma-separated deny patterns input."
+        },
+        "table_rules_hint": {
+          "value": "hr のようにドットのない拒否パターンは、その名前のテーブルと、その名前のスキーマまたはデータベース内のすべてを対象にします。*.hr はテーブルだけを対象にします。ビューの定義に拒否されたテーブルが含まれている場合、SQLLY はそのビューを拒否します。データベースがビューの定義を表示しない場合は、そのビューも拒否パターンに追加してください。データベースでの確認に失敗した場合も、SQLLY はクエリを拒否します。読み取れないビューも拒否することがあります。関数が読み取るもの、データベースリンク、固有の名前で指定されたパーティションは確認しません。パーティションには salaries* のようなパターンが役立ちます。",
+          "location": "Settings → AI → MCP → Which tables AI may read: small hint below the deny patterns input that says what a pattern without a dot covers and what happens with views. hr and *.hr are example patterns and stay as they are."
+        },
+        "table_rules_scope": {
+          "value": "パターンは、MCP で接続するエージェント、AI パネルのエージェントモード、ノートブックの AI セルに適用されます。チャットでの質問、SQL 生成、補完では、拒否されたテーブルの名前が引き続き使用されることがあります。エージェントモードとノートブックはこのページのルールに従いますが、.sqlly-mcp.json ファイルのルールには従いません。",
+          "location": "Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. .sqlly-mcp.json is a file name and stays as it is."
+        },
+        "table_rules_scope_app_store": {
+          "value": "パターンは、AI パネルのエージェントモードとノートブックの AI セルに適用されます。チャットでの質問、SQL 生成、補完では、拒否されたテーブルの名前が引き続き使用されることがあります。",
+          "location": "Mac App Store edition → Settings → AI → MCP → Which tables AI may read: text below the heading that says which AI features follow the lists. Other apps can't connect to this edition over MCP, so it doesn't mention them."
         },
         "http_access": {
           "value": "HTTPアクセス",
@@ -68451,11 +69301,11 @@
       },
       "delete_all_confirm": {
         "value": "はい、すべてのデータを削除します",
-        "location": "Delete all SQLLY data confirmation (system alert) → Confirm button: destructive confirm button that wipes every SQLLY setting, connection, credential and unsaved query and then closes the app."
+        "location": "Delete all SQLLY data confirmation (system alert) → Confirm button: destructive confirm button that deletes SQLLY's settings, connections, history and unsaved queries and then closes the app; some saved passwords stay, as the message says."
       },
       "delete_all_description": {
-        "value": "このアプリに関連するすべてのデータを完全に削除し、その後SQLLYを終了します。未保存のクエリはすべて削除されます。次にSQLLYを開くと、インストール直後とまったく同じ初期状態になります。この操作は元に戻せません。",
-        "location": "Delete all SQLLY data confirmation (system alert) → Message body: explanatory body text opened from Settings → Advanced → Clear all data, warning that the reset is permanent, deletes unsaved queries and quits the app."
+        "value": "このコンピューター上のSQLLYの設定、接続、履歴、未保存のクエリ、スケジュールされたノートブック、アクセスレビュー、スナップショットに加え、Microsoft Entraのサインインと保存済みSQLアカウントのパスワードを削除します。完了するにはSQLLYをもう一度開いてください。この操作は元に戻せません。\n\nSQLLYアカウントへのサインイン、その他のパスワードとキー、システムのスケジューラーにあるノートブックの登録など、一部は残ります。削除方法（続行前に行うものもあります）：sqlly.app/docs の「Clear all data」",
+        "location": "Delete all SQLLY data confirmation (system alert) → Message body: opened from Settings → Workspace → Advanced → Clear all data. Says what is deleted, that the app has to be opened once more, and that some things stay. Keep it short, the alert has to fit a small screen. “Clear all data” is the title of a page in the English docs; keep it in English."
       },
       "delete_all_failed": {
         "value": "すべてのアプリデータを削除できませんでした：{error}",
@@ -68464,6 +69314,26 @@
       "delete_all_title": {
         "value": "SQLLYのすべてのデータを削除しますか？",
         "location": "Delete all SQLLY data confirmation (system alert) → Alert title: title of the critical alert opened from Settings → Advanced → Clear all data, asking whether to erase all app data."
+      },
+      "clear_blocked_title": {
+        "location": "Clear all data refused (dialog with one button) → Title: shown in place of the deletion while a transaction, a data change, a masked copy or another tool that writes to a server is open. Nothing has been deleted.",
+        "value": "先に進行中の作業を終えてください"
+      },
+      "clear_blocked_jobs": {
+        "location": "Clear all data refused (dialog with one button) → Body text, line about running tools: {job} lists the titles of the tools at work, e.g. Data Transfer, Run SQL File.",
+        "value": "実行中: {job}。"
+      },
+      "clear_blocked_description": {
+        "location": "Clear all data refused (dialog with one button) → Body text, last paragraph: says why nothing was deleted and what to do first. It stands below one line for each kind of open work.",
+        "value": "作業が残っている間は、SQLLYのデータを消去できません。未確定の変更をコミットまたはロールバックし、実行中のジョブは完了を待つか停止してから、もう一度お試しください。"
+      },
+      "clear_blocked_close": {
+        "location": "Clear all data refused (dialog with one button) → The only button: closes the dialog. The app stays open.",
+        "value": "OK"
+      },
+      "delete_all_with_bridge": {
+        "value": "このコンピューターのSQLLYブリッジの設定も削除されます。",
+        "location": "Delete all SQLLY data confirmation (system alert) → Message body: paragraph added on macOS and Windows, where the bridge (the separate sqlly-bridge program for remote connections) keeps its setup in the same folder as the app."
       },
       "deploy_cart_unavailable": {
         "value": "デプロイカートは利用できません",
@@ -68553,6 +69423,46 @@
         "value": "アプリデータのリセットは利用できません",
         "location": "Delete all SQLLY data → Status bar (browser build): clause saying the app-data reset is unavailable, inserted as {feature} into the browser-preview notice that becomes {notice} in the reset error."
       },
+      "reset_elsewhere_message": {
+        "value": "開いている別のSQLLYで「すべてのデータをクリア」が選択されました。こちらも終了してから、SQLLYを一度開いて削除を完了してください。それまでにここで保存した内容は削除される可能性があります。",
+        "location": "Message in a running app after Delete all SQLLY data was confirmed in another running copy (system alert) → Message body: text of the native alert. Clear all data is the red button in Settings → Workspace → Advanced."
+      },
+      "reset_elsewhere_title": {
+        "value": "このSQLLYも終了してください",
+        "location": "Message in a running app after Delete all SQLLY data was confirmed in another running copy (system alert) → Alert title: headline of the native alert."
+      },
+      "reset_unfinished_close": {
+        "value": "OK",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Button: the only button, closes the alert."
+      },
+      "reset_unfinished_files": {
+        "value": "次のファイルが残っています。ほかのプログラムが使用している可能性があります。\n\n{files}\n\nほかのSQLLYウィンドウと、SQLLYを使用しているプログラム（sqlly-cliやAIアシスタントなど）をすべて閉じてください。その後、設定で「すべてのデータをクリア」をもう一度選択してください。",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Message body: {files} is a list of full file paths, one per line; Clear all data is the red button in Settings → Workspace → Advanced."
+      },
+      "reset_unfinished_marker": {
+        "value": "削除の完了を記録できませんでした。次にSQLLYを起動すると、これから設定する内容も含めて、すべてのデータが再び削除されます。これを防ぐには、SQLLYを終了して次のファイルを削除してください。\n\n{path}",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Message body: paragraph shown when the app could not record that the deletion is over; {path} is the full path of the file to delete."
+      },
+      "reset_unfinished_more": {
+        "value": "…ほか{count}件",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Message body: last line of the list of file paths; {count} is how many further files are not listed."
+      },
+      "reset_unfinished_running": {
+        "value": "「すべてのデータをクリア」を選択したときに削除されたデータはもうありませんが、一部のファイルが残っている可能性があります。今回の起動時には別のSQLLYが開いていて、データが再び保存された可能性があるため、これ以上の削除は行いませんでした。そのSQLLYを終了してから、設定で「すべてのデータをクリア」をもう一度選択してください。",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Message body: paragraph shown when a second copy of the app was running, so the last cleanup was left out; Clear all data is the red button in Settings → Workspace → Advanced."
+      },
+      "reset_unfinished_title": {
+        "value": "一部のSQLLYデータを削除できませんでした",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Alert title: shown when some of the app's files could not be deleted."
+      },
+      "reset_unknown_files": {
+        "value": "カタログフォルダーにある次のファイルまたはフォルダーは、SQLLYのものかどうか判断できないため、そのまま残しました。\n\n{files}\n\n不要な場合は、ご自身で削除してください。",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Message body: paragraph about files or folders in a schema catalog folder the user chose that may belong to another program; {files} is a list of full paths, one per line."
+      },
+      "reset_unknown_title": {
+        "value": "カタログフォルダーの一部のファイルを残しました",
+        "location": "Message at the first start after Delete all SQLLY data (system alert) → Alert title: shown when everything of SQLLY's own is deleted and only files that may belong to another program are named."
+      },
       "results_window_failed": {
         "value": "結果ウィンドウを開けませんでした",
         "location": "Workbench → Status bar: error shown when Detach Results to Window could not create the separate results window; the results stay in the query tab."
@@ -68588,6 +69498,46 @@
       "unlocked_one_minute": {
         "value": "本番環境への書き込みを1分間ロック解除しました",
         "location": "Workbench → Status bar: confirmation shown after Unlock Production Writes for 1 Minute; writes on the production connection run without the extra confirmation for one minute."
+      },
+      "transaction_quit_title": {
+        "value": "トランザクションがまだ開いています",
+        "location": "Quit or close-window confirmation dialog → open manual transaction: dialog title."
+      },
+      "transaction_quit_description": {
+        "value": "今終了すると、クエリタブの未コミットの変更はロールバックされます。",
+        "location": "Quit confirmation dialog → open manual transaction: body text shown when the user quits SQLLY while a query tab has uncommitted changes."
+      },
+      "transaction_close_description": {
+        "value": "今このウィンドウを閉じると、クエリタブの未コミットの変更はロールバックされます。",
+        "location": "Close-window confirmation dialog → open manual transaction: body text shown when the user closes a window whose query tabs have uncommitted changes."
+      },
+      "transaction_close_confirm": {
+        "value": "ロールバックして閉じる",
+        "location": "Close-window confirmation dialog → open manual transaction: button that closes the window and rolls back."
+      },
+      "transaction_quit_cancel": {
+        "value": "キャンセル",
+        "location": "Quit or close-window confirmation dialog → open manual transaction: button that closes the dialog and keeps everything open."
+      },
+      "job_quit_title": {
+        "value": "SQLLY はまだサーバーに書き込んでいます",
+        "location": "Quit confirmation dialog → running tool: dialog title when a tool such as Data Transfer or Run SQL File is still writing to a database or server."
+      },
+      "job_quit_description": {
+        "value": "実行中: {job}。今終了すると、作業は途中で止まります。すでに書き込まれた内容は残る場合があり、残りは書き込まれません。",
+        "location": "Quit confirmation dialog → running tool: body text; {job} lists the titles of the tools at work, e.g. Data Transfer, Run SQL File."
+      },
+      "commit_quit_title": {
+        "value": "サーバーはまだコミットを確認していません",
+        "location": "Quit or close-window confirmation dialog → unanswered commit: dialog title while the server has not answered the COMMIT of a query tab."
+      },
+      "commit_quit_description": {
+        "value": "ここで待つのをやめると、変更が保存されたかどうかを SQLLY は判断できません。後でデータを確認してください。",
+        "location": "Quit or close-window confirmation dialog → unanswered commit: body text while the server has not answered the COMMIT of a query tab."
+      },
+      "commit_close_confirm": {
+        "value": "それでも閉じる",
+        "location": "Close-window confirmation dialog → unanswered commit: button that closes the window without waiting for the server's answer."
       }
     },
     "connections": {
@@ -68850,6 +69800,10 @@
       "query_opened": {
         "value": "リンクからクエリを開きました — 実行する前に確認してください",
         "location": "Workbench → Status bar: message shown after a sqlly:// query link from outside the app opens its SQL in a new query tab on the named connection."
+      },
+      "other_file": {
+        "value": "この接続は 1 つのファイル用ですが、要求では別のファイルが指定されています。先に別のファイル用の接続を作成してください。",
+        "location": "Workbench → Status bar: error when a link or the header of a SQL file names another database file than the connection it is for."
       }
     },
     "delete_connection": {
@@ -68957,6 +69911,18 @@
       }
     },
     "execute": {
+      "actual_plan_only_reads": {
+        "location": "Workbench → Status bar: error shown when an actual execution plan is requested for a data-changing statement on a connection that allows only SELECT or only approved changes, where neither Run nor an estimated plan would work.",
+        "value": "何も実行されませんでした。実際のプランではステートメントが実際に実行されますが、この接続はそれに対して保護されています。"
+      },
+      "actual_plan_runs_statement": {
+        "location": "Workbench → Status bar: error shown when an actual execution plan is requested for a data-changing statement on a connection that asks before data changes or is locked for production.",
+        "value": "何も実行されませんでした。実際のプランではステートメントが実際に実行されますが、この接続はそれに対して保護されています。推定プランまたは「実行」を使用してください。"
+      },
+      "agent_grant_database": {
+        "location": "Workbench → Status bar: error shown when a change that an AI agent proposed is for another database than the one open on that connection, so it was not run. {approved} is the database the change is for, {open} the open one.",
+        "value": "何も実行されませんでした。この変更はデータベース {approved} に対して承認されましたが、現在は {open} が開いています。"
+      },
       "agent_grant_mismatch": {
         "value": "エージェントの書き込み許可が一致しませんでした — 何も実行されませんでした",
         "location": "Workbench → Status bar: error shown when SQL proposed by the AI assistant or an MCP agent no longer matches the write approval it was granted (edited text or different connection), so the run was refused and nothing executed."
@@ -68981,9 +69947,25 @@
         "value": "自動更新は複数の接続では実行されません",
         "location": "Workbench → Status bar: error shown when a query tab with auto-refresh turned on is run on several connections at once; auto-refresh only works with a single connection."
       },
+      "changed_while_connecting": {
+        "location": "Editor → Status bar: info after Run waited for the sign-in of the tab's own connection and the text or selection was changed meanwhile; {tab} is that connection, e.g. Shop / sales.",
+        "value": "何も実行されませんでした。ウィンドウはこのタブが属する {tab} に接続されましたが、その間にタブが変更されました。テキストを確認してから、もう一度実行してください。"
+      },
       "confirm_mutation": {
         "value": "データ変更を確認",
         "location": "Workbench → Status bar: short info prompt shown when a single-connection query that changes data opens the data-change review dialog (no AI review required); asks the user to confirm or cancel the change."
+      },
+      "confirmed_for_other_connection": {
+        "location": "Editor → data-change review dialog → Execute → Status bar: error when the connection or database changed while the dialog was open; {tab} and {window} are places such as Shop / sales.",
+        "value": "何も実行されませんでした。{tab} に対して確認されましたが、このままでは {window} で実行されます。{tab} に接続し、もう一度実行して、そこで確認してください。"
+      },
+      "connection_changed_before_run": {
+        "location": "Editor → notification at the bottom right and Status bar: shown when Run waited for the sign-in of the tab's connection and that connection was changed, disconnected or deleted meanwhile.",
+        "value": "何も実行されませんでした。実行がサインインを待っている間に、このタブの接続が変更されました。接続を確認してから、もう一度実行してください。"
+      },
+      "connected_run_again": {
+        "location": "Editor → notification at the bottom right and Status bar: shown after Run or a plan in a tab that belongs to another server or database than the window was on; {place} is that place, e.g. Shop / sales.",
+        "value": "このタブは {place} のものです。SQLly はそこに切り替えましたが、何も実行されていません。そこで実行するには、もう一度［実行］を押してください。"
       },
       "count_cte_unsupported": {
         "value": "合計行数の計算ではCTEをラップできません",
@@ -69141,6 +70123,18 @@
         "value": "{count}行に影響",
         "location": "AI assistant / MCP agent → write proposal record and audit log: plural note saved when an approved agent write runs and zero or several rows were changed; {rows} is the affected row count."
       },
+      "rows_from_other_connection": {
+        "location": "Results grid → editing, pasting, inserting, deleting or saving rows → Status bar and notification at the bottom right: shown when the rows came from another connection or database than the window is on; {tab} and {window} are places such as Shop / sales.",
+        "value": "何も変更されませんでした。これらの行は {tab} から取得されましたが、ウィンドウは {window} に接続されています。{tab} に接続してから、もう一度お試しください。"
+      },
+      "rows_of_earlier_run": {
+        "location": "Results grid → editing, pasting, inserting, deleting or saving rows → Status bar and notification at the bottom right: shown for the results of an earlier run or from history.",
+        "value": "以前の実行で取得した行は、どのデータベースのものか SQLly が判別できないため、ここでは編集できません。編集するには、クエリをもう一度実行してください。"
+      },
+      "rows_read_before_use": {
+        "location": "Results grid → editing, pasting, inserting, deleting or saving rows → Status bar and notification at the bottom right: shown when the script had a USE after the statement that read the rows.",
+        "value": "これらの行は編集できません。行を読み取った後に、スクリプトが別のデータベースに切り替えたためです。編集するには、このクエリだけを実行してください。"
+      },
       "snapshot_read_only": {
         "value": "SQLLYエクスポートタブは読み取り専用のスナップショットのため、クエリを実行できません",
         "location": "Workbench → Status bar: info message shown when the user tries to run a query in a tab opened from a saved SQLLY result export, which only displays a frozen snapshot and has no connection to execute on."
@@ -69204,6 +70198,10 @@
       "tab_closed_before_token": {
         "value": "トークンを受け取る前にクエリタブが閉じられました",
         "location": "Workbench → Status bar: info message shown when a query was waiting for a sign-in access token (Microsoft Entra ID or cloud IAM) and its tab was closed before the token arrived, so the run is dropped."
+      },
+      "tab_on_other_connection": {
+        "location": "Editor → Status bar: error after Run when the tab's own connection could not be opened and the window is on another; {tab} and {window} are places such as Shop / sales.",
+        "value": "何も実行されませんでした。このタブは {tab} のものですが、ウィンドウは {window} に接続されています。{tab} に接続するか、このタブに別の接続を選択してから、もう一度実行してください。"
       },
       "target_cancelled": {
         "value": "[{name}] はキャンセルされました",
@@ -70199,6 +71197,14 @@
       }
     },
     "mcp": {
+      "already_handled": {
+        "location": "Workbench → Status bar: info message when an approved change of an external AI agent is not sent, because it was already sent, declined or expired, perhaps in another SQLly window.",
+        "value": "この変更はすでに処理されています。SQLly は送信しませんでした。"
+      },
+      "claim_failed": {
+        "location": "Workbench → Status bar: error when an approved change of an external AI agent is not sent, because SQLly could not first write to disk that it is being sent; {error} is the reason, for example a full disk.",
+        "value": "事前に記録を保存できなかったため、SQLly は変更を送信しませんでした: {error}"
+      },
       "command_run": {
         "location": "Workbench → Status bar: info message after an external AI agent asked, through the MCP server, to open one of the app's tools.",
         "value": "MCPクライアントからのコマンドを実行しました"
@@ -70206,6 +71212,10 @@
       "diagram_opened": {
         "location": "Workbench → Status bar: info message after an external AI agent asked, through the MCP server, for a database diagram and it opened in a new tab.",
         "value": "MCPクライアントからのダイアグラムを開きました"
+      },
+      "one_at_a_time": {
+        "location": "Workbench → Status bar: info message when the user opens or approves a change of an external AI agent while another change still runs or waits for an answer.",
+        "value": "別の変更が実行中か、回答を待っています。先にそちらを完了してください。"
       },
       "production_rejected": {
         "location": "Workbench → Status bar: error shown when a request from an external AI agent through the MCP server targeted a production connection it may not use, and was rejected.",
@@ -70883,6 +71893,18 @@
       }
     },
     "staged_save": {
+      "made_elsewhere": {
+        "location": "Results grid → staged edits → adding one or Save Changes → Status bar and notification at the bottom right: shown when they were made on another server or database than the tab is on now; {tab} and {window} are places such as Shop / sales.",
+        "value": "これらの変更は {tab} で行われましたが、このタブは現在 {window} に接続しています。何も保存されていません。保存するには {tab} に戻るか、変更を破棄してください。"
+      },
+      "connection_deleted": {
+        "location": "Results grid → staged edits → adding one or Save Changes → Status bar and notification at the bottom right: shown when the connection they were made on was deleted; {tab} is a place such as Shop / sales.",
+        "value": "これらの変更は {tab} で行われましたが、その接続はもう存在しません。何も保存されていません。変更は破棄することしかできません。"
+      },
+      "other_table": {
+        "location": "Results grid → staged edits → adding one → Status bar and notification at the bottom right: shown when it is in another table than the staged ones; {table} is their table, e.g. [dbo].[orders].",
+        "value": "{table} に未保存の変更が残っています。別のテーブルを編集する前に、保存または破棄してください。"
+      },
       "ai_pending": {
         "value": "AIによるレビューを待っています…",
         "location": "Confirm Staged Changes dialog → AI review pending note: dimmed note under the SQL preview while the required AI review of the pending changes is still running; Save stays disabled until it finishes."
@@ -71526,8 +72548,8 @@
         "location": "Settings → Scheduled Dumps → Query export task: failure reason shown when the saved query is not a read-only SELECT and so will not run unattended; {query} is the query name, {reason} why it was refused."
       },
       "schedule_result_cancelled": {
-        "value": "キャンセル — 一部の出力は{path}にあります",
-        "location": "Settings → Scheduled Dumps → Last result column: result recorded when a scheduled run was cancelled before it finished; {path} is the partial output file."
+        "value": "キャンセル、ファイルは書き込まれていません",
+        "location": "Settings → Scheduled Dumps → Last result column: result recorded when a scheduled run was cancelled before it finished; it wrote no file."
       },
       "schedule_result_error": {
         "value": "エラー：{error}",
@@ -71642,12 +72664,12 @@
         "location": "Tools → Tenant Scoping → Status bar: info message shown when Tenant Scoping is opened with no active connection; asks the user to connect to a database first."
       },
       "schedule_result_incomplete": {
-        "value": "不完全 — {tables} の一部の行を読み取れませんでした。古いファイルは残されています。出力先：{path}",
-        "location": "Settings → Scheduled Dumps → Last result column: result when the rows of some tables could not be read to the end; {tables} lists them, {path} is the output file. Older files are kept."
+        "value": "不完全：{objects} の行または定義を読み取れませんでした。古いファイルは残されています。読み取れた内容は {path} にあります",
+        "location": "Settings → Scheduled Dumps → Last result column: result when rows of some tables, or the definitions of some views or procedures, could not be read; {objects} lists them, {path} is the file or folder with what was read. Older files are kept."
       },
       "schedule_incomplete": {
-        "value": "{database}のスケジュールされた{kind}は不完全です：{tables} の一部の行を読み取れませんでした",
-        "location": "Workbench → Status bar: error shown when a scheduled task finished but could not read some tables to the end; {kind} is the task kind (dump, backup, or export), {database} the database, {tables} the tables."
+        "value": "{database}のスケジュールされた{kind}は不完全です：{objects} の行または定義を読み取れませんでした",
+        "location": "Workbench → Status bar and bell: error shown when a scheduled task finished but could not read rows of some tables or the definitions of some views or procedures; {kind} is the task kind (dump, backup, or export), {database} the database, {objects} lists them."
       },
       "schedule_result_with_warnings": {
         "value": "{result} · 警告（{count}）：{warnings}",
@@ -71670,6 +72692,10 @@
       "uncommitted_prompt": {
         "value": "タブ「{tab_name}」には未コミットのステートメントが{count}件あります。",
         "location": "Uncommitted transaction dialog → Message body: body text asking what to do with the open transaction; {tab_name} is the editor tab’s name and {count} the number of uncommitted statements."
+      },
+      "cancel_button": {
+        "value": "キャンセル",
+        "location": "Uncommitted transaction dialog → Footer buttons (cancel): leaves the dialog without doing anything; the tab, its transaction and any unsaved connection settings stay as they are."
       }
     },
     "transactions": {
@@ -71681,13 +72707,21 @@
         "value": "手動トランザクションを開始できませんでした",
         "location": "Editor → Manual commit mode → Status bar: error shown when SQLLY could not start the manual transaction on the server before running the statement."
       },
+      "cancel_kept_transaction": {
+        "value": "キャンセルを送信しました。トランザクションは以前の変更を含めて開いたままです。ステートメント自体は先に完了した可能性があります。",
+        "location": "Editor → Manual commit mode → Status bar: after Cancel, when the tab's transaction is still open. The cancelled statement may have finished before the cancel reached the server."
+      },
       "cancel_lost_transaction": {
-        "value": "トランザクションが失われました — 接続が切断されたため、サーバーがロールバックしました",
-        "location": "Workbench → cancelled manual-transaction query: error shown when cancellation leaves the server transaction in the Lost state."
+        "value": "キャンセルしました。これによりタブのトランザクションも終了し、コミットされていない変更は失われました。",
+        "location": "Workbench → cancelled manual-transaction query: error shown when cancelling the statement also ended the tab's transaction on the server."
       },
       "committed": {
         "value": "{count}件のステートメントをコミットしました",
         "location": "Editor → Manual commit mode → Status bar: success message shown after Transaction: Commit; {count} is the number of statements committed. Also the last count line of the Run SQL File summary after a script that ran as a single transaction."
+      },
+      "committed_in_doubt": {
+        "value": "まだ開いていた変更をコミットしました。以前の実行が失敗しており、一部の変更がすでに保存または破棄されている可能性があります。データを確認してください。",
+        "location": "Editor → Manual commit mode → Status bar: info after Commit when an earlier failed run contained a statement that may have ended the transaction."
       },
       "connect_manual": {
         "value": "手動コミットモードを使用するには、データベースに接続してください。",
@@ -71696,6 +72730,10 @@
       "end_failed": {
         "value": "手動トランザクションを終了できませんでした",
         "location": "Editor → Manual commit mode → Status bar: error shown when the commit or rollback request to the server could not be completed."
+      },
+      "ended_by_statement": {
+        "value": "この実行によりタブのトランザクションが終了し、新しいトランザクションが開始されました。MySQL と MariaDB では、スキーマの変更によってそれ以前のすべてがコミットされます。",
+        "location": "Editor → Manual commit mode → Toast notification: warning after a run that ended the tab's transaction although it did not start with COMMIT or ROLLBACK, e.g. CREATE TABLE on MySQL, or a script with its own COMMIT."
       },
       "forced_rollback": {
         "value": "この接続の環境により、すべての実行がロールバックされます。",
@@ -71706,8 +72744,20 @@
         "location": "Workbench → Toast notification: warning shown when an idle manual transaction is rolled back automatically; {tab} is the editor tab’s name and {minutes} how long it was idle."
       },
       "lost": {
-        "value": "トランザクションが失われました — 接続が切断されたため、サーバーがロールバックしました",
-        "location": "Editor → Manual commit mode → Status bar: error shown when the connection dropped during an open manual transaction, so the server has rolled the transaction back."
+        "value": "タブのトランザクションはサーバー上で終了しました。コミットされていない変更は失われました。",
+        "location": "Editor → Manual commit mode → Status bar: error shown when the tab's open transaction no longer exists on the server (the connection dropped, an error such as a deadlock ended it, or the connection was edited)."
+      },
+      "lost_before_run": {
+        "value": "トランザクションは失われ、未コミットの変更も失われました。必要な場合は変更をやり直してください。何も実行されていません。もう一度実行すると新しいトランザクションが始まります。",
+        "location": "Editor → Manual commit mode → Status bar: error when a run was held back because the tab's transaction no longer exists on the server."
+      },
+      "lost_unsure": {
+        "value": "タブのトランザクションは終了しており、変更が保存されたかどうかを SQLLY は判断できません。変更をやり直す前にデータを確認してください。",
+        "location": "Editor → Manual commit mode → Status bar: error when the tab's transaction ended in a run that may have committed it, or when a run was held back because of that."
+      },
+      "manual_browser_unavailable": {
+        "location": "Editor toolbar → Transaction mode badge: tooltip and status-bar reason shown when manual commit mode is unavailable because SQLly runs in a web browser (the browser version or SQLly Embedded).",
+        "value": "手動コミットモードはブラウザーでは利用できません"
       },
       "manual_enabled": {
         "value": "手動コミットモード",
@@ -71717,6 +72767,10 @@
         "value": "手動コミットモードはリレー経由では利用できません",
         "location": "Editor toolbar → Transaction mode badge: tooltip and status-bar reason shown when manual commit mode is unavailable because the connection goes through a relay bridge."
       },
+      "maybe_ended": {
+        "value": "この実行は失敗しましたが、トランザクションを終了するステートメントが含まれていました。以前の変更はすでに保存または破棄されている可能性があります。続行する前にデータを確認してください。",
+        "location": "Editor → Manual commit mode → Toast notification: warning after a failed run that contained a COMMIT, a ROLLBACK or, on MySQL and MariaDB, a schema change; SQLLY cannot tell whether the run got that far."
+      },
       "no_active_connection": {
         "value": "アクティブな接続がありません",
         "location": "Workbench → Status bar → Read-only chip → Unlock: info message shown when the user tries to unlock writes but no connection is active."
@@ -71724,6 +72778,34 @@
       "not_read_only": {
         "value": "アクティブな接続は読み取り専用ではありません",
         "location": "Workbench → Status bar → Read-only chip → Unlock: info message shown when unlocking writes is requested but the active connection is not a read-only connection."
+      },
+      "nothing_open": {
+        "value": "開いているトランザクションがなかったため、今回は何もコミットもロールバックもされていません。以前に実行したステートメントがすでにトランザクションを終了し、その変更を保存または破棄しています。",
+        "location": "Editor → Manual commit mode → Status bar: info after Commit or Rollback when the server had no open transaction, for example after a schema change on MySQL or the user's own COMMIT or ROLLBACK."
+      },
+      "open_elsewhere": {
+        "value": "このタブのトランザクションは {place} でまだ開いています。先にコミットまたはロールバックしてください。",
+        "location": "Editor → Manual commit mode → Status bar: error when the tab now points to another connection or database than its open transaction; {place} is where the transaction is open, e.g. Shop / sales. Nothing was run."
+      },
+      "plan_outside": {
+        "value": "実際のプランでは、ステートメントが別の接続で実行され、このタブのトランザクションの外ですぐにコミットされます。何も実行されませんでした。推定プランを使用するか、タブを自動コミット (A) に切り替えてください。",
+        "location": "Editor → Manual commit mode → Status bar: error when asking for the actual execution plan of a statement that changes data in a tab in manual commit mode. A = the badge for auto commit in the toolbar."
+      },
+      "unstopped": {
+        "location": "Query run → Cancel → Notification: a cancelled SQL Server statement may still be running because the server was not told or did not confirm. {connection} = name of the connection.",
+        "value": "ここではキャンセルしましたが、「{connection}」からの確認がありません。サーバーがステートメントを最後まで実行する可能性があります。再実行する前にデータを確認してください。"
+      },
+      "unstopped_in_transaction": {
+        "location": "Query run in manual commit mode → Cancel → Notification: a cancelled SQL Server statement may still be running; another message tells what became of the transaction. {connection} = name of the connection.",
+        "value": "ここではキャンセルしましたが、「{connection}」からの確認がありません。コミットされていない変更はサーバーがロールバックしますが、少し時間がかかることがあります。それまでロックは保持されます。"
+      },
+      "cell_read_only": {
+        "location": "SQL notebook → Manual commit mode → Status bar and cell: error when a read-only cell is run in a tab in manual commit mode. A = the badge for auto commit in the toolbar.",
+        "value": "このセルは読み取り専用のため、トランザクション内では実行できません。何も実行されませんでした。セルの書き込みを許可するか、タブを自動コミット (A) に切り替えてください。"
+      },
+      "procedure_outside": {
+        "value": "プロシージャ パネルは、このタブのトランザクションの外で独自にコミットします。何も実行されませんでした。コミットまたはロールバックしてから、タブを自動コミット (A) に切り替えてください。",
+        "location": "Editor → Manual commit mode → Status bar: error when running a procedure with the procedure panel in a tab in manual commit mode. A = the badge for auto commit in the toolbar."
       },
       "production_commit_locked": {
         "value": "本番環境は読み取り専用です。コミットする前に書き込みのロックを解除してください。",
@@ -71745,6 +72827,14 @@
         "value": "ロールバックしました",
         "location": "Editor → Manual commit mode → Status bar: short success message shown after Transaction: Rollback discards the tab’s uncommitted statements."
       },
+      "rolled_back_in_doubt": {
+        "value": "まだ開いていた変更をロールバックしました。以前の実行が失敗しており、一部の変更がすでに保存されている可能性があります。データを確認してください。",
+        "location": "Editor → Manual commit mode → Status bar: info after Rollback when an earlier failed run contained a statement that may have ended the transaction."
+      },
+      "row_edit_outside": {
+        "value": "行の編集は別の接続で保存され、このタブのトランザクションの外ですぐにコミットされます。何も保存されませんでした。保存するには、コミットまたはロールバックしてから、タブを自動コミット (A) に切り替えてください。",
+        "location": "Results grid → editing a row or saving staged edits in a tab in manual commit mode → Status bar: error. Staged edits stay in the grid. A = the badge for auto commit in the toolbar."
+      },
       "select_only": {
         "value": "この接続では、SELECTのみが許可されます。",
         "location": "Editor toolbar → Transaction mode badge: tooltip and status-bar reason shown when manual commit mode is unavailable because the connection only allows SELECT statements."
@@ -71756,6 +72846,18 @@
       "wait_for_statement": {
         "value": "実行中のステートメントが終わるまでお待ちください",
         "location": "Editor → Manual commit mode → Status bar: error shown when Commit or Rollback is requested while a statement is still running in the tab; the user must wait for it to finish."
+      },
+      "workspace_blocked": {
+        "value": "未コミットの変更を含むトランザクションが開いているタブがあります。別のワークスペースを開く前に、コミットまたはロールバックしてください。",
+        "location": "Workspaces dialog → Open: error in the dialog when a query tab still has uncommitted changes in manual commit mode; opening a workspace closes all tabs."
+      },
+      "ended_by_run": {
+        "value": "この実行によりタブのトランザクションが終了し、新しいトランザクションが始まりました。それまでの変更はすでに保存または破棄されている可能性があります。続ける前にデータを確認してください。",
+        "location": "Editor → Manual commit mode → Toast notification: warning on SQL Server and PostgreSQL after a run that ended the tab's transaction although it did not start with COMMIT or ROLLBACK, e.g. a procedure with its own COMMIT."
+      },
+      "committed_uncounted": {
+        "value": "コミットしました",
+        "location": "Editor → Manual commit mode → Status bar: success message after Transaction: Commit when the number of statements is not known, because one of them failed or was cancelled, or a run held several."
       }
     },
     "validation": {
@@ -72556,6 +73658,14 @@
       "pending": {
         "value": "手動 · 未コミット{count}件",
         "location": "Workbench → status bar → manual-commit chip: transaction mode followed by the number of uncommitted statements in {count}."
+      },
+      "pending_earlier_server": {
+        "value": "手動 · 以前のサーバーで未コミット{count}件",
+        "location": "Workbench → status bar → manual-commit chip after the connection's tunnel was edited: the open transaction is still on the server from before the edit; {count} is the number of uncommitted statements. Keep it short."
+      },
+      "pending_elsewhere": {
+        "value": "手動 · {place} で未コミット{count}件",
+        "location": "Workbench → Status bar → Manual-commit chip: text when the tab points to another connection or database than its open transaction; {count} is the number of uncommitted statements, {place} where it is open, e.g. Shop / sales. Keep it short."
       }
     },
     "update": {
@@ -73440,8 +74550,8 @@
         "location": "Workbench → Query toolbar: tooltip on the Commit button shown in manual commit mode, which commits the tab's open transaction to the database."
       },
       "lost_tooltip": {
-        "value": "トランザクションが失われました — 再実行で新しいトランザクションを開始します",
-        "location": "Workbench → Query toolbar: tooltip on the transaction-mode badge when the tab's manual transaction was lost (e.g. the session dropped); running again starts a new one."
+        "value": "このタブのトランザクションは終了しており、以前の変更をやり直す必要があるかもしれません。次の実行は一度だけ保留され、もう一度実行すると新しいトランザクションが始まります。",
+        "location": "Workbench → Query toolbar: tooltip on the transaction-mode badge when the tab's manual transaction no longer exists on the server."
       },
       "manual_tooltip": {
         "value": "手動コミットモード — クリックで自動に切り替え",
@@ -73454,6 +74564,10 @@
       "rollback_tooltip": {
         "value": "トランザクションをロールバック",
         "location": "Workbench → Query toolbar: tooltip on the Rollback button in manual commit mode, which rolls back (discards) the tab's open transaction."
+      },
+      "committing_label": {
+        "value": "コミット中…",
+        "location": "Workbench → Query toolbar: text on the disabled Commit button in manual commit mode while the server has not answered the commit yet. Keep it short."
       }
     },
     "sqlcmd": {
@@ -84305,6 +85419,10 @@
         "value": "{lane} という名前のレーンが 2 つあります。",
         "location": "Lance Studio → Index Autopsy → Setup tab → validation warning: shown when two approximate lanes share a name; {lane} is the repeated name."
       },
+      "validation_lane_name_reserved": {
+        "value": "{lane} はレーン名に使えません。スラッシュを含めず、SQLly が使用していない名前を選んでください。",
+        "location": "Lance Studio → Index Autopsy → Setup tab → validation warning: shown when a typed lane name contains a slash or is one of the app’s own internal lane names; {lane} is the typed name."
+      },
       "validation_lane_id_empty": {
         "value": "近似レーンにはそれぞれ名前が必要です。",
         "location": "Lance Studio → Index Autopsy → Setup tab → validation warning: shown when an approximate lane has no name."
@@ -84883,7 +86001,7 @@
       },
       "lane_id_column": {
         "value": "レーン",
-        "location": "Lance Studio → Index Autopsy → Setup tab → Approximate lanes row: label above the read-only lane name such as ann_nprobes_4."
+        "location": "Lance Studio → Index Autopsy → Setup tab → Approximate lanes row: label above the editable lane name, whose placeholder is the built-in name."
       },
       "lanes_label": {
         "value": "近似レーン",
@@ -85132,6 +86250,10 @@
       "context_sdk_not_built": {
         "value": "未ビルド",
         "location": "Lance Studio → Index Autopsy → Evidence tab → Run context grid: fallback shown in the SDK versions row when the LanceDB library was not built into this binary."
+      },
+      "queries_for_label": {
+        "value": "クエリ · {configuration}",
+        "location": "Lance Studio → Index Autopsy → Results tab: title above the grid with one row per sampled query, naming the selected index configuration."
       }
     },
     "import": {
@@ -90333,6 +91455,18 @@
         "result_reranked": {
           "value": "`{model}` でリランク済み（`_rerank_score`: 高いほど良好）。",
           "location": "Lance table tab → Search section → search playground: provenance line shown above hybrid results when post-fusion cross-encoder reranking ran; {model} is the reranker model name."
+        },
+        "metric_binary_column": {
+          "value": "この列にはバイナリベクトルが格納されており、ハミング距離でのみ比較できます。",
+          "location": "Lance table tab → Search section → search playground: note under the metric dropdown when the chosen column stores binary vectors."
+        },
+        "error_reranker_top_n": {
+          "value": "リランカーの Top N には 1 以上の整数を入力するか、空のままにしてください。",
+          "location": "Lance table tab → Search section → search playground: validation error when the reranker's Top N input is not a whole number above zero."
+        },
+        "error_reranker_endpoint_secret": {
+          "value": "リランカーのエンドポイントにパスワードまたはキーが含まれています。保存またはコピーする前に API キー欄へ移してください。",
+          "location": "Lance table tab → Search section → search playground: validation error when saving a search or copying code while the reranker endpoint address holds a password or key."
         }
       },
       "execution_hybrid_rrf": {
@@ -90622,10 +91756,6 @@
         "location": "Lance Search tab → Ad-hoc embedding profile bar: label above the dropdown of saved embedding provider profiles."
       },
       "hybrid": {
-        "custom_summary": {
-          "value": "ハイブリッド検索により {rows} 行が {ms} ms で返されました。",
-          "location": "Lance Search tab → Hybrid search results: summary line shown above results when custom hybrid fusion completes without reranking."
-        },
         "fusion_linear": {
           "value": "線形重み付け",
           "location": "Lance Search tab & Search Lab → Hybrid options: dropdown option selecting weighted linear fusion of vector and full-text scores."
@@ -90637,10 +91767,6 @@
         "fusion_strategy_label": {
           "value": "融合方式",
           "location": "Lance Search tab & Search Lab → Hybrid options: label above the fusion strategy dropdown (RRF vs Linear)."
-        },
-        "reranked_summary": {
-          "value": "リランク付きハイブリッド検索により {rows} 行が {ms} ms で返されました。",
-          "location": "Lance Search tab → Hybrid search results: summary line shown above results when hybrid search with a reranker completes."
         },
         "reranker_api_key_label": {
           "value": "リランカー API キー",
@@ -90698,26 +91824,10 @@
           "value": "10",
           "location": "Lance Search tab & Search Lab → Hybrid options: placeholder inside the optional reranker top-N cutoff input."
         },
-        "rrf_k_label": {
-          "value": "RRF k",
-          "location": "Lance Search tab → Hybrid options: label above the Reciprocal Rank Fusion k constant input."
-        },
-        "running": {
-          "value": "ハイブリッド検索を実行中…",
-          "location": "Lance Search tab → Hybrid search results: progress note shown while a custom hybrid or reranked search is executing."
-        },
-        "text_query_required": {
-          "value": "ハイブリッド検索を行うには、全文クエリを入力してテキスト列を選択してください。",
-          "location": "Lance Search tab → Hybrid search validation: error shown when running custom hybrid search without a text query or FTS column."
-        },
         "vector_weight_label": {
           "value": "ベクトル重み（0–1）",
           "location": "Lance Search tab & Search Lab → Hybrid options: label above the linear fusion vector weight input."
         }
-      },
-      "metric_selector_label": {
-        "value": "メトリック",
-        "location": "Lance Search tab → Options: label above the distance metric button group (L2, Cosine, Dot, Hamming)."
       },
       "vector_hint_binary": {
         "value": "バイナリベクトル（{bytes} バイト）: [0..255]、カンマ区切りのバイト、または 16 進数（例: 0x0102ff）を入力してください。",
@@ -90742,6 +91852,14 @@
       "adhoc_model_placeholder": {
         "value": "text-embedding-3-small",
         "location": "Lance Search → Question bar: placeholder inside the model name input used with an ad-hoc query embedder."
+      },
+      "metric_cosine": {
+        "value": "コサイン",
+        "location": "Lance Studio → Vector search controls, Search Playground, Search Lab and Retrieval Detective → Distance metric selectors and messages: name of the cosine distance metric."
+      },
+      "metric_dot": {
+        "value": "内積",
+        "location": "Lance Studio → Vector search controls, Search Playground, Search Lab and Retrieval Detective → Distance metric selectors and messages: name of the dot-product metric."
       }
     },
     "detective": {
@@ -107848,6 +108966,800 @@
       "finished_check": {
         "value": "{row_count} 行をコピーしました (確認事項あり)",
         "location": "Tools → Masked Copy → Result: status and heading when no original was found but something needs a look"
+      }
+    }
+  },
+  "access_review": {
+    "tab_title": {
+      "value": "アクセスレビュー",
+      "location": "Workbench → Query tab strip: title of the Access Review tab."
+    },
+    "nav": {
+      "setup": {
+        "value": "レビュー",
+        "location": "Access Review tab → Left navigation: button that opens the page where a review is started or a saved one is opened."
+      },
+      "access": {
+        "value": "アクセス権",
+        "location": "Access Review tab → Left navigation: button that opens the page listing every access assignment to decide on."
+      },
+      "changes": {
+        "value": "変更",
+        "location": "Access Review tab → Left navigation: button that opens the page listing what changed since an earlier review; a count in brackets may follow."
+      },
+      "people": {
+        "value": "ユーザー",
+        "location": "Access Review tab → Left navigation: button that opens the page for looking up a person and the members of directory groups."
+      },
+      "evidence": {
+        "value": "証跡",
+        "location": "Access Review tab → Left navigation: button that opens the page with gaps, exported files and the revoke script."
+      }
+    },
+    "header": {
+      "signing_in": {
+        "value": "サインインしています。先に進まない場合は、ステータスバーに理由が表示されます。",
+        "location": "Access Review tab → Header strip above the page: shown while passwords and sign-ins are loaded before reading starts."
+      },
+      "starting": {
+        "value": "開始しています…",
+        "location": "Access Review tab → Header strip above the page: shown after sign-in, before the first server has been read."
+      },
+      "collecting": {
+        "value": "読み取り中 {done}/{total}: {server} {database}",
+        "location": "Access Review tab → Header strip above the page: progress while access is read; {done} of {total} steps, then the {server} and {database} being read."
+      },
+      "collected_at": {
+        "value": "収集日時 {time}",
+        "location": "Access Review tab → Header strip above the page: when the open review was collected; {time} is a UTC timestamp."
+      },
+      "decided": {
+        "value": "決定済み {decided}/{total}",
+        "location": "Access Review tab → Header strip above the page: how many access assignments have a decision."
+      },
+      "incomplete": {
+        "value": "不完全: 不足分を表示",
+        "location": "Access Review tab → Header strip above the page: warning button that opens the list of what could not be read."
+      },
+      "unsaved": {
+        "value": "まだ保存されていません: {reviews}。{error}",
+        "location": "Access Review tab → Header strip above the page: warning that stays until the reviews are written to disk; {reviews} is a list of review names."
+      },
+      "retry": {
+        "value": "再試行",
+        "location": "Access Review tab → Header strip above the page: button beside the warning about unsaved reviews; saves them again."
+      },
+      "none_open": {
+        "value": "開いているレビューはありません",
+        "location": "Access Review tab → Header strip above the page: shown when no review is open."
+      },
+      "cancel": {
+        "value": "キャンセル",
+        "location": "Access Review tab → Header strip above the page: button that stops the sign-in or reading in progress."
+      }
+    },
+    "setup": {
+      "new_heading": {
+        "value": "新しいレビュー",
+        "location": "Access Review tab → Reviews page → New review: heading above the form."
+      },
+      "new_intro": {
+        "value": "ログイン、ロール、グループのメンバー、権限を読み取ります。サーバーには変更を加えません。",
+        "location": "Access Review tab → Reviews page → New review: explanation under the heading."
+      },
+      "name_label": {
+        "value": "名前",
+        "location": "Access Review tab → Reviews page → New review: label of the review name field."
+      },
+      "name_placeholder": {
+        "value": "例: 2026年第4四半期",
+        "location": "Access Review tab → Reviews page → New review: example in the empty review name field."
+      },
+      "connections_label": {
+        "value": "読み取る接続",
+        "location": "Access Review tab → Reviews page → New review: label above the list of saved connections with check boxes."
+      },
+      "no_connections": {
+        "value": "保存済みの SQL Server、PostgreSQL、MySQL、Oracle 接続がありません。先に追加してください。",
+        "location": "Access Review tab → Reviews page → New review: shown in place of the connection list when none can be reviewed."
+      },
+      "databases_label": {
+        "value": "データベース",
+        "location": "Access Review tab → Reviews page → New review: label of the optional database list field."
+      },
+      "databases_placeholder": {
+        "value": "すべて、またはコンマ区切りの名前",
+        "location": "Access Review tab → Reviews page → New review: hint in the empty database list field."
+      },
+      "skip_system": {
+        "value": "システムデータベースを除外",
+        "location": "Access Review tab → Reviews page → New review: check box to not read the server's own databases such as master or postgres."
+      },
+      "groups_file_label": {
+        "value": "ファイルからのグループメンバー (CSV: group, member, member_type)",
+        "location": "Access Review tab → Reviews page → New review: label above the choice of an optional CSV file with directory group members."
+      },
+      "groups_file_choose": {
+        "value": "ファイルを選択…",
+        "location": "Access Review tab → Reviews page → New review: button that opens the file picker for the group members file."
+      },
+      "groups_file_clear": {
+        "value": "解除",
+        "location": "Access Review tab → Reviews page → New review: button that stops using the chosen group members file."
+      },
+      "groups_file_loaded": {
+        "value": "{file}、グループ数: {count}",
+        "location": "Access Review tab → Reviews page → New review: the chosen group members file and how many groups it holds."
+      },
+      "collect": {
+        "value": "アクセス権を収集",
+        "location": "Access Review tab → Reviews page → New review: button that starts reading access."
+      },
+      "saved_heading": {
+        "value": "保存済みのレビュー",
+        "location": "Access Review tab → Reviews page → Saved reviews: heading above the list."
+      },
+      "saved_empty": {
+        "value": "収集したレビューは、このコンピューターに暗号化して保存され、ここに表示されます。",
+        "location": "Access Review tab → Reviews page → Saved reviews: shown when the list is empty."
+      },
+      "saved_unreadable": {
+        "value": "開けない保存済みレビュー: {count}",
+        "location": "Access Review tab → Reviews page → Saved reviews: warning about files in the library that cannot be opened."
+      },
+      "saved_details": {
+        "value": "{time} · {servers} · 決定済み {decided}/{total}",
+        "location": "Access Review tab → Reviews page → Saved reviews: details after the review name; {time} is a UTC timestamp, {servers} a list of addresses."
+      },
+      "saved_open": {
+        "value": "開く",
+        "location": "Access Review tab → Reviews page → Saved reviews: button that opens the review on its row."
+      },
+      "saved_delete": {
+        "value": "削除",
+        "location": "Access Review tab → Reviews page → Saved reviews: button that asks to delete the review on its row."
+      },
+      "saved_delete_confirm": {
+        "value": "完全に削除しますか?",
+        "location": "Access Review tab → Reviews page → Saved reviews: the same button after the first click; a second click deletes."
+      },
+      "open_file": {
+        "value": "レビューファイルを開く…",
+        "location": "Access Review tab → Reviews page → Saved reviews: button that opens a review file made by the command line or another computer."
+      }
+    },
+    "access": {
+      "search_placeholder": {
+        "value": "アカウント、権限、データベースを検索",
+        "location": "Access Review tab → Access page: hint in the search field above the grid."
+      },
+      "filter_all": {
+        "value": "すべて",
+        "location": "Access Review tab → Access page: filter button above the grid that shows every assignment."
+      },
+      "filter_undecided": {
+        "value": "未決定",
+        "location": "Access Review tab → Access page: filter button above the grid that shows only assignments without a decision."
+      },
+      "filter_elevated": {
+        "value": "高い権限",
+        "location": "Access Review tab → Access page: filter button above the grid that shows only powerful rights."
+      },
+      "filter_flagged": {
+        "value": "アカウントの問題",
+        "location": "Access Review tab → Access page: filter button above the grid that shows only disabled, expired, orphaned or unused accounts."
+      },
+      "show_builtin": {
+        "value": "組み込みアカウントを表示 ({count})",
+        "location": "Access Review tab → Access page → Filter row: check box that also lists accounts the database creates for itself; {count} is how many rows they have."
+      },
+      "filter_new": {
+        "value": "前回のレビュー以降の追加分",
+        "location": "Access Review tab → Access page: filter button above the grid that shows only rights added since the earlier review."
+      },
+      "shown": {
+        "value": "{total} 件中 {shown} 件を表示",
+        "location": "Access Review tab → Access page: how many rows the filters leave."
+      },
+      "nothing_shown": {
+        "value": "このフィルターに一致する項目はありません。",
+        "location": "Access Review tab → Access page: shown in place of the grid when no row matches the filters."
+      },
+      "server_wide": {
+        "value": "サーバー全体",
+        "location": "Access Review tab → Access page: value of the Database column for rights that apply to the whole server."
+      },
+      "column_decision": {
+        "value": "決定",
+        "location": "Access Review tab → Access page: grid column header for keep, revoke or follow-up."
+      },
+      "column_account": {
+        "value": "アカウント",
+        "location": "Access Review tab → Access page: grid column header for the login, user, role or group that holds the right."
+      },
+      "column_access": {
+        "value": "アクセス権",
+        "location": "Access Review tab → Access page: grid column header for the right or role membership."
+      },
+      "column_elevated": {
+        "value": "レベル",
+        "location": "Access Review tab → Access page: grid column header for how powerful the right is."
+      },
+      "column_people": {
+        "value": "人数",
+        "location": "Access Review tab → Access page: grid column header for how many people are in a directory group."
+      },
+      "column_flags": {
+        "value": "アカウントの状態",
+        "location": "Access Review tab → Access page: grid column header for facts about the account such as disabled."
+      },
+      "column_server": {
+        "value": "サーバー",
+        "location": "Access Review tab → Access page: grid column header for the server address."
+      },
+      "column_database": {
+        "value": "データベース",
+        "location": "Access Review tab → Access page: grid column header for the database name."
+      },
+      "column_reviewer": {
+        "value": "レビュー担当者",
+        "location": "Access Review tab → Access page: grid column header for who decided."
+      },
+      "column_note": {
+        "value": "メモ",
+        "location": "Access Review tab → Access page: grid column header for the reviewer’s note."
+      },
+      "column_last_time": {
+        "value": "前回の決定",
+        "location": "Access Review tab → Access page: grid column header for the decision in the earlier review."
+      },
+      "selected": {
+        "value": "選択: {count}",
+        "location": "Access Review tab → Access page → Decision bar under the grid: how many grid rows are selected."
+      },
+      "reviewer_placeholder": {
+        "value": "あなたの名前",
+        "location": "Access Review tab → Access page → Decision bar under the grid: hint in the field for the name of the person deciding."
+      },
+      "note_placeholder": {
+        "value": "メモ (任意)",
+        "location": "Access Review tab → Access page → Decision bar under the grid: hint in the optional note field."
+      },
+      "keep_button": {
+        "value": "維持",
+        "location": "Access Review tab → Access page → Decision bar under the grid: button that records Keep for the selected rows."
+      },
+      "revoke_button": {
+        "value": "取り消し対象にする",
+        "location": "Access Review tab → Access page → Decision bar under the grid: button that marks the selected rows for revoking; it changes nothing on the server."
+      },
+      "follow_up_button": {
+        "value": "要確認",
+        "location": "Access Review tab → Access page → Decision bar under the grid: button that marks the selected rows as needing follow-up."
+      },
+      "right_except": {
+        "value": "{right}（{columns} を除く）",
+        "location": "Access Review tab → Access, Changes and People pages: a right that leaves out some columns; {right} is a permission and table such as SELECT on dbo.pay, {columns} the column names."
+      }
+    },
+    "decision": {
+      "keep": {
+        "value": "維持",
+        "location": "Access Review tab → Access page: value shown for a decision that was to keep the access."
+      },
+      "revoke": {
+        "value": "取り消し",
+        "location": "Access Review tab → Access page: value shown for a decision that was to revoke the access."
+      },
+      "follow_up": {
+        "value": "要確認",
+        "location": "Access Review tab → Access page: value shown for a decision that was to look into the access further."
+      }
+    },
+    "elevation": {
+      "none": {
+        "value": "通常",
+        "location": "Access Review tab → Access and Changes pages: value of the Level column for ordinary rights."
+      },
+      "elevated": {
+        "value": "高",
+        "location": "Access Review tab → Access and Changes pages: value of the Level column for broad rights over one database."
+      },
+      "critical": {
+        "value": "重大",
+        "location": "Access Review tab → Access and Changes pages: value of the Level column for control of the whole server."
+      }
+    },
+    "flags": {
+      "disabled": {
+        "value": "無効",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that is disabled."
+      },
+      "expired": {
+        "value": "期限切れ",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that has expired."
+      },
+      "orphaned": {
+        "value": "対応するログインなし",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that is a database user without a matching login."
+      },
+      "cannot_connect": {
+        "value": "接続不可",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that has no right to connect."
+      },
+      "temporarily_locked": {
+        "value": "一時的にロック",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that locked after too many failed sign-ins; the lock ends by itself."
+      },
+      "stale": {
+        "value": "最近の使用なし",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that has not signed in for a long time."
+      },
+      "system": {
+        "value": "組み込み",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that ships with the database engine."
+      },
+      "public": {
+        "value": "全員",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that stands for everyone."
+      },
+      "directory_group": {
+        "value": "ディレクトリグループ",
+        "location": "Access Review tab → Access page: value of the account notes column for an account that is a Windows or Entra group."
+      }
+    },
+    "detail": {
+      "elevated_by": {
+        "value": "{source} により高い権限",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: why the right is powerful; {source} is a role or permission name."
+      },
+      "created": {
+        "value": "作成日時 {time}",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: when the account was created."
+      },
+      "last_login": {
+        "value": "前回のサインイン {time}",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: when the account last signed in."
+      },
+      "password_changed": {
+        "value": "パスワード変更日時 {time}",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: when the password last changed."
+      },
+      "expires": {
+        "value": "有効期限 {time}",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: when the account expires."
+      },
+      "history_heading": {
+        "value": "決定の履歴",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: heading above every decision made on this row, newest first."
+      },
+      "history_line": {
+        "value": "{decision}: {reviewer}、{time}",
+        "location": "Access Review tab → Access page → Detail pane for the selected row: one decision; {decision} is Keep, Revoke or Follow up."
+      }
+    },
+    "changes": {
+      "choose_intro": {
+        "value": "以前のレビューと比較:",
+        "location": "Access Review tab → Changes page: explanation above the buttons for choosing an earlier review."
+      },
+      "no_earlier": {
+        "value": "保存済みのレビューがほかにありません。後でもう一度収集すると、変更点を確認できます。",
+        "location": "Access Review tab → Changes page: shown when there is no other saved review."
+      },
+      "none": {
+        "value": "変更はありません。",
+        "location": "Access Review tab → Changes page: shown when the two reviews are the same."
+      },
+      "unchanged": {
+        "value": "変更のない割り当て: {count}",
+        "location": "Access Review tab → Changes page: how many assignments are the same in both reviews."
+      },
+      "outstanding": {
+        "value": "前回取り消し対象にしたが残っているもの: {count}",
+        "location": "Access Review tab → Changes page: warning about rights marked for revoking last time that still exist."
+      },
+      "unconfirmed_note": {
+        "value": "「未確認」は、どちらかのレビューでその場所を読み取れなかったことを示します。実際には変更がない可能性があります。",
+        "location": "Access Review tab → Changes page: explains rows marked Not confirmed."
+      },
+      "server_wide": {
+        "value": "サーバー全体",
+        "location": "Access Review tab → Changes page: value of the Database column for changes that apply to the whole server."
+      },
+      "column_change": {
+        "value": "変更",
+        "location": "Access Review tab → Changes page: grid column header for the kind of change."
+      },
+      "column_account": {
+        "value": "アカウント",
+        "location": "Access Review tab → Changes page: grid column header for the account or person that changed."
+      },
+      "column_right": {
+        "value": "権限またはグループ",
+        "location": "Access Review tab → Changes page: grid column header for the right, or the group someone joined or left."
+      },
+      "column_resource": {
+        "value": "対象",
+        "location": "Access Review tab → Changes page: grid column header for the object the right applies to."
+      },
+      "column_elevated": {
+        "value": "レベル",
+        "location": "Access Review tab → Changes page: grid column header for how powerful the right is."
+      },
+      "column_server": {
+        "value": "サーバー",
+        "location": "Access Review tab → Changes page: grid column header for the server address."
+      },
+      "column_database": {
+        "value": "データベース",
+        "location": "Access Review tab → Changes page: grid column header for the database name."
+      },
+      "column_detail": {
+        "value": "詳細",
+        "location": "Access Review tab → Changes page: grid column header for an explanation of the change."
+      }
+    },
+    "change": {
+      "escalated": {
+        "value": "権限の拡大",
+        "location": "Access Review tab → Changes page: value of the Change column when an existing account gained stronger rights."
+      },
+      "added": {
+        "value": "追加",
+        "location": "Access Review tab → Changes page: value of the Change column when access is new."
+      },
+      "member_added": {
+        "value": "グループに追加",
+        "location": "Access Review tab → Changes page: value of the Change column when a person joined a directory group."
+      },
+      "removed": {
+        "value": "削除",
+        "location": "Access Review tab → Changes page: value of the Change column when a grant is gone."
+      },
+      "member_removed": {
+        "value": "グループから削除",
+        "location": "Access Review tab → Changes page: value of the Change column when a person left a directory group."
+      },
+      "unconfirmed_addition": {
+        "value": "追加 (未確認)",
+        "location": "Access Review tab → Changes page: value of the Change column when access looks new but the earlier review was incomplete there."
+      },
+      "unconfirmed_removal": {
+        "value": "見つからない (未確認)",
+        "location": "Access Review tab → Changes page: value of the Change column when access was not seen but this review is incomplete there."
+      },
+      "access_stays": {
+        "value": "まだアクセスあり",
+        "location": "Access Review → Changes → Change column: the grant is gone, but the account still has the access another way."
+      },
+      "effect_unknown": {
+        "value": "削除、影響は不明",
+        "location": "Access Review → Changes → Change column: the grant is gone, and SQLly cannot tell whether that gave more access."
+      }
+    },
+    "people": {
+      "lookup_heading": {
+        "value": "1人のユーザーがアクセスできるもの",
+        "location": "Access Review tab → People page: heading above the field for a person’s account name."
+      },
+      "person_placeholder": {
+        "value": "アカウント名 (例: CORP\\lee)",
+        "location": "Access Review tab → People page: hint in the field for a person’s account name."
+      },
+      "no_access": {
+        "value": "{person} のアクセス権は見つかりませんでした。",
+        "location": "Access Review tab → People page: shown when the review holds nothing for the person."
+      },
+      "unread_groups": {
+        "value": "完全に読み取れなかったグループを通じて、ほかにもアクセス権がある可能性があります: {groups}",
+        "location": "Access Review tab → People page: warning that the person may be in groups nobody could read; {groups} is a list of names."
+      },
+      "incomplete": {
+        "value": "このレビューは不完全なため、ほかにもある可能性があります。",
+        "location": "Access Review tab → People page: warning under what one person can reach, when parts of the review could not be read."
+      },
+      "more_access": {
+        "value": "ほか {count} 件。証跡ファイルにはすべて記載されます。",
+        "location": "Access Review tab → People page: how many rights of the person are not listed."
+      },
+      "groups_heading": {
+        "value": "ディレクトリグループのユーザー",
+        "location": "Access Review tab → People page: heading above the directory groups and their members."
+      },
+      "no_groups": {
+        "value": "このレビューにアクセス権を持つディレクトリグループはありません。",
+        "location": "Access Review tab → People page: shown when no directory group holds access."
+      },
+      "count": {
+        "value": "{count}",
+        "location": "Access Review tab → Access and People pages: number of people in a directory group, when the whole group was read."
+      },
+      "at_least": {
+        "value": "{count} 以上",
+        "location": "Access Review tab → Access and People pages: number of people in a directory group, when only part of the group was read."
+      },
+      "not_known": {
+        "value": "読み取れませんでした",
+        "location": "Access Review tab → Access and People pages: number of people in a directory group, when the group could not be read at all."
+      },
+      "more": {
+        "value": "ほか {count} 人",
+        "location": "Access Review tab → Access and People pages: how many members of a group are not listed."
+      },
+      "unverified": {
+        "value": "{count} 人を確認（ほかにもいる可能性あり）",
+        "location": "Access Review tab → Access and People pages: number of people SQL Server listed for a directory group; it may have left some out."
+      }
+    },
+    "evidence": {
+      "gaps_heading": {
+        "value": "読み取れなかったもの",
+        "location": "Access Review tab → Evidence page → What could not be read: heading above this section."
+      },
+      "gaps_none": {
+        "value": "対象のサーバー、データベース、ディレクトリグループはすべて読み取られました。",
+        "location": "Access Review tab → Evidence page → What could not be read: shown when nothing is missing."
+      },
+      "scope_failed": {
+        "value": "{place}: 読み取り不可",
+        "location": "Access Review tab → Evidence page → What could not be read: a server or database that could not be read; {place} names it."
+      },
+      "scope_partial": {
+        "value": "{place}: 一部のみ読み取り",
+        "location": "Access Review tab → Evidence page → What could not be read: a server or database that was read only in part; {place} names it."
+      },
+      "export_heading": {
+        "value": "証跡ファイル",
+        "location": "Access Review tab → Evidence page → Evidence files: heading above this section."
+      },
+      "export_intro": {
+        "value": "レポート、スプレッドシート、実行したクエリ、各ファイルのハッシュを含むフォルダーを作成します。",
+        "location": "Access Review tab → Evidence page → Evidence files: what the folder holds."
+      },
+      "write": {
+        "value": "証跡フォルダーを作成…",
+        "location": "Access Review tab → Evidence page → Evidence files: button that asks for a place and writes the folder."
+      },
+      "export_review": {
+        "value": "レビューファイルを保存…",
+        "location": "Access Review tab → Evidence page → Evidence files: button that saves the review as one file."
+      },
+      "not_certification": {
+        "value": "レポートには、データベースが返した内容とレビュー担当者の決定が記録されます。認証ではありません。",
+        "location": "Access Review tab → Evidence page → Evidence files: limit stated under the buttons."
+      },
+      "sheet_heading": {
+        "value": "SQLly を使わないレビュー担当者",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: heading above this section."
+      },
+      "sheet_intro": {
+        "value": "スプレッドシートを送り、keep、revoke、follow_up のいずれかを記入してもらってからインポートします。",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: how the spreadsheet is used; keep, revoke and follow_up are literal values."
+      },
+      "sheet_export": {
+        "value": "スプレッドシートを保存…",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: button that saves the spreadsheet."
+      },
+      "sheet_import": {
+        "value": "決定をインポート…",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: button that reads a filled-in spreadsheet."
+      },
+      "revoke_heading": {
+        "value": "取り消しスクリプト",
+        "location": "Access Review tab → Evidence page → Revoke script: heading above this section."
+      },
+      "revoke_intro": {
+        "value": "SQLly はこのスクリプトを作成するだけで、実行することはありません。内容を確認し、テストしてから、ご自身で実行してください。",
+        "location": "Access Review tab → Evidence page → Revoke script: states that the script is never run by the app."
+      },
+      "revoke_none": {
+        "value": "取り消し対象はありません。",
+        "location": "Access Review tab → Evidence page → Revoke script: shown when no row is marked for revoking."
+      },
+      "revoke_copy": {
+        "value": "スクリプトをコピー",
+        "location": "Access Review tab → Evidence page → Revoke script: button that copies the script."
+      },
+      "revoke_save": {
+        "value": "スクリプトを保存…",
+        "location": "Access Review tab → Evidence page → Revoke script: button that saves the script to a file."
+      },
+      "may_hide_heading": {
+        "value": "アクセス権が隠れている可能性がある制限",
+        "location": "Access Review tab → Evidence page → Limits: heading above limits that may hide access and need a decision."
+      },
+      "accept_intro": {
+        "value": "これらを解消するか、このレビューについて承認してください。名前と理由はレポートに記載されます。",
+        "location": "Access Review tab → Evidence page → Limits: explanation above the name and reason fields."
+      },
+      "accept_reason_placeholder": {
+        "value": "理由 (省略可)",
+        "location": "Access Review tab → Evidence page → Limits: hint in the optional field for why the limits are acceptable."
+      },
+      "accept": {
+        "value": "このレビューについて承認",
+        "location": "Access Review tab → Evidence page → Limits: button that accepts the limit above it for this review."
+      },
+      "accepted": {
+        "value": "{name} が承認、{time}",
+        "location": "Access Review tab → Evidence page → Limits: shown in place of the button once accepted; {time} is a UTC timestamp."
+      },
+      "not_covered_heading": {
+        "value": "このレビューの対象外",
+        "location": "Access Review tab → Evidence page → Not covered: heading above what no such review can show for these servers."
+      },
+      "built_in_rights": {
+        "value": "サーバーに最初からある権限を表示 ({count})",
+        "location": "Access Review tab → Evidence page → Not covered: check box that unfolds the list of rights that came with the server; {count} is how many."
+      },
+      "built_in_more": {
+        "value": "ほか {count} 件。すべて証跡フォルダーの built-in-rights.csv に記載されます",
+        "location": "Access Review tab → Evidence page → Not covered: last line of the list when it is cut; built-in-rights.csv is a file name."
+      },
+      "sheet_questions": {
+        "value": "未記録: 表計算ソフトがこれらの名前またはメモを変更した可能性があります。",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: warning above a list of rows after importing a spreadsheet."
+      },
+      "sheet_question": {
+        "value": "{account}、{access}: 記録は「{recorded}」、スプレッドシートは「{sheet}」",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: one row of that list; {recorded} and {sheet} are a name, or a name and a note."
+      },
+      "sheet_questions_keep": {
+        "value": "記録のままにする",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: button that leaves the recorded names and notes as they are."
+      },
+      "sheet_questions_take": {
+        "value": "スプレッドシートの内容を記録",
+        "location": "Access Review tab → Evidence page → Reviewers without SQLly: button that records the names and notes from the spreadsheet."
+      },
+      "notes_heading": {
+        "value": "このレビューに関する注記",
+        "location": "Access Review tab → Evidence page → Notes: heading above remarks that do not affect the result."
+      },
+      "hash_heading": {
+        "value": "収集したデータの SHA-256",
+        "location": "Access Review tab → Evidence page → Hash: heading above the SHA-256 of the collected data."
+      },
+      "hash_note": {
+        "value": "別の場所に控えを保管してください。データが変更されたかどうかはわかりますが、誰が収集したかはわかりません。",
+        "location": "Access Review tab → Evidence page → Hash: what the hash does and does not prove."
+      },
+      "gaps_none_databases": {
+        "value": "対象のサーバーとデータベースはすべて読み取りました。",
+        "location": "Access Review tab → Evidence page → What could not be read: shown when every database was read; says nothing about directory groups."
+      }
+    },
+    "status": {
+      "cancelled": {
+        "value": "キャンセルしました。何も保存されていません。",
+        "location": "Access Review tab → Status line under the header: after Cancel or Escape during collection."
+      },
+      "collected": {
+        "value": "収集したアクセス権の割り当て: {count}",
+        "location": "Access Review tab → Status line under the header: after a collection that read everything."
+      },
+      "collected_incomplete": {
+        "value": "収集したアクセス権の割り当て: {count}。不足しているか決定が必要なものがあります。「証跡」を確認してください。",
+        "location": "Access Review tab → Status line under the header: after a collection that missed something or has a limit to decide on; Evidence is the page name."
+      },
+      "decided": {
+        "value": "{count} 件の決定を記録しました",
+        "location": "Access Review tab → Status line under the header: after a decision on the selected rows."
+      },
+      "limit_accepted": {
+        "value": "このレビューについてのみ承認しました。",
+        "location": "Access Review tab → Status line under the header: after accepting a limit that may hide access."
+      },
+      "sheet_imported": {
+        "value": "インポートした決定: {count}",
+        "location": "Access Review tab → Status line under the header: after importing a filled-in spreadsheet."
+      },
+      "groups_loaded": {
+        "value": "{file} を読み込みました。グループ数: {count}",
+        "location": "Access Review tab → Status line under the header: after choosing a group members file."
+      },
+      "file_already_saved": {
+        "value": "このレビューはすでに保存されています。保存済みのコピーを開きました。決定済みの割り当て: {count}",
+        "location": "Access Review tab → Status line under the header: after opening a review file that is already in the library, when the saved copy has every decision the file has. {count} is the number of access assignments with a decision."
+      },
+      "file_newer": {
+        "value": "{file} には、保存済みのコピーになかった決定が含まれています。保存済みのコピーを更新しました。",
+        "location": "Access Review tab → Status line under the header: after opening a review file that is already in the library, when the file has everything the saved copy had, and more."
+      },
+      "file_kept_both": {
+        "value": "保存済みのコピーと {file} では決定が異なります。両方を保存し、ファイルのほうを開きました。",
+        "location": "Access Review tab → Status line under the header: after opening a review file that is already in the library, when each of the two has decisions the other does not have."
+      },
+      "file_unchecked": {
+        "value": "このレビューがすでに保存されているかどうかを確認できませんでした。{file} を別のコピーとして追加しました。置き換えたものはありません。",
+        "location": "Access Review tab → Status line under the header: after opening a review file that is already in the library, or may be: the library or the saved copy could not be read."
+      },
+      "decisions_merged": {
+        "value": "このレビューは別の場所でも変更されました。その決定もここに反映しました。",
+        "location": "Access Review tab → Status line under the header: after a save found decisions or accepted limits from another window or another running SQLly and added them to the review on screen."
+      },
+      "decisions_kept_both": {
+        "value": "別の場所で、同じアクセスについて異なる決定が行われました。両方を保存しました。あなたの版は {name} として開いています。",
+        "location": "Access Review tab → Status line under the header: after a save when another window or another running SQLly decided differently on the same access; {name} is the review's name with the reviewer and time after it."
+      },
+      "saved_copy_unread": {
+        "value": "このレビューの保存済みのコピーを読み取れなかったため、置き換えていません。あなたの版は {name} として保存しました。",
+        "location": "Access Review tab → Status line under the header: after a save when the copy that was saved before is damaged or from a newer SQLly; {name} is the review's name with the reviewer and time after it."
+      },
+      "open_in_other_window": {
+        "value": "このレビューは別のウィンドウですでに開いています。そのウィンドウを前面に表示しました。",
+        "location": "Access Review tab → Status line under the header: after opening a review that another window already shows; that window is brought to the front."
+      },
+      "file_saved": {
+        "value": "{path} を保存しました",
+        "location": "Access Review tab → Status line under the header: after saving a file."
+      },
+      "evidence_written": {
+        "value": "{path} に作成しました。manifest.json の SHA-256 を別の場所に保管してください: {hash}",
+        "location": "Access Review tab → Status line under the header: after writing the evidence folder; {hash} is a SHA-256 value."
+      },
+      "script_copied": {
+        "value": "スクリプトをコピーしました。何も実行されていません。",
+        "location": "Access Review tab → Status line under the header: after copying the revoke script."
+      }
+    },
+    "errors": {
+      "name_required": {
+        "value": "レビューに名前を付けてください。",
+        "location": "Access Review tab → Status line under the header: error when the review has no name."
+      },
+      "connection_required": {
+        "value": "接続を1つ以上選択してください。",
+        "location": "Access Review tab → Status line under the header: error when no connection is checked."
+      },
+      "reviewer_required": {
+        "value": "決定する前に名前を入力してください。",
+        "location": "Access Review tab → Status line under the header: error when a decision is made without a reviewer name."
+      },
+      "accept_name_required": {
+        "value": "承認する前に名前を入力してください。",
+        "location": "Access Review tab → Status line under the header: error when a limit is accepted without a name."
+      },
+      "accept_reason_required": {
+        "value": "理由を入力してください。名前とともにレポートに記載されます。",
+        "location": "Access Review tab → Status line under the header: error when another server is accepted without a reason."
+      },
+      "accept_tick_group": {
+        "value": "承認するグループにチェックを入れてください。",
+        "location": "Access Review tab → Status line under the header: error when the accept button for unread directory groups is clicked with no group ticked."
+      },
+      "selection_required": {
+        "value": "先に行を選択してください。",
+        "location": "Access Review tab → Status line under the header: error when a decision is made with no rows selected."
+      },
+      "decision_failed": {
+        "value": "決定を記録できませんでした: {error}",
+        "location": "Access Review tab → Status line under the header: error when a decision could not be recorded."
+      },
+      "collect_failed": {
+        "value": "アクセス権を収集できませんでした: {error}",
+        "location": "Access Review tab → Status line under the header: error when the collection could not start."
+      },
+      "library_failed": {
+        "value": "保存済みのレビューを利用できません: {error}",
+        "location": "Access Review tab → Status line under the header: error when the saved reviews on this computer cannot be read or changed."
+      },
+      "file_failed": {
+        "value": "{file}: {error}",
+        "location": "Access Review tab → Status line under the header: error when a chosen file cannot be read or written."
+      },
+      "file_altered": {
+        "value": "このレビューは保存後に変更されているため、開きませんでした。",
+        "location": "Access Review tab → Status line under the header: error when a review no longer matches its own hash."
+      },
+      "sheet_failed": {
+        "value": "{file} からは何もインポートされませんでした: {error}",
+        "location": "Access Review tab → Status line under the header: error when a filled-in spreadsheet has bad rows."
+      },
+      "evidence_failed": {
+        "value": "証跡フォルダーを作成できませんでした: {error}",
+        "location": "Access Review tab → Status line under the header: error when the evidence folder could not be written."
       }
     }
   },

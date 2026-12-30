@@ -301,6 +301,7 @@ impl SecurityAdapter for ClickHouseSecurityAdapter {
                     if let (Some(member), Some(role)) = (cell_str(row, 0), cell_str(row, 1)) {
                         let member_is_role = cell_bool_flag(row, 4);
                         snap.memberships.push(Membership {
+                            grantor: None,
                             member: NativeId::new(member),
                             role: NativeId::new(role),
                             options: MembershipOptions {
@@ -1298,6 +1299,7 @@ mod tests {
 
     fn member(s: &mut SecuritySnapshot, m: &str, r: &str, default_active: bool) {
         s.memberships.push(Membership {
+            grantor: None,
             member: NativeId::new(m),
             role: NativeId::new(r),
             options: MembershipOptions {

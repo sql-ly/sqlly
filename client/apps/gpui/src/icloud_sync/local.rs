@@ -148,6 +148,8 @@ pub fn connection_payload(profile: &ConnectionProfile) -> Option<Value> {
     let mut value = serde_json::to_value(profile).ok()?;
     if let Value::Object(map) = &mut value {
         map.remove("status");
+        // Which files AI may read is up to the person at each Mac.
+        map.remove("ai_may_read_files");
     }
     secrets::scrub(&mut value);
     // Belt and braces: a value that still holds a secret never leaves.
@@ -582,6 +584,7 @@ fn upsert_connection(data: &mut ConnectionStoreData, id: &str, payload: &Value) 
     if crate::connection::is_provisioned(&profile) {
         return false;
     }
+    profile.ai_may_read_files = local.is_some_and(|own| own.ai_may_read_files);
     match index {
         Some(i) => {
             profile.status = data.profiles[i].status.clone();

@@ -21,6 +21,8 @@ use std::collections::HashSet;
 
 use sqlly_core::{ConnectionProfile, StudioResult};
 use sqlly_intel::intellisense::{ClickedRole, NavigationTarget};
+use sqlly_intel::metadata::column_properties::LostProperty;
+use sqlly_intel::metadata::ddl::hidden_type_note;
 use sqlly_lang::sqlmodel::{ConnectionKind, DatabaseType, Dialect};
 
 use crate::alter::script::comments::{
@@ -42,6 +44,9 @@ pub struct CreateScript {
     /// Foreign keys moved to `ALTER TABLE … ADD CONSTRAINT` after the creates
     /// because they close a dependency cycle.
     pub deferred_foreign_keys: usize,
+    /// Tables written from the catalog because the stored definition that the
+    /// engine keeps could not be read: they lack what the catalog leaves out.
+    pub rebuilt: Vec<String>,
 }
 
 /// Engines whose CREATE script is rendered from catalog snapshots (and can add
@@ -186,6 +191,21 @@ fn column_line(
             if let Some(g) = generated {
                 let persisted = if g.stored { " PERSISTED" } else { "" };
                 return format!("{name} AS {}{persisted}", paren(&g.expression));
+            }
+            if extras.is_some_and(|e| e.type_hidden) {
+                s.push_str(hidden_type_note(&col.data_type));
+            }
+            if let Some(lost) = extras.and_then(|e| e.lost_on_alter) {
+                let what = match lost {
+                    LostProperty::Masked => {
+                        "SQL Server masks this column; the script leaves the mask out"
+                    }
+                    LostProperty::Sparse => "the column is sparse; the script leaves that out",
+                    LostProperty::Unknown => {
+                        "could not read whether the column is masked or sparse; the script names neither"
+                    }
+                };
+                warnings.push(format!("{}.{}: {what}", snapshot.table, col.name));
             }
             if let Some(collation) = extras.and_then(|e| e.collation.as_deref()) {
                 if tds::is_collation_name(collation) {
@@ -381,6 +401,7 @@ pub fn render_create_tables(
     let mut warnings = Vec::new();
     let in_set: HashSet<String> = ordered.iter().map(snapshot_key).collect();
     let mut created: HashSet<String> = HashSet::new();
+    let mut rebuilt = Vec::new();
     let mut post = PostCreate::default();
     let mut sql = String::new();
     let family = db.family();
@@ -417,6 +438,7 @@ pub fn render_create_tables(
             Some(text) => sql.push_str(&text),
             None => {
                 if family == Dialect::MySql {
+                    rebuilt.push(key.clone());
                     warnings.push(format!(
                         "{key}: SHOW CREATE TABLE was unavailable, so this table is rebuilt from the catalog (character sets, collations, CHECK constraints, and table options are not included)"
                     ));
@@ -455,6 +477,7 @@ pub fn render_create_tables(
         warnings,
         tables_scripted: ordered.len(),
         deferred_foreign_keys: post.deferred.len(),
+        rebuilt,
     }
 }
 
@@ -824,6 +847,7 @@ pub async fn script_tables_as_create(
     let mut body = String::new();
     let mut scripted = 0;
     let mut deferred = 0;
+    let mut rebuilt = Vec::new();
     if renders_from_snapshot(db) {
         let mut snapshots = Vec::new();
         for key in &order.order {
@@ -845,6 +869,7 @@ pub async fn script_tables_as_create(
         warnings.extend(rendered.warnings);
         scripted = rendered.tables_scripted;
         deferred = rendered.deferred_foreign_keys;
+        rebuilt = rendered.rebuilt;
         body.push_str(&rendered.sql);
     } else {
         for key in &order.order {
@@ -903,6 +928,7 @@ pub async fn script_tables_as_create(
         warnings,
         tables_scripted: scripted,
         deferred_foreign_keys: deferred,
+        rebuilt,
     })
 }
 
@@ -1528,6 +1554,34 @@ mod tests {
             "{}",
             script.sql
         );
+    }
+
+    #[test]
+    fn sql_server_says_where_a_type_is_not_the_columns_own() {
+        let mut t = customers();
+        t.columns.push(col("phone", "varchar(20)", true));
+        t.column_extras
+            .insert("phone".into(), extras(|e| e.type_hidden = true));
+        let script = render_create_tables(DatabaseType::SqlServer, &[t], &HashSet::new());
+        let line = "[phone] varchar(20) /* built-in type: your login cannot see this column's alias type */ NULL";
+        assert!(script.sql.contains(line), "{}", script.sql);
+    }
+
+    #[test]
+    fn sql_server_says_what_a_new_table_does_not_take_over() {
+        let written = |lost: Option<LostProperty>| {
+            let mut t = customers();
+            t.columns.push(col("phone", "varchar(20)", true));
+            t.column_extras
+                .insert("phone".into(), extras(|e| e.lost_on_alter = lost));
+            let script = render_create_tables(DatabaseType::SqlServer, &[t], &HashSet::new());
+            assert!(script.sql.contains("[phone] varchar(20) NULL"));
+            script.warnings.join("\n")
+        };
+        assert!(!written(None).contains("phone"));
+        assert!(written(Some(LostProperty::Masked)).contains("leaves the mask out"));
+        assert!(written(Some(LostProperty::Sparse)).contains("is sparse"));
+        assert!(written(Some(LostProperty::Unknown)).contains("could not read"));
     }
 
     // Regression: https://github.com/jakob/Postico/issues/778

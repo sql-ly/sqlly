@@ -342,15 +342,28 @@ impl LanceIoBackend for NativeIoBackend {
         )
         .map_err(ManagementError::from_lance)?;
         let mapping = inspection.identity_mapping();
-        let schema = inspection.suggested_schema.clone();
-        let reviewed = inspection
-            .review(ImportReview {
-                table: request.table.clone(),
-                schema,
-                mapping,
-                rejection_policy: RejectionPolicy::QuarantineRows,
-            })
+        let review = |schema| {
+            inspection
+                .clone()
+                .review(ImportReview {
+                    table: request.table.clone(),
+                    schema,
+                    mapping: mapping.clone(),
+                    rejection_policy: RejectionPolicy::QuarantineRows,
+                })
+                .map_err(ManagementError::from_lance)
+        };
+        let schema = inspection
+            .schema_with_vectors(&cancellation)
             .map_err(ManagementError::from_lance)?;
+        let mut reviewed = review(schema)?;
+        // Imports started before vector columns were recognized kept them as text.
+        if let Some(run_id) = &run_id
+            && !transfer::review_matches_run(&reviewed, run_id)
+                .map_err(ManagementError::from_lance)?
+        {
+            reviewed = review(inspection.suggested_schema.clone())?;
+        }
         let options = ChunkedImportOptions::default();
         let report = match run_id {
             None => {

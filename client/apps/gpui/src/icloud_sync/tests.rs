@@ -188,6 +188,29 @@ fn a_synced_connection_carries_no_secret_of_any_kind() {
 }
 
 #[test]
+fn files_for_ai_stay_a_choice_of_each_mac() {
+    let cloud = tempfile::tempdir().unwrap();
+    let (mac_a, mac_b) = (Mac::new(), Mac::new());
+    let mut profile = secret_laden_profile("lake", keychain_ref());
+    profile.ai_may_read_files = true;
+    let id = profile.id.0;
+    mac_a.store.add(profile);
+    mac_a.sync(cloud.path(), 1_000);
+    assert!(!read_cloud_text(cloud.path()).contains("ai_may_read_files"));
+    mac_b.sync(cloud.path(), 2_000);
+    let mut arrived = mac_b.store.get(id).unwrap();
+    assert!(!arrived.ai_may_read_files);
+
+    arrived.name = "renamed".into();
+    mac_b.store.update(id, arrived);
+    mac_b.sync(cloud.path(), 3_000);
+    mac_a.sync(cloud.path(), 4_000);
+    let back = mac_a.store.get(id).unwrap();
+    assert_eq!(back.name, "renamed");
+    assert!(back.ai_may_read_files);
+}
+
+#[test]
 fn an_in_memory_password_never_reaches_icloud() {
     let cloud = tempfile::tempdir().unwrap();
     let mac = Mac::new();

@@ -744,6 +744,41 @@ fn a_damaged_trust_file_is_reported_and_left_alone(cx: &mut TestAppContext) {
     );
 }
 
+/// A slot can name a file that its connection does not open. The driver goes
+/// by the connection, so the cell would run on another file than it says.
+#[gpui::test]
+fn a_cell_does_not_run_on_another_file_than_it_names(cx: &mut TestAppContext) {
+    use crate::connection::ConnectionStore;
+    let _root = AutosaveRoot::new();
+    let mut profile =
+        ConnectionStore::create_sql_login("Shop", "/data/shop.db", 0, None, "", "", true, false);
+    profile.database_type = DatabaseType::Sqlite;
+    let id = profile.id.0.to_string();
+    ConnectionStore::global().add(profile);
+    let mut own = choice(&id, "Shop", ConnectionEnvironment::Dev);
+    own.database_type = DatabaseType::Sqlite;
+
+    for (database, runs) in [
+        (Some("/data/other.db"), false),
+        (Some("/data/shop.db"), true),
+        (Some("main"), true),
+        (None, true),
+    ] {
+        let mut model = sql_cells(&["SELECT 1"]);
+        model
+            .connection_refs
+            .push(slot("shop", Some(&id), "Shop", database));
+        trust_here(&model);
+        let (view, cx) = open(cx, model, NotebookOpening::File);
+        view.update(cx, |nb, _| nb.choices.push(own.clone()));
+        let asked = view.read_with(cx, |nb, _| nb.run_request("cell_1"));
+        assert_eq!(asked.is_ok(), runs, "{database:?}: {asked:?}");
+        if let Err(said) = asked {
+            assert!(said.contains("/data/other.db"), "{said}");
+        }
+    }
+}
+
 #[gpui::test]
 fn missing_connections_are_remapped_to_local_profiles(cx: &mut TestAppContext) {
     let _root = AutosaveRoot::new();

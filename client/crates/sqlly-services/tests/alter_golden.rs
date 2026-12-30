@@ -1,5 +1,6 @@
 //! Whole-script golden tests for the structure editor generators.
 
+use sqlly_intel::metadata::column_properties::LostProperty;
 use sqlly_lang::sqlmodel::DatabaseType;
 use sqlly_services::alter::{
     ColumnDef, ColumnExtras, DependentView, DraftColumn, ForeignKeyDef, IndexDef, MysqlAlgorithm,
@@ -99,6 +100,15 @@ fn index_def(
         filter: filter.map(str::to_string),
         method: method.map(str::to_string),
         fillfactor,
+    }
+}
+
+/// `draft` of the people table with what MySQL's `SHOW CREATE TABLE` says.
+fn with_mysql_ddl(draft: &TableDraft) -> TableDraft {
+    let ddl = "CREATE TABLE `people` (\n  `id` int NOT NULL AUTO_INCREMENT,\n  `name` varchar(50) NOT NULL,\n  `email` varchar(100) DEFAULT '',\n  `org_id` int DEFAULT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB\n";
+    TableDraft {
+        source_ddl: Some(ddl.into()),
+        ..draft.clone()
     }
 }
 
@@ -231,7 +241,7 @@ fn golden_mysql_people() {
     let script = render(
         DatabaseType::MySql,
         &snapshot,
-        &draft,
+        &with_mysql_ddl(&draft),
         &set,
         &RenderOptions::default(),
     )
@@ -251,7 +261,14 @@ fn golden_mysql_people_instant_algorithm() {
         mysql_lock: None,
         pg_using: Default::default(),
     };
-    let script = render(DatabaseType::MySql, &snapshot, &draft, &set, &opts).expect("render");
+    let script = render(
+        DatabaseType::MySql,
+        &snapshot,
+        &with_mysql_ddl(&draft),
+        &set,
+        &opts,
+    )
+    .expect("render");
     assert!(script.sql.contains("ALGORITHM=INSTANT"));
     assert_golden_eq(&script.sql, EXPECTED_MYSQL_INSTANT);
 }
@@ -343,7 +360,7 @@ fn golden_index_options_mysql() {
     let script = render(
         DatabaseType::MySql,
         &snapshot,
-        &draft,
+        &with_mysql_ddl(&draft),
         &set,
         &RenderOptions::default(),
     )
@@ -433,7 +450,7 @@ fn golden_dependent_views_mysql() {
     let script = render(
         DatabaseType::MySql,
         &snapshot,
-        &draft,
+        &with_mysql_ddl(&draft),
         &set,
         &RenderOptions::default(),
     )
@@ -950,6 +967,67 @@ fn unreadable_descriptions_refuse_edits_and_rebuilds_keep_the_engine_comment() {
     );
 }
 
+/// A MODIFY or CHANGE replaces the whole definition. Without the current one
+/// nothing says what gets lost, so there is no script at all.
+#[test]
+fn mysql_writes_no_script_without_the_current_definition() {
+    let without_qty: String = ORDERS_DDL
+        .split_inclusive('\n')
+        .filter(|line| !line.contains("`qty`"))
+        .collect();
+    type Edit = fn(&mut TableDraft);
+    let edits: [Edit; 5] = [
+        |draft| draft.columns[3].def.data_type = "bigint".into(),
+        |draft| draft.columns[3].def.nullable = true,
+        |draft| draft.columns[3].def.default = Some("0".into()),
+        |draft| {
+            draft.columns[3].def.name = "quantity".into();
+            let text = draft.column_comments.remove("qty").unwrap();
+            draft.column_comments.insert("quantity".into(), text);
+        },
+        |draft| {
+            draft.columns[3].def.name = "quantity".into();
+            draft.column_comments.remove("qty");
+            draft
+                .column_comments
+                .insert("quantity".into(), "units ordered".into());
+            draft.indexes.push(index_def(
+                "IX_quantity",
+                vec!["quantity"],
+                false,
+                None,
+                None,
+                None,
+            ));
+        },
+    ];
+    for db in [DatabaseType::MySql, DatabaseType::MariaDb] {
+        for ddl in [None, Some(without_qty.clone())] {
+            let mut snapshot = orders_snapshot();
+            snapshot.stored_table_ddl = ddl;
+            for edit in edits {
+                let mut draft = orders_draft(&snapshot);
+                edit(&mut draft);
+                let set = diff(&snapshot, &draft);
+                let refused = render(db, &snapshot, &draft, &set, &RenderOptions::default())
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    refused.contains("definition of column qty could not be read"),
+                    "{refused}"
+                );
+            }
+            // What rebuilds no column needs no definition.
+            let mut draft = orders_draft(&snapshot);
+            draft
+                .indexes
+                .push(index_def("IX_qty", vec!["qty"], false, None, None, None));
+            let sql = render_mysql(&snapshot, &draft);
+            assert!(sql.contains("ADD INDEX `IX_qty` (`qty`)"), "{sql}");
+        }
+    }
+}
+
 #[test]
 fn sql_server_description_edit_refused_when_descriptions_unreadable() {
     let mut snapshot = people_snapshot();
@@ -1037,7 +1115,7 @@ fn write_golden_fixtures() {
     let mysql = render(
         DatabaseType::MySql,
         &snapshot,
-        &draft,
+        &with_mysql_ddl(&draft),
         &set,
         &RenderOptions::default(),
     )
@@ -1046,7 +1124,7 @@ fn write_golden_fixtures() {
     let mysql_instant = render(
         DatabaseType::MySql,
         &snapshot,
-        &draft,
+        &with_mysql_ddl(&draft),
         &set,
         &RenderOptions {
             mysql_algorithm: Some(MysqlAlgorithm::Instant),
@@ -1127,7 +1205,7 @@ fn write_golden_fixtures() {
     let index_mysql = render(
         DatabaseType::MySql,
         &snapshot,
-        &mysql_draft,
+        &with_mysql_ddl(&mysql_draft),
         &mysql_set,
         &RenderOptions::default(),
     )
@@ -1187,7 +1265,7 @@ fn write_golden_fixtures() {
     let views_mysql = render(
         DatabaseType::MySql,
         &views_snapshot,
-        &views_draft,
+        &with_mysql_ddl(&views_draft),
         &views_set,
         &RenderOptions::default(),
     )
@@ -1264,6 +1342,77 @@ fn assert_alter_golden(actual: &str, file: &str) {
         .join(file);
     let matches = sqlly_testkit::GoldenTest::compare(actual, &path).expect("read golden");
     assert!(matches, "{file} differs from:\n{actual}");
+}
+
+/// SQL Server: `ALTER COLUMN` removes a mask and `SPARSE` when it does not
+/// repeat them, so there is no script then, nor when neither is known.
+#[test]
+fn sql_server_writes_no_script_that_would_remove_a_mask_or_sparse() {
+    let lost = [
+        (None, ""),
+        (
+            Some(LostProperty::Masked),
+            "services.alter.errors.mssql_column_masked",
+        ),
+        (
+            Some(LostProperty::Sparse),
+            "services.alter.errors.mssql_column_sparse",
+        ),
+        (
+            Some(LostProperty::Unknown),
+            "services.alter.errors.mssql_column_unreadable",
+        ),
+    ];
+    type Edit = fn(&mut ColumnDef);
+    let edits: [(Edit, bool); 5] = [
+        (|c| c.data_type = "nvarchar(300)".into(), true),
+        (|c| c.nullable = !c.nullable, true),
+        (
+            |c| {
+                c.name = "mail".into();
+                c.data_type = "nvarchar(300)".into();
+            },
+            true,
+        ),
+        (|c| c.name = "mail".into(), false),
+        (|c| c.default = Some("N'none'".into()), false),
+    ];
+    for (lost, key) in lost {
+        for (edit, restates) in edits {
+            let mut snapshot = people_snapshot();
+            let name = snapshot.columns[2].name.clone();
+            snapshot.column_extras.insert(
+                name.clone(),
+                ColumnExtras {
+                    lost_on_alter: lost,
+                    ..ColumnExtras::default()
+                },
+            );
+            let mut draft = people_draft(&snapshot);
+            let unchanged = |def: &ColumnDef| DraftColumn {
+                origin: Some(def.name.clone()),
+                def: def.clone(),
+            };
+            draft.columns = snapshot.columns.iter().map(unchanged).collect();
+            edit(&mut draft.columns[2].def);
+            let set = diff(&snapshot, &draft);
+            let script = render(
+                DatabaseType::SqlServer,
+                &snapshot,
+                &draft,
+                &set,
+                &RenderOptions::default(),
+            );
+            if restates && lost.is_some() {
+                let message = script.expect_err("refused").message();
+                assert_eq!(message.key(), Some(key));
+                assert!(message.to_string().contains(&name), "{message}");
+            } else {
+                let sql = script.expect("render").sql;
+                assert_eq!(sql.contains(" ALTER COLUMN "), restates, "{sql}");
+            }
+        }
+    }
 }
 
 /// SQL Server: `ALTER COLUMN` without `COLLATE` resets a column to the

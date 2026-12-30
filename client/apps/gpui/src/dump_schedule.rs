@@ -34,9 +34,13 @@ pub fn prune_after_run(
     schedule: &DumpSchedule,
     report: &sqlly_services::DumpReport,
 ) -> Vec<std::path::PathBuf> {
-    if report.cancelled || !report.incomplete.is_empty() {
+    if !report.is_complete() {
         return Vec::new();
     }
+    let prefix = name_prefix(schedule);
+    sqlly_services::safe_output::remove_leftovers_of(&schedule.output_dir, |name| {
+        name.starts_with(&prefix) && owned_output_shape(name, schedule).is_some()
+    });
     apply_retention(&schedule.output_dir, schedule, schedule.retention)
 }
 
@@ -48,33 +52,33 @@ pub struct RunOutcome {
     pub message: String,
 }
 
-pub fn run_outcome(
-    report: &sqlly_services::DumpReport,
-    output: &std::path::Path,
-    kind: &str,
-    database: &str,
-) -> RunOutcome {
+pub fn run_outcome(report: &sqlly_services::DumpReport, kind: &str, database: &str) -> RunOutcome {
     use crate::app::StatusLevel;
     use crate::localization::format;
-    let path = output.display().to_string();
+    let path = report.saved_to.as_ref().map(|path| path.display());
+    let path = path.map(|path| path.to_string()).unwrap_or_default();
     let run = [("kind", kind), ("database", database)];
     let (level, result, message) = if report.cancelled {
         (
             StatusLevel::Info,
-            format("shell.tools.schedule_result_cancelled", &[("path", &path)]),
+            crate::localization::text("shell.tools.schedule_result_cancelled"),
             format("shell.tools.schedule_cancelled", &run),
         )
-    } else if !report.incomplete.is_empty() {
-        let tables = report.incomplete.join(", ");
+    } else if !report.is_complete() {
+        let objects = report.gaps().join(", ");
         (
             StatusLevel::Error,
             format(
                 "shell.tools.schedule_result_incomplete",
-                &[("tables", &tables), ("path", &path)],
+                &[("objects", &objects), ("path", &path)],
             ),
             format(
                 "shell.tools.schedule_incomplete",
-                &[("kind", kind), ("database", database), ("tables", &tables)],
+                &[
+                    ("kind", kind),
+                    ("database", database),
+                    ("objects", &objects),
+                ],
             ),
         )
     } else {
@@ -268,13 +272,55 @@ mod tests {
         assert!(left.contains(&run_name(&s, 5)), "newest run is kept");
     }
 
+    /// Incomplete runs have names of their own, and never push a complete
+    /// copy out.
+    #[test]
+    fn retention_counts_incomplete_files_apart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut s = schedule(Cadence::Daily, None);
+        s.output_dir = dir.path().to_path_buf();
+        s.retention = 2;
+        let incomplete = |day| run_name(&s, day).replace(".sql", ".incomplete.sql");
+        for day in [1, 2] {
+            touch(dir.path(), &run_name(&s, day));
+        }
+        for day in [3, 4, 5] {
+            touch(dir.path(), &incomplete(day));
+        }
+        // With a number, because the name was taken.
+        let second = run_name(&s, 3).replace(".sql", ".incomplete-2.sql");
+        touch(dir.path(), &second);
+        let own = run_name(&s, 3).replace(".sql", ".incomplete-mine.sql");
+        touch(dir.path(), &own);
+        let crashed = format!(
+            ".{}.sqlly-{}.part",
+            run_name(&s, 1),
+            uuid::Uuid::new_v4().simple()
+        );
+        touch(dir.path(), &crashed);
+        touch(dir.path(), &run_name(&s, 6));
+        prune_after_run(&s, &report());
+        let mut expected = vec![
+            crashed,
+            own,
+            run_name(&s, 2),
+            incomplete(4),
+            incomplete(5),
+            run_name(&s, 6),
+        ];
+        expected.sort();
+        assert_eq!(names(dir.path()), expected);
+    }
+
     fn report() -> sqlly_services::DumpReport {
         sqlly_services::DumpReport {
             files: Vec::new(),
+            saved_to: Some("sales.sql".into()),
             rows_written: 7,
             bytes_written: 0,
             warnings: Vec::new(),
             incomplete: Vec::new(),
+            missing_definitions: Vec::new(),
             elapsed_ms: 0,
             cancelled: false,
         }
@@ -293,6 +339,9 @@ mod tests {
         run.incomplete = vec!["dbo.orders".into()];
         assert!(prune_after_run(&s, &run).is_empty());
         run.incomplete.clear();
+        run.missing_definitions = vec!["dbo.totals".into()];
+        assert!(prune_after_run(&s, &run).is_empty());
+        run.missing_definitions.clear();
         run.cancelled = true;
         assert!(prune_after_run(&s, &run).is_empty());
         assert_eq!(names(dir.path()).len(), 2);
@@ -304,24 +353,25 @@ mod tests {
     #[test]
     fn an_incomplete_scheduled_dump_is_an_error_and_warnings_are_kept() {
         use crate::app::StatusLevel;
-        let output = std::path::Path::new("sales.sql");
-        let outcome = |report| run_outcome(&report, output, "dump", "Sales");
+        let outcome = |report| run_outcome(&report, "dump", "Sales");
         let whole = outcome(report());
         assert_eq!(whole.level, StatusLevel::Success);
         let mut run = report();
-        run.warnings = vec![sqlly_core::DisplayMessage::raw("no view definition")];
+        run.warnings = vec![sqlly_core::DisplayMessage::raw("no foreign keys")];
         let warned = outcome(run.clone());
         assert_eq!(warned.level, StatusLevel::Success);
         assert!(
-            warned.result.contains("no view definition"),
+            warned.result.contains("no foreign keys"),
             "{}",
             warned.result
         );
         run.incomplete = vec!["dbo.orders".into()];
+        run.missing_definitions = vec!["dbo.totals".into()];
         let cut_off = outcome(run);
         assert_eq!(cut_off.level, StatusLevel::Error);
         for text in [&cut_off.result, &cut_off.message] {
             assert!(text.contains("dbo.orders"), "{text}");
+            assert!(text.contains("dbo.totals"), "{text}");
         }
     }
 

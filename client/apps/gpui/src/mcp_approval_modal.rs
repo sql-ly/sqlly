@@ -50,6 +50,37 @@ pub enum McpApprovalModalEvent {
 
 impl EventEmitter<McpApprovalModalEvent> for McpApprovalModalView {}
 
+/// What the window says about a trial run: how it ended, then what that means
+/// for the data.
+fn simulation_texts(sim: &WriteSimulationResult) -> Vec<String> {
+    if let Some(error) = &sim.error {
+        let failed =
+            crate::localization::format("mcp.approval.simulation_error", &[("error", error)]);
+        // Without `supported` nothing was sent.
+        let unconfirmed = (sim.supported && !sim.rolled_back)
+            .then(|| crate::localization::text("mcp.approval.simulation_unconfirmed_note"));
+        return std::iter::once(failed).chain(unconfirmed).collect();
+    }
+    if !sim.supported {
+        return vec![crate::localization::text(
+            "mcp.approval.simulation_unsupported",
+        )];
+    }
+    let duration = sim.duration_ms.to_string();
+    let summary = match sim.affected_rows {
+        Some(rows) => crate::localization::format(
+            "mcp.approval.simulation_affected_rows",
+            &[("rows", &rows.to_string()), ("duration_ms", &duration)],
+        ),
+        None => crate::localization::format(
+            "mcp.approval.simulation_succeeded_unknown_rows",
+            &[("duration_ms", &duration)],
+        ),
+    };
+    let note = crate::localization::text("mcp.approval.simulation_rolled_back_note");
+    vec![summary, note]
+}
+
 /// Compute an initial blast-radius risk tier (`Low` / `Medium` / `High`) and
 /// optional target table name from the SQL statement shape.
 pub fn assess_blast_radius(db: DatabaseType, sql: &str) -> (ImpactRisk, Option<String>) {
@@ -303,6 +334,11 @@ impl McpApprovalModalView {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn simulation_shown(&self) -> Option<Vec<String>> {
+        self.simulation.as_ref().map(simulation_texts)
+    }
+
     pub fn proposal_id(&self) -> Uuid {
         self.proposal_id
     }
@@ -399,7 +435,8 @@ impl McpApprovalModalView {
                 ));
         };
 
-        if let Some(err) = &sim.error {
+        let texts = simulation_texts(sim);
+        if sim.error.is_some() {
             return div()
                 .p(px(s(8.0)))
                 .rounded(px(s(5.0)))
@@ -408,42 +445,37 @@ impl McpApprovalModalView {
                 .bg(Theme::bg())
                 .text_size(px(Theme::font_size_ratio(0.80)))
                 .text_color(Theme::error())
-                .child(crate::localization::format(
-                    "mcp.approval.simulation_error",
-                    &[("error", err)],
-                ));
+                .flex()
+                .flex_col()
+                .gap(px(s(6.0)))
+                .children(texts.into_iter().map(|text| div().child(text)));
         }
 
         if !sim.supported {
             return div()
                 .text_size(px(Theme::font_size_ratio(0.80)))
                 .text_color(Theme::text_dim())
-                .child(crate::localization::text(
-                    "mcp.approval.simulation_unsupported",
-                ));
+                .children(texts);
         }
 
-        let summary = match sim.affected_rows {
-            Some(rows) => crate::localization::format(
-                "mcp.approval.simulation_affected_rows",
-                &[
-                    ("rows", &rows.to_string()),
-                    ("duration_ms", &sim.duration_ms.to_string()),
-                ],
-            ),
-            None => crate::localization::format(
-                "mcp.approval.simulation_succeeded_unknown_rows",
-                &[("duration_ms", &sim.duration_ms.to_string())],
-            ),
-        };
-
-        let mut container = div().flex().flex_col().gap(px(s(6.0))).child(
-            div()
-                .text_size(px(Theme::font_size_ratio(0.82)))
-                .text_color(Theme::success())
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .child(summary),
-        );
+        let mut texts = texts.into_iter();
+        let mut container = div()
+            .flex()
+            .flex_col()
+            .gap(px(s(6.0)))
+            .child(
+                div()
+                    .text_size(px(Theme::font_size_ratio(0.82)))
+                    .text_color(Theme::success())
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .children(texts.next()),
+            )
+            .children(texts.map(|note| {
+                div()
+                    .text_size(px(Theme::font_size_ratio(0.80)))
+                    .text_color(Theme::text_dim())
+                    .child(note)
+            }));
 
         if !sim.sample_rows.is_empty() {
             let header = sim.sample_columns.join(" | ");
@@ -755,6 +787,75 @@ mod tests {
             assess_blast_radius(DatabaseType::Postgres, "TRUNCATE TABLE audit_tmp"),
             (ImpactRisk::High, Some("audit_tmp".into()))
         );
+    }
+
+    /// The window has one text, which it shows and which it approves. For a
+    /// change in parentheses that is the whole statement, at high risk where
+    /// a part has no WHERE, whatever the rest of it looks like.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[gpui::test]
+    fn a_statement_with_a_change_inside_is_shown_whole(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let sql = "SELECT 0;\nWITH a AS (\n  DELETE FROM t RETURNING id\n)\nUPDATE u SET x = 1 WHERE id = 1;";
+        for sql in [sql, sql.trim_start_matches("SELECT 0;\n")] {
+            for db in [
+                DatabaseType::Postgres,
+                DatabaseType::SqlServer,
+                DatabaseType::DuckDb,
+                DatabaseType::LibSql,
+            ] {
+                let proposal = sqlly_services::mcp::proposals::new_proposal_with_client(
+                    sqlly_services::mcp::proposals::ProposalKind::Write,
+                    Uuid::new_v4(),
+                    None,
+                    Some(sql.to_string()),
+                    None,
+                );
+                // As it comes from the MCP server, through its file.
+                let stored = serde_json::to_string(&proposal).unwrap();
+                let proposal: Proposal = serde_json::from_str(&stored).unwrap();
+                let (view, cx) = cx.add_window_view(|window, cx| {
+                    McpApprovalModalView::new(&proposal, "c".into(), db, false, window, cx)
+                });
+                view.read_with(cx, |view, _| {
+                    assert_eq!(view.sql, sql, "{db:?}");
+                    assert_eq!(view.blast_radius, ImpactRisk::High, "{db:?}");
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_trial_run_is_shown_with_what_it_means_for_the_data() {
+        let text = |key: &str| -> String {
+            match key {
+                "rolled back" => {
+                    crate::localization::text("mcp.approval.simulation_rolled_back_note")
+                }
+                _ => crate::localization::text("mcp.approval.simulation_unconfirmed_note"),
+            }
+        };
+        let mut sim = WriteSimulationResult {
+            supported: true,
+            rolled_back: true,
+            affected_rows: Some(3),
+            error: None,
+            sample_columns: Vec::new(),
+            sample_rows: Vec::new(),
+            notes: Vec::new(),
+            duration_ms: 1,
+        };
+        assert_eq!(simulation_texts(&sim)[1..], [text("rolled back")]);
+        sim.affected_rows = None;
+        assert_eq!(simulation_texts(&sim)[1..], [text("rolled back")]);
+        sim.rolled_back = false;
+        sim.error = Some("the connection was lost".into());
+        let shown = simulation_texts(&sim);
+        assert!(shown[0].contains("the connection was lost"), "{shown:?}");
+        assert_eq!(shown[1..], [text("unconfirmed")]);
+        // Nothing was sent.
+        sim.supported = false;
+        assert_eq!(simulation_texts(&sim).len(), 1);
     }
 
     #[test]

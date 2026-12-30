@@ -8,8 +8,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use sqlly_core::connection::{ProxyHop, ProxyKind, TransportChain, TunnelProfile};
 use sqlly_core::saved_tunnel::install_tunnel_resolver;
 use sqlly_core::{ConnectionProfile, DatabaseType, SecretProvider, SecretRef};
+use sqlly_services::access_review::{
+    CollectOptions, CollectTarget, DatabaseChoice, Notice, collect, server_address,
+};
 use sqlly_services::datacompare::proof::doubt::connection_key;
 use sqlly_services::masked_copy::session::Session;
+use sqlly_services::security_simulator::CancelToken;
 use sqlly_services::transfer::sink::open_sink;
 use uuid::Uuid;
 
@@ -113,6 +117,29 @@ async fn a_picked_connection_is_reached_through_its_saved_tunnel_or_not_at_all()
             proxy.load(Ordering::SeqCst) >= before + 2,
             "{database_type:?}"
         );
+
+        let before = proxy.load(Ordering::SeqCst);
+        // A copy of the hops on the connection may be older than the saved tunnel.
+        let mut stale = target.clone();
+        stale.transport = through(1);
+        let review = collect(
+            sqlly_services::Services::new().queries.as_ref(),
+            &[CollectTarget {
+                profile: stale,
+                databases: DatabaseChoice::All,
+            }],
+            &CollectOptions::default(),
+            &CancelToken::new(),
+            &|_| {},
+        )
+        .await
+        .expect("a review that says the server could not be read");
+        assert!(proxy.load(Ordering::SeqCst) > before, "{database_type:?}");
+        assert!(review.is_incomplete());
+        assert_eq!(
+            review.servers[0].address,
+            format!("127.0.0.1:{direct_port} via proxy 127.0.0.1:{proxy_port}")
+        );
     }
     assert_eq!(
         direct.load(Ordering::SeqCst),
@@ -122,6 +149,7 @@ async fn a_picked_connection_is_reached_through_its_saved_tunnel_or_not_at_all()
 
     // An accepted point does not follow the connection to another server.
     let accepted = connection_key(&target);
+    let reviewed = server_address(&target);
     assert_eq!(accepted, connection_key(&target));
     install_tunnel_resolver(Arc::new(|id| {
         Ok(Some(TunnelProfile {
@@ -131,4 +159,31 @@ async fn a_picked_connection_is_reached_through_its_saved_tunnel_or_not_at_all()
         }))
     }));
     assert_ne!(accepted, connection_key(&target));
+    assert_ne!(reviewed, server_address(&target));
+
+    // Edited after the review began: the new way is never taken.
+    let before = proxy.load(Ordering::SeqCst);
+    let review = collect(
+        sqlly_services::Services::new().queries.as_ref(),
+        &[CollectTarget {
+            profile: target.clone(),
+            databases: DatabaseChoice::All,
+        }],
+        &CollectOptions::default(),
+        &CancelToken::new(),
+        &|_| {
+            install_tunnel_resolver(Arc::new(move |id| {
+                Ok(Some(TunnelProfile {
+                    id,
+                    name: "bastion".into(),
+                    chain: through(proxy_port),
+                }))
+            }));
+        },
+    )
+    .await
+    .expect("a review that says why the server was not read");
+    assert_eq!(proxy.load(Ordering::SeqCst), before);
+    assert!(review.is_incomplete());
+    assert_eq!(review.scopes[0].reasons, [Notice::TunnelChanged]);
 }

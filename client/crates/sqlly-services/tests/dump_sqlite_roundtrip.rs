@@ -136,3 +136,49 @@ async fn sqlite_structure_dump_restores_into_an_empty_file() {
         "{script}"
     );
 }
+
+/// The catalog reads only the connection's own file. An attached one must not
+/// bring that file's tables in a second time, nor lend them its name.
+#[tokio::test]
+async fn an_attached_file_is_neither_exported_nor_doubles_the_main_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = Services::new();
+    let archive = sqlite_profile(&dir.path().join("archive.db"));
+    run(&services, &archive, "CREATE TABLE old_orders (id INTEGER)")
+        .await
+        .unwrap();
+    let mut shop = sqlite_profile(&dir.path().join("shop.db"));
+    run(&services, &shop, "CREATE TABLE orders (id INTEGER)")
+        .await
+        .unwrap();
+    run(&services, &shop, "INSERT INTO orders VALUES (4711)")
+        .await
+        .unwrap();
+    shop.startup_sql = Some(format!(
+        "ATTACH '{}' AS archive",
+        dir.path().join("archive.db").display()
+    ));
+
+    let output = dir.path().join("shop.sql");
+    let dump = async |database: &str| {
+        run_database_dump(
+            &services,
+            &shop,
+            database,
+            &output,
+            &DumpOptions::default(),
+            Arc::new(AtomicBool::new(false)),
+            &mut |_| {},
+        )
+        .await
+    };
+    let refused = dump("archive").await.unwrap_err().to_string();
+    assert!(refused.contains("“archive” is attached"), "{refused}");
+    assert!(!output.exists());
+
+    let report = dump("main").await.unwrap();
+    assert_eq!(report.rows_written, 1);
+    let script = std::fs::read_to_string(&output).unwrap();
+    assert_eq!(script.matches("CREATE TABLE").count(), 1, "{script}");
+    assert_eq!(script.matches("4711").count(), 1, "{script}");
+}

@@ -7,6 +7,8 @@ use sqlly_core::DatabaseType;
 
 #[path = "trace_cases.rs"]
 pub(crate) mod cases;
+#[path = "trace_engine_tests.rs"]
+mod engine_tests;
 use cases::{HARMLESS, LEAKS, reads_of_a_masked_column};
 
 /// Statements with one column, `x`, that name the table `users` in a string.

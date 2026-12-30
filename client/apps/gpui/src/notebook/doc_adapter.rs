@@ -879,9 +879,12 @@ impl ShellDoc {
         if let Some(slot) = self
             .doc
             .connection_refs
-            .iter()
+            .iter_mut()
             .find(|s| s.profile_id.as_deref() == Some(choice.profile_id.as_str()))
         {
+            if is_one_file(choice) {
+                slot.database = choice.database.clone();
+            }
             return slot.id.clone();
         }
         let taken = |id: &str, refs: &[ConnectionRef]| refs.iter().any(|s| s.id == id);
@@ -901,6 +904,7 @@ impl ShellDoc {
         if self.doc.cell(id).is_none() {
             return false;
         }
+        let before = self.doc.connection_refs.clone();
         let slot = match choice {
             Some(choice) => {
                 if self.doc.connection_refs.is_empty()
@@ -913,9 +917,14 @@ impl ShellDoc {
             }
             None => None,
         };
+        let moved = self.doc.connection_refs != before;
         match self.doc.cell_mut(id) {
             Some(cell) if cell.connection_ref != slot => {
                 cell.connection_ref = slot;
+                self.invalidate();
+                true
+            }
+            _ if moved => {
                 self.invalidate();
                 true
             }
@@ -992,7 +1001,8 @@ impl ShellDoc {
         };
         slot.profile_id = Some(choice.profile_id.clone());
         slot.label = choice.label.clone();
-        if slot.database.is_none() {
+        // The name of a database carries over, and the path of a file does not.
+        if slot.database.is_none() || is_one_file(choice) {
             slot.database = choice.database.clone();
         }
         self.invalidate();
@@ -1789,6 +1799,14 @@ impl ShellDoc {
     }
 }
 
+/// Whether the connection is one file, which its profile names.
+fn is_one_file(choice: &ConnectionChoice) -> bool {
+    matches!(
+        choice.database_type.connection_kind(),
+        sqlly_core::ConnectionKind::SqliteFile | sqlly_core::ConnectionKind::DuckDbFile
+    )
+}
+
 fn slot_ref(id: &str, choice: &ConnectionChoice) -> ConnectionRef {
     choice.to_ref(id)
 }
@@ -2137,6 +2155,19 @@ mod tests {
         let slot = d.effective_connection("c1").unwrap();
         assert_eq!(slot.profile_id.as_deref(), Some("other"));
         assert_eq!(slot.database.as_deref(), Some("Sales"));
+
+        // Theirs was a file that is not here.
+        let mut local = choice("local", "Local");
+        local.database_type = DatabaseType::Sqlite;
+        d.model_mut().connection_refs[0].database = Some("/theirs/sales.db".into());
+        d.remap_connection("wh", &local);
+        assert_eq!(d.effective_connection("c1").unwrap().database, None);
+        // Picking the same connection again takes the file it has now.
+        d.model_mut().connection_refs[0].database = Some("/old/sales.db".into());
+        d.model_mut().cells[0].connection_ref = Some("wh".into());
+        assert!(d.set_cell_connection("c1", Some(local.clone())));
+        assert_eq!(d.effective_connection("c1").unwrap().database, None);
+        assert!(!d.set_cell_connection("c1", Some(local)));
     }
 
     #[test]

@@ -571,7 +571,7 @@ pub async fn run_script<R: Read + Send>(
             // outside the script's transaction and settings.
             if pinned && queries.script_session_lost(profile, &options.session_key) {
                 stopped_on_error = true;
-                notices.push(connection_lost());
+                notices.push(session_over(queries, profile, options));
                 if std::mem::take(&mut in_transaction) {
                     transaction_result = ScriptTransaction::RolledBack;
                 }
@@ -787,7 +787,7 @@ pub async fn run_script<R: Read + Send>(
         let lost = queries.script_session_lost(profile, &options.session_key);
         if lost && !cancelled && !notices.iter().any(is_connection_lost_notice) {
             stopped_on_error = true;
-            notices.push(connection_lost());
+            notices.push(session_over(queries, profile, options));
         }
         let mut commit = None;
         if in_transaction {
@@ -819,7 +819,7 @@ pub async fn run_script<R: Read + Send>(
                     Err(_) => {
                         keep = false;
                         stopped_on_error = true;
-                        notices.push(connection_lost());
+                        notices.push(session_over(queries, profile, options));
                     }
                 }
             }
@@ -1027,8 +1027,27 @@ fn connection_lost() -> DisplayMessage {
     )
 }
 
+fn stopped_at_time_limit() -> DisplayMessage {
+    DisplayMessage::new(
+        "services.script_runner.stopped_at_time_limit",
+        "Stopped: the time limit ran out just as a statement ended, so that statement may have been carried out. SQLly closed the connection, and the server rolls back what was not committed.",
+    )
+}
+
+fn session_over(
+    queries: &dyn QueryExecutor,
+    profile: &ConnectionProfile,
+    options: &ScriptRunOptions,
+) -> DisplayMessage {
+    if queries.script_session_let_go(profile, &options.session_key) {
+        stopped_at_time_limit()
+    } else {
+        connection_lost()
+    }
+}
+
 fn is_connection_lost_notice(notice: &DisplayMessage) -> bool {
-    *notice == connection_lost()
+    *notice == connection_lost() || *notice == stopped_at_time_limit()
 }
 
 fn transaction_ended(line: u32) -> DisplayMessage {

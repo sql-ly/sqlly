@@ -23,6 +23,8 @@
 
 mod ai_cache;
 mod embeddings;
+#[cfg(not(target_arch = "wasm32"))]
+mod files;
 mod maintenance;
 mod objects;
 mod relationships;
@@ -33,6 +35,8 @@ mod sync;
 
 pub use ai_cache::{AiCacheStatus, NukeAiDataReport, StoredObjectCard};
 pub use embeddings::EmbeddingObjectMeta;
+#[cfg(not(target_arch = "wasm32"))]
+pub use files::{CatalogFiles, stored_catalog_files};
 pub use maintenance::{MaintenanceOptions, MaintenanceReport};
 pub use objects::{StoredObject, ValidationIndexRow};
 pub use relationships::{NeighborDirection, NeighborEdge, StoredRelationship};
@@ -52,6 +56,9 @@ use schema::{
 #[cfg(not(target_arch = "wasm32"))]
 use schema::{back_up_corrupt_catalog, is_corrupt_catalog_error};
 use search::ensure_search_index;
+
+/// The folder below a catalog root that holds the catalog files.
+const CATALOGS_FOLDER: &str = "Catalogs";
 
 /// Errors that can arise talking to the catalog store.
 #[derive(Debug, Error)]
@@ -121,7 +128,9 @@ impl CatalogScope {
             }
             _ => sanitize(&self.connection_fingerprint),
         };
-        self.root.join("Catalogs").join(format!("{stem}.sqlite"))
+        self.root
+            .join(CATALOGS_FOLDER)
+            .join(format!("{stem}.sqlite"))
     }
 }
 

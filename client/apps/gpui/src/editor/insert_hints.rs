@@ -9,7 +9,7 @@ use sqlly_core::ObjectKind;
 use sqlly_intel::intellisense::CompletionCatalog;
 use sqlly_intel::query::tokenizer::{Token, TokenKind, tokenize};
 
-use super::statements::statement_spans_for;
+use super::statements::{statement_spans_for, with_nested_changes};
 
 /// One inlay: paint `label` immediately before the value expression that
 /// starts at byte `offset` (offset is into the text passed to the function).
@@ -44,7 +44,8 @@ pub(super) fn insert_hints_for_buffer(
         return Vec::new();
     }
     let mut out = Vec::new();
-    for span in statement_spans_for(content, dialect) {
+    let spans = statement_spans_for(content, dialect);
+    for (span, _) in with_nested_changes(content, dialect, spans) {
         if span.end <= span.start || span.end > content.len() {
             continue;
         }

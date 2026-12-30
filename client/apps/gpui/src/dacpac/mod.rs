@@ -814,7 +814,13 @@ impl DacpacDialog {
             kind,
             cancel: cancel.clone(),
         });
-        let future = work(service, cancel, Progress(self.log.clone()));
+        let running = matches!(kind, JobKind::Publish | JobKind::ImportBacpac)
+            .then(|| crate::quit_question::begin_job("explorer.dacpac.title", cx));
+        let job = work(service, cancel, Progress(self.log.clone()));
+        let future = async move {
+            let _running = running;
+            job.await
+        };
         crate::tool_dialog::run_async_service(cx, future, move |this, outcome, cx| {
             this.job = None;
             match outcome {
