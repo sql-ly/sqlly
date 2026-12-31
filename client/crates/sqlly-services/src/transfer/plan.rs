@@ -266,7 +266,7 @@ pub(super) fn rollback_of(engine: DatabaseType, mode: TransferMode, pre: &[Strin
         // No targets of a transfer.
         Db2 | Access | Snowflake | Spanner | Teradata | Informix | Databricks | SapHana | Redis
         | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb | Lance | LanceDb
-        | Kusto | BigQuery => Rollback::Nothing,
+        | Kusto | BigQuery | AnalysisServices => Rollback::Nothing,
     }
 }
 

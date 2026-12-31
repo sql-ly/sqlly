@@ -227,7 +227,26 @@ pub(crate) fn database_extra_folders(
     folders
 }
 
+/// How a database's objects are grouped. A semantic model has no schemas, so
+/// its tables are listed directly whatever the preference says.
+fn schema_display(
+    prefs: &crate::preferences::DataModelPreferences,
+    db: DatabaseType,
+) -> crate::preferences::SchemaDisplayMode {
+    if db.is_dax() {
+        crate::preferences::SchemaDisplayMode::FlatPrefixed
+    } else {
+        prefs.schema_display
+    }
+}
+
 fn object_folders_for_db(node_id: &str, child_depth: usize, db: DatabaseType) -> Vec<TreeNode> {
+    if db.is_dax() {
+        // Tables hold everything a model has: its columns and measures.
+        let mut folders = object_type_folders(node_id, child_depth);
+        folders.retain(|node| matches!(node.kind, NodeKind::TablesFolder));
+        return folders;
+    }
     if db.is_lance() {
         let mut folders: Vec<_> = object_type_folders(node_id, child_depth)
             .into_iter()
@@ -237,6 +256,9 @@ fn object_folders_for_db(node_id: &str, child_depth: usize, db: DatabaseType) ->
             node.set_localized_title(|| crate::localization::text("lance.explorer.tables_folder"));
         }
         return folders;
+    }
+    if db.is_kql() {
+        return super::kusto::object_folders(node_id, child_depth);
     }
     let mut folders = object_type_folders(node_id, child_depth);
     folders.extend(database_extra_folders(node_id, child_depth, db));
@@ -327,6 +349,7 @@ fn lists_schema_entries(kind: &NodeKind) -> bool {
             | NodeKind::EventsFolder
             | NodeKind::PackagesFolder
             | NodeKind::ExternalTablesFolder
+            | NodeKind::KustoFolder { .. }
             | NodeKind::DatabaseTriggersFolder
     )
 }
@@ -570,6 +593,12 @@ async fn load_children_unfiltered(
         )
         .await;
     }
+    if db_type.is_kql()
+        && let Some(children) =
+            super::kusto::load_children(services, profile, kind, node_id, child_depth).await
+    {
+        return children;
+    }
     match kind {
         NodeKind::Server { .. } => {
             // Connect on demand and list databases as this server's children.
@@ -578,31 +607,34 @@ async fn load_children_unfiltered(
                 .list_databases(profile)
                 .await
                 .map_err(|e| e.to_string())?;
-            let make_db = |name: String, depth: usize| {
-                TreeNode::new(
-                    format!("{node_id}:db:{}", escape_id_segment(&name)),
-                    name.clone(),
-                    NodeKind::Database(name),
+            let make_db = |db: sqlly_core::DatabaseSummary, depth: usize| {
+                let mut node = TreeNode::new(
+                    format!("{node_id}:db:{}", escape_id_segment(&db.name)),
+                    db.name.clone(),
+                    NodeKind::Database(db.name),
                     depth,
-                )
+                );
+                if db_type.is_kql() {
+                    node.detail = super::kusto::access_mode(&db.state);
+                }
+                node
             };
             let is_system = |name: &str| is_system_database(name, db_type);
             match prefs.system_databases {
-                SystemDatabasePlacement::Inline => Ok(dbs
-                    .into_iter()
-                    .map(|db| make_db(db.name, child_depth))
-                    .collect()),
+                SystemDatabasePlacement::Inline => {
+                    Ok(dbs.into_iter().map(|db| make_db(db, child_depth)).collect())
+                }
                 SystemDatabasePlacement::Hidden => Ok(dbs
                     .into_iter()
                     .filter(|db| !is_system(&db.name))
-                    .map(|db| make_db(db.name, child_depth))
+                    .map(|db| make_db(db, child_depth))
                     .collect()),
                 SystemDatabasePlacement::Folder => {
                     let (system, user): (Vec<_>, Vec<_>) =
                         dbs.into_iter().partition(|db| is_system(&db.name));
                     let mut children: Vec<TreeNode> = user
                         .into_iter()
-                        .map(|db| make_db(db.name, child_depth))
+                        .map(|db| make_db(db, child_depth))
                         .collect();
                     if !system.is_empty() {
                         let mut folder = TreeNode::new(
@@ -616,7 +648,7 @@ async fn load_children_unfiltered(
                         folder.load_state = LoadState::Loaded;
                         folder.children = system
                             .into_iter()
-                            .map(|db| make_db(db.name, child_depth + 1))
+                            .map(|db| make_db(db, child_depth + 1))
                             .collect();
                         children.push(folder);
                     }
@@ -640,7 +672,7 @@ async fn load_children_unfiltered(
             )
             .await
         }
-        NodeKind::Database(db_name) => match prefs.schema_display {
+        NodeKind::Database(db_name) => match schema_display(&prefs, db_type) {
             SchemaDisplayMode::FlatPrefixed => {
                 let mut folders = object_folders_for_db(node_id, child_depth, db_type);
                 if db_type == DatabaseType::LanceDb
@@ -772,7 +804,7 @@ async fn load_children_unfiltered(
                 node_id,
                 tables,
                 child_depth,
-                schema_scope.is_some(),
+                schema_scope.is_some() || db_type.is_dax(),
             ))
         }
         NodeKind::PartitionsFolder { schema, table } => {
@@ -1483,6 +1515,9 @@ async fn load_children_unfiltered(
                     })
                     .collect()
             };
+            if db_type.is_dax() {
+                return Ok(children);
+            }
             // Folders trail the columns: columns are the everyday drill-down,
             // and a table with no indexes still shows both folders (their own
             // loads report the emptiness instead of hiding it here).
@@ -2188,7 +2223,7 @@ fn build_hydrated_db_children_inner(
 ) -> Vec<TreeNode> {
     use crate::preferences::{GeneralSchemaPlacement, SchemaDisplayMode, SystemSchemaPlacement};
     let child_depth = db_depth + 1;
-    match prefs.schema_display {
+    match schema_display(&prefs, db_type) {
         SchemaDisplayMode::FlatPrefixed => {
             let mut folders = object_folders_for_db(db_node_id, child_depth, db_type);
             for folder in &mut folders {
@@ -2354,9 +2389,19 @@ pub(crate) fn fill_folder_from_snapshot(
     }
     let node_id = folder.id.clone();
     let child_depth = folder.depth + 1;
-    let scoped = schema_scope.is_some();
-    let matviews_in_own_folder = db_type.supports_feature(DbFeature::MaterializedViews)
-        && db_type != DatabaseType::CockroachDb;
+    // A Kusto database has no schemas, and neither has a model:
+    // the row already stands under it.
+    let scoped = schema_scope.is_some() || db_type.is_kql() || db_type.is_dax();
+    let matviews_in_own_folder = db_type.is_kql()
+        || db_type.supports_feature(DbFeature::MaterializedViews)
+            && db_type != DatabaseType::CockroachDb;
+    // The snapshot does not know Kusto's folders. Its names are enough for
+    // the explorer's filter; the first expand still lists from the cluster.
+    let filled = if db_type.is_kql() {
+        LoadState::Unloaded
+    } else {
+        LoadState::Loaded
+    };
 
     let mut entries: Vec<(
         String,
@@ -2399,7 +2444,7 @@ pub(crate) fn fill_folder_from_snapshot(
     let mut children: Vec<TreeNode> = Vec::new();
     // Programmability keeps its lazy Types folder ahead of the routine rows,
     // exactly like the server-loaded layout.
-    if matches!(folder.kind, NodeKind::ProgrammabilityFolder) {
+    if matches!(folder.kind, NodeKind::ProgrammabilityFolder) && !db_type.is_kql() {
         children.push(TreeNode::new(
             format!("{node_id}:types"),
             crate::localization::text("explorer.schema_tree.types_folder"),
@@ -2434,7 +2479,7 @@ pub(crate) fn fill_folder_from_snapshot(
                 )
             })
             .collect();
-        folder.load_state = LoadState::Loaded;
+        folder.load_state = filled;
         return;
     }
     for (schema, name, entry) in entries {
@@ -2463,7 +2508,7 @@ pub(crate) fn fill_folder_from_snapshot(
         });
     }
     folder.children = children;
-    folder.load_state = LoadState::Loaded;
+    folder.load_state = filled;
 }
 
 /// Column node detail string in the lazy loader's format
@@ -2589,6 +2634,11 @@ pub(crate) fn hydrated_table_node_for_db(
     );
     if let Some(body) = entry.table() {
         let mut children = hydrated_column_nodes(&id, &body.columns, depth + 1);
+        if db_type.is_kql() || db_type.is_dax() {
+            node.children = children;
+            node.load_state = LoadState::Loaded;
+            return node;
+        }
         children.push(TreeNode::new(
             format!("{id}:indexes"),
             crate::localization::text("explorer.schema_tree.indexes_folder"),
@@ -2793,6 +2843,13 @@ pub(crate) fn merge_hydrated_children(existing: &mut TreeNode, hydrated: Vec<Tre
     }
     for h in hydrated {
         if let Some(e) = existing.children.iter_mut().find(|c| c.id == h.id) {
+            // A level built unloaded on purpose stays so, with new children.
+            if matches!(h.load_state, LoadState::Unloaded) && !h.children.is_empty() {
+                if matches!(e.load_state, LoadState::Unloaded) {
+                    e.children = h.children;
+                }
+                continue;
+            }
             merge_hydrated_children(e, h.children);
         }
     }

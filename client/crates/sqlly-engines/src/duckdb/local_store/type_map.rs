@@ -153,7 +153,7 @@ impl TypeFamily {
             Kusto => TypeFamily::Kusto,
             Db2 | Snowflake | BigQuery | Spanner | Teradata | Informix | Databricks | SapHana
             | Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb | Lance
-            | LanceDb => TypeFamily::Generic,
+            | LanceDb | AnalysisServices => TypeFamily::Generic,
         }
     }
 }

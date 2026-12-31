@@ -1411,7 +1411,12 @@ impl McpHost {
                     profile.database = Some(database);
                 }
                 let tables = self.table_rules(&self.load_policy(), &profile);
-                self.check_sql_tables_allowed(&tables, &profile, sql).await?;
+                if profile.database_type.is_kql() {
+                    let database = profile.database.as_deref().unwrap_or_default();
+                    super::kusto::check_proposed_tables(&tables, database, sql)?;
+                } else {
+                    self.check_sql_tables_allowed(&tables, &profile, sql).await?;
+                }
                 self.hand_to_app(ProposalKind::Results, connection, database, |proposal| {
                     let store = self.load_store()?;
                     let profile = resolve_connection(&store, connection)?;
@@ -1455,7 +1460,7 @@ impl McpHost {
 fn speaks_sql(engine: DatabaseType) -> bool {
     !matches!(
         engine.connection_kind(),
-        ConnectionKind::Resp | ConnectionKind::KustoHttp
+        ConnectionKind::Resp | ConnectionKind::KustoHttp | ConnectionKind::AnalysisServicesHttp
     )
 }
 

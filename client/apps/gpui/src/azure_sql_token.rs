@@ -57,7 +57,14 @@ pub struct EntraSqlTokenProvider {
     keyring: crate::azure_keyring::KeyringTokenCacheStore,
     registry: crate::azure_registry::EntraAccountRegistryStore,
     cache: SqlTokenCache,
+    #[cfg(test)]
+    held: HeldSignIns,
 }
+
+/// Sign-ins a test answers by hand, oldest first.
+#[cfg(test)]
+type HeldSignIns =
+    Rc<RefCell<std::collections::VecDeque<tokio::sync::oneshot::Receiver<SqlTokenOutcome>>>>;
 
 impl EntraSqlTokenProvider {
     pub fn new(
@@ -70,6 +77,8 @@ impl EntraSqlTokenProvider {
             keyring,
             registry,
             cache: Rc::new(RefCell::new(HashMap::new())),
+            #[cfg(test)]
+            held: Default::default(),
         }
     }
 
@@ -105,6 +114,15 @@ impl EntraSqlTokenProvider {
         binding: &EntraAccountBinding,
         scope: &str,
     ) -> SqlTokenOutcome {
+        #[cfg(test)]
+        {
+            let held = self.held.borrow_mut().pop_front();
+            if let Some(answer) = held {
+                return answer
+                    .await
+                    .unwrap_or(SqlTokenOutcome::Failed("dropped".to_string()));
+            }
+        }
         let cache_key = scoped_cache_key(&binding.account_id, scope);
         if let Some((access_token, expires_at)) = self.cached(&cache_key) {
             return SqlTokenOutcome::Token {
@@ -272,10 +290,26 @@ pub async fn resolve_scoped_access_token(
     account_id: &EntraAccountId,
     scope: &str,
 ) -> SqlTokenOutcome {
+    if sqlly_core::kusto_endpoint::national_cloud_of_scope(scope).is_some() {
+        return SqlTokenOutcome::Failed(crate::localization::text(
+            "connections.kusto.browser_other_cloud",
+        ));
+    }
     let profile = match registry.find(account_id) {
         Some(p) => p,
         None => return SqlTokenOutcome::AccountNotRegistered,
     };
+    if let Some(minted) =
+        crate::entra_credential_flow::token_for_account(&transport, &keyring, &profile, scope).await
+    {
+        return match minted {
+            Ok((access_token, expires_at)) => SqlTokenOutcome::Token {
+                access_token,
+                expires_at,
+            },
+            Err(message) => SqlTokenOutcome::Failed(message),
+        };
+    }
     let tenant_id = profile.tenant_id.clone();
     let cache_ref = profile.token_cache_ref.clone();
 
@@ -298,6 +332,13 @@ pub async fn resolve_scoped_access_token(
 
 #[cfg(test)]
 impl EntraSqlTokenProvider {
+    /// The next sign-in waits for the returned sender.
+    pub(crate) fn hold_next(&self) -> tokio::sync::oneshot::Sender<SqlTokenOutcome> {
+        let (answer, held) = tokio::sync::oneshot::channel();
+        self.held.borrow_mut().push_back(held);
+        answer
+    }
+
     fn cache_insert_for_test(
         &self,
         account_id: &str,

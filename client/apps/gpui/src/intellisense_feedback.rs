@@ -108,7 +108,7 @@ pub fn feedback_upload() -> FeedbackUpload {
 /// with it. Bump when the signed fields change.
 pub const SIGNING_SCHEME: &str = "sqlly-feedback-v1";
 
-/// One suggestion exactly as it appeared in the popup.
+/// One suggestion as it appeared in the popup; values only as a placeholder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SuggestionSnapshot {
@@ -378,6 +378,15 @@ impl FeedbackSnapshot {
         if let Some(revealed) = self.kql_revealed.clone() {
             self.kql = Some(revealed);
         }
+    }
+
+    /// Redacts the text around the cursor by the rules of the tab's database,
+    /// so that quoted names stay where they are names.
+    pub fn set_engine(&mut self, engine: sqlly_core::DatabaseType) {
+        let raw = &self.unredacted_sql;
+        let text = format!("{}{}", raw.before_cursor, raw.after_cursor);
+        (self.sql_before_cursor, self.sql_after_cursor) =
+            sqlly_core::redact_query_split(&text, raw.before_cursor.len(), Some(engine));
     }
 
     /// Marks the report as coming from a Kusto tab: the KQL block (masked
@@ -946,13 +955,21 @@ pub fn capture_with_full_catalog(
     let cursor = clamp_to_char_boundary(sql, cursor.min(sql.len()));
     let suggestions: Vec<SuggestionSnapshot> = completions
         .iter()
-        .map(|item| SuggestionSnapshot {
-            label: item.label.clone(),
-            insert_text: item.insert_text.clone(),
-            kind: format!("{:?}", item.kind).to_ascii_lowercase(),
-            source: format!("{:?}", item.source).to_ascii_lowercase(),
-            score: item.score,
-            detail: item.detail.clone(),
+        .map(|item| {
+            // A value may have been looked up in the database: that it was
+            // offered is reported, not what it says.
+            let text = |text: &str| match item.kind {
+                CompletionKind::Value => sqlly_intel::kql::feedback::LOOKED_UP_VALUE.to_string(),
+                _ => text.to_string(),
+            };
+            SuggestionSnapshot {
+                label: text(&item.label),
+                insert_text: text(&item.insert_text),
+                kind: format!("{:?}", item.kind).to_ascii_lowercase(),
+                source: format!("{:?}", item.source).to_ascii_lowercase(),
+                score: item.score,
+                detail: text(&item.detail),
+            }
         })
         .collect();
 
@@ -961,7 +978,12 @@ pub fn capture_with_full_catalog(
     let popup_image_png = render_popup_png(&suggestions, selected_index)
         .map(|png| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png));
 
-    let suggestion_labels: Vec<String> = suggestions.iter().map(|s| s.label.clone()).collect();
+    // Values name no object of the catalog.
+    let suggestion_labels: Vec<String> = completions
+        .iter()
+        .filter(|item| item.kind != CompletionKind::Value)
+        .map(|item| item.label.clone())
+        .collect();
     let total_objects = catalog.objects.len();
     let required = suggestion_backing_objects(sql, cursor, completions, catalog);
     let (objects, include_all) =
@@ -969,6 +991,9 @@ pub fn capture_with_full_catalog(
     let objects_kept = objects.len();
 
     let fk_chains = fk_chains_from(&objects, catalog);
+
+    // The editor names the database afterwards (`set_engine`).
+    let (sql_before_cursor, sql_after_cursor) = sqlly_core::redact_query_split(sql, cursor, None);
 
     FeedbackSnapshot {
         // v4: catalog objects carry foreignKeys / incomingForeignKeys.
@@ -984,8 +1009,8 @@ pub fn capture_with_full_catalog(
         captured_at: chrono::Utc::now(),
         app_version: APP_VERSION.to_string(),
         platform: platform_name().to_string(),
-        sql_before_cursor: redact_sql(&sql[..cursor]),
-        sql_after_cursor: redact_sql(&sql[cursor..]),
+        sql_before_cursor,
+        sql_after_cursor,
         cursor,
         replace_start,
         selected_index,
@@ -1648,6 +1673,31 @@ mod tests {
         assert!(!snapshot.sql_before_cursor.contains("hunter2"));
         assert!(!snapshot.sql_after_cursor.contains("hunter2"));
         assert_eq!(snapshot.version, 8);
+    }
+
+    #[test]
+    fn a_cursor_inside_a_value_sends_no_part_of_it() {
+        let sql = "SELECT \"Name\" FROM dbo.Users WHERE a = 'hunter2' AND b = 'hunter3'";
+        let cursor = sql.find("ter2").unwrap();
+        let mut snapshot = capture(
+            sql,
+            cursor,
+            &[],
+            0,
+            0,
+            &IntelliSenseRuleConfig::default(),
+            &CompletionCatalog::default(),
+            &[],
+            None,
+            false,
+        );
+        for _ in 0..2 {
+            let json = String::from_utf8(snapshot.to_json_bytes()).unwrap();
+            assert!(!json.contains("ter2") && !json.contains("ter3"), "{json}");
+            snapshot.set_engine(sqlly_core::DatabaseType::SqlServer);
+        }
+        assert!(snapshot.sql_before_cursor.contains("\"Name\""));
+        assert_eq!(snapshot.sql_after_cursor, " AND b = '<redacted>'");
     }
 
     #[test]

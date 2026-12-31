@@ -189,6 +189,8 @@ pub struct ReadOnlyChip {
     pub unlocked_remaining: Option<String>,
     /// Changes go through approved requests here; no timed unlock applies.
     pub approved_changes_only: bool,
+    /// The client or project without an entry, if that is the reason.
+    pub unknown_group: Option<String>,
 }
 
 impl ReadOnlyChip {
@@ -402,14 +404,16 @@ pub fn resolve_with_identities(
         })
     };
 
+    // A window opened before a rename shows the new name.
+    let (client, project) = crate::connection::ConnectionStore::global().group_names(p);
     StatusBarState {
         connection,
         client: identify(
-            StatusBarBadge::from_optional(p.client.as_deref()),
+            StatusBarBadge::from_optional(client.as_deref()),
             ServerGroupingMode::ByClient,
         ),
         project: identify(
-            StatusBarBadge::from_optional(p.project.as_deref()),
+            StatusBarBadge::from_optional(project.as_deref()),
             ServerGroupingMode::ByProject,
         ),
         environment: identify(
@@ -476,6 +480,7 @@ pub fn resolve_read_only_chip(
         return Some(ReadOnlyChip {
             unlocked_remaining: None,
             approved_changes_only: true,
+            unknown_group: None,
         });
     }
     if !effective.only_allow_select {
@@ -494,6 +499,7 @@ pub fn resolve_read_only_chip(
     Some(ReadOnlyChip {
         unlocked_remaining,
         approved_changes_only: false,
+        unknown_group: Some(store.unknown_groups(profile).join(", ")).filter(|n| !n.is_empty()),
     })
 }
 
@@ -1516,7 +1522,15 @@ fn render_kql_language_badge() -> impl IntoElement {
 }
 
 fn render_read_only_badge(chip: &ReadOnlyChip) -> impl IntoElement {
-    chip_frame(READ_ONLY_CHIP_TONE).child(chip.label())
+    let tooltip = chip.unknown_group.as_deref().map(|names| {
+        crate::localization::format("status_bar.read_only.unknown_group", &[("names", names)])
+    });
+    chip_frame(READ_ONLY_CHIP_TONE)
+        .id("status-read-only")
+        .when_some(tooltip, |chip, tooltip| {
+            chip.app_tooltip(move |_window, cx| crate::app::tooltip_view(tooltip.clone(), cx))
+        })
+        .child(chip.label())
 }
 
 #[allow(dead_code)]

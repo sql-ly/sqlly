@@ -34,12 +34,18 @@ mod chosen_key;
 pub(crate) mod errors;
 mod introspect;
 pub(crate) mod not_editable;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod one_row;
 pub mod oracle_sql;
+#[cfg(not(target_arch = "wasm32"))]
+mod other_database;
 mod replace;
 #[cfg(not(target_arch = "wasm32"))]
 mod service;
 mod sql;
 pub(crate) mod staged;
+#[cfg(not(target_arch = "wasm32"))]
+mod triggers;
 mod types;
 
 pub use chosen_key::{
@@ -48,6 +54,7 @@ pub use chosen_key::{
 };
 pub(crate) use chosen_key::{many_rows_outcome, resolve_or_ask};
 pub use errors::for_chosen_key as rolled_back_for_chosen_key;
+pub use errors::{may_be_saved, save_unsure};
 pub(crate) use introspect::LoadedTable;
 pub use introspect::{
     DescribeColumn, FkColumnRow, IncomingFkColumnRow, Provenance, analyze_provenance,

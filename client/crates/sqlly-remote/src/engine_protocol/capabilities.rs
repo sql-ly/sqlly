@@ -42,6 +42,11 @@ pub const CAPABILITY_ROW_EDIT_FK_LABELS: &str = "row_edit.fk_labels";
 /// save. Older engines reject it as an unknown `row_edit` op.
 pub const CAPABILITY_ROW_EDIT_APPLY_BATCH: &str = "row_edit.apply_batch";
 
+/// A failed write of `row_edit` has the code `maybe_saved` if the engine does
+/// not know whether it was saved, so any other code means that it was not.
+/// Older engines have the code of a refusal for both.
+pub const CAPABILITY_ROW_EDIT_UNSURE_SAVES: &str = "row_edit.unsure_saves";
+
 /// `execute_query` accepts the trailing options word (see
 /// [`crate::engine_protocol::layouts::encode_execute_query_with_options`]) and
 /// honors [`crate::engine_protocol::EXECUTE_QUERY_OPTION_CELL_PREVIEWS`]:
@@ -226,6 +231,20 @@ mod tests {
         assert_eq!(&body[..4], &7u32.to_le_bytes());
         let mut legacy = BinaryReader::new(&body);
         assert_eq!(legacy.read_u32_le("protocol_version").unwrap(), 7);
+    }
+
+    /// A client that is older than the engine knows none of its new names.
+    #[test]
+    fn a_name_the_client_does_not_know_changes_nothing_else() {
+        let known = [
+            CAPABILITY_ROW_EDIT_SERVER_EXPRESSIONS,
+            CAPABILITY_ROW_EDIT_FK_LABELS,
+        ];
+        let names = [known[0], "row_edit.of_a_later_version", known[1]];
+        let info = decode_ready_body(&encode_ready_body(2, &names).unwrap()).unwrap();
+        assert_eq!(info.protocol_version, 2);
+        assert!(known.iter().all(|name| info.capabilities.supports(name)));
+        assert_eq!(info.capabilities.iter().count(), 3);
     }
 
     #[test]

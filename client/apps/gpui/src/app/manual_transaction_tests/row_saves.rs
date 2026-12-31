@@ -10,12 +10,15 @@ use super::agent_tabs::{Desk, pin};
 use super::notebook::settle;
 use super::*;
 use crate::connection::{ClientEntity, ConnectionStore, SafetyFeatures};
+use crate::pending_changes::SaveEnd;
 
 /// Takes every batch, whatever the rules are, and notes where it was sent.
 #[derive(Default)]
 pub(super) struct Rows(
     pub(super) Mutex<Vec<StagedBatch>>,
     pub(super) Mutex<Vec<super::agent_tabs::Pin>>,
+    /// Holds the next answer back until it is known how the save ended.
+    pub(super) Mutex<Option<tokio::sync::oneshot::Receiver<SaveEnd>>>,
 );
 
 /// `dbo.<table>` with the key `id` and the text `a`, in this order. They were
@@ -59,9 +62,19 @@ pub(super) fn session_of(
     }
 }
 
+/// What the service answers for rows of another database.
+pub(super) const FROM_ELSEWHERE: &str = "this result reads from another database, sales";
+
 /// The table is the last word of the statement.
 fn opened(request: RowEditOpenRequest) -> StudioResult<RowEditOpenOutcome> {
     let table = request.sql.rsplit(' ').next().expect("a table");
+    if table.starts_with("sales.") {
+        return Ok(RowEditOpenOutcome::NotEditable {
+            reason: FROM_ELSEWHERE.into(),
+            message: None,
+            key_choice: None,
+        });
+    }
     let swapped = request.sql.contains("a, id");
     let selected = if swapped { ["a", "id"] } else { ["id", "a"] };
     if table.starts_with("heap") && request.chosen_keys.is_empty() {
@@ -110,10 +123,11 @@ impl RowEditingService for Rows {
     }
     async fn update_row(
         &self,
-        _: &ConnectionProfile,
+        profile: &ConnectionProfile,
         _: UpdateRowRequest,
     ) -> StudioResult<UpdateRowOutcome> {
-        unused()
+        self.1.lock().unwrap().push(pin(profile));
+        Ok(UpdateRowOutcome::NoChanges)
     }
     async fn fk_search(
         &self,
@@ -157,45 +171,50 @@ impl RowEditingService for Rows {
     ) -> StudioResult<BatchOutcome> {
         self.1.lock().unwrap().push(pin(profile));
         self.0.lock().unwrap().push(request.batch);
-        Ok(BatchOutcome::Committed { statements: 1 })
+        let held = self.2.lock().unwrap().take();
+        let end = match held {
+            Some(held) => held.await.expect("an answer"),
+            None => SaveEnd::Saved,
+        };
+        match end {
+            SaveEnd::Saved => Ok(BatchOutcome::Committed { statements: 1 }),
+            SaveEnd::NotSaved => Err(StudioError::Other("no room left".into())),
+            SaveEnd::Unknown => Err(save_unsure(&StudioError::Connection("closed".into()))),
+        }
     }
 }
 
-fn change(what: &str) -> StagedBatch {
-    let target = TableTarget {
-        schema: "dbo".into(),
-        table: "t".into(),
-    };
-    let cell = |value| vec![("a".to_string(), CellValue::I64(value))];
-    let op = match what {
-        "paste" => StagedOp::Insert(InsertRowRequest {
-            target: target.clone(),
-            values: cell(2),
-            expressions: Vec::new(),
-        }),
-        "delete" => StagedOp::Delete {
-            request: DeleteRowRequest {
-                target: target.clone(),
-                key: cell(1),
-                rowversion: None,
-                original_values: cell(1),
-            },
-            original_row: cell(1),
-        },
-        _ => StagedOp::Update(UpdateRowRequest {
-            target: target.clone(),
-            key: cell(1),
-            rowversion: None,
-            changes: cell(2),
-            original_values: cell(1),
-            expressions: Vec::new(),
-        }),
-    };
-    StagedBatch {
-        target: Some(target),
-        key_columns: vec!["a".into()],
-        ops: vec![op],
+/// `server` for statements, `editing` for rows.
+pub(super) fn services_of(
+    server: Arc<dyn QueryExecutor>,
+    editing: Arc<Rows>,
+) -> crate::service_router::ServiceRouter {
+    let none = sqlly_services::remote::unavailable_services("test");
+    crate::service_router::ServiceRouter::new(sqlly_services::Services::from_parts(
+        none.connections.clone(),
+        none.intellisense.clone(),
+        server,
+        none.catalog.clone(),
+        none.metadata.clone(),
+        none.admin_tools.clone(),
+        editing,
+    ))
+}
+
+/// Stages `what` for a row of `dbo.t`, and gives what is then to be saved.
+fn staged(what: &str, pending: &mut crate::pending_changes::PendingHistory) -> StagedBatch {
+    let row = vec![CellValue::I64(1), CellValue::String("five".into())];
+    let session = session_of("t", ["id", "a"], row.clone());
+    let key = crate::pending_changes::RowKey::new(vec![CellValue::I64(1)]);
+    let six = || crate::pending_changes::CellEdit::Value(CellValue::String("six".into()));
+    match what {
+        "paste" => pending.stage_insert(session, vec![("a".to_string(), six())]),
+        "delete" => pending.stage_delete(session, key, row),
+        _ => pending.stage_update(session, key, row, [("a".to_string(), six())].into()),
     }
+    let batch = pending.to_batch(sqlly_core::DatabaseType::SqlServer);
+    assert_eq!(batch.ops.len(), 1, "{what}");
+    batch
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -226,11 +245,13 @@ fn saves(
         safety.require_approved_changes = rule == "approved only";
         safety.use_outer_transaction_rollback_scope = rule == "roll back";
         safety.use_confirmation_dialog = rule == "ask first";
+        safety.is_production = rule == "production";
     } else {
         shop.block_all_but_select = rule == "select only";
         shop.require_approved_changes = rule == "approved only";
         shop.auto_wrap_rollback = rule == "roll back";
         shop.confirm_data_changes |= rule == "ask first";
+        shop.production_override = (rule == "production").then_some(true);
     }
     if rule == "moved" {
         shop.server = "moved.example".into();
@@ -257,21 +278,15 @@ fn saves(
     let own = pin(&shop);
     let server = desk.tab.server.clone();
     let editing = rows.clone();
+    let other = desk.other.clone();
     desk.tab.with(|app, _| {
         use sqlly_intel::query::safety::{Instant, UnlockWindow, WriteUnlock};
-        let none = sqlly_services::remote::unavailable_services("test");
-        let services = sqlly_services::Services::from_parts(
-            none.connections.clone(),
-            none.intellisense.clone(),
-            server,
-            none.catalog.clone(),
-            none.metadata.clone(),
-            none.admin_tools.clone(),
-            editing,
-        );
-        app.service_router = crate::service_router::ServiceRouter::new(services);
+        app.service_router = services_of(server, editing);
         app.active_profile = Some(opened);
         app.read_only_unlocks.clear();
+        // Another connection's says nothing about this one.
+        let unlock = WriteUnlock::start(UnlockWindow::OneMinute, Instant::now());
+        app.production_unlocks.give(&other, unlock);
         if unlocked {
             let unlock = WriteUnlock::start(UnlockWindow::OneMinute, Instant::now());
             app.read_only_unlocks.insert(shop.id.0.to_string(), unlock);
@@ -282,23 +297,8 @@ fn saves(
     let sql = format!("SELECT {round} FROM t");
     desk.goes(0, &sql, &own);
     let results = desk.tab.with(|app, _| app.tabs[0].results.clone());
-    let batch = change(what);
     let (asked, refused) = desk.tab.with(|app, cx| {
-        let session = RowEditSession {
-            target: batch.target.clone().expect("a table"),
-            key_columns: vec!["a".into()],
-            rowversion_column: None,
-            columns: Vec::new(),
-            original_row: Vec::new(),
-            foreign_keys: Vec::new(),
-            fk_display: Vec::new(),
-            check_constraints: Vec::new(),
-            incoming_foreign_keys: Vec::new(),
-        };
-        results.update(cx, |results, _| {
-            let pending = results.pending_for_test();
-            pending.stage_insert(session, Vec::new())
-        });
+        let batch = results.update(cx, |results, _| staged(what, results.pending_for_test()));
         if rule == "deleted" {
             store.remove(shop.id.0);
         } else if when == When::AfterStaging {
@@ -354,6 +354,7 @@ fn changed_rows_are_saved_by_the_rules_of_a_run(cx: &mut TestAppContext) {
         "approved only",
         "roll back",
         "ask first",
+        "production",
     ] {
         for (inherited, when) in [
             (false, When::BeforeStaging),

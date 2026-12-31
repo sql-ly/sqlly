@@ -89,6 +89,9 @@ fn mcp_access(
     }
 }
 
+/// What an MCP client reads when its change was not sent to production.
+pub(super) const PRODUCTION_NEEDS_FULL_ACCESS: &str = "SQLly did not send the change. This connection is marked Production. Ask the user to give MCP clients full access to this connection under Settings > AI > MCP. The user then approves each change. Unlocking production writes in the SQLly window does not count for MCP clients.";
+
 pub(super) fn classify_proposal(
     proposal: &Proposal,
     access: McpAccess,
@@ -98,7 +101,10 @@ pub(super) fn classify_proposal(
         return ProposalAction::Reject("connection no longer exists");
     }
     let write = proposal.kind == ProposalKind::Write;
-    if access == McpAccess::Closed || (write && access == McpAccess::BreakGlass) {
+    if write && access != McpAccess::Full {
+        return ProposalAction::Reject(PRODUCTION_NEEDS_FULL_ACCESS);
+    }
+    if access == McpAccess::Closed {
         return ProposalAction::Reject("MCP is not allowed to do this on a production connection");
     }
     match proposal.kind {
@@ -124,7 +130,6 @@ pub(super) fn write_proposal_audit(
     note: Option<String>,
 ) {
     use chrono::Utc;
-    use sqlly_core::redact_sql;
     use sqlly_services::mcp::audit::{AuditOutcome, AuditRecord};
 
     let store = crate::connection::ConnectionStore::global();
@@ -136,10 +141,13 @@ pub(super) fn write_proposal_audit(
         connection_name: profile.as_ref().map(|profile| profile.name.clone()),
         database: proposal.database.clone(),
         sql_hash: proposal.sql.as_ref().map(|sql| sql_hash(sql)),
-        sql_redacted: proposal
-            .sql
-            .as_ref()
-            .map(|sql| redact_sql(sql).chars().take(2_000).collect()),
+        sql_redacted: proposal.sql.as_ref().map(|sql| {
+            let engine = profile.as_ref().map(|profile| profile.database_type);
+            sqlly_core::redact_query(sql, engine)
+                .chars()
+                .take(2_000)
+                .collect()
+        }),
         duration_ms: None,
         rows: None,
         outcome: AuditOutcome::Ok,
@@ -352,7 +360,11 @@ impl AppView {
                     if is_production {
                         self.set_status(
                             StatusLevel::Error,
-                            crate::localization::text("shell.mcp.production_rejected"),
+                            crate::localization::text(if reason == PRODUCTION_NEEDS_FULL_ACCESS {
+                                "shell.mcp.production_needs_full_access"
+                            } else {
+                                "shell.mcp.production_rejected"
+                            }),
                         );
                         cx.notify();
                     }
@@ -910,14 +922,25 @@ impl AppView {
         });
     }
 
+    /// Whether this tab holds a change that an MCP client proposed.
+    pub(super) fn tab_has_mcp_change(&self, tab_id: &str) -> bool {
+        self.mcp_pending_write
+            .as_ref()
+            .is_some_and(|write| write.tab_id.as_deref() == Some(tab_id))
+    }
+
     /// Whether agents have full access to `profile` and it is production, so
     /// an approved change needs [`Self::mcp_write_unlock`] to run.
     #[cfg(not(target_arch = "wasm32"))]
-    fn mcp_opens_production(profile: &sqlly_core::ConnectionProfile) -> bool {
+    fn mcp_opens_production(&self, profile: &sqlly_core::ConnectionProfile) -> bool {
         let store = crate::connection::ConnectionStore::global();
-        let policy =
-            sqlly_services::mcp::host::PolicySource::load(&sqlly_services::mcp::host::FilePolicy);
-        policy.allows_full_production_access(profile.id.0)
+        #[cfg(test)]
+        let full_access = self.mcp_full_access == Some(profile.id.0);
+        #[cfg(not(test))]
+        let full_access =
+            sqlly_services::mcp::host::PolicySource::load(&sqlly_services::mcp::host::FilePolicy)
+                .allows_full_production_access(profile.id.0);
+        full_access
             && crate::mutation_review::SafetyFeatures::effective_for_profile(profile, store)
                 .is_production
     }
@@ -983,7 +1006,7 @@ impl AppView {
                 write.tab_id = Some(tab_id.clone());
                 app.agent_write_grant = Some((tab_id.clone(), write.approved.clone()));
             }
-            app.mcp_production_write = Self::mcp_opens_production(&profile_for_grant).then(|| {
+            app.mcp_production_write = app.mcp_opens_production(&profile_for_grant).then(|| {
                 (
                     tab_id.clone(),
                     crate::agent_grant::WriteGrant::new(&sql, &profile_for_grant),
@@ -1349,9 +1372,15 @@ mod tests {
             None,
             Some("UPDATE t SET x = 1".into()),
         );
+        for access in [McpAccess::Closed, McpAccess::BreakGlass] {
+            assert_eq!(
+                classify_proposal(&proposal, access, true),
+                ProposalAction::Reject(PRODUCTION_NEEDS_FULL_ACCESS)
+            );
+        }
         assert_eq!(
-            classify_proposal(&proposal, McpAccess::Closed, true),
-            ProposalAction::Reject("MCP is not allowed to do this on a production connection")
+            classify_proposal(&proposal, McpAccess::Full, true),
+            ProposalAction::Write
         );
     }
 

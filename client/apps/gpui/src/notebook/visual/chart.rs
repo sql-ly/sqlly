@@ -59,6 +59,8 @@ pub struct ChartPart {
     image: CachedImage,
     /// The SVG-drawn chart's scene, for click hit-testing, with its key.
     pub(crate) scene: Option<(u64, Arc<Scene>)>,
+    /// Categories that scene folds into "Other", and points it leaves out.
+    not_drawn: (usize, usize),
     pub(crate) bounds: Rc<Cell<Bounds<Pixels>>>,
     suggestions: Option<(u64, Vec<ChartSuggestion>)>,
 }
@@ -720,6 +722,7 @@ impl VisualCellView {
             let labels = labels();
             let options = ChartOptions::new(report_theme(), &labels).size(bucket, height);
             let drawn = render_chart(&chart, &table, options);
+            self.chart.not_drawn = (drawn.capped_categories, drawn.left_out);
             self.chart.scene = Some((scene_key, Arc::new(drawn.scene)));
         }
         let scene = self
@@ -778,6 +781,23 @@ impl VisualCellView {
                         .child(crate::localization::message(error.message())),
                 );
             }
+        }
+        let (folded, left_out) = self.chart.not_drawn;
+        let mut notes = Vec::new();
+        if folded > 0 {
+            notes.push(crate::localization::format(
+                "notebook.visual.chart.folded",
+                &[("count", crate::localization::count(folded))],
+            ));
+        }
+        if left_out > 0 {
+            notes.push(crate::localization::format(
+                "notebook.visual.chart.left_out",
+                &[("count", crate::localization::count(left_out))],
+            ));
+        }
+        for note in notes {
+            out = out.child(dim(note).px(px(Theme::scaled(10.0))));
         }
         out.child(frame).into_any_element()
     }

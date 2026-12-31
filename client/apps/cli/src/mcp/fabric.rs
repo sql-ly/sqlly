@@ -6,16 +6,24 @@
 //! column-level impact analysis, effective access simulation, Delta maintenance
 //! planning, and schedule staggering to AI agents.
 
+pub mod agents;
+pub mod capacity;
+pub mod devops;
+pub mod discover;
+pub mod governance;
+pub mod models;
+pub mod monitor;
+pub mod onelake_ops;
+pub mod schema;
+
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlly_fabric::bpa::{bpa_to_json, sample_bpa_report};
 use sqlly_fabric::capacity_metrics::{CapacityMetricsInput, analyze_capacity_metrics};
-use sqlly_fabric::column_impact::{
-    ColumnBinding, MeasureBinding, ReportVisualRef, SqlViewDef, analyze_column_impact,
-    column_impact_to_json,
-};
 use sqlly_fabric::cross_env::{EnvIndex, workspace_envs};
 use sqlly_fabric::definition::{DecodedDefinition, decode_definition};
 use sqlly_fabric::delta_log::{LogLimits, discover_tables};
@@ -44,7 +52,6 @@ use sqlly_fabric::surface_export::{lineage_to_json, lineage_to_mermaid, table_he
 use sqlly_fabric::table_health::{LakehouseHealth, TableHealth, read_lakehouse};
 use sqlly_fabric::tenant_governance::{TenantGovernanceInput, audit_tenant_governance};
 use sqlly_fabric::time_travel::{delta_history_to_json, diff_commit_schemas, read_delta_history};
-use sqlly_fabric::tmdl_explorer::sample_semantic_model_graph;
 use sqlly_fabric::workspace_meta::Capacity;
 use sqlly_fabric::{FactSource, Inventory, ResourceKey};
 use sqlly_intel::fabric_tsql::{FabricSqlMode, FabricTsqlSeverity, lint_fabric_tsql};
@@ -53,6 +60,10 @@ use crate::fabric_cmd::{
     FreshnessSlaInput, OneLakeFilesInput, parse_capacity_sku, sample_capacity_metrics_input,
     sample_freshness_sla_input, sample_onelake_files_input, sample_tenant_governance_input,
 };
+
+use crate::fabric_columns;
+use sqlly_fabric::column_lineage::load::Material;
+use std::path::{Path, PathBuf};
 
 use super::tools::{
     FabricBpaRequest, FabricCapacityMetricsRequest, FabricColumnImpactRequest,
@@ -64,6 +75,8 @@ use super::tools::{
 };
 
 const MAX_PART_BYTES: usize = 8 * 1024 * 1024;
+/// Most definitions one column question downloads.
+const MAX_COLUMN_ITEMS: usize = 500;
 const SAMPLE_CAPACITY_ID: &str = "0d6a3f81-7c2e-4b59-9a14-e3f8b2c6d047";
 
 struct ReqwestFabricTransport {
@@ -74,6 +87,14 @@ impl ReqwestFabricTransport {
     fn new() -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .user_agent("sqlly-cli-mcp")
+            // Fabric marks its empty 202 answers as gzip; unpacking nothing
+            // fails, and an accepted change would read as a lost answer.
+            .no_gzip()
+            // A redirected request could reach another host or look like a
+            // success it was not.
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(60))
             .build()
             .map_err(|e| format!("failed to build HTTP client: {e}"))?;
         Ok(Self { client })
@@ -86,6 +107,9 @@ impl FabricTransport for ReqwestFabricTransport {
         let method = match req.method {
             Method::Get => reqwest::Method::GET,
             Method::Post => reqwest::Method::POST,
+            Method::Put => reqwest::Method::PUT,
+            Method::Patch => reqwest::Method::PATCH,
+            Method::Delete => reqwest::Method::DELETE,
         };
         let mut builder = self
             .client
@@ -96,6 +120,9 @@ impl FabricTransport for ReqwestFabricTransport {
             builder = builder
                 .header("Content-Type", "application/json")
                 .body(body.clone());
+        } else if req.method != Method::Get {
+            // Over HTTP/1.1 Fabric refuses a change without a length (411).
+            builder = builder.header("Content-Length", "0");
         }
         let resp = builder
             .send()
@@ -717,9 +744,11 @@ pub async fn handle_tsql_lint(req: FabricTsqlLintRequest) -> Result<String, Stri
         | Some("sql_endpoint")
         | Some("endpoint")
         | Some("sql-analytics-endpoint") => (FabricSqlMode::SqlAnalyticsEndpoint, "sql-endpoint"),
+        Some("snapshot") => (FabricSqlMode::WarehouseSnapshot, "snapshot"),
+        Some("sql-database" | "sql_database") => (FabricSqlMode::SqlDatabase, "sql-database"),
         Some(other) => {
             return Err(format!(
-                "fabric_tsql_lint: unknown mode `{other}`. Use `\"warehouse\"` or `\"sql-endpoint\"`."
+                "fabric_tsql_lint: unknown mode `{other}`. Use `\"warehouse\"`, `\"sql-endpoint\"`, `\"snapshot\"` or `\"sql-database\"`."
             ));
         }
     };
@@ -781,59 +810,105 @@ pub async fn handle_bpa(req: FabricBpaRequest) -> Result<String, String> {
 }
 
 // 11. fabric_column_impact
-pub async fn handle_column_impact(req: FabricColumnImpactRequest) -> Result<String, String> {
+/// A folder inside the project folder this MCP client works in. Anything
+/// else on the computer is refused.
+fn folder_in(root: Option<&Path>, asked: &str) -> Result<PathBuf, String> {
+    let root = root.ok_or(
+        "fabric_column_impact: `repo` needs a project folder. Start the server with `--workspace <folder>` or use a client that shares its roots.",
+    )?;
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("fabric_column_impact: the project folder cannot be read: {e}"))?;
+    root.join(asked.trim())
+        .canonicalize()
+        .ok()
+        .filter(|p| p.starts_with(&root))
+        .ok_or_else(|| {
+            "fabric_column_impact: `repo` must be a folder inside the project folder.".to_string()
+        })
+}
+
+/// Raises its flag when the call it belongs to is over.
+#[derive(Default)]
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+pub async fn handle_column_impact(
+    req: FabricColumnImpactRequest,
+    root: Option<PathBuf>,
+) -> Result<String, String> {
     if req.table.trim().is_empty() || req.column.trim().is_empty() {
         return Err("fabric_column_impact: both `table` and `column` must be non-empty.".into());
     }
+    let upstream = match req.direction.as_deref().unwrap_or("impact") {
+        "impact" => false,
+        "sources" => true,
+        other => {
+            return Err(format!(
+                "fabric_column_impact: unknown direction `{other}`; use `impact` or `sources`."
+            ));
+        }
+    };
+    let markdown = match req.format.as_deref().unwrap_or("json") {
+        "json" => false,
+        "markdown" => true,
+        other => {
+            return Err(format!(
+                "fabric_column_impact: unknown format `{other}`; use `json` or `markdown`."
+            ));
+        }
+    };
+    // A client that gives up drops this call; the reading then stops too.
+    let stop = StopOnDrop::default();
+    let stopped = stop.0.clone();
+    let answer = move |material: Material| -> Result<String, String> {
+        let graph = fabric_columns::graph(&material, &|| stopped.load(Ordering::Relaxed))?;
+        let answer = fabric_columns::ask(&graph, &req.table, &[req.column], upstream)?;
+        Ok(if markdown {
+            answer.markdown()
+        } else {
+            answer.json()
+        })
+    };
 
     if req.sample == Some(true) {
-        let model = sample_semantic_model_graph();
-        let views = vec![SqlViewDef {
-            workspace: "Analytics Prod".into(),
-            view_name: "dbo.vw_order_margins".into(),
-            sql: "SELECT a.order_id, a.gross_amount, a.discount_pct FROM dbo.orders a WHERE a.discount_pct > 0".into(),
-        }];
-        let visuals = vec![
-            ReportVisualRef {
-                report_name: "Executive Sales Dashboard".into(),
-                page_name: "Margin Overview".into(),
-                visual_id: "card_discount_rate".into(),
-                visual_type: "card".into(),
-                columns: Vec::new(),
-                measures: vec![MeasureBinding {
-                    table: "Orders".into(),
-                    measure: "Discount Rate".into(),
-                }],
-            },
-            ReportVisualRef {
-                report_name: "Executive Sales Dashboard".into(),
-                page_name: "Order Detail".into(),
-                visual_id: "tbl_orders".into(),
-                visual_type: "tableEx".into(),
-                columns: vec![ColumnBinding {
-                    table: "Orders".into(),
-                    column: "DiscountPct".into(),
-                }],
-                measures: vec![MeasureBinding {
-                    table: "Orders".into(),
-                    measure: "Net Revenue".into(),
-                }],
-            },
-        ];
-
-        let report = analyze_column_impact(&req.table, &req.column, &model, &views, &visuals);
-        return column_impact_to_json(&report)
-            .map_err(|e| format!("failed to serialize column impact report: {e}"));
+        return answer(fabric_columns::from_sample());
     }
-
+    if let Some(asked) = req.repo.as_deref().filter(|r| !r.trim().is_empty()) {
+        let dir = folder_in(root.as_deref(), asked)?;
+        return tokio::task::spawn_blocking(move || answer(fabric_columns::from_repo(&dir)?))
+            .await
+            .map_err(|e| format!("reading the folder failed: {e}"))?;
+    }
     if fabric_token().is_none() {
-        return Err(missing_credentials_message("fabric_column_impact", false));
+        return Err(format!(
+            "{} Or pass `repo` to read a Git folder.",
+            missing_credentials_message("fabric_column_impact", false)
+        ));
     }
-
-    Err(live_unsupported_message(
-        "fabric_column_impact",
-        "live column impact analysis requires Semantic Model TMDL, SQL views, and Power BI report definitions",
-    ))
+    let workspace = req.workspace;
+    run_live_fabric(move |token| {
+        block_on_live(async move {
+            let transport = ReqwestFabricTransport::new()?;
+            let sleeper = TokioSleeper;
+            let client = FabricClient::new(&transport, &sleeper, &token);
+            answer(
+                fabric_columns::from_service(
+                    &client,
+                    workspace.as_deref(),
+                    MAX_COLUMN_ITEMS,
+                    |_, _| {},
+                )
+                .await?,
+            )
+        })
+    })
+    .await
 }
 
 // 12. fabric_effective_access
@@ -1037,6 +1112,54 @@ pub async fn handle_onelake_files(req: FabricOneLakeFilesRequest) -> Result<Stri
 mod tests {
     use super::*;
 
+    /// Answers one request like Fabric answers an accepted change: 202, no
+    /// body, marked as gzip when the client asked for it. Returns the request.
+    fn accepting_server() -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/jobs", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut buffer = [0; 1024];
+            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut buffer).unwrap();
+                assert_ne!(n, 0, "the request ended early");
+                seen.extend_from_slice(&buffer[..n]);
+            }
+            let request = String::from_utf8_lossy(&seen).to_ascii_lowercase();
+            let packed = if request.contains("accept-encoding: gzip") {
+                "Content-Encoding: gzip\r\n"
+            } else {
+                ""
+            };
+            write!(stream, "HTTP/1.1 202 Accepted\r\nLocation: https://x/instances/r1\r\n{packed}Connection: close\r\n\r\n").unwrap();
+            request
+        });
+        (url, served)
+    }
+
+    #[test]
+    fn an_accepted_change_with_an_empty_body_is_not_a_lost_answer() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (url, served) = accepting_server();
+        let request = HttpRequest {
+            method: Method::Post,
+            url,
+            body: None,
+            max_body_bytes: 1024,
+        };
+        let reply = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(ReqwestFabricTransport::new().unwrap().send(&request, "tok"))
+            .unwrap();
+        assert_eq!((reply.status, reply.body.as_str()), (202, ""));
+        assert_eq!(reply.header("location"), Some("https://x/instances/r1"));
+        assert!(served.join().unwrap().contains("content-length: "));
+    }
+
     fn parse_json(text: &str) -> Value {
         serde_json::from_str(text).expect("handler must return valid JSON")
     }
@@ -1215,24 +1338,142 @@ mod tests {
         assert!(!v["findings"].as_array().expect("findings").is_empty());
     }
 
+    fn column_request(sample: bool) -> FabricColumnImpactRequest {
+        let (table, columns) = fabric_columns::sample_question();
+        FabricColumnImpactRequest {
+            table,
+            column: columns[0].clone(),
+            direction: None,
+            repo: None,
+            workspace: None,
+            format: None,
+            sample: Some(sample),
+        }
+    }
+
     #[tokio::test]
     async fn column_impact_sample_traces_chain() {
-        let out = handle_column_impact(FabricColumnImpactRequest {
-            table: "dbo.orders".to_string(),
-            column: "discount_pct".to_string(),
-            sample: Some(true),
-        })
-        .await
-        .expect("sample column impact");
+        let out = handle_column_impact(column_request(true), None)
+            .await
+            .expect("sample column impact");
         let v = parse_json(&out);
-        assert!(v["total_impacted"].as_u64().unwrap_or(0) > 0);
-        assert!(!v["affected_views"].as_array().expect("views").is_empty());
+        let affected = v["affected"].as_array().expect("affected");
+        for kind in ["view", "procedure", "measure", "visual"] {
+            assert!(affected.iter().any(|h| h["kind"] == kind), "no {kind}");
+        }
+        assert!(affected.iter().all(|h| h["evidence"].is_string()));
+        // Code built when it runs, a copy from outside Fabric, and a comment.
+        assert_eq!(v["not_followed"].as_array().map(Vec::len), Some(3));
         assert!(
-            !v["affected_visuals"]
+            !v["coverage"]["not_read"]
                 .as_array()
-                .expect("visuals")
+                .expect("coverage")
                 .is_empty()
         );
+
+        let mut up = column_request(true);
+        up.direction = Some("sources".into());
+        up.format = Some("markdown".into());
+        assert!(
+            handle_column_impact(up, None)
+                .await
+                .expect("sources")
+                .contains("SilverLakehouse")
+        );
+        let mut odd = column_request(true);
+        odd.direction = Some("sideways".into());
+        assert!(handle_column_impact(odd, None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn column_impact_hides_values_on_lines_that_do_not_name_the_masked_column() {
+        let project = tempfile::tempdir().expect("dir");
+        let write = |path: &str, text: &str| {
+            let path = project.path().join("fabric").join(path);
+            std::fs::create_dir_all(path.parent().expect("folder")).expect("mkdir");
+            std::fs::write(path, text).expect("write");
+        };
+        write(
+            "Wh.Warehouse/.platform",
+            r#"{"metadata": {"type": "Warehouse", "displayName": "Wh"}, "config": {"logicalId": "a"}}"#,
+        );
+        write(
+            "Wh.Warehouse/people.sql",
+            "CREATE TABLE dbo.people (ssn char(11), region varchar(9))",
+        );
+        // `ssn` is masked by the default rules.
+        let case =
+            "SELECT CASE p.ssn\n    WHEN '123-45-6789' THEN p.region\n  END AS r FROM dbo.people p";
+        write(
+            "Wh.Warehouse/v.sql",
+            &format!("CREATE VIEW dbo.v AS {case}"),
+        );
+        write("scripts/case.sql", case);
+        write(
+            "scripts/list.sql",
+            "SELECT p.region FROM dbo.people p\nWHERE p.ssn IN ('987-65-4321',\n '123-45-6789') AND p.region > ''",
+        );
+        for format in ["json", "markdown"] {
+            let ask = FabricColumnImpactRequest {
+                table: "dbo.people".into(),
+                column: "region".into(),
+                repo: Some("fabric".into()),
+                format: Some(format.into()),
+                ..column_request(false)
+            };
+            let root = Some(project.path().to_path_buf());
+            let out = handle_column_impact(ask, root).await.expect("an answer");
+            // Markdown escapes the brackets.
+            let out = out.replace('\\', "");
+            assert!(
+                out.contains("case.sql") && out.contains("list.sql"),
+                "{out}"
+            );
+            assert!(out.contains("[masked]"), "{out}");
+            assert!(!out.contains("123-45") && !out.contains("987-65"), "{out}");
+        }
+    }
+
+    #[tokio::test]
+    async fn column_impact_reads_only_folders_inside_the_project() {
+        let project = tempfile::tempdir().expect("dir");
+        let outside = tempfile::tempdir().expect("dir");
+        for (dir, sub) in [
+            (&project, "fabric/Wh.Warehouse"),
+            (&outside, "Wh.Warehouse"),
+        ] {
+            let item = dir.path().join(sub);
+            std::fs::create_dir_all(&item).expect("mkdir");
+            std::fs::write(
+                item.join(".platform"),
+                r#"{"metadata": {"type": "Warehouse", "displayName": "Wh"}, "config": {"logicalId": "a"}}"#,
+            )
+            .expect("write");
+            std::fs::write(
+                item.join("v.sql"),
+                "CREATE TABLE dbo.t (a int)\nGO\nCREATE VIEW dbo.v AS SELECT a FROM dbo.t",
+            )
+            .expect("write");
+        }
+        let ask = |repo: &str| FabricColumnImpactRequest {
+            table: "dbo.t".into(),
+            column: "a".into(),
+            repo: Some(repo.into()),
+            ..column_request(false)
+        };
+        let root = Some(project.path().to_path_buf());
+        let out = handle_column_impact(ask("fabric"), root.clone())
+            .await
+            .expect("inside");
+        assert_eq!(parse_json(&out)["summary"]["breaks"], 1);
+        let away = outside.path().to_str().expect("path").to_string();
+        for repo in [away.as_str(), "..", "missing"] {
+            assert!(
+                handle_column_impact(ask(repo), root.clone()).await.is_err(),
+                "{repo}"
+            );
+        }
+        assert!(handle_column_impact(ask("fabric"), None).await.is_err());
     }
 
     #[tokio::test]

@@ -21,6 +21,7 @@
 //! scanning, paren diagnostics) must never reach the language layer's
 //! dialect-aware lexer — see ADR-016 and `tests/adr016_guard.rs`.
 
+pub mod dax;
 pub mod dbt;
 pub mod fabric_tsql;
 pub mod graph;
@@ -33,6 +34,7 @@ pub mod oracle;
 pub mod plans;
 pub mod query;
 pub mod redis_complete;
+pub mod semantic_model;
 
 // Native-only: nothing in the browser build reaches the model engine or the
 // verification suite, and keeping them off wasm keeps a native rusqlite and

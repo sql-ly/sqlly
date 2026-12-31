@@ -92,6 +92,16 @@ pub enum ExplorerMenuAction {
     ExploreInGraphStudio,
     /// Open the read-only Extent X-ray tab for a Kusto table.
     ExtentXray,
+    /// Put a Kusto table or function name into the query at the caret.
+    InsertKqlReference,
+    /// Put an empty Kusto `datatable` with this table's columns there.
+    InsertKqlDatatable,
+    /// Open Kusto Studio on this object or database.
+    KustoStudio(super::kusto::KustoStudioPage),
+    /// The first rows of a Kusto external table or materialized view.
+    KustoRows,
+    /// Open the Model Explorer on a semantic model.
+    ModelExplorer,
 
     /// Export the whole database as a SQL dump file.
     ExportDatabaseSql,
@@ -955,7 +965,11 @@ fn localized_group(key: &'static str, entries: Vec<MenuEntry>) -> MenuEntry {
     }
 }
 
-fn localized_action(key: &'static str, action: ExplorerMenuAction, enabled: bool) -> MenuEntry {
+pub(super) fn localized_action(
+    key: &'static str,
+    action: ExplorerMenuAction,
+    enabled: bool,
+) -> MenuEntry {
     MenuEntry::ActionOwned {
         label: crate::localization::text(key),
         action,
@@ -1290,6 +1304,12 @@ pub(crate) fn menu_entries_for_context(
         return redis_menu_entries(ctx, availability);
     }
 
+    // A semantic model is read with DAX and never written: its objects get
+    // their own short menus.
+    if availability.db.is_dax() && !matches!(ctx.kind, NodeKind::Server { .. }) {
+        return model_menu_entries(ctx, availability);
+    }
+
     if let Some(entries) = crate::graph::schema_tree::menu_entries(&ctx.kind, availability) {
         return entries;
     }
@@ -1305,7 +1325,9 @@ pub(crate) fn menu_entries_for_context(
         );
     }
 
+    let kusto = super::kusto::menu_entries(&ctx.kind, availability);
     let mut entries = match &ctx.kind {
+        _ if kusto.is_some() => with_copy(kusto.unwrap_or_default()),
         // The large menus lay out their own groups (Copy and Pin sit in the
         // footer with Refresh and Properties) so the actions people reach for
         // first lead: New Query on a database, Select Top 1000 on a table.
@@ -1447,6 +1469,8 @@ pub(crate) fn menu_entries_for_context(
     }
     insert_pin_to_group(&mut entries, availability);
     insert_extent_xray(&mut entries, ctx, availability);
+    insert_kql_references(&mut entries, ctx, availability);
+    super::kusto::insert_studio_entries(&mut entries, ctx, availability);
     insert_warehouse_table_actions(&mut entries, ctx, availability);
     insert_clickhouse_studios(&mut entries, ctx, availability);
     insert_oracle_studio(&mut entries, ctx, availability);
@@ -1518,6 +1542,51 @@ fn insert_clickhouse_studios(
     ));
 }
 
+/// Menus of everything under a semantic model connection.
+fn model_menu_entries(
+    ctx: &ExplorerActionContext,
+    availability: &MenuAvailability,
+) -> Vec<MenuEntry> {
+    use ExplorerMenuAction as A;
+    let connected = availability.has_connection;
+    let explore = || {
+        localized_action(
+            "semantic_model.menu.explorer",
+            A::ModelExplorer,
+            connected && ctx.profile.is_some(),
+        )
+    };
+    let copy = || localized_action("explorer.menus.copy_name", A::CopyName, true);
+    let refresh = || refresh(availability);
+    match &ctx.kind {
+        NodeKind::Database(_) => vec![
+            localized_action("explorer.menus.database_new_query", A::NewQuery, true),
+            explore(),
+            MenuEntry::Separator,
+            copy(),
+            refresh(),
+        ],
+        NodeKind::Table { .. } => vec![
+            localized_action(
+                "semantic_model.menu.top_rows",
+                A::SelectTopRows { limit: 1000 },
+                connected,
+            ),
+            localized_action("explorer.menus.table_count_rows", A::CountRows, connected),
+            MenuEntry::Separator,
+            explore(),
+            MenuEntry::Separator,
+            copy(),
+            refresh(),
+        ],
+        NodeKind::TablesFolder | NodeKind::SchemaFolder { .. } => {
+            vec![explore(), MenuEntry::Separator, copy(), refresh()]
+        }
+        NodeKind::Error => vec![copy(), refresh()],
+        _ => vec![copy()],
+    }
+}
+
 /// Kusto tables offer Extent X-ray right after Count Rows (read-only, so a
 /// connection is all it needs).
 fn insert_extent_xray(
@@ -1550,6 +1619,39 @@ fn insert_extent_xray(
             availability.has_connection,
         ),
     );
+}
+
+/// Kusto tables, views and functions go into the open query by name; one
+/// with columns also as an empty `datatable`.
+fn insert_kql_references(
+    entries: &mut Vec<MenuEntry>,
+    ctx: &ExplorerActionContext,
+    availability: &MenuAvailability,
+) {
+    let has_columns = matches!(
+        ctx.kind,
+        NodeKind::Table { .. }
+            | NodeKind::View { .. }
+            | NodeKind::MaterializedView { .. }
+            | NodeKind::ExternalTable { .. }
+    );
+    if !availability.db.is_kql() || !(has_columns || matches!(ctx.kind, NodeKind::Function { .. }))
+    {
+        return;
+    }
+    entries.push(MenuEntry::Separator);
+    entries.push(localized_action(
+        "kql_editor.insert.reference",
+        ExplorerMenuAction::InsertKqlReference,
+        true,
+    ));
+    if has_columns {
+        entries.push(localized_action(
+            "kql_editor.insert.empty_datatable",
+            ExplorerMenuAction::InsertKqlDatatable,
+            true,
+        ));
+    }
 }
 
 /// Cloud warehouse table nodes expose engine-specific shortcuts (zero-cost
@@ -1850,7 +1952,7 @@ pub(crate) fn server_menu_entries(
         localized_action(
             "explorer.menus.server_new_database",
             A::CreateDatabase,
-            availability.is_connected && availability.can_mutate,
+            availability.is_connected && availability.can_mutate && !availability.db.is_dax(),
         ),
         localized_group(
             "explorer.menus.server_connection_group",
@@ -2880,6 +2982,9 @@ pub(crate) fn action_to_event_for(
             server_id: ctx.server_id,
             database: ctx.database.clone(),
         },
+        ExplorerMenuAction::KustoRows => {
+            open_sql(super::kusto::rows_query(&ctx.kind).unwrap_or_default())
+        }
         ExplorerMenuAction::ViewData => open_sql(view_data_sql_for(db, &qt)),
         ExplorerMenuAction::CountRows => open_sql(count_rows_sql_for(db, &qt)),
         ExplorerMenuAction::WarehouseFreePreviewRows => SchemaTreeEvent::RunCommandInNewTab {
@@ -3222,6 +3327,7 @@ pub(crate) fn find_object_path(
             | NodeKind::Procedure { schema, name }
             | NodeKind::Function { schema, name }
             | NodeKind::Package { schema, name }
+            | NodeKind::MaterializedView { schema, name }
             | NodeKind::ExternalTable { schema, name } => (schema, name),
             _ => return false,
         };

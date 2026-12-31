@@ -70,6 +70,7 @@ pub fn entra_data_scope(kind: sqlly_lang::sqlmodel::ConnectionKind) -> &'static 
         sqlly_lang::sqlmodel::ConnectionKind::Resp => AZURE_REDIS_SCOPE,
         sqlly_lang::sqlmodel::ConnectionKind::KustoHttp => AZURE_KUSTO_FALLBACK_SCOPE,
         sqlly_lang::sqlmodel::ConnectionKind::DatabricksHttp => AZURE_DATABRICKS_SCOPE,
+        sqlly_lang::sqlmodel::ConnectionKind::AnalysisServicesHttp => POWER_BI_SCOPE,
         _ => AZURE_SQL_SCOPE,
     }
 }
@@ -78,6 +79,12 @@ pub fn entra_data_scope(kind: sqlly_lang::sqlmodel::ConnectionKind) -> &'static 
 /// Azure Databricks workspace.
 pub const AZURE_DATABRICKS_SCOPE: &str =
     "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default offline_access openid profile";
+
+/// Power BI REST API scope, for Power BI and Fabric semantic models. An
+/// Analysis Services HTTP address never signs in with a token: its driver
+/// refuses the profile, so one minted for it goes nowhere.
+pub const POWER_BI_SCOPE: &str =
+    "https://analysis.windows.net/powerbi/api/.default offline_access openid profile";
 
 /// The audience a Kusto connection signs in with when its Cluster URI cannot
 /// be parsed (the request fails before any token is sent).

@@ -889,13 +889,24 @@ pub(crate) fn test_session_file() -> Option<std::path::PathBuf> {
     TEST_SESSION_FILE.with(|cell| cell.borrow().clone())
 }
 
+/// The session file. A test without a file of its own starts with no session:
+/// each test runs on its own thread. Windows finds its data folder without
+/// looking at the environment, so tests there would share, and fill, the
+/// session of whoever runs them.
+pub fn session_file() -> std::path::PathBuf {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    return test_session_file().unwrap_or_else(|| {
+        crate::test_home()
+            .join(format!("session-{:?}", std::thread::current().id()))
+            .join("workspace-session.json")
+    });
+    #[cfg(not(all(test, not(target_arch = "wasm32"))))]
+    default_session_file()
+}
+
 /// Default session file path: `<data_dir>/SQLLY/workspace-session.json`.
 /// Mirrors the Swift `WorkspaceSession.storeURL`.
-pub fn session_file() -> std::path::PathBuf {
-    #[cfg(test)]
-    if let Some(path) = test_session_file() {
-        return path;
-    }
+fn default_session_file() -> std::path::PathBuf {
     #[cfg(not(target_arch = "wasm32"))]
     let mut p = dirs::data_dir().unwrap_or_else(std::env::temp_dir);
     // Browser build: nominal path only — load/save above use localStorage.
@@ -1017,12 +1028,23 @@ mod tests {
         assert_eq!(sel, 0);
     }
 
+    /// On Windows the default file is the real one, whatever `HOME` says.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_test_starts_without_the_session_of_another() {
+        let path = session_file();
+        assert_ne!(path, default_session_file());
+        assert!(path.starts_with(crate::test_home()), "{}", path.display());
+        let other = std::thread::spawn(session_file).join().unwrap();
+        assert_ne!(path, other);
+    }
+
     // https://github.com/dbgate/dbgate/issues/1603
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn open_tabs_live_in_each_users_own_session_file() {
         let home = dirs::home_dir().expect("a home directory");
-        let path = session_file();
+        let path = default_session_file();
         assert!(
             path.starts_with(&home),
             "{} must sit under the user's own home {}",

@@ -198,8 +198,8 @@ fn emit_tables_for_schema(
         }
     }
 
-    if schema.eq_ignore_ascii_case("queryinsights") || schema.eq_ignore_ascii_case("sys") {
-        for object in crate::fabric_tsql::fabric_query_insights_builtin_objects() {
+    if schema.eq_ignore_ascii_case("sys") {
+        for object in crate::fabric_tsql::activity_dmv_builtin_objects() {
             let matches_schema = object
                 .schema
                 .as_deref()
@@ -340,11 +340,11 @@ fn emit_columns_for_table(
     }
 
     let check_builtins = match schema {
-        Some(s) => s.eq_ignore_ascii_case("queryinsights") || s.eq_ignore_ascii_case("sys"),
+        Some(s) => s.eq_ignore_ascii_case("sys"),
         None => true,
     };
     if check_builtins {
-        for object in crate::fabric_tsql::fabric_query_insights_builtin_objects() {
+        for object in crate::fabric_tsql::activity_dmv_builtin_objects() {
             if !segment_matches(&object.name, table) {
                 continue;
             }

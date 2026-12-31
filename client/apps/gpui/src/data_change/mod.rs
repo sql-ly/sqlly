@@ -134,6 +134,8 @@ pub(crate) struct Ask {
     pub bottom_line: String,
     pub unbounded: bool,
     pub production: bool,
+    /// The connection and database it runs on.
+    pub place: String,
     pub ai_required: bool,
 }
 

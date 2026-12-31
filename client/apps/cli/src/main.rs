@@ -13,6 +13,7 @@ mod engine_error;
 mod fs_atomic;
 mod ingest_cmd;
 pub mod intellisense_cmd;
+mod kusto_cmd;
 mod lance_cmd;
 mod reset_guard;
 mod retrieval_project_cmd;
@@ -161,6 +162,11 @@ enum Commands {
     Lance {
         #[command(subcommand)]
         action: lance_cmd::LanceAction,
+    },
+    /// Query, inspect, check and format against Azure Data Explorer and Fabric Eventhouse.
+    Kusto {
+        #[command(subcommand)]
+        action: kusto_cmd::KustoAction,
     },
     /// Replay retrieval suites, import qrels, inspect RAG traces and validate retrieval projects.
     Retrieval {
@@ -1122,7 +1128,14 @@ async fn main() -> std::process::ExitCode {
 async fn run_legacy(command: Commands, json: bool) -> anyhow::Result<std::process::ExitCode> {
     match command {
         Commands::Fabric(args) => {
-            let code = fabric_cmd::run(*args).await;
+            let code = fabric_cmd::run(*args, |name, database| {
+                use agent::connections as saved;
+                let store = saved::load_store(&saved::store_path()).map_err(|e| e.body.message)?;
+                let profile =
+                    saved::resolve_connection(&store, name).map_err(|e| e.body.message)?;
+                saved::apply_database_override(profile, database).map_err(|e| e.body.message)
+            })
+            .await;
             return Ok(std::process::ExitCode::from(
                 u8::try_from(code).unwrap_or(1),
             ));
@@ -1142,6 +1155,10 @@ async fn run_legacy(command: Commands, json: bool) -> anyhow::Result<std::proces
             return Ok(std::process::ExitCode::from(
                 u8::try_from(code).unwrap_or(1),
             ));
+        }
+        Commands::Kusto { action } => {
+            let code = Box::pin(kusto_cmd::run(action, json)).await;
+            return Ok(std::process::ExitCode::from(code as u8));
         }
         Commands::Retrieval { action } => return Ok(run_retrieval(action, json)),
         Commands::Engine { proxy_credentials } => {
@@ -2399,6 +2416,22 @@ mod tests {
     }
 
     #[test]
+    fn column_lineage_commands_parse() {
+        for argv in [
+            "fabric column-impact --repo . --table dbo.orders --column Region --fail-on-impact --fail-on-unknown",
+            "fabric --format markdown column-impact --sample --sources",
+            "fabric column-impact --workspace Sales --max-items 40 --table orders --column a --column b",
+            "fabric column-lineage --repo . --as-openlineage --openlineage run.json --map a1=Gold --sql Wh=wh.sql",
+        ] {
+            let argv: Vec<&str> = std::iter::once("sqlly-cli")
+                .chain(argv.split(' '))
+                .collect();
+            let cli = parse_like_main(&argv).unwrap_or_else(|err| panic!("{argv:?}\n{err}"));
+            assert!(matches!(cli.command, Commands::Fabric(_)));
+        }
+    }
+
+    #[test]
     fn sql_values_may_start_with_a_hyphen() {
         for argv in [
             vec!["sqlly-cli", "query", "dev", "--sql", "-- note\nselect 1"],
@@ -2410,6 +2443,16 @@ mod tests {
                 Commands::Query { sql: Some(ref s), .. } if s.starts_with('-')
             ));
         }
+    }
+
+    #[test]
+    fn a_connected_model_can_be_named_for_vertipaq() {
+        let argv = "sqlly-cli fabric vertipaq --connection model --database Sales";
+        let argv: Vec<&str> = argv.split(' ').collect();
+        assert!(parse_like_main(&argv).is_ok());
+        assert!(parse_like_main(&[&argv[..], &["--dmv-json", "m.json"]].concat()).is_err());
+        // `--database` says which model of a connection.
+        assert!(parse_like_main(&[&argv[..3], &argv[5..]].concat()).is_err());
     }
 
     #[test]

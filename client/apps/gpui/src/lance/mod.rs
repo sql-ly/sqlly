@@ -57,7 +57,7 @@ mod view;
 #[cfg(not(target_arch = "wasm32"))]
 mod view_model;
 #[cfg(not(target_arch = "wasm32"))]
-mod view_support;
+pub(crate) mod view_support;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::{BackendError, LanceBackend, NativeLanceBackend, SearchRows, TableRows};

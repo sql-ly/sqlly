@@ -81,6 +81,9 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | as-slice | 0.2.1 | MIT OR Apache-2.0 | https://github.com/japaric/as-slice |
 | ash | 0.38.0+1.3.281 | MIT OR Apache-2.0 | https://github.com/ash-rs/ash |
 | ashpd | 0.13.13 | MIT | https://github.com/bilelmoussaoui/ashpd |
+| asn1-rs | 0.7.2 | MIT OR Apache-2.0 | https://github.com/rusticata/asn1-rs.git |
+| asn1-rs-derive | 0.6.0 | MIT OR Apache-2.0 | https://github.com/rusticata/asn1-rs.git |
+| asn1-rs-impl | 0.2.0 | MIT/Apache-2.0 | https://github.com/rusticata/asn1-rs.git |
 | async-broadcast | 0.7.2 | MIT OR Apache-2.0 | https://github.com/smol-rs/async-broadcast |
 | async-channel | 2.5.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/async-channel |
 | async-compression | 0.4.54 | MIT OR Apache-2.0 | https://github.com/Nullus157/async-compression |
@@ -331,6 +334,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | delegate | 0.13.5 | MIT OR Apache-2.0 | https://github.com/kobzol/rust-delegate |
 | der | 0.7.10 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/der |
 | der | 0.8.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
+| der-parser | 10.0.0 | MIT OR Apache-2.0 | https://github.com/rusticata/der-parser.git |
 | der_derive | 0.7.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/der/derive |
 | deranged | 0.5.9 | MIT OR Apache-2.0 | https://github.com/jhpratt/deranged |
 | derive_builder | 0.20.2 | MIT OR Apache-2.0 | https://github.com/colin-kiegel/rust-derive-builder |
@@ -688,6 +692,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | miette-derive | 7.6.0 | Apache-2.0 | https://github.com/zkat/miette |
 | mime | 0.3.18 | MIT OR Apache-2.0 | https://github.com/hyperium/mime |
 | mime_guess | 2.0.5 | MIT | https://github.com/abonander/mime_guess |
+| minimal-lexical | 0.2.1 | MIT/Apache-2.0 | https://github.com/Alexhuszagh/minimal-lexical |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide |
 | mio | 1.2.5 | MIT | https://github.com/tokio-rs/mio |
@@ -714,6 +719,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | nix | 0.32.0 | MIT | https://github.com/nix-rust/nix |
 | no_std_io2 | 0.9.4 | Apache-2.0 OR MIT | https://github.com/wcampbell0x2a/no-std-io2 |
 | nohash-hasher | 0.2.0 | Apache-2.0 OR MIT | https://github.com/paritytech/nohash-hasher |
+| nom | 7.1.3 | MIT | https://github.com/Geal/nom |
 | nom | 8.0.0 | MIT | https://github.com/rust-bakery/nom |
 | noop_proc_macro | 0.3.0 | MIT | https://github.com/lu-zero/noop_proc_macro |
 | normpath | 1.5.2 | MIT OR Apache-2.0 | https://github.com/dylni/normpath |
@@ -776,6 +782,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | object_store | 0.14.2 | MIT/Apache-2.0 | https://github.com/apache/arrow-rs-object-store |
 | object_store_opendal | 0.60.5 | Apache-2.0 | https://github.com/apache/opendal |
 | odpic-sys | 0.1.1 | UPL-1.0/Apache-2.0 | https://github.com/kubo/odpic-sys |
+| oid-registry | 0.8.1 | MIT OR Apache-2.0 | https://github.com/rusticata/oid-registry.git |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 | https://github.com/matklad/once_cell |
 | once_cell_polyfill | 1.70.2 | MIT OR Apache-2.0 | https://github.com/polyfill-rs/once_cell_polyfill |
 | oo7 | 0.6.0 | MIT | https://github.com/linux-credentials/oo7 |
@@ -944,6 +951,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | rawpointer | 0.2.1 | MIT/Apache-2.0 | https://github.com/bluss/rawpointer/ |
 | rayon | 1.12.0 | MIT OR Apache-2.0 | https://github.com/rayon-rs/rayon |
 | rayon-core | 1.13.0 | MIT OR Apache-2.0 | https://github.com/rayon-rs/rayon |
+| rcgen | 0.14.10 | MIT OR Apache-2.0 | https://github.com/rustls/rcgen |
 | read-fonts | 0.37.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations |
 | read-fonts | 0.41.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations |
 | read-fonts | 0.46.0 | MIT OR Apache-2.0 | https://github.com/googlefonts/fontations |
@@ -1008,6 +1016,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | rustc-hash | 1.1.0 | Apache-2.0/MIT | https://github.com/rust-lang-nursery/rustc-hash |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT | https://github.com/rust-lang/rustc-hash |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 | https://github.com/djc/rustc-version-rs |
+| rusticata-macros | 4.1.0 | MIT/Apache-2.0 | https://github.com/rusticata/rusticata-macros.git |
 | rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/rustix |
 | rustls | 0.23.46 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/rustls |
 | rustls-native-certs | 0.8.5 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/rustls-native-certs |
@@ -1141,6 +1150,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | syn | 2.0.119 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
 | syn | 3.0.10 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
 | sync_wrapper | 1.0.2 | Apache-2.0 | https://github.com/Actyx/sync_wrapper |
+| synstructure | 0.13.2 | MIT | https://github.com/mystor/synstructure |
 | synstructure | 0.14.0 | MIT | https://github.com/mystor/synstructure |
 | sys-locale | 0.3.2 | MIT OR Apache-2.0 | https://github.com/1Password/sys-locale |
 | sysinfo | 0.31.4 | MIT | https://github.com/GuillaumeGomez/sysinfo |
@@ -1398,6 +1408,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | x11rb-protocol | 0.13.2 | MIT OR Apache-2.0 | https://github.com/psychon/x11rb |
 | x25519-dalek | 3.0.0 | BSD-3-Clause | https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek |
 | x509-cert | 0.2.5 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats/tree/master/x509-cert |
+| x509-parser | 0.18.1 | MIT OR Apache-2.0 | https://github.com/rusticata/x509-parser.git |
 | xattr | 1.7.0 | MIT OR Apache-2.0 | https://github.com/Stebalien/xattr |
 | xcb | 1.7.1 | MIT | https://github.com/rust-x-bindings/rust-xcb |
 | xcursor | 0.3.11 | MIT | https://github.com/esposm03/xcursor-rs |
@@ -1412,6 +1423,7 @@ SQLly is built with these Rust crates, and ships the icons, fonts and other asse
 | xxhash-rust | 0.8.21 | BSL-1.0 | https://github.com/DoumanAsh/xxhash-rust |
 | y4m | 0.8.0 | MIT | https://github.com/image-rs/y4m.git |
 | yaml-rust2 | 0.11.1 | MIT OR Apache-2.0 | https://github.com/Ethiraric/yaml-rust2 |
+| yasna | 0.6.0 | MIT OR Apache-2.0 | https://github.com/qnighy/yasna.rs |
 | yazi | 0.2.2 | Apache-2.0 OR MIT | https://github.com/dfrg/yazi |
 | yeslogic-fontconfig-sys | 6.0.1 | MIT | https://github.com/yeslogic/fontconfig-rs |
 | yoke | 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |

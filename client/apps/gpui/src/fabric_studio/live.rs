@@ -31,6 +31,8 @@ pub(super) enum Op {
     Lineage,
     Health,
     Environments,
+    /// A section under `panels/`.
+    Panel(Section),
 }
 
 /// Reports how far a background sweep got, from the thread it runs on. The
@@ -54,6 +56,10 @@ impl Progress {
         let _ = self.reports.send((done, total));
     }
 }
+
+/// Words the result of a change whose view is gone.
+#[cfg(not(target_arch = "wasm32"))]
+type LateOutcome<R> = Box<dyn FnOnce(&Result<R, Failure>) -> (Severity, String)>;
 
 /// Where the account dropdown should stand after the account list changed:
 /// on the account it showed before (by its ID), else on the first account.
@@ -210,15 +216,27 @@ impl FabricStudioView {
     }
 
     /// A new load, sample or account. Results of requests still running
-    /// are dropped, and the requests themselves are cancelled.
+    /// are dropped, and the requests themselves are cancelled, except for
+    /// changes the user confirmed: see [`Self::send_change`].
     pub(super) fn next_generation(&mut self) {
         self.generation += 1;
+        self.forget_finished_tasks();
         self.live_tasks.clear();
-        self.finished_tasks.clear();
+        self.banners.drop_alerts();
         self.lineage_task = None;
         self.diff_task = None;
         self.drift_endpoint.clear();
         self.drift_refresh.clear();
+        self.columns.reset();
+        self.panels.reset();
+    }
+
+    fn forget_finished_tasks(&mut self) {
+        for id in self.finished_tasks.drain(..) {
+            self.live_tasks.remove(&id);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.write_tasks.remove(&id);
+        }
     }
 
     fn set_progress(&mut self, op: Op, progress: Option<(usize, usize)>) {
@@ -230,6 +248,7 @@ impl FabricStudioView {
             Op::Lineage => self.state.progress.lineage = progress,
             Op::Health => self.state.health.progress = progress,
             Op::Environments => self.state.envs.progress = progress,
+            Op::Panel(section) => self.panels.set_progress(section, progress),
         }
     }
 
@@ -269,14 +288,47 @@ impl FabricStudioView {
         work: impl AsyncFnOnce(transport::LiveSession, Progress) -> R + Send + 'static,
         apply: impl FnOnce(&mut Self, Result<R, Failure>, &mut Context<Self>) + 'static,
     ) {
+        self.start_request(scope, op, None, cx, work, apply);
+    }
+
+    /// [`Self::with_token_for_scope`] for a change the user confirmed. A new
+    /// load or another account does not cancel it. When that happened
+    /// meanwhile, `apply` does not run, because the view shows other data;
+    /// `outcome` words the result for a line above every section, which
+    /// names the account and workspace of `change`.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn send_change<R: Send + 'static>(
+        &mut self,
+        scope: &'static str,
+        op: Op,
+        change: banners::SentChange,
+        cx: &mut Context<Self>,
+        work: impl AsyncFnOnce(transport::LiveSession, Progress) -> R + Send + 'static,
+        outcome: impl FnOnce(&Result<R, Failure>) -> (Severity, String) + 'static,
+        apply: impl FnOnce(&mut Self, Result<R, Failure>, &mut Context<Self>) + 'static,
+    ) {
+        let outcome: LateOutcome<R> = Box::new(outcome);
+        self.start_request(scope, op, Some((change, outcome)), cx, work, apply);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_request<R: Send + 'static>(
+        &mut self,
+        scope: &'static str,
+        op: Op,
+        change: Option<(banners::SentChange, LateOutcome<R>)>,
+        cx: &mut Context<Self>,
+        work: impl AsyncFnOnce(transport::LiveSession, Progress) -> R + Send + 'static,
+        apply: impl FnOnce(&mut Self, Result<R, Failure>, &mut Context<Self>) + 'static,
+    ) {
         let Some((binding, live)) = self.live_binding() else {
             apply(self, Err(Failure::SignInRequired), cx);
             cx.notify();
             return;
         };
-        for id in self.finished_tasks.drain(..) {
-            self.live_tasks.remove(&id);
-        }
+        self.forget_finished_tasks();
+        let sent = change.as_ref().map(|(change, _)| change.clone());
         let generation = self.generation;
         let id = self.next_task;
         self.next_task += 1;
@@ -367,10 +419,22 @@ impl FabricStudioView {
                     this.set_progress(op, None);
                     apply(this, result, cx);
                     cx.notify();
+                } else if let Some((change, outcome)) = change {
+                    let (tone, text) = outcome(&result);
+                    this.banners.push_change(&change, tone, &text);
+                    cx.notify();
                 }
             });
         });
-        self.live_tasks.insert(id, task);
+        match sent {
+            Some(change) => {
+                let task = banners::WriteTask::new(generation, change, task);
+                self.write_tasks.insert(id, task);
+            }
+            None => {
+                self.live_tasks.insert(id, task);
+            }
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

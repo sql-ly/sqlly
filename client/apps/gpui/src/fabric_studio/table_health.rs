@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use sqlly_core::{CellValue, ResultColumn};
 use sqlly_datatable::SqllyDataTable;
 use sqlly_fabric::delta_log::{CheckpointRefusal, LogGap, LogLimits};
+use sqlly_fabric::direct_lake::{DirectLakeReport, audit_direct_lake, model_reads};
 use sqlly_fabric::drift::{SqlSchema, compare_live};
 use sqlly_fabric::table_health::{
     DOCS_SQL_ENDPOINT_PERFORMANCE, DOCS_TABLE_MAINTENANCE, DOCS_V_ORDER, Flag, HealthFinding,
@@ -587,9 +588,7 @@ impl FabricStudioView {
         self.copy(text, "fabric_studio.notices.health_copied", cx);
     }
 
-    pub(super) fn build_direct_lake_report(
-        &self,
-    ) -> Option<sqlly_fabric::direct_lake::DirectLakeReport> {
+    pub(super) fn build_direct_lake_report(&self) -> Option<DirectLakeReport> {
         let inv = self.state.inventory.ready()?;
         let defs: Vec<(ResourceKey, DecodedDefinition)> = self
             .state
@@ -597,18 +596,23 @@ impl FabricStudioView {
             .iter()
             .filter_map(|(k, l)| l.ready().map(|d| (k.clone(), (**d).clone())))
             .collect();
-        let mut tables = Vec::new();
-        for read in self.state.health.reads.values() {
-            if let Some(h) = read.ready() {
-                tables.extend(h.tables.iter().cloned());
-            }
-        }
-        Some(sqlly_fabric::direct_lake::audit_direct_lake(
+        Some(audit_models(
             inv,
             &defs,
-            &[],
-            &tables,
+            self.loaded_capacities(),
+            &self.read_tables(),
         ))
+    }
+
+    /// Every lakehouse whose logs were read, with its tables.
+    pub(super) fn read_tables(&self) -> Vec<(&ResourceKey, &[TableHealth])> {
+        self.state
+            .health
+            .reads
+            .values()
+            .filter_map(Load::ready)
+            .map(|h| (&h.lakehouse, h.tables.as_slice()))
+            .collect()
     }
 
     /// Schema drift on live data before any Delta log was read: one action
@@ -766,6 +770,9 @@ impl FabricStudioView {
                         })),
                 )
         });
+        // The Direct Lake report compares model sizes with the capacity's
+        // limits, so it says less while no capacity is loaded.
+        let no_capacities = copy_buttons.is_some() && self.loaded_capacities().is_empty();
         let header = self
             .section_header(Section::Health, cx)
             .when_some(item.as_ref(), |d, item| d.child(self.item_scope(item)))
@@ -823,6 +830,35 @@ impl FabricStudioView {
             .flex_col()
             .child(header)
             .child(note)
+            .when(no_capacities, |d| {
+                d.child(
+                    div()
+                        .px(s(16.0))
+                        .py(s(6.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(s(8.0))
+                        .child(icon(AppIcon::Info, Theme::text_dim()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(Theme::text_dim())
+                                .child(t("fabric_studio.table_health.direct_lake_no_capacities")),
+                        )
+                        .child(
+                            Button::new("fabric-health-open-models")
+                                .small()
+                                .outline()
+                                .label(t("fabric_studio.table_health.open_models"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.select_section(Section::Models, cx);
+                                })),
+                        ),
+                )
+            })
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
@@ -1064,7 +1100,7 @@ impl FabricStudioView {
                     .when_some(grid, |d, grid| {
                         d.child(div().h(px(grid_height)).child(grid))
                     })
-                    .child(self.render_maintenance_storage_panel(h, cx))
+                    .child(self.render_maintenance_panel(h, cx))
                     .when(readable_tables > 0, |d| {
                         d.child(
                             div()
@@ -1099,9 +1135,110 @@ impl FabricStudioView {
     }
 }
 
+/// Audits each model against the tables of the lakehouses it reads, so that a
+/// table with the same name elsewhere does not answer for it.
+pub(super) fn audit_models(
+    inv: &Inventory,
+    defs: &[(ResourceKey, DecodedDefinition)],
+    capacities: &[sqlly_fabric::workspace_meta::Capacity],
+    reads: &[(&ResourceKey, &[TableHealth])],
+) -> DirectLakeReport {
+    let mut all = audit_direct_lake(inv, &[], capacities, &[]);
+    for one in defs {
+        let tables: Vec<TableHealth> = reads
+            .iter()
+            .filter(|(lake, _)| model_reads(&one.1, inv, lake))
+            .flat_map(|(_, tables)| tables.iter().cloned())
+            .collect();
+        let r = audit_direct_lake(inv, std::slice::from_ref(one), capacities, &tables);
+        all.models_inspected += r.models_inspected;
+        all.direct_lake_models += r.direct_lake_models;
+        all.tables_audited += r.tables_audited;
+        all.over_limit += r.over_limit;
+        all.high_risk += r.high_risk;
+        all.elevated_risk += r.elevated_risk;
+        all.not_checked += r.not_checked;
+        all.low_risk += r.low_risk;
+        all.models.extend(r.models);
+        all.audits.extend(r.audits);
+    }
+    // Worst first over all models, as the core sorts one report.
+    all.audits.sort_by(|a, b| {
+        b.risk
+            .cmp(&a.risk)
+            .then_with(|| a.model_name.cmp(&b.model_name))
+            .then_with(|| a.table_name.cmp(&b.table_name))
+    });
+    all
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_is_only_audited_with_the_tables_of_its_own_lakehouse() {
+        let mut st = StudioState::new();
+        st.load_sample(now());
+        let gold = gold(&st);
+        let inv = st.inventory.ready().unwrap();
+        let model = inv
+            .items
+            .iter()
+            .find(|i| i.item_type == ItemType::SemanticModel)
+            .unwrap()
+            .key
+            .clone();
+        let health = read(&gold, FactSource::DeltaLog);
+        let table = health
+            .tables
+            .iter()
+            .find(|t| t.files().is_some())
+            .expect("a table whose files were read")
+            .table
+            .name
+            .clone();
+        let def = |lakehouse: &str| {
+            DecodedDefinition {
+            format: Some("TMDL".into()),
+            parts: [
+                (
+                    "definition/expressions.tmdl",
+                    format!("expression DL = AzureStorage.DataLake(\"https://onelake.dfs.fabric.microsoft.com/w/{lakehouse}\")"),
+                ),
+                (
+                    "definition/tables/T.tmdl",
+                    format!("table T\n\tpartition T = entity\n\t\tmode: directLake\n\t\tsource\n\t\t\tentityName: {table}\n"),
+                ),
+            ]
+            .into_iter()
+            .map(|(path, text)| sqlly_fabric::definition::DecodedPart {
+                path: path.into(),
+                kind: sqlly_fabric::definition::PartKind::Text,
+                bytes: text.as_bytes().to_vec(),
+                sha256: String::new(),
+                text: Some(text),
+            })
+            .collect(),
+            rejected: Vec::new(),
+        }
+        };
+        let audit = |lakehouses: &[&str]| {
+            let defs: Vec<_> = lakehouses.iter().map(|l| (model.clone(), def(l))).collect();
+            audit_models(inv, &defs, &[], &[(&gold, health.tables.as_slice())])
+        };
+        let own = audit(&[gold.item_id.as_str()]);
+        let other = audit(&["00000000-dead-beef-0000-000000000000"]);
+        assert_eq!((own.tables_audited, other.tables_audited), (1, 1));
+        assert!(own.audits[0].total_bytes.is_some());
+        assert!(other.audits[0].total_bytes.is_none());
+        let both = audit(&[
+            gold.item_id.as_str(),
+            "00000000-dead-beef-0000-000000000000",
+        ]);
+        assert_eq!((both.models_inspected, both.audits.len()), (2, 2));
+        assert_eq!(both.not_checked, own.not_checked + other.not_checked);
+    }
 
     fn now() -> DateTime<Utc> {
         use chrono::TimeZone;

@@ -70,6 +70,7 @@ pub fn object_comments_sql(
         MetadataDialect::DuckDb => duckdb(&f),
         MetadataDialect::ClickHouse => clickhouse(&f),
         MetadataDialect::Oracle => oracle(&f),
+        MetadataDialect::SemanticModel => crate::semantic_model::model_sql(&query()),
         MetadataDialect::Kusto => crate::metadata::kusto_dialect::kusto_sql(&query()),
         MetadataDialect::Snowflake => {
             crate::metadata::snowflake_dialect::snowflake_sql(&query())

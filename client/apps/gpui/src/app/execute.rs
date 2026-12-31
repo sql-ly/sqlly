@@ -142,6 +142,9 @@ pub(super) fn run_gate_decision(
     } else {
         crate::mutation_review::contains_non_select_statement_for(profile.database_type, sql)
     };
+    if writes && let Some(message) = crate::mutation_review::unknown_group_refusal(profile, store) {
+        return RunGateDecision::BlockProductionReadOnly { message };
+    }
     if production == sqlly_intel::query::safety::ProductionDecision::ReadOnly && writes {
         return RunGateDecision::BlockProductionReadOnly {
             message: crate::localization::text("shell.execute.production_read_only"),
@@ -163,6 +166,23 @@ pub(super) fn run_gate_decision(
                 redis_wholesale: analysis.always_confirm,
             }
         }
+        // DDL, procedure calls and the like name no change of rows. What only
+        // steers the session, such as ROLLBACK, is never held up.
+        _ if production == sqlly_intel::query::safety::ProductionDecision::WritesUnlocked
+            && if command_engine {
+                writes
+            } else {
+                sqlly_intel::query::safety::acts_beyond_session(profile.database_type, sql)
+            } =>
+        {
+            RunGateDecision::ConfirmMutation {
+                bottom_line: crate::localization::text("results.mutation_review.more_than_reading"),
+                has_unbounded: false,
+                ai_review_required: safety.require_ai_review_for_data_changes,
+                production: true,
+                redis_wholesale: false,
+            }
+        }
         _ => RunGateDecision::Proceed,
     }
 }
@@ -175,6 +195,8 @@ pub(super) enum MultiRunGate {
         bottom_line: String,
         has_unbounded: bool,
         ai_review_required: bool,
+        /// Whether one of them is a production connection.
+        production: bool,
         target_names: Vec<String>,
     },
     Refuse {
@@ -183,7 +205,7 @@ pub(super) enum MultiRunGate {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn multi_run_gate_decision(
+pub(super) fn multi_run_gate_decision<'a>(
     sql: &str,
     origin: &ExecuteOrigin,
     tab_id: &str,
@@ -191,7 +213,7 @@ pub(super) fn multi_run_gate_decision(
     targets: &[ConnectionProfile],
     tenant_execute_block: Option<&str>,
     store: &ConnectionStore,
-    unlock: Option<&sqlly_intel::query::safety::WriteUnlock>,
+    unlock_for: impl Fn(&ConnectionProfile) -> Option<&'a sqlly_intel::query::safety::WriteUnlock>,
     now: sqlly_intel::query::safety::Instant,
 ) -> MultiRunGate {
     if targets.is_empty() {
@@ -211,6 +233,7 @@ pub(super) fn multi_run_gate_decision(
     let mut bottom_line = String::new();
     let mut has_unbounded = false;
     let mut ai_review_required = false;
+    let mut production = false;
     for profile in targets {
         match run_gate_decision(
             sql,
@@ -220,7 +243,7 @@ pub(super) fn multi_run_gate_decision(
             Some(profile),
             tenant_execute_block,
             store,
-            unlock,
+            unlock_for(profile),
             now,
         ) {
             RunGateDecision::BlockTenant { message } => {
@@ -248,6 +271,7 @@ pub(super) fn multi_run_gate_decision(
                 bottom_line: bl,
                 has_unbounded: hu,
                 ai_review_required: air,
+                production: on_production,
                 ..
             } => {
                 if target_names.is_empty() {
@@ -255,6 +279,7 @@ pub(super) fn multi_run_gate_decision(
                 }
                 has_unbounded |= hu;
                 ai_review_required |= air;
+                production |= on_production;
                 target_names.push(profile.name.clone());
             }
             RunGateDecision::BlockAutoRefresh => {
@@ -270,6 +295,7 @@ pub(super) fn multi_run_gate_decision(
             bottom_line,
             has_unbounded,
             ai_review_required,
+            production,
             target_names,
         }
     } else {
@@ -479,6 +505,11 @@ pub(super) fn apply_query_param_substitution(
     } else {
         crate::query_params::substitute_variables(db_type, user_sql, &vars)
     };
+    if db_type.is_kql()
+        && let Some(bound) = crate::query_params::bind_kql_parameters(&user_sql, param_values)
+    {
+        return bound;
+    }
     let specs = crate::query_params::parse_param_directives(full_buffer);
     let user_sql = if region.detect_placeholders {
         let before = crate::query_params::positional_before(db_type, full_buffer, region.start);
@@ -621,6 +652,14 @@ impl AppView {
         mcp_write_unlock(self.mcp_production_write.as_ref(), tab_id, sql, profile)
     }
 
+    /// The SQL or the connection is not the one the user approved.
+    pub(super) fn say_agent_grant_mismatch(&mut self) {
+        self.set_status(
+            StatusLevel::Error,
+            crate::localization::text("shell.execute.agent_grant_mismatch"),
+        );
+    }
+
     /// Takes the approval of the agent's change in this tab, if it is for this
     /// text, connection and database.
     fn take_agent_write_grant(
@@ -736,9 +775,10 @@ impl AppView {
             .tabs
             .get_mut(index)
             .is_some_and(|tab| tab.stop_waiting_runs(|_| true));
-        #[cfg(not(target_arch = "wasm32"))]
         if wait_stopped || begin_stopped {
             let tab_id = self.tabs[index].id.clone();
+            self.forget_database_rename(&tab_id);
+            #[cfg(not(target_arch = "wasm32"))]
             self.mcp_write_not_sent(&tab_id, "user declined");
         }
         if task_id.is_none() && multi_run.is_none() && !proc_was_running && starting.is_empty() {
@@ -876,6 +916,24 @@ impl AppView {
         let (buffer_sql, region_start, executed_span) = {
             let editor = editor_entity.read(cx);
             let dialect = editor.database_type().family();
+            // A Kusto script is split into queries at blank lines, not at
+            // the `;` of a SQL statement.
+            let selected_batch = selected_batch.or_else(|| {
+                let at = forced_statement_offset.or_else(|| {
+                    let selected = editor.selection_range().is_some_and(|range| {
+                        editor
+                            .text()
+                            .get(range)
+                            .is_some_and(|text| !text.trim().is_empty())
+                    });
+                    (run_current_statement && !selected).then(|| editor.cursor())
+                })?;
+                if !editor.database_type().is_kql() || proc_mode_active {
+                    return None;
+                }
+                let (start, end) = sqlly_intel::kql::query_range_at(editor.text(), at)?;
+                Some((editor.text()[start..end].to_string(), start))
+            });
             let input = BufferSqlInput {
                 command_lines: editor.database_type().is_command_engine(),
                 origin,
@@ -1096,10 +1154,16 @@ impl AppView {
     /// The rules that `profile` takes from its client, project and environment,
     /// and the unlocks that are active. Whatever is sent for the user needs
     /// them, since the drivers go by the profile alone.
-    pub(super) fn apply_effective_rules(
+    pub(super) fn apply_effective_rules(&self, profile: &mut ConnectionProfile) {
+        let unlock = self.production_unlock(profile).copied();
+        self.apply_rules_with(profile, unlock.as_ref());
+    }
+
+    /// The same with this unlock for production, or none.
+    fn apply_rules_with(
         &self,
         profile: &mut ConnectionProfile,
-        mcp_unlock: Option<&sqlly_intel::query::safety::WriteUnlock>,
+        production_unlock: Option<&sqlly_intel::query::safety::WriteUnlock>,
     ) {
         let now = sqlly_intel::query::safety::Instant::now();
         // Its own, whatever connection is active by now.
@@ -1108,9 +1172,25 @@ impl AppView {
         crate::mutation_review::apply_inherited_execution_policy(
             profile,
             ConnectionStore::global(),
-            mcp_unlock.or(self.production_unlock.as_ref()),
+            production_unlock,
             now,
         );
+    }
+
+    /// What opens production for a run. A change from an MCP client runs on
+    /// its own approval, not on what the person unlocked for themselves.
+    fn unlock_for_run(
+        &self,
+        tab_id: &str,
+        sql: &str,
+        profile: &ConnectionProfile,
+        from_mcp: bool,
+    ) -> Option<sqlly_intel::query::safety::WriteUnlock> {
+        let own = self.mcp_write_unlock(tab_id, sql, profile);
+        if from_mcp {
+            return own;
+        }
+        own.or_else(|| self.production_unlock(profile).copied())
     }
 
     /// The profile to send `sql` with outside of a run, or why it is not to be
@@ -1137,10 +1217,10 @@ impl AppView {
             Some(&profile),
             tenant.as_deref(),
             ConnectionStore::global(),
-            self.production_unlock.as_ref(),
+            self.production_unlock(&profile),
             sqlly_intel::query::safety::Instant::now(),
         );
-        self.apply_effective_rules(&mut profile, None);
+        self.apply_effective_rules(&mut profile);
         let read = sqlly_intel::query::safety::classify_select_only_for(profile.database_type, sql);
         let refuses = profile.selects_only() && !read.select_only;
         match decision {
@@ -1207,8 +1287,10 @@ impl AppView {
         // Check for a pending resume connection confirmation. Mirrors Swift
         // `executeQuery()` (line 3029): only prompt when the app is
         // *disconnected* (no active profile). If already connected, skip the
-        // prompt and proceed with the current connection.
+        // prompt and proceed with the current connection. A tab whose
+        // connection was deleted waits for the person to choose one.
         if self.pending.resume_confirmation.is_none()
+            && !self.connection_is_gone(tab_idx, cx)
             && let Some(tab) = self.tabs.get(tab_idx)
             && tab.has_pending_resume_confirmation
             && let Some(ref pending_conn) = tab.pending_resume_connection
@@ -1293,6 +1375,15 @@ impl AppView {
                 }
             },
         };
+        let ai_sql = matches!(origin, ExecuteOrigin::AiRun);
+        if ai_sql {
+            // It may have waited for a sign-in since the click.
+            let tab_id = self.tabs[tab_idx].id.clone();
+            if self.ai_sql_goes_elsewhere(&tab_id, &profile, cx) {
+                self.pending.run_statement_offset = None;
+                return;
+            }
+        }
         if matches!(origin, ExecuteOrigin::AgentRead) {
             profile.block_all_but_select = true;
             profile.enforce_read_only = true;
@@ -1310,8 +1401,10 @@ impl AppView {
         // one undo step, so ⌘Z restores the pre-format text. Skipped while a
         // selection is active: rewriting the buffer would invalidate the
         // selection offsets that pick what runs. Also skipped on the mutation-
-        // confirm path — the snapshotted SQL must not be replaced.
+        // confirm path — the snapshotted SQL must not be replaced — and for a
+        // database rename, which is SQLly's own text.
         if self.toolbar.auto_format
+            && !self.is_database_rename(tab_idx)
             && matches!(origin, ExecuteOrigin::UserRun)
             && self.pending.mutation_review.is_none()
             && self.pending.run_statement_offset.is_none()
@@ -1342,6 +1435,34 @@ impl AppView {
             && let Some(redirect) = crate::redis_live_redirect::live_tool_redirect(&user_sql)
         {
             self.offer_redis_live_tool(redirect, cx);
+            return;
+        }
+        // A read-only Fabric item: nothing in the script is sent.
+        let lines_before = editor_entity
+            .read(cx)
+            .text()
+            .get(..region_start)
+            .map_or(0, |before| before.matches('\n').count());
+        if self.refuse_fabric_write(&profile, &user_sql, lines_before, cx) {
+            return;
+        }
+        if matches!(origin, ExecuteOrigin::AutoRefresh { .. })
+            && self.refuse_external_ai_refresh(tab_idx, &profile, &user_sql, cx)
+        {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(origin, ExecuteOrigin::AutoRefresh { .. })
+            && self.refuse_paid_model_refresh(tab_idx, &profile, &user_sql, cx)
+        {
+            return;
+        }
+        // A query billed by the gigabytes it scans is asked about first.
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(origin, ExecuteOrigin::UserRun)
+            && notebook_target.is_none()
+            && self.hold_for_scan_cost(tab_idx, &profile, &user_sql, region_start, cx)
+        {
             return;
         }
         // A new Kusto run drops the previous run's error underline and fixes.
@@ -1378,6 +1499,19 @@ impl AppView {
 
         let store = ConnectionStore::global();
         let tab_id = self.tabs[tab_idx].id.clone();
+        let review = self.pending.mutation_review.as_ref();
+        let agents = match &origin {
+            ExecuteOrigin::AgentGrant { .. } => true,
+            ExecuteOrigin::MutationConfirm { .. } => {
+                review.is_some_and(|review| review.agents && review.tab_id == tab_id)
+            }
+            _ => false,
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let from_mcp = matches!(origin, ExecuteOrigin::AgentRead)
+            || agents && self.tab_has_mcp_change(&tab_id);
+        #[cfg(target_arch = "wasm32")]
+        let from_mcp = false;
         match run_gate_decision(
             &user_sql,
             &origin,
@@ -1386,9 +1520,8 @@ impl AppView {
             Some(&profile),
             tenant_execute_block.as_deref(),
             store,
-            self.mcp_write_unlock(&tab_id, &user_sql, &profile)
-                .as_ref()
-                .or(self.production_unlock.as_ref()),
+            self.unlock_for_run(&tab_id, &user_sql, &profile, from_mcp)
+                .as_ref(),
             sqlly_intel::query::safety::Instant::now(),
         ) {
             RunGateDecision::ConfirmMutation {
@@ -1442,6 +1575,7 @@ impl AppView {
                     },
                     notebook_target: notebook_target.clone(),
                     run_on: Some(super::own_connection::AskedFor::of(&profile)),
+                    places: vec![super::own_connection::place_on(&profile)],
                     debugger: false,
                     multi_targets: None,
                     redis_wholesale,
@@ -1461,6 +1595,16 @@ impl AppView {
                 return;
             }
             RunGateDecision::BlockProductionReadOnly { message } => {
+                #[cfg(not(target_arch = "wasm32"))]
+                let message = if from_mcp {
+                    self.mcp_write_not_sent(
+                        &tab_id,
+                        super::mcp_proposals::PRODUCTION_NEEDS_FULL_ACCESS,
+                    );
+                    crate::localization::text("shell.mcp.production_needs_full_access")
+                } else {
+                    message
+                };
                 self.set_status(StatusLevel::Error, message);
                 cx.notify();
                 return;
@@ -1489,14 +1633,6 @@ impl AppView {
 
         // An agent's change runs only with its approval, which belongs to this
         // tab. Without one there is nothing that allows it.
-        let review = self.pending.mutation_review.as_ref();
-        let agents = match &origin {
-            ExecuteOrigin::AgentGrant { .. } => true,
-            ExecuteOrigin::MutationConfirm { .. } => {
-                review.is_some_and(|review| review.agents && review.tab_id == tab_id)
-            }
-            _ => false,
-        };
         let mut approved_for = None;
         if agents {
             match self.take_agent_write_grant(&tab_id, &user_sql, &profile) {
@@ -1538,6 +1674,8 @@ impl AppView {
                 ),
             );
         }
+
+        self.keep_database_rename_for(&tab_id, &user_sql, profile.id.0);
 
         // All-time tally shown by the free-tier pay dialog. Sits with the
         // history log: per-run bookkeeping written once the run has cleared
@@ -1607,6 +1745,9 @@ impl AppView {
                 app.say_connection_changed(cx);
                 return;
             }
+            if ai_sql && app.ai_sql_goes_elsewhere(&tab_id, &profile, cx) {
+                return;
+            }
             // Keep the active profile's token fresh for later reads
             // (completion refresh, database switch) — but only if the user
             // hasn't switched connections during an async re-mint.
@@ -1622,11 +1763,14 @@ impl AppView {
                     crate::localization::text("shell.execute.rollback_bypassed"),
                 );
             }
-            let mcp_unlock = app.mcp_write_unlock(&tab_id, &run_sql_for_locate, &profile);
-            if mcp_unlock.is_some() {
+            let unlock = app.unlock_for_run(&tab_id, &run_sql_for_locate, &profile, from_mcp);
+            if app
+                .mcp_write_unlock(&tab_id, &run_sql_for_locate, &profile)
+                .is_some()
+            {
                 app.mcp_production_write = None;
             }
-            app.apply_effective_rules(&mut profile, mcp_unlock.as_ref());
+            app.apply_rules_with(&mut profile, unlock.as_ref());
             app.toolbar.apply_to_run_profile(&mut profile);
             if notebook_read_only {
                 crate::notebook::connection::apply_read_only(&mut profile);
@@ -1722,12 +1866,23 @@ impl AppView {
         if db_type.is_kql() {
             return self.underline_kql_error(tab_idx, run_sql, region, message, cx);
         }
-        let Some(location) = crate::execution_error::locate(&crate::execution_error::LocateInput {
-            db_type,
-            auto_wrap_rollback,
-            run_sql,
-            message,
-        }) else {
+        let location = if db_type.is_dax() {
+            sqlly_lang::dax::error_span(message, run_sql).map(|(start, end)| {
+                crate::execution_error::ErrorLocation {
+                    start,
+                    end,
+                    line: run_sql_line(run_sql, start),
+                }
+            })
+        } else {
+            crate::execution_error::locate(&crate::execution_error::LocateInput {
+                db_type,
+                auto_wrap_rollback,
+                run_sql,
+                message,
+            })
+        };
+        let Some(location) = location else {
             return false;
         };
         let Some(tab) = self.tabs.get(tab_idx) else {
@@ -1827,11 +1982,20 @@ impl AppView {
                 )
             })
             .unwrap_or_default();
+        let source_fabric = self
+            .fabric_connection_for(&profile)
+            .map(|f| f.context.surface);
+        // The loaded schema describes the active connection only.
+        let source_model = (self.active_profile.as_ref().map(Self::datamodel_key)
+            == Some(Self::datamodel_key(&profile)))
+        .then(|| self.completion_snapshot.clone());
         let run = results_entity.update(cx, |r, cx| {
             r.set_formula_variables(formula_variables);
             r.set_query_sql(&sql, cx);
+            r.note_session_names(&profile, &sql);
             r.set_row_edit_connection_block(row_edit_block);
             r.set_source_db_type(profile.database_type);
+            r.set_source_schema(source_model, source_fabric);
             r.set_layout_scope(Some(crate::column_layout::LayoutScope::from_profile(
                 &profile,
             )));
@@ -1840,6 +2004,9 @@ impl AppView {
             r.start_query(cx);
             r.run_generation()
         });
+        self.database_rename_begins(tab_idx, run);
+        self.show_restrictions(&profile, &results_entity, cx);
+        let profile_for_pump = profile.clone();
         // Seal a Run version off the UI thread so dispatch never blocks on
         // disk I/O or atomic-rename fsyncs. The version id is parked on the tab
         // (or attached immediately if the query already completed while the
@@ -2012,6 +2179,7 @@ impl AppView {
         // in-process services exactly as before.
         let services = self.services_for_profile(&profile);
         let route_services = services.clone();
+        let history_engine = Some(profile.database_type);
         let history_server = profile.server.clone();
         let history_database = profile.database.clone();
         // Sealed at dispatch for the completion summary: the pump only sees
@@ -2023,9 +2191,14 @@ impl AppView {
         let command_engine = profile.database_type.is_command_engine();
         // Kusto reports each result's row count the way SQL reports a DONE
         // count; a KQL read changes nothing, so it is never "affected".
-        let kql_engine = profile.database_type.is_kql();
+        let kql_engine = profile.database_type.is_kql() || profile.database_type.is_dax();
         let statement_count = if command_engine {
             crate::mutation_review::command_line_spans(&sql).len()
+        } else if profile.database_type.is_dax() {
+            sqlly_lang::dax::queries(&sql).len()
+        } else if kql_engine {
+            // `declare` and `let` belong to the query below them.
+            sqlly_lang::kql::queries::requests(&sql).len()
         } else {
             crate::editor::statements::statement_spans_for(&sql, profile.database_type.family())
                 .len()
@@ -2441,7 +2614,7 @@ impl AppView {
                         }
                         for message in error_messages {
                             this.refresh_explorer_after_run = false;
-                            this.fail_pending_database_rename(&message);
+                            this.fail_pending_database_rename(&tab_id_for_pump, run, &message);
                             this.arm_firewall_prompt(&message, None, cx);
                         }
                         if let Some(name) = &db_changed
@@ -2512,6 +2685,7 @@ impl AppView {
                             .spawn(async move {
                                 history.log(&crate::query_history::HistoryRecord {
                                     sql: &sql,
+                                    engine: history_engine,
                                     server: &server,
                                     database: database.as_deref(),
                                     duration_ms: completed_ms,
@@ -2527,6 +2701,7 @@ impl AppView {
                     this.query_history
                         .log(&crate::query_history::HistoryRecord {
                             sql: &history_sql,
+                            engine: history_engine,
                             server: &history_server,
                             database: history_database.as_deref(),
                             duration_ms: completed_ms,
@@ -2558,7 +2733,7 @@ impl AppView {
                         }
                         if let Some(ref message) = last_error {
                             this.refresh_explorer_after_run = false;
-                            this.fail_pending_database_rename(message);
+                            this.fail_pending_database_rename(&tab_id_for_pump, run, message);
                             // Remember the failure together with the SQL that
                             // produced it, so "Explain with AI" seeds the drawer
                             // with the pair that actually failed — not whatever
@@ -2568,6 +2743,7 @@ impl AppView {
                                 error: message.clone(),
                                 sql: history_sql.clone(),
                                 tab_id: tab_id_for_pump.clone(),
+                                profile: profile_for_pump.clone(),
                                 source: results_entity.read(cx).current_run_facts().source,
                             });
                             // The flat "Query complete" used to overwrite the
@@ -2595,7 +2771,7 @@ impl AppView {
                             );
                         } else if saw_cancel {
                             this.refresh_explorer_after_run = false;
-                            this.pending_database_rename = None;
+                            this.take_database_rename(&tab_id_for_pump, run);
                             #[cfg(not(target_arch = "wasm32"))]
                             this.agent_write_run_lost(&tab_id_for_pump);
                             this.query_cancelled_status(cx);
@@ -2617,7 +2793,10 @@ impl AppView {
                             // "Explain Last Error" must never pair an old error
                             // with SQL that now runs.
                             this.last_query_error = None;
-                            if let Some(rename) = this.pending_database_rename.take() {
+                            // Without an end the answer got lost, and nobody knows.
+                            if let Some(rename) = this.take_database_rename(&tab_id_for_pump, run)
+                                && completed_ms.is_some()
+                            {
                                 this.apply_database_rename(&rename, cx);
                             }
                             if this.refresh_explorer_after_run {
@@ -2702,11 +2881,12 @@ impl AppView {
         }
         // The SQL to KQL translator only translates and Extent X-ray loads
         // through its own buttons: Run and Ctrl+Enter do nothing there.
-        if self
-            .tabs
-            .get(tab_idx)
-            .is_some_and(|tab| tab.sql_to_kql.is_some() || tab.is_extent_xray())
-        {
+        if self.tabs.get(tab_idx).is_some_and(|tab| {
+            tab.sql_to_kql.is_some()
+                || tab.is_extent_xray()
+                || tab.is_kusto_studio()
+                || tab.model_explorer.is_some()
+        }) {
             self.pending.run_statement_offset = None;
             return;
         }
@@ -2810,6 +2990,12 @@ impl AppView {
         let Some((sql, _)) = self.current_user_sql(tab_idx, &origin, fallback_db_type, cx) else {
             return;
         };
+        if targets
+            .iter()
+            .any(|target| self.refuse_fabric_write(target, &sql, 0, cx))
+        {
+            return;
+        }
 
         let tenant_execute_block = self.active_profile.as_ref().and_then(|profile| {
             let editor = self.tabs.get(tab_idx)?.editor.clone();
@@ -2827,18 +3013,23 @@ impl AppView {
             &targets,
             tenant_execute_block.as_deref(),
             store,
-            self.production_unlock.as_ref(),
+            |target| self.production_unlock(target),
             sqlly_intel::query::safety::Instant::now(),
         ) {
             MultiRunGate::Confirm {
                 bottom_line,
                 has_unbounded,
                 ai_review_required,
+                production,
                 target_names,
             } => {
                 self.mutation_review_generation += 1;
                 let generation = self.mutation_review_generation;
                 let n = target_names.len();
+                let places = targets
+                    .iter()
+                    .map(super::own_connection::place_on)
+                    .collect();
                 self.pending.mutation_review = Some(PendingMutationReview {
                     sql: sql.clone(),
                     tab_id: self.tabs[tab_idx].id.clone(),
@@ -2852,21 +3043,22 @@ impl AppView {
                     ),
                     has_unbounded,
                     ai_review_required,
-                    production: false,
+                    production,
                     ai_explanation: None,
                     ai_generation: generation,
                     agents: false,
                     notebook_cell: None,
                     notebook_target: None,
                     run_on: None,
+                    places,
                     redis_wholesale: false,
                     skip_flush: false,
                     profile_id: None,
                     debugger: false,
                     multi_targets: Some(
-                        target_ids
+                        targets
                             .iter()
-                            .filter_map(|s| uuid::Uuid::parse_str(s).ok())
+                            .map(super::own_connection::AskedFor::of)
                             .collect(),
                     ),
                 });
@@ -2924,10 +3116,11 @@ impl AppView {
         let mut services_list = Vec::new();
         let mut display_names = Vec::new();
         for (target_index, mut profile) in targets.into_iter().enumerate() {
+            let unlock = self.production_unlock(&profile);
             crate::mutation_review::apply_inherited_execution_policy(
                 &mut profile,
                 store,
-                self.production_unlock.as_ref(),
+                unlock,
                 now,
             );
             self.toolbar.apply_to_run_profile(&mut profile);
@@ -2961,8 +3154,15 @@ impl AppView {
         let run = results_entity.update(cx, |r, cx| {
             r.set_formula_variables(formula_variables);
             r.set_query_sql(&sql, cx);
+            for spec in &specs {
+                r.note_session_names(&spec.profile, &sql);
+            }
             r.set_row_edit_connection_block(row_edit_block);
             r.set_source_db_types(specs.iter().map(|spec| spec.profile.database_type));
+            r.set_source_schema(None, None);
+            // Several connections share these results; one chip cannot speak
+            // for all of them.
+            r.set_restriction_source(None);
             if let Some(spec) = specs.first() {
                 r.set_layout_scope(Some(crate::column_layout::LayoutScope::from_profile(
                     &spec.profile,
@@ -3033,16 +3233,18 @@ impl AppView {
         }
 
         let row_buffer = 256usize;
-        let history_targets: Vec<(String, Option<String>, String)> = specs
+        let history_targets: Vec<(String, Option<String>, sqlly_core::DatabaseType)> = specs
             .iter()
             .map(|s| {
                 (
                     s.profile.server.clone(),
                     s.profile.database.clone(),
-                    s.display_name.clone(),
+                    s.profile.database_type,
                 )
             })
             .collect();
+        let target_profiles: Vec<ConnectionProfile> =
+            specs.iter().map(|spec| spec.profile.clone()).collect();
         let (handle, driver) = sqlly_services::run_multi_target(specs, sql.clone(), row_buffer, 4);
         let task_ids = handle.task_ids.clone();
         if let Some(tab) = self.tabs.get_mut(tab_idx) {
@@ -3067,7 +3269,8 @@ impl AppView {
             let started = std::time::Instant::now();
             let mut result_set_counts = vec![0usize; display_names.len()];
             let mut failures = 0usize;
-            let mut first_error: Option<String> = None;
+            // The message, and the target it came from.
+            let mut first_error: Option<(String, usize)> = None;
             let mut saw_cancel = false;
             while let Some(event) = events.recv().await {
                 match event {
@@ -3121,7 +3324,7 @@ impl AppView {
                             let msg = format!("[{name}] {message}");
                             log.log_error("query", &msg);
                             if first_error.is_none() {
-                                first_error = Some(msg.clone());
+                                first_error = Some((msg.clone(), target_index));
                             }
                             let mut cx = async_cx.clone();
                             if weak_self
@@ -3180,7 +3383,8 @@ impl AppView {
                             sqlly_services::TargetOutcome::Failed { message } => {
                                 failures += 1;
                                 if first_error.is_none() {
-                                    first_error = Some(format!("[{name}] {message}"));
+                                    first_error =
+                                        Some((format!("[{name}] {message}"), target_index));
                                 }
                                 format!("[{name}] {message}")
                             }
@@ -3194,7 +3398,9 @@ impl AppView {
                         };
                         let mut cx = async_cx.clone();
                         results_entity.update(&mut cx, |r, cx| r.push_message(msg.clone(), cx));
-                        if let Some((server, database, _)) = history_targets.get(target_index) {
+                        if let Some((server, database, engine)) = history_targets.get(target_index)
+                        {
+                            let engine = Some(*engine);
                             let history_outcome = match &outcome {
                                 sqlly_services::TargetOutcome::Completed { .. } => {
                                     crate::query_history::HistoryOutcome::Succeeded
@@ -3217,6 +3423,7 @@ impl AppView {
                                         .spawn(async move {
                                             history.log(&crate::query_history::HistoryRecord {
                                                 sql: &sql,
+                                                engine,
                                                 server: &server,
                                                 database: database.as_deref(),
                                                 duration_ms: None,
@@ -3235,6 +3442,7 @@ impl AppView {
                                     this.query_history
                                         .log(&crate::query_history::HistoryRecord {
                                             sql: &history_sql,
+                                            engine,
                                             server,
                                             database: database.as_deref(),
                                             duration_ms: None,
@@ -3314,19 +3522,22 @@ impl AppView {
                     }
                 };
                 if failures > 0
-                    && let Some(err) = &first_error
+                    && let Some((err, target)) = &first_error
                 {
                     this.notifications.push(
                         crate::notification_center::NotificationKind::QueryFailed,
                         err.clone(),
                         chrono::Utc::now(),
                     );
-                    this.last_query_error = Some(crate::app::ai::LastQueryError {
-                        error: err.clone(),
-                        sql: history_sql.clone(),
-                        tab_id: tab_id_for_pump.clone(),
-                        source: results_entity.read(cx).current_run_facts().source,
-                    });
+                    if let Some(profile) = target_profiles.get(*target) {
+                        this.last_query_error = Some(crate::app::ai::LastQueryError {
+                            error: err.clone(),
+                            sql: history_sql.clone(),
+                            tab_id: tab_id_for_pump.clone(),
+                            profile: profile.clone(),
+                            source: results_entity.read(cx).current_run_facts().source,
+                        });
+                    }
                 }
                 this.set_status(status, message);
                 cx.notify();
@@ -3746,6 +3957,7 @@ mod run_gate_tests {
             notebook_cell: None,
             notebook_target: None,
             run_on: None,
+            places: Vec::new(),
             debugger: false,
             multi_targets: None,
             redis_wholesale: false,
@@ -4240,6 +4452,63 @@ mod run_gate_tests {
     }
 
     #[test]
+    fn kql_and_dax_queries_run_on_production_and_changes_do_not() {
+        let decide = |profile: &sqlly_core::ConnectionProfile, text: &str| {
+            let origin = ExecuteOrigin::UserRun;
+            let store = production_store();
+            run_gate_decision(
+                text,
+                &origin,
+                "tab-a",
+                None,
+                Some(profile),
+                None,
+                &store,
+                None,
+                now(),
+            )
+        };
+        let mut production = production_profile();
+        production.database_type = sqlly_core::DatabaseType::Kusto;
+        let refused =
+            |decision| matches!(decision, RunGateDecision::BlockProductionReadOnly { .. });
+        assert_eq!(
+            decide(&production, "Events | take 2"),
+            RunGateDecision::Proceed
+        );
+        assert!(refused(decide(&production, ".drop table Events")));
+
+        let mut model = production.clone();
+        model.database_type = sqlly_core::DatabaseType::AnalysisServices;
+        for query in [
+            "EVALUATE ROW(\"Sales\", [Total Sales])",
+            "DEFINE MEASURE Sales[Twice] = 2 * [Total Sales] EVALUATE ROW(\"n\", [Twice])",
+            "SELECT * FROM $SYSTEM.TMSCHEMA_TABLES",
+            "SELECT [Measures].[Total Sales] ON COLUMNS FROM [Model]",
+            "WITH MEMBER [Measures].[Twice] AS 2 SELECT [Measures].[Twice] ON COLUMNS FROM [Model]",
+        ] {
+            assert_eq!(decide(&model, query), RunGateDecision::Proceed, "{query}");
+        }
+        for change in [
+            "ALTER CUBE CURRENTCUBE UPDATE DIMENSION x",
+            "EVALUATE Sales; DROP TABLE Sales",
+            r#"{"refresh": {"type": "full", "objects": [{"database": "Shop"}]}}"#,
+            r#"<Process xmlns="http://schemas.microsoft.com/analysisservices/2003/engine"/>"#,
+        ] {
+            assert!(refused(decide(&model, change)), "{change}");
+        }
+
+        let mut asks = profile();
+        asks.database_type = production.database_type;
+        asks.confirm_data_changes = true;
+        assert_eq!(decide(&asks, "Events | take 2"), RunGateDecision::Proceed);
+        assert!(matches!(
+            decide(&asks, ".drop table Events"),
+            RunGateDecision::ConfirmMutation { .. }
+        ));
+    }
+
+    #[test]
     fn production_unlocked_requires_confirmation_even_with_where() {
         let p = production_profile();
         let store = production_store();
@@ -4418,6 +4687,69 @@ mod run_gate_tests {
         );
     }
 
+    /// Unlocked production asks before everything that does more than read,
+    /// and before nothing else.
+    #[test]
+    fn unlocked_production_asks_before_more_than_a_read() {
+        use sqlly_core::DatabaseType as D;
+        let store = production_store();
+        let unlock = WriteUnlock::start(UnlockWindow::FiveMinutes, now());
+        let gate = |db: D, environment: ConnectionEnvironment, sql: &str| {
+            let mut to = profile();
+            to.database_type = db;
+            to.environment = environment;
+            let origin = ExecuteOrigin::UserRun;
+            let unlock = Some(&unlock);
+            run_gate_decision(
+                sql,
+                &origin,
+                "tab-a",
+                None,
+                Some(&to),
+                None,
+                &store,
+                unlock,
+                now(),
+            )
+        };
+        for (db, sql) in [
+            (D::SqlServer, "DROP TABLE t"),
+            (D::SqlServer, "EXEC dbo.close_month"),
+            (D::SqlServer, "SELECT * INTO copy FROM t"),
+            (D::SqlServer, "CREATE PROCEDURE p AS SELECT 1"),
+            (D::Postgres, "ALTER TABLE t ADD c int"),
+            (D::Postgres, "GRANT SELECT ON t TO someone"),
+            (D::MySql, "CALL close_month()"),
+            (D::Sqlite, "SELECT 1; DROP TABLE t"),
+            (D::Postgres, "BEGIN; DROP TABLE t; COMMIT"),
+            (D::MySql, "SET GLOBAL max_connections = 5"),
+        ] {
+            match gate(db, ConnectionEnvironment::Production, sql) {
+                RunGateDecision::ConfirmMutation { production, .. } => {
+                    assert!(production, "{db:?}: {sql}")
+                }
+                other => panic!("{db:?}: {sql}: {other:?}"),
+            }
+            let elsewhere = gate(db, ConnectionEnvironment::Dev, sql);
+            assert_eq!(elsewhere, RunGateDecision::Proceed, "{db:?}: {sql}");
+        }
+        for (db, sql) in [
+            (D::SqlServer, "SELECT 1"),
+            (D::SqlServer, "SET NOCOUNT ON; SELECT 1"),
+            (D::Postgres, "WITH a AS (SELECT 1) SELECT * FROM a"),
+            (D::Postgres, "-- nothing to run"),
+            (D::SqlServer, "USE sales"),
+            (D::SqlServer, "COMMIT"),
+            (D::SqlServer, "ROLLBACK"),
+            (D::Postgres, "SET search_path TO sales"),
+            (D::MySql, "ROLLBACK"),
+            (D::MySql, "SHOW TABLES"),
+        ] {
+            let read = gate(db, ConnectionEnvironment::Production, sql);
+            assert_eq!(read, RunGateDecision::Proceed, "{db:?}: {sql}");
+        }
+    }
+
     #[test]
     fn multi_gate_refuses_empty_targets() {
         let store = empty_store();
@@ -4429,7 +4761,7 @@ mod run_gate_tests {
             &[],
             None,
             &store,
-            None,
+            |_| None,
             now(),
         ) {
             super::MultiRunGate::Refuse { .. } => {}
@@ -4454,7 +4786,7 @@ mod run_gate_tests {
                 &[dev, test],
                 None,
                 &store,
-                None,
+                |_| None,
                 now(),
             ),
             super::MultiRunGate::Proceed
@@ -4498,7 +4830,7 @@ mod run_gate_tests {
                     targets,
                     None,
                     &store,
-                    None,
+                    |_| None,
                     now(),
                 )
             };
@@ -4535,7 +4867,7 @@ mod run_gate_tests {
             &[a, b],
             None,
             &store,
-            None,
+            |_| None,
             now(),
         ) {
             super::MultiRunGate::Confirm { target_names, .. } => {
@@ -4559,7 +4891,7 @@ mod run_gate_tests {
             &[prod],
             None,
             &store,
-            Some(&unlock),
+            |_| Some(&unlock),
             now(),
         ) {
             super::MultiRunGate::Confirm { .. } => {}
@@ -4584,7 +4916,7 @@ mod run_gate_tests {
                 "`orders` is tenant-scoped by `tenant_id`, but the statement has no `tenant_id` filter",
             ),
             &store,
-            None,
+            |_| None,
             now(),
         ) {
             super::MultiRunGate::Refuse { .. } => {}
@@ -4608,7 +4940,7 @@ mod run_gate_tests {
                 &[a],
                 None,
                 &store,
-                None,
+                |_| None,
                 now(),
             ),
             super::MultiRunGate::Proceed
@@ -5357,8 +5689,9 @@ impl AppView {
             }
             if let Some(tab_idx) = self.tab_index_by_id(&review.tab_id) {
                 let mut refused = None;
-                if let Some(ids) = review.multi_targets.clone() {
-                    let target_ids: Vec<String> = ids.iter().map(|u| u.to_string()).collect();
+                if let Some(targets) = &review.multi_targets {
+                    let target_ids = targets.iter().map(|to| to.connection().to_string());
+                    let target_ids: Vec<String> = target_ids.collect();
                     self.execute_query_on_targets(
                         tab_idx,
                         target_ids,
@@ -5525,6 +5858,9 @@ impl AppView {
                             if still_mutation
                                 && let Some(review) = this.pending.mutation_review.take()
                             {
+                                // As on Cancel.
+                                this.execute_rollback_bypass_once = false;
+                                this.forget_database_rename(&review.tab_id);
                                 this.notebook_review_dropped(
                                     &review,
                                     sqlly_core::DisplayMessage::raw(e.clone()),
@@ -5556,9 +5892,10 @@ impl AppView {
             .mutation_review
             .as_ref()
             .map(|review| review.tab_id.clone());
-        // MCP pending-write rejection is native-only (`mcp_proposals`).
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(tab_id) = tab_id {
+            self.forget_database_rename(&tab_id);
+            // MCP pending-write rejection is native-only (`mcp_proposals`).
+            #[cfg(not(target_arch = "wasm32"))]
             self.reject_mcp_pending_write_if_tab(&tab_id, "user declined");
         }
         let review = self.pending.mutation_review.take();

@@ -6,6 +6,16 @@
 //! OneLake `Files/`, list capacities/folders/shortcuts, and export reports in
 //! JSON, CSV, Markdown, or Mermaid format.
 
+pub mod agents;
+pub mod capacity;
+pub mod devops;
+pub mod discover;
+pub mod governance;
+pub mod models;
+pub mod monitor;
+pub mod onelake_ops;
+pub mod schema;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -20,14 +30,16 @@ use sqlly_fabric::clustering_advisor::{
     clustering_report_to_csv, clustering_report_to_json, clustering_report_to_markdown,
     sample_clustering_report,
 };
-use sqlly_fabric::column_impact::{
-    ColumnBinding, MeasureBinding, ReportVisualRef, SqlViewDef, analyze_column_impact,
-    column_impact_to_csv, column_impact_to_json, column_impact_to_markdown, sample_column_impact,
-};
+use sqlly_fabric::column_lineage::export as column_export;
+use sqlly_fabric::column_lineage::load::Material;
 use sqlly_fabric::cross_env::{EnvIndex, FindingKind, workspace_envs};
 use sqlly_fabric::definition::{DecodedDefinition, PartKind, decode_definition};
 
+use crate::fabric_columns;
+
 const MAX_PART_BYTES: usize = 8 * 1024 * 1024;
+use sqlly_fabric::capacity::price::PriceSource;
+use sqlly_fabric::capacity::sku::arm_region;
 use sqlly_fabric::delta_log::LogLimits;
 use sqlly_fabric::direct_lake::{
     audit_direct_lake, direct_lake_to_csv, direct_lake_to_json, direct_lake_to_markdown,
@@ -50,7 +62,7 @@ use sqlly_fabric::freshness_sla::{
 };
 use sqlly_fabric::git_diff::{
     LiveGitItem, LocalGitItem, LocalGitPart, diff_workspace_vs_git, git_diff_to_json,
-    git_diff_to_markdown, read_local_git_items,
+    git_diff_to_markdown, read_local_git_folder,
 };
 use sqlly_fabric::git_ops::{
     DeploymentPlanRequest, GitConflictPolicy, GitItemRef, GitOperationKind, GitOperationRequest,
@@ -102,7 +114,7 @@ use sqlly_fabric::search::{
     SearchQuery, search_definitions, search_to_csv, search_to_json, search_to_markdown,
 };
 use sqlly_fabric::storage_breakdown::{
-    LakehouseStorageInput, TableStorageInput, analyze_storage_breakdown, sample_storage_breakdown,
+    StoragePrice, analyze_storage_breakdown, sample_storage_inputs, sample_storage_price,
     storage_breakdown_to_csv, storage_breakdown_to_json, storage_breakdown_to_markdown,
 };
 use sqlly_fabric::surface_export::{
@@ -196,6 +208,9 @@ pub enum FabricSqlModeArg {
     Warehouse,
     #[value(name = "sql-endpoint")]
     SqlEndpoint,
+    Snapshot,
+    #[value(name = "sql-database")]
+    SqlDatabase,
 }
 
 impl From<FabricSqlModeArg> for FabricSqlMode {
@@ -203,6 +218,8 @@ impl From<FabricSqlModeArg> for FabricSqlMode {
         match value {
             FabricSqlModeArg::Warehouse => Self::Warehouse,
             FabricSqlModeArg::SqlEndpoint => Self::SqlAnalyticsEndpoint,
+            FabricSqlModeArg::Snapshot => Self::WarehouseSnapshot,
+            FabricSqlModeArg::SqlDatabase => Self::SqlDatabase,
         }
     }
 }
@@ -335,18 +352,143 @@ pub struct VertipaqArgs {
     #[arg(long)]
     pub workspace: Option<String>,
     /// Path to a JSON file exported from VertiPaq DMV queries (`$SYSTEM.DISCOVER_STORAGE_TABLE_COLUMNS`).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "connection")]
     pub dmv_json: Option<PathBuf>,
+    /// Measure the model of this saved Analysis Services or Power BI
+    /// connection (name or id, see `connections list`). Read only.
+    #[arg(long)]
+    pub connection: Option<String>,
+    /// Model to measure instead of the connection's own.
+    #[arg(long, requires = "connection")]
+    pub database: Option<String>,
+}
+
+/// Finds a saved connection by name or id, with another database if one is given.
+pub type FindConnection = fn(&str, Option<String>) -> Result<sqlly_core::ConnectionProfile, String>;
+
+/// The storage of a live model's columns, read through its connection.
+async fn live_vertipaq(
+    profile: sqlly_core::ConnectionProfile,
+) -> Result<sqlly_fabric::vertipaq::VertiPaqModelReport, String> {
+    if !profile.database_type.is_dax() {
+        return Err(format!(
+            "{} is not an Analysis Services or Power BI connection",
+            profile.name
+        ));
+    }
+    let columns = read_storage(&sqlly_services::Services::new(), &profile).await?;
+    let model = profile.database.as_deref().unwrap_or(&profile.name);
+    Ok(analyze_vertipaq(model, columns))
+}
+
+async fn read_storage(
+    services: &sqlly_services::Services,
+    profile: &sqlly_core::ConnectionProfile,
+) -> Result<Vec<sqlly_fabric::vertipaq::VertiPaqColumnInput>, String> {
+    use sqlly_intel::semantic_model::{CatalogRequest, ModelSection, answer};
+    use sqlly_services::QueryEvent;
+    let request = CatalogRequest::Section {
+        section: ModelSection::Storage,
+        refresh: false,
+    };
+    let mut run = services
+        .queries
+        .execute(profile, &request.to_text(), 256)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut set = sqlly_core::MaterializedResultSet::default();
+    while let Some(event) = run.events.recv().await {
+        match event {
+            QueryEvent::ResultSet { index: 0, columns } => set.columns = columns,
+            QueryEvent::Rows { index: 0, rows } => set.rows.extend(rows),
+            // What the server left out belongs on screen, not in the report.
+            QueryEvent::Rows { rows, .. } => {
+                for cell in rows.into_iter().flatten() {
+                    if let sqlly_core::CellValue::String(note) = cell {
+                        eprintln!("note: {note}");
+                    }
+                }
+            }
+            QueryEvent::SpillManifest { manifest } => {
+                if let Some(first) = manifest.result_sets.first() {
+                    set.rows = sqlly_services::take_spilled_rows(first)
+                        .ok_or("the model's column list could not be read back")?;
+                }
+            }
+            QueryEvent::Error { message } => return Err(message),
+            QueryEvent::Cancelled => return Err("cancelled".into()),
+            QueryEvent::Completed { .. } => break,
+            _ => {}
+        }
+    }
+    Ok(answer::storage_from_table(&set)
+        .into_iter()
+        .map(|c| sqlly_fabric::vertipaq::VertiPaqColumnInput {
+            table_name: c.table,
+            column_name: c.column,
+            data_type: c.data_type,
+            cardinality: c.cardinality.unwrap_or(0),
+            data_bytes: c.data_bytes,
+            dictionary_bytes: c.dictionary_bytes,
+            hierarchy_bytes: c.hierarchy_bytes,
+            // Column statistics cannot tell whether a report uses a column.
+            is_referenced: true,
+            encoding: Some(c.encoding).filter(|e| !e.is_empty()),
+        })
+        .collect())
+}
+
+/// Where column lineage reads definitions from. `--sample` is the third way.
+#[derive(Args, Debug)]
+pub struct ColumnSourceArgs {
+    /// Read a Git folder that a Fabric workspace is connected to, instead of the service.
+    #[arg(long, conflicts_with = "workspace")]
+    pub repo: Option<PathBuf>,
+    /// Read one live workspace, by ID or name (default: every workspace you can list).
+    #[arg(long)]
+    pub workspace: Option<String>,
+    /// Most definitions to download in live mode.
+    #[arg(long, default_value_t = 500)]
+    pub max_items: usize,
+    /// Add OpenLineage events (one event, a JSON array, or one event per line). Repeatable.
+    #[arg(long, value_name = "FILE")]
+    pub openlineage: Vec<PathBuf>,
+    /// Say which item an ID in the definitions means, as ID=ItemName. Repeatable.
+    #[arg(long, value_name = "ID=ITEM")]
+    pub map: Vec<String>,
+    /// Add a script of CREATE statements as a warehouse's or SQL endpoint's SQL, as ItemName=FILE. Repeatable.
+    #[arg(long, value_name = "ITEM=FILE")]
+    pub sql: Vec<String>,
 }
 
 #[derive(Args, Debug)]
 pub struct ColumnImpactArgs {
-    /// Target Delta/SQL table name (e.g. `orders`).
+    /// Table, view or model table: `orders`, `dbo.orders` or `GoldLakehouse.dbo.orders`. Only `--sample` works without one.
     #[arg(long)]
     pub table: Option<String>,
-    /// Target column name (e.g. `discount_pct`).
+    /// Column you want to drop or rename. Repeatable. Only `--sample` works without one.
     #[arg(long)]
-    pub column: Option<String>,
+    pub column: Vec<String>,
+    /// Show where the column comes from instead of what depends on it.
+    #[arg(long)]
+    pub sources: bool,
+    #[command(flatten)]
+    pub source: ColumnSourceArgs,
+    /// Exit non-zero if anything found depends on the column, or if nothing that was read names it.
+    #[arg(long, conflicts_with = "sources")]
+    pub fail_on_impact: bool,
+    /// Exit non-zero if part of the picture is missing: unread items, any code that was not followed, tables that were not read and have a column of this name, or links known only by name. Also if nothing that was read names the column.
+    #[arg(long)]
+    pub fail_on_unknown: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ColumnLineageArgs {
+    #[command(flatten)]
+    pub source: ColumnSourceArgs,
+    /// Write OpenLineage JobEvents, one per line, instead of `--format`.
+    #[arg(long)]
+    pub as_openlineage: bool,
 }
 
 #[derive(Args, Debug)]
@@ -418,6 +560,9 @@ pub struct CapacityMetricsCmd {
     /// Optional active hours per day override for PayG vs. Reserved Instance cost analysis.
     #[arg(long)]
     pub active_hours: Option<f64>,
+    /// Without a region or a price here or in the input, no costs are shown.
+    #[command(flatten)]
+    pub price: capacity::PriceArgs,
 }
 
 #[derive(Args, Debug)]
@@ -665,9 +810,15 @@ pub enum FabricSubcommand {
     Clustering,
     /// Break down OneLake active, time-travel, orphan-file, and Files/ storage costs.
     StorageCost {
-        /// OneLake storage price in USD per GB-month.
-        #[arg(long, default_value_t = 0.023)]
-        price_per_gb: f64,
+        /// Your OneLake storage price per GB-month. Without it and --region, the sample's invented price is used.
+        #[arg(long)]
+        price_per_gb: Option<f64>,
+        /// Azure region whose list price to read, such as westeurope.
+        #[arg(long)]
+        region: Option<String>,
+        /// Currency of the price.
+        #[arg(long, default_value = "USD")]
+        currency: String,
     },
     /// Track Delta table schema evolution and flag breaking changes for downstream consumers.
     SchemaEvolution,
@@ -687,8 +838,10 @@ pub enum FabricSubcommand {
     Tmdl,
     /// Audit Direct Lake Semantic Model framing freshness against Delta table commit versions.
     Framing,
-    /// Trace column-level downstream impact across SQL views, Semantic Models, DAX measures, and report visuals.
+    /// Show what breaks if a column is dropped or renamed: views, procedures, notebooks, pipelines, dataflows, models and reports.
     ColumnImpact(ColumnImpactArgs),
+    /// Export the column lineage graph as JSON, CSV, Markdown, Mermaid or OpenLineage.
+    ColumnLineage(ColumnLineageArgs),
     /// Run Tabular / Semantic Model Best Practice Analyzer (BPA) rules.
     Bpa,
     /// Simulate effective workspace, item, OneLake, and SQL GRANT/DENY access per principal.
@@ -723,6 +876,33 @@ pub enum FabricSubcommand {
     DeployPlan(Box<DeployPlanCmd>),
     /// Convert schedule optimizer stagger proposals into Fabric Job Scheduler `PATCH` plans.
     ScheduleApply(Box<ScheduleApplyCmd>),
+    /// Finding Fabric items and the right way to connect to them.
+    Discover(Box<discover::DiscoverArgs>),
+    /// Warehouse scripting, schema compare, data checks and migration checks.
+    Schema(Box<schema::SchemaArgs>),
+    /// Live requests, query history, query cost and workspace monitoring.
+    Monitor(Box<monitor::MonitorArgs>),
+    /// Capacity state, prices, chargeback and cost estimates.
+    Capacity(Box<capacity::CapacityArgs>),
+    /// Mirroring status, storage use, lifecycle, retention and table metadata.
+    OnelakeOps(Box<onelake_ops::OnelakeOpsArgs>),
+    /// Git status and sync, deployment checks, jobs and alerts.
+    Devops(Box<devops::DevopsArgs>),
+    /// Permissions, labels, tenant settings and SQL audit logs.
+    Governance(Box<governance::GovernanceArgs>),
+    /// Fabric data agents, Fabric MCP servers and AI cost.
+    Agents(Box<agents::AgentsArgs>),
+    /// Model refreshes, statistics and Direct Lake checks.
+    Models(Box<models::ModelsArgs>),
+}
+
+/// What the command groups in their own files need from the shared flags.
+pub(crate) struct CmdContext {
+    pub sample: bool,
+    pub token: Option<String>,
+    pub onelake_token: Option<String>,
+    pub format: OutputFormat,
+    pub now: DateTime<Utc>,
 }
 
 struct ReqwestTransport {
@@ -733,6 +913,14 @@ impl ReqwestTransport {
     fn new() -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .user_agent("sqlly-cli")
+            // Fabric marks its empty 202 answers as gzip; unpacking nothing
+            // fails, and an accepted change would read as a lost answer.
+            .no_gzip()
+            // A followed redirect can send a change twice, or turn it into a
+            // read that looks like success. Fabric's APIs do not redirect.
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(60))
             .build()
             .map_err(|e| format!("failed to build HTTP client: {e}"))?;
         Ok(Self { client })
@@ -745,6 +933,9 @@ impl FabricTransport for ReqwestTransport {
         let method = match req.method {
             Method::Get => reqwest::Method::GET,
             Method::Post => reqwest::Method::POST,
+            Method::Put => reqwest::Method::PUT,
+            Method::Patch => reqwest::Method::PATCH,
+            Method::Delete => reqwest::Method::DELETE,
         };
         let mut builder = self
             .client
@@ -755,6 +946,9 @@ impl FabricTransport for ReqwestTransport {
             builder = builder
                 .header("Content-Type", "application/json")
                 .body(body.clone());
+        } else if req.method != Method::Get {
+            // Over HTTP/1.1 Fabric refuses a change without a length (411).
+            builder = builder.header("Content-Length", "0");
         }
         let resp = builder
             .send()
@@ -850,9 +1044,47 @@ fn require_token(token: &Option<String>, flag: &str, env_var: &str) -> Result<St
     ))
 }
 
-pub async fn run(args: FabricArgs) -> i32 {
+/// Loads what column lineage reads, from the sample, a Git folder or Fabric.
+async fn column_material(
+    source: &ColumnSourceArgs,
+    sample: bool,
+    token: &Option<String>,
+) -> Result<Material, String> {
+    let mut material = if sample {
+        if source.repo.is_some() || source.workspace.is_some() {
+            return Err("--sample cannot be combined with --repo or --workspace".into());
+        }
+        fabric_columns::from_sample()
+    } else if let Some(dir) = &source.repo {
+        fabric_columns::from_repo(dir)?
+    } else {
+        let bearer = require_token(token, "--token", "FABRIC_TOKEN")
+            .map_err(|e| format!("{e}, or pass --repo to read a Git folder"))?;
+        let transport = ReqwestTransport::new()?;
+        let sleeper = TokioSleeper;
+        let client = FabricClient::new(&transport, &sleeper, &bearer);
+        fabric_columns::from_service(
+            &client,
+            source.workspace.as_deref(),
+            source.max_items,
+            |done, total| eprintln!("read {done} of {total} definitions"),
+        )
+        .await?
+    };
+    fabric_columns::add(
+        &mut material,
+        &fabric_columns::Extras {
+            openlineage: source.openlineage.clone(),
+            map: source.map.clone(),
+            sql: source.sql.clone(),
+        },
+    )?;
+    Ok(material)
+}
+
+pub async fn run(args: FabricArgs, find: FindConnection) -> i32 {
     let local = tokio::task::LocalSet::new();
-    match local.run_until(run_async(args)).await {
+    match local.run_until(run_async(args, find)).await {
         Ok(output) => {
             println!("{output}");
             0
@@ -864,9 +1096,61 @@ pub async fn run(args: FabricArgs) -> i32 {
     }
 }
 
-async fn run_async(args: FabricArgs) -> Result<String, String> {
+/// The storage price to use: the one given, Azure's for `region`, or the
+/// sample's.
+async fn storage_price(
+    entered: Option<f64>,
+    region: Option<&str>,
+    currency: &str,
+) -> Result<StoragePrice, String> {
+    let currency = currency.trim().to_ascii_uppercase();
+    if let Some(per_gb_month) = entered {
+        if !(per_gb_month.is_finite() && per_gb_month >= 0.0) {
+            return Err("--price-per-gb must be zero or more".into());
+        }
+        return Ok(StoragePrice {
+            per_gb_month,
+            currency,
+            region: region.map(arm_region).unwrap_or_default(),
+            source: PriceSource::Entered,
+        });
+    }
+    let Some(region) = region else {
+        return Ok(sample_storage_price());
+    };
+    let retail = capacity::azure_prices(region, &currency, Utc::now()).await?;
+    let per_gb_month = retail
+        .onelake_storage()
+        .ok_or("Azure lists no OneLake storage price for this region; pass --price-per-gb")?;
+    Ok(StoragePrice {
+        per_gb_month,
+        currency: retail.currency,
+        region: retail.region,
+        source: PriceSource::RetailApi {
+            fetched_at: retail.fetched_at,
+        },
+    })
+}
+
+async fn run_async(args: FabricArgs, find: FindConnection) -> Result<String, String> {
     let now = Utc::now();
+    let ctx = CmdContext {
+        sample: args.sample,
+        token: args.token.clone(),
+        onelake_token: args.onelake_token.clone(),
+        format: args.format,
+        now,
+    };
     match args.command {
+        FabricSubcommand::Discover(cmd) => discover::run(*cmd, &ctx).await,
+        FabricSubcommand::Schema(cmd) => schema::run(*cmd, &ctx).await,
+        FabricSubcommand::Monitor(cmd) => monitor::run(*cmd, &ctx).await,
+        FabricSubcommand::Capacity(cmd) => capacity::run(*cmd, &ctx).await,
+        FabricSubcommand::OnelakeOps(cmd) => onelake_ops::run(*cmd, &ctx).await,
+        FabricSubcommand::Devops(cmd) => devops::run(*cmd, &ctx).await,
+        FabricSubcommand::Governance(cmd) => governance::run(*cmd, &ctx).await,
+        FabricSubcommand::Agents(cmd) => agents::run(*cmd, &ctx).await,
+        FabricSubcommand::Models(cmd) => models::run(*cmd, &ctx).await,
         FabricSubcommand::Inventory { workspace } => {
             let inv = if args.sample {
                 sample_tenant(now).inventory
@@ -1757,6 +2041,8 @@ async fn run_async(args: FabricArgs) -> Result<String, String> {
             let mode_label = match fabric_mode {
                 FabricSqlMode::Warehouse => "warehouse",
                 FabricSqlMode::SqlAnalyticsEndpoint => "sql-endpoint",
+                FabricSqlMode::WarehouseSnapshot => "snapshot",
+                FabricSqlMode::SqlDatabase => "sql-database",
             };
             let out = match args.format {
                 OutputFormat::Markdown => {
@@ -1883,8 +2169,13 @@ async fn run_async(args: FabricArgs) -> Result<String, String> {
         FabricSubcommand::Vertipaq(VertipaqArgs {
             workspace,
             dmv_json,
+            connection,
+            database,
         }) => {
-            let report = if let Some(path) = dmv_json {
+            let live = connection.is_some();
+            let report = if let Some(connection) = connection {
+                Box::pin(live_vertipaq(find(&connection, database)?)).await?
+            } else if let Some(path) = dmv_json {
                 let raw = std::fs::read_to_string(&path)
                     .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
                 let cols = parse_vertipaq_dmv_json(&raw)?;
@@ -1896,18 +2187,21 @@ async fn run_async(args: FabricArgs) -> Result<String, String> {
             } else if args.sample {
                 sample_vertipaq_report()
             } else {
-                return Err("pass --dmv-json <path> or --sample".into());
+                return Err("pass --connection <name>, --dmv-json <path> or --sample".into());
             };
-            let ws_name = workspace.unwrap_or_else(|| "Sales Prod".into());
-            let xmla = xmla_endpoint_uri(&ws_name);
+            // A live model already has an address; its workspace is not guessed.
+            let xmla = workspace
+                .or_else(|| (!live).then(|| "Sales Prod".to_string()))
+                .map(|name| xmla_endpoint_uri(&name));
             let dax_queries = dax_diagnostic_queries();
             match args.format {
                 OutputFormat::Csv => Ok(vertipaq_to_csv(&report)),
                 OutputFormat::Markdown => {
                     let mut md = vertipaq_to_markdown(&report);
-                    md.push_str(&format!(
-                        "\n## XMLA Endpoint\n\n`{xmla}`\n\n## DAX / DMV Diagnostic Queries\n\n"
-                    ));
+                    if let Some(xmla) = &xmla {
+                        md.push_str(&format!("\n## XMLA Endpoint\n\n`{xmla}`\n"));
+                    }
+                    md.push_str("\n## DAX / DMV Diagnostic Queries\n\n");
                     for q in &dax_queries {
                         md.push_str(&format!(
                             "### {} (`{}`)\n{}\n\n```dax\n{}\n```\n\n",
@@ -1971,38 +2265,16 @@ async fn run_async(args: FabricArgs) -> Result<String, String> {
             }
         }
 
-        FabricSubcommand::StorageCost { price_per_gb } => {
+        FabricSubcommand::StorageCost {
+            price_per_gb,
+            region,
+            currency,
+        } => {
             if !args.sample {
                 return Err("CLI storage-cost currently requires --sample".into());
             }
-            let sample = sample_storage_breakdown();
-            let report = if (price_per_gb - sample.price_per_gb_month).abs() > f64::EPSILON {
-                let inputs: Vec<LakehouseStorageInput> = sample
-                    .workspaces
-                    .iter()
-                    .flat_map(|w| w.lakehouses.iter())
-                    .map(|lh| LakehouseStorageInput {
-                        workspace_id: lh.workspace_id.clone(),
-                        workspace_name: lh.workspace_name.clone(),
-                        lakehouse_id: lh.lakehouse_id.clone(),
-                        lakehouse_name: lh.lakehouse_name.clone(),
-                        files_bytes: lh.files_bytes,
-                        tables: lh
-                            .tables
-                            .iter()
-                            .map(|t| TableStorageInput {
-                                table_name: t.table_name.clone(),
-                                active_bytes: t.active_bytes,
-                                time_travel_bytes: t.time_travel_bytes,
-                                orphan_bytes: t.orphan_bytes,
-                            })
-                            .collect(),
-                    })
-                    .collect();
-                analyze_storage_breakdown(&inputs, price_per_gb)
-            } else {
-                sample
-            };
+            let price = storage_price(price_per_gb, region.as_deref(), &currency).await?;
+            let report = analyze_storage_breakdown(&sample_storage_inputs(), Some(&price));
             match args.format {
                 OutputFormat::Csv => Ok(storage_breakdown_to_csv(&report)),
                 OutputFormat::Markdown => Ok(storage_breakdown_to_markdown(&report)),
@@ -2097,12 +2369,14 @@ async fn run_async(args: FabricArgs) -> Result<String, String> {
                     })
                 })
                 .collect();
-            let local = if let Some(repo_path) = repo {
-                read_local_git_items(&repo_path)?
+            let (local, skipped) = if let Some(repo_path) = repo {
+                let folder = read_local_git_folder(&repo_path)?;
+                (folder.items, folder.skipped)
             } else {
-                build_demo_local_git_items(&live)
+                (build_demo_local_git_items(&live), Vec::new())
             };
-            let diff = diff_workspace_vs_git(&live, &local, &[]);
+            let mut diff = diff_workspace_vs_git(&live, &local, &[]);
+            diff.skipped = skipped;
             match args.format {
                 OutputFormat::Markdown => Ok(git_diff_to_markdown(&diff)),
                 OutputFormat::Json
@@ -2144,58 +2418,67 @@ async fn run_async(args: FabricArgs) -> Result<String, String> {
             }
         }
 
-        FabricSubcommand::ColumnImpact(ColumnImpactArgs { table, column }) => {
-            if !args.sample {
-                return Err("CLI column-impact currently requires --sample".into());
+        FabricSubcommand::ColumnImpact(cmd) => {
+            if matches!(
+                args.format,
+                OutputFormat::Mermaid | OutputFormat::Slack | OutputFormat::Teams
+            ) {
+                return Err("column-impact writes json, csv or markdown".into());
             }
-            let report = match (table, column) {
-                (None, None) => sample_column_impact(),
-                (tbl, col) => {
-                    let target_table = tbl.unwrap_or_else(|| "orders".into());
-                    let target_column = col.unwrap_or_else(|| "discount_pct".into());
-                    let model = sample_semantic_model_graph();
-                    let views = vec![SqlViewDef {
-                        workspace: "Analytics Prod".into(),
-                        view_name: "dbo.vw_order_margins".into(),
-                        sql: "SELECT a.order_id, a.gross_amount, a.discount_pct FROM dbo.orders a WHERE a.discount_pct > 0".into(),
-                    }];
-                    let visuals = vec![
-                        ReportVisualRef {
-                            report_name: "Executive Sales Dashboard".into(),
-                            page_name: "Margin Overview".into(),
-                            visual_id: "card_discount_rate".into(),
-                            visual_type: "card".into(),
-                            columns: Vec::new(),
-                            measures: vec![MeasureBinding {
-                                table: "Orders".into(),
-                                measure: "Discount Rate".into(),
-                            }],
-                        },
-                        ReportVisualRef {
-                            report_name: "Executive Sales Dashboard".into(),
-                            page_name: "Order Detail".into(),
-                            visual_id: "tbl_orders".into(),
-                            visual_type: "tableEx".into(),
-                            columns: vec![ColumnBinding {
-                                table: "Orders".into(),
-                                column: "DiscountPct".into(),
-                            }],
-                            measures: vec![MeasureBinding {
-                                table: "Orders".into(),
-                                measure: "Net Revenue".into(),
-                            }],
-                        },
-                    ];
-                    analyze_column_impact(&target_table, &target_column, &model, &views, &visuals)
-                }
+            let (table, columns) = match (cmd.table, cmd.column) {
+                (None, none) if none.is_empty() && args.sample => fabric_columns::sample_question(),
+                (Some(table), columns) if !columns.is_empty() => (table, columns),
+                _ => return Err("column-impact needs --table and --column".into()),
             };
+            let material = Box::pin(column_material(&cmd.source, args.sample, &args.token)).await?;
+            let graph = fabric_columns::graph(&material, &|| false)?;
+            if let Some(note) = graph.masking_note() {
+                eprintln!("Warning: {note}");
+            }
+            let answer = fabric_columns::ask(&graph, &table, &columns, cmd.sources)?;
+            let out = match args.format {
+                OutputFormat::Csv => answer.csv(),
+                OutputFormat::Markdown => answer.markdown(),
+                _ => answer.json(),
+            };
+            let unnamed = answer.unnamed();
+            if (cmd.fail_on_impact || cmd.fail_on_unknown) && !unnamed.is_empty() {
+                println!("{out}");
+                return Err(format!(
+                    "column impact check failed: nothing that was read names {}; check the spelling",
+                    unnamed.join(", ")
+                ));
+            }
+            if cmd.fail_on_impact && answer.found_impact() {
+                println!("{out}");
+                return Err("column impact check failed: something depends on the column".into());
+            }
+            if cmd.fail_on_unknown && answer.has_unknowns() {
+                println!("{out}");
+                return Err("column impact check failed: part of the picture is missing".into());
+            }
+            Ok(out)
+        }
+
+        FabricSubcommand::ColumnLineage(cmd) => {
+            let material = Box::pin(column_material(&cmd.source, args.sample, &args.token)).await?;
+            let graph = fabric_columns::graph(&material, &|| false)?;
+            if let Some(note) = graph.masking_note() {
+                eprintln!("Warning: {note}");
+            }
+            if cmd.as_openlineage {
+                return Ok(column_export::openlineage_ndjson(&graph, &now.to_rfc3339())
+                    .trim_end()
+                    .to_string());
+            }
             match args.format {
-                OutputFormat::Csv => Ok(column_impact_to_csv(&report)),
-                OutputFormat::Markdown => Ok(column_impact_to_markdown(&report)),
-                OutputFormat::Json
-                | OutputFormat::Mermaid
-                | OutputFormat::Slack
-                | OutputFormat::Teams => column_impact_to_json(&report).map_err(|e| e.to_string()),
+                OutputFormat::Json => Ok(format!("{:#}", column_export::graph_json(&graph))),
+                OutputFormat::Csv => Ok(column_export::graph_csv(&graph)),
+                OutputFormat::Markdown => Ok(column_export::graph_markdown(&graph)),
+                OutputFormat::Mermaid => Ok(column_export::graph_mermaid(&graph)),
+                OutputFormat::Slack | OutputFormat::Teams => {
+                    Err("column-lineage writes json, csv, markdown or mermaid".into())
+                }
             }
         }
 
@@ -2358,6 +2641,33 @@ async fn run_async(args: FabricArgs) -> Result<String, String> {
             }
             if let Some(hours) = cmd.active_hours {
                 input.active_hours_per_day = Some(hours);
+            }
+            if cmd.price.price.is_some() || cmd.price.region.is_some() {
+                let priced = capacity::resolve_price(
+                    cmd.price.price,
+                    cmd.price.region.as_deref(),
+                    &cmd.price.currency,
+                    args.sample,
+                    Utc::now(),
+                )
+                .await?;
+                if let Some(retail) = &priced.retail {
+                    input.storage_per_gb_month = retail.onelake_storage();
+                    input.reserved_per_cu_hour = retail
+                        .reservations()
+                        .iter()
+                        .find(|t| t.years == 1)
+                        .map(|t| t.per_cu_hour());
+                } else {
+                    // The input's other prices only fit its own currency,
+                    // which was USD before inputs named one.
+                    let before = input.price.as_ref().map_or("USD", |p| p.currency.as_str());
+                    if !before.eq_ignore_ascii_case(&priced.price.currency) {
+                        input.storage_per_gb_month = None;
+                        input.reserved_per_cu_hour = None;
+                    }
+                }
+                input.price = Some(priced.price);
             }
             let report = analyze_capacity_metrics(&input);
             Ok(match args.format {
@@ -2942,7 +3252,11 @@ pub(crate) fn sample_capacity_metrics_input(now: DateTime<Utc>) -> CapacityMetri
                 storage_gb: 680.0,
             },
         ],
-        onelake_storage_usd_per_gb_month: None,
+        price: Some(sqlly_fabric::capacity::sample::price()),
+        reserved_per_cu_hour: sqlly_fabric::capacity::sample::reservation_terms()
+            .first()
+            .map(|t| t.per_cu_hour()),
+        storage_per_gb_month: Some(0.024),
         active_hours_per_day: Some(16.0),
     }
 }
@@ -3441,6 +3755,54 @@ mod tests {
     use super::*;
     use clap::Parser;
 
+    /// Answers one request like Fabric answers an accepted change: 202, no
+    /// body, marked as gzip when the client asked for it. Returns the request.
+    fn accepting_server() -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/jobs", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut buffer = [0; 1024];
+            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut buffer).unwrap();
+                assert_ne!(n, 0, "the request ended early");
+                seen.extend_from_slice(&buffer[..n]);
+            }
+            let request = String::from_utf8_lossy(&seen).to_ascii_lowercase();
+            let packed = if request.contains("accept-encoding: gzip") {
+                "Content-Encoding: gzip\r\n"
+            } else {
+                ""
+            };
+            write!(stream, "HTTP/1.1 202 Accepted\r\nLocation: https://x/instances/r1\r\n{packed}Connection: close\r\n\r\n").unwrap();
+            request
+        });
+        (url, served)
+    }
+
+    #[test]
+    fn an_accepted_change_with_an_empty_body_is_not_a_lost_answer() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (url, served) = accepting_server();
+        let request = HttpRequest {
+            method: Method::Post,
+            url,
+            body: None,
+            max_body_bytes: 1024,
+        };
+        let reply = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(ReqwestTransport::new().unwrap().send(&request, "tok"))
+            .unwrap();
+        assert_eq!((reply.status, reply.body.as_str()), (202, ""));
+        assert_eq!(reply.header("location"), Some("https://x/instances/r1"));
+        assert!(served.join().unwrap().contains("content-length: "));
+    }
+
     #[derive(Parser, Debug)]
     struct TestCli {
         #[command(flatten)]
@@ -3456,7 +3818,40 @@ mod tests {
             .build()
             .unwrap();
         let local = tokio::task::LocalSet::new();
-        rt.block_on(local.run_until(run_async(parsed.fabric)))
+        rt.block_on(local.run_until(run_async(parsed.fabric, |name, _| {
+            Err(format!("no connection named {name}"))
+        })))
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_not_followed() {
+        use std::io::{Read, Write};
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/deploy", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            // The second answer is what a followed redirect would report.
+            for answer in [
+                "HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ] {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        let request = HttpRequest {
+            method: Method::Post,
+            url,
+            body: None,
+            max_body_bytes: 1024,
+        };
+        let reply = FabricTransport::send(&ReqwestTransport::new().unwrap(), &request, "tok")
+            .await
+            .unwrap();
+        assert_eq!(reply.status, 302);
     }
 
     #[test]
@@ -3571,6 +3966,7 @@ mod tests {
         ])
         .unwrap();
         assert!(dmv_out.contains("Orders"));
+        assert!(run_cli(&["vertipaq"]).unwrap_err().contains("--connection"));
     }
 
     #[test]
@@ -3588,7 +3984,21 @@ mod tests {
 
         let sc = run_cli(&["storage-cost", "--sample", "--price-per-gb", "0.05"]).unwrap();
         let sc_v: serde_json::Value = serde_json::from_str(&sc).unwrap();
-        assert!((sc_v["price_per_gb_month"].as_f64().unwrap() - 0.05).abs() < 1e-6);
+        assert_eq!(sc_v["price"]["per_gb_month"], 0.05);
+        assert_eq!(sc_v["price"]["currency"], "USD");
+        let euro = run_cli(&[
+            "storage-cost",
+            "--sample",
+            "--price-per-gb",
+            "0.05",
+            "--currency",
+            "eur",
+            "--format",
+            "markdown",
+        ])
+        .unwrap();
+        assert!(euro.contains("EUR") && !euro.contains('$'));
+        assert!(run_cli(&["storage-cost", "--sample", "--price-per-gb=-1"]).is_err());
 
         let se = run_cli(&["schema-evolution", "--sample", "--format", "csv"]).unwrap();
         assert!(!se.is_empty());
@@ -3632,20 +4042,39 @@ mod tests {
     #[test]
     fn column_impact_bpa_effective_access_stagger() {
         let ci_default = run_cli(&["column-impact", "--sample"]).unwrap();
-        assert!(ci_default.contains("discount_pct"));
+        let v: serde_json::Value = serde_json::from_str(&ci_default).unwrap();
+        assert_eq!(v["column"], "Region");
+        assert_eq!(v["summary"]["breaks"], 8);
+        // The copy that fills the table by name is one of them.
+        assert_eq!(v["summary"]["changes"], 2);
+        assert_eq!(v["summary"]["stale"], 1);
+        let kinds: Vec<&str> = v["affected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|h| h["kind"].as_str())
+            .collect();
+        for kind in ["view", "procedure", "model_table", "measure", "visual"] {
+            assert!(kinds.contains(&kind), "{kind} in {kinds:?}");
+        }
 
         let ci_custom = run_cli(&[
             "column-impact",
             "--sample",
             "--table",
-            "orders",
+            "Larkspur Sales [Dev] \u{203a} GoldLakehouse \u{203a} dbo.orders",
             "--column",
-            "gross_amount",
+            "Total",
             "--format",
             "markdown",
         ])
         .unwrap();
-        assert!(ci_custom.contains("gross_amount"));
+        assert!(ci_custom.contains("Total"));
+        // Markdown escapes the underscores.
+        assert!(
+            ci_custom.contains("vw\\_revenue\\_by\\_region"),
+            "{ci_custom}"
+        );
 
         let bpa = run_cli(&["bpa", "--sample", "--format", "csv"]).unwrap();
         assert!(!bpa.is_empty());
@@ -3663,6 +4092,433 @@ mod tests {
 
         let st = run_cli(&["stagger", "--sample", "--format", "markdown"]).unwrap();
         assert!(!st.is_empty());
+    }
+
+    #[test]
+    fn column_impact_gates_sources_and_bad_names() {
+        let gate = run_cli(&["column-impact", "--sample", "--fail-on-impact"]).unwrap_err();
+        assert!(gate.contains("something depends"), "{gate}");
+        let gate = run_cli(&["column-impact", "--sample", "--fail-on-unknown"]).unwrap_err();
+        assert!(gate.contains("missing"), "{gate}");
+
+        // Three stages each have this table.
+        let many = run_cli(&[
+            "column-impact",
+            "--sample",
+            "--table",
+            "GoldLakehouse.dbo.orders",
+            "--column",
+            "Region",
+        ])
+        .unwrap_err();
+        assert!(many.contains("Larkspur Sales [Test]"), "{many}");
+        let none = run_cli(&[
+            "column-impact",
+            "--sample",
+            "--table",
+            "SalesWarehouse.dbo.revenue_history",
+            "--column",
+            "Nope",
+        ])
+        .unwrap_err();
+        assert!(none.contains("Day, Region, Revenue"), "{none}");
+
+        let up = run_cli(&[
+            "column-impact",
+            "--sample",
+            "--sources",
+            "--table",
+            "SalesWarehouse.dbo.vw_region_trend",
+            "--column",
+            "Revenue",
+            "--column",
+            "Region",
+        ])
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&up).unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 2);
+        assert!(up.contains("orders"));
+
+        let csv = run_cli(&[
+            "column-impact",
+            "--sample",
+            "--table",
+            "Larkspur Sales [Dev] \u{203a} GoldLakehouse \u{203a} dbo.orders",
+            "--column",
+            "Region",
+            "--column",
+            "Total",
+            "--format",
+            "csv",
+        ])
+        .unwrap();
+        assert_eq!(csv.matches("status,effect").count(), 1);
+        assert!(run_cli(&["column-impact", "--sample", "--format", "slack"]).is_err());
+        // Without the sample a table and a column are required.
+        assert!(run_cli(&["column-impact", "--repo", "."]).is_err());
+    }
+
+    #[test]
+    fn column_impact_reads_a_git_folder_with_its_extras() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let p = dir.path().join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, text).unwrap();
+            p.to_str().unwrap().to_string()
+        };
+        let repo = dir.path().join("repo");
+        let repo = repo.to_str().unwrap();
+        assert!(run_cli(&["column-lineage", "--repo", repo]).is_err());
+        write(
+            "repo/Gold.Lakehouse/.platform",
+            r#"{"metadata": {"type": "Lakehouse", "displayName": "Gold"}, "config": {"logicalId": "a1"}}"#,
+        );
+        write(
+            "repo/Wh.Warehouse/.platform",
+            r#"{"metadata": {"type": "Warehouse", "displayName": "Wh"}, "config": {"logicalId": "a2"}}"#,
+        );
+        let sql = write(
+            "wh.sql",
+            "CREATE VIEW dbo.v AS SELECT Region FROM Gold.dbo.orders\r\nGO\r\n",
+        );
+        let ask = [
+            "column-impact",
+            "--repo",
+            repo,
+            "--table",
+            "orders",
+            "--column",
+            "Region",
+        ];
+        let bare = run_cli(&ask).unwrap_err();
+        assert!(bare.contains("No table"), "{bare}");
+        let with_sql = format!("Wh={sql}");
+        let mut full = ask.to_vec();
+        full.extend(["--sql", &with_sql, "--format", "markdown"]);
+        let md = run_cli(&full).unwrap();
+        assert!(md.contains("dbo.v"), "{md}");
+        full.push("--fail-on-impact");
+        assert!(run_cli(&full).is_err());
+
+        // Half a question is refused, even for the sample.
+        let half = run_cli(&["column-impact", "--sample", "--table", "orders"]).unwrap_err();
+        assert!(half.contains("--table and --column"), "{half}");
+
+        // A graph written as OpenLineage reads back in, no surer than it was.
+        let events = run_cli(&[
+            "column-lineage",
+            "--repo",
+            repo,
+            "--sql",
+            &with_sql,
+            "--as-openlineage",
+        ])
+        .unwrap();
+        let file = write("events.ndjson", &events);
+        let again = run_cli(&["column-lineage", "--repo", repo, "--openlineage", &file]).unwrap();
+        assert!(again.contains("\"evidence\": \"parsed\""), "{again}");
+        assert!(!again.contains("observed"), "{again}");
+        let none = write("none.ndjson", "not json");
+        let bad = run_cli(&["column-lineage", "--repo", repo, "--openlineage", &none]).unwrap_err();
+        assert!(bad.contains("no OpenLineage events"), "{bad}");
+        for format in ["csv", "markdown", "mermaid"] {
+            assert!(
+                !run_cli(&["column-lineage", "--sample", "--format", format])
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let bad = run_cli(&["column-lineage", "--repo", repo, "--map", "nope"]).unwrap_err();
+        assert!(bad.contains("ID=Item name"), "{bad}");
+    }
+
+    /// The same code twice: with a column that no rule masks, every value in it
+    /// is quoted somewhere. With a masked one, none is. Without the first half
+    /// the second would also hold for code that is never quoted.
+    #[test]
+    fn values_quoted_for_an_open_column_are_gone_for_a_masked_one() {
+        const VALUES: [&str; 6] = [
+            "Direct-7001",
+            "Case-7002",
+            "7003001",
+            "Dynamic-7004",
+            "List-7005",
+            "Next-7006",
+        ];
+        let answers = |column: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let write = |path: &str, text: &str| {
+                let p = dir.path().join(path);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(&p, text.replace("COL", column)).unwrap();
+            };
+            for (name, kind, id) in [("Gold", "Lakehouse", "a1"), ("Wh", "Warehouse", "a2")] {
+                write(
+                    &format!("{name}.{kind}/.platform"),
+                    &format!(
+                        r#"{{"metadata": {{"type": "{kind}", "displayName": "{name}"}}, "config": {{"logicalId": "{id}"}}}}"#
+                    ),
+                );
+            }
+            for (path, code) in [
+                (
+                    "Wh.Warehouse/dbo/Views/a.sql",
+                    "CREATE VIEW dbo.a AS SELECT CONCAT(COL, 'Direct-7001') AS r FROM Gold.dbo.people",
+                ),
+                (
+                    "Wh.Warehouse/dbo/Views/b.sql",
+                    "CREATE VIEW dbo.b AS SELECT CASE p.COL\n    WHEN 'Case-7002' THEN p.region\n  END AS r FROM Gold.dbo.people p",
+                ),
+                (
+                    "Wh.Warehouse/dbo/Views/c.sql",
+                    "CREATE VIEW dbo.c AS SELECT COL + 7003001 AS r FROM Gold.dbo.people",
+                ),
+                (
+                    "Wh.Warehouse/dbo/StoredProcedures/d.sql",
+                    "CREATE PROCEDURE dbo.d AS\nEXEC('SELECT COL FROM Gold.dbo.people WHERE COL = ''Dynamic-7004''')",
+                ),
+                (
+                    "scripts/e.sql",
+                    "SELECT p.region FROM Gold.dbo.people p\nWHERE p.COL IN ('List-7005',\n 'Next-7006') AND p.region > ''",
+                ),
+            ] {
+                write(path, code);
+            }
+            let repo = dir.path().to_str().unwrap();
+            let mut all = String::new();
+            for format in ["json", "csv", "markdown", "mermaid"] {
+                let args = ["column-lineage", "--repo", repo, "--format", format];
+                all.push_str(&run_cli(&args).unwrap());
+            }
+            all.push_str(
+                &run_cli(&["column-lineage", "--repo", repo, "--as-openlineage"]).unwrap(),
+            );
+            for format in ["json", "csv", "markdown"] {
+                for of in [column, "region"] {
+                    let args = [
+                        "column-impact",
+                        "--repo",
+                        repo,
+                        "--table",
+                        "dbo.people",
+                        "--column",
+                        of,
+                        "--format",
+                        format,
+                    ];
+                    all.push_str(&run_cli(&args).unwrap());
+                }
+            }
+            all
+        };
+        let holds = |all: &str| -> Vec<&str> {
+            let quoted = VALUES.iter().copied();
+            quoted.filter(|value| all.contains(value)).collect()
+        };
+        assert_eq!(holds(&answers("zone")), VALUES, "each is quoted");
+        let masked = answers("ssn");
+        assert_eq!(holds(&masked), [""; 0], "{masked}");
+        assert!(masked.contains("[masked]"), "{masked}");
+    }
+
+    #[test]
+    fn column_answers_and_exports_hold_no_values_of_masked_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let p = dir.path().join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, text).unwrap();
+        };
+        for (name, kind, id) in [("Gold", "Lakehouse", "a1"), ("Wh", "Warehouse", "a2")] {
+            write(
+                &format!("{name}.{kind}/.platform"),
+                &format!(
+                    r#"{{"metadata": {{"type": "{kind}", "displayName": "{name}"}}, "config": {{"logicalId": "{id}"}}}}"#
+                ),
+            );
+        }
+        // `ssn` is masked by the default rules.
+        write(
+            "Wh.Warehouse/dbo/Views/v.sql",
+            "CREATE VIEW dbo.v AS SELECT CASE WHEN ssn = 'Ann-7731' THEN 1 END AS flag FROM Gold.dbo.people",
+        );
+        write(
+            "Wh.Warehouse/dbo/Views/w.sql",
+            "CREATE VIEW dbo.w AS SELECT CASE WHEN region = 'x' THEN 1 END AS flag, CONCAT(region, 'West-4410') AS r FROM Gold.dbo.people",
+        );
+        write(
+            "Wh.Warehouse/dbo/StoredProcedures/p.sql",
+            "CREATE PROCEDURE dbo.p AS\nEXEC('SELECT ssn FROM Gold.dbo.people WHERE ssn = ''Ann-7731''')",
+        );
+        // Values on a line that does not name the masked column.
+        let case = "SELECT CASE p.ssn\n    WHEN 'Ann-7731' THEN p.region\n  END AS r FROM Gold.dbo.people p";
+        write(
+            "Wh.Warehouse/dbo/Views/c.sql",
+            &format!("CREATE VIEW dbo.c AS {case}"),
+        );
+        write("scripts/case.sql", case);
+        write(
+            "scripts/list.sql",
+            "SELECT p.region FROM Gold.dbo.people p\nWHERE p.ssn IN ('Bob-7731',\n 'Ann-7731') AND p.region > ''",
+        );
+        write("scripts/map.yaml", "ssn: Ann-7731\nregion: Ann-7731\n");
+        // Values that became column names.
+        write(
+            "Wh.Warehouse/dbo/Views/wide.sql",
+            "CREATE VIEW dbo.wide AS SELECT [Ann-7731] FROM (SELECT ssn, region FROM Gold.dbo.people) s PIVOT (COUNT(region) FOR ssn IN ([Ann-7731])) p",
+        );
+        let repo = dir.path().to_str().unwrap();
+        let mut all = String::new();
+        for format in ["json", "csv", "markdown", "mermaid"] {
+            all.push_str(
+                &run_cli(&["column-lineage", "--repo", repo, "--format", format]).unwrap(),
+            );
+        }
+        all.push_str(&run_cli(&["column-lineage", "--repo", repo, "--as-openlineage"]).unwrap());
+        for format in ["json", "csv", "markdown"] {
+            for column in ["ssn", "region"] {
+                let args = [
+                    "column-impact",
+                    "--repo",
+                    repo,
+                    "--table",
+                    "dbo.people",
+                    "--column",
+                    column,
+                    "--format",
+                    format,
+                ];
+                all.push_str(&run_cli(&args).unwrap());
+            }
+        }
+        assert!(!all.contains("7731"), "{all}");
+        assert!(all.contains("[masked]"), "{all}");
+        assert!(all.contains("[masked 1]"), "{all}");
+        assert!(
+            all.contains("case.sql") && all.contains("map.yaml"),
+            "{all}"
+        );
+        assert!(all.contains("West-4410"), "{all}");
+    }
+
+    #[test]
+    fn column_impact_gates_hold_for_typos_and_code_outside_the_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let p = dir.path().join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, text).unwrap();
+        };
+        let item = |folder: &str, kind: &str, name: &str, id: &str| {
+            write(
+                &format!("{folder}/.platform"),
+                &format!(
+                    r#"{{"metadata": {{"type": "{kind}", "displayName": "{name}"}}, "config": {{"logicalId": "{id}"}}}}"#
+                ),
+            );
+        };
+        item("WH.Warehouse", "Warehouse", "WH", "a1");
+        write(
+            "WH.Warehouse/dbo/Tables/orders.sql",
+            "CREATE TABLE dbo.orders (id int, Region varchar(10), spare int)",
+        );
+        let repo = dir.path().to_str().unwrap();
+        let ask = |column: &str, flags: &[&str]| {
+            let mut args = vec![
+                "column-impact",
+                "--repo",
+                repo,
+                "--table",
+                "dbo.orders",
+                "--column",
+                column,
+            ];
+            args.extend(flags);
+            run_cli(&args)
+        };
+        // Nothing uses it, and everything was read.
+        ask("spare", &["--fail-on-impact", "--fail-on-unknown"]).unwrap();
+        // The table's own definition refuses a misspelled column.
+        assert!(ask("Regoin", &[]).unwrap_err().contains("no column"));
+        // Without one, a typo must not look like good news.
+        write(
+            "WH.Warehouse/dbo/Views/names.sql",
+            "CREATE VIEW dbo.names AS SELECT Name FROM dbo.customers",
+        );
+        let customers = |flags: &[&str]| {
+            let mut args = vec!["column-impact", "--repo", repo, "--table", "dbo.customers"];
+            args.extend(["--column", "Nmae"]);
+            args.extend(flags);
+            run_cli(&args)
+        };
+        for flag in ["--fail-on-impact", "--fail-on-unknown"] {
+            let typo = customers(&[flag]).unwrap_err();
+            assert!(typo.contains("check the spelling"), "{typo}");
+        }
+        assert!(customers(&[]).unwrap().contains("\"column_named\": false"));
+
+        // Code that names neither the column nor its table still counts, and
+        // is listed.
+        write(
+            "WH.Warehouse/dbo/StoredProcedures/runit.sql",
+            "CREATE PROCEDURE dbo.run_it @s nvarchar(max) AS EXEC (@s)",
+        );
+        ask("spare", &["--fail-on-impact"]).unwrap();
+        let gap = ask("spare", &["--fail-on-unknown"]).unwrap_err();
+        assert!(gap.contains("missing"), "{gap}");
+        let md = ask("spare", &["--format", "markdown"]).unwrap();
+        assert!(md.contains("runit.sql:1"), "{md}");
+        std::fs::remove_file(
+            dir.path()
+                .join("WH.Warehouse/dbo/StoredProcedures/runit.sql"),
+        )
+        .unwrap();
+        ask("spare", &["--fail-on-unknown"]).unwrap();
+
+        // A table nobody defined may be this one under another name.
+        let other = "WH.Warehouse/dbo/Views/other.sql";
+        write(
+            other,
+            "CREATE VIEW dbo.other AS SELECT spare FROM Old.dbo.stock",
+        );
+        ask("spare", &["--fail-on-impact"]).unwrap();
+        let gap = ask("spare", &["--fail-on-unknown"]).unwrap_err();
+        assert!(gap.contains("missing"), "{gap}");
+        std::fs::remove_file(dir.path().join(other)).unwrap();
+        ask("spare", &["--fail-on-unknown"]).unwrap();
+
+        // A lakehouse table may be a shortcut to it, even with its columns
+        // read, while the list of shortcuts is missing.
+        item("L2.Lakehouse", "Lakehouse", "L2", "a2");
+        write("L2.Lakehouse/lakehouse.metadata.json", "{}");
+        item("Nb.Notebook", "Notebook", "Nb", "a3");
+        write(
+            "Nb.Notebook/notebook-content.py",
+            "# Fabric notebook source\n\n# METADATA ********************\n\n# META {\n# META   \"dependencies\": {\"lakehouse\": {\"default_lakehouse\": \"a2\", \"default_lakehouse_name\": \"L2\"}}\n# META }\n\n# CELL ********************\n\nspark.table(\"orders_x\").select(\"spare\").show()\n",
+        );
+        write(
+            "tables.sql",
+            "CREATE TABLE dbo.orders_x (id int, spare int)",
+        );
+        let l2 = format!("L2={repo}/tables.sql");
+        let out = ask("spare", &["--sql", &l2]).unwrap();
+        assert!(out.contains("unread_table"), "{out}");
+        assert!(ask("spare", &["--sql", &l2, "--fail-on-unknown"]).is_err());
+        for path in ["L2.Lakehouse", "Nb.Notebook"] {
+            std::fs::remove_dir_all(dir.path().join(path)).unwrap();
+        }
+        std::fs::remove_file(dir.path().join("tables.sql")).unwrap();
+
+        // An item folder nobody can place is named, here and in a comparison.
+        write("Load.Notebook/notebook-content.py", "print('spare')");
+        let lost = ask("spare", &["--fail-on-unknown"]).unwrap_err();
+        assert!(lost.contains("missing"), "{lost}");
+        assert!(ask("spare", &[]).unwrap().contains("Load.Notebook"));
+        let diff = run_cli(&[
+            "git-diff", "--sample", "--repo", repo, "--format", "markdown",
+        ]);
+        assert!(diff.unwrap().contains("Load.Notebook"));
     }
 
     #[test]
@@ -3733,6 +4589,22 @@ mod tests {
 
         let cap_csv = run_cli(&["capacity-metrics", "--sample", "--format", "csv"]).unwrap();
         assert!(!cap_csv.is_empty());
+
+        // An entered price replaces the sample's, in its own currency.
+        let euro = run_cli(&[
+            "capacity-metrics",
+            "--sample",
+            "--price",
+            "0.25",
+            "--currency",
+            "eur",
+        ])
+        .unwrap();
+        let euro: serde_json::Value = serde_json::from_str(&euro).unwrap();
+        assert_eq!(euro["price"]["currency"], "EUR");
+        assert_eq!(euro["price"]["per_cu_hour"], 0.25);
+        assert!(euro["right_sizing"]["recommended_monthly_reserved"].is_null());
+        assert!(euro["total_storage_cost"].is_null());
 
         let files_json =
             run_cli(&["onelake-files", "--sample", "--lakehouse", "lh_custom"]).unwrap();

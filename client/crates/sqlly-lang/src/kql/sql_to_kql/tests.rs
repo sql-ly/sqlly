@@ -147,7 +147,7 @@ fn corpus_supported() {
         ),
         (
             "SELECT ISNULL(a, 0) AS a, COALESCE(b, c, 'x') AS b, MONTH(ts) m, DAY(ts) d FROM T",
-            "T\n| project a = coalesce(a, 0), b = coalesce(b, c, 'x'), m = getmonth(ts), d = dayofmonth(ts)",
+            "T\n| project a = coalesce(a, dynamic(0)), b = coalesce(b, c, 'x'), m = getmonth(ts), d = dayofmonth(ts)",
         ),
         (
             "SELECT CAST(a AS INT) i, CONVERT(varchar(20), b) s, CAST(ts AS date) d, TRY_CAST(x AS decimal(10, 2)) m FROM T",
@@ -405,6 +405,14 @@ fn order_by_with_top_becomes_one_top_operator_mapped_from_both_clauses() {
     assert_eq!(s.kql_range, l.kql_range);
     assert_eq!(&k[l.kql_range.start..l.kql_range.end], "top 5 by n desc");
     assert_eq!(&sql[l.sql_range.start..l.sql_range.end], "TOP 5");
+    // `top` takes one term only.
+    let sql = "SELECT TOP (3) a FROM T ORDER BY a DESC, b";
+    let t = translate_tsql(sql);
+    let k = t.kql.as_deref().unwrap();
+    assert_eq!(k, "T\n| sort by a desc, b asc\n| take 3\n| project a");
+    let l = t.mappings.iter().find(|m| m.kind == MappingKind::Limit);
+    let l = l.unwrap().kql_range;
+    assert_eq!(&k[l.start..l.end], "take 3");
     // Without ORDER BY, TOP still takes.
     assert_eq!(kql("SELECT TOP 3 a FROM T"), "T\n| project a\n| take 3");
 }
@@ -505,6 +513,65 @@ fn order_by_ordinal_beside_a_star_is_refused() {
         kql("SELECT a, b FROM T ORDER BY 2 DESC"),
         "T\n| sort by b desc\n| project a, b"
     );
+}
+
+/// Each of these came back as an error from a live cluster before.
+#[test]
+fn values_have_the_types_the_service_asks_for() {
+    for (sql, want) in [
+        // It compares no strings with `<` or `between`.
+        ("name > 'M'", "strcmp(name, 'M') > 0"),
+        (
+            "name BETWEEN 'a' AND 'c'",
+            "(strcmp(name, 'a') >= 0 and strcmp(name, 'c') <= 0)",
+        ),
+        (
+            "name NOT BETWEEN 'a' AND 'c'",
+            "not(strcmp(name, 'a') >= 0 and strcmp(name, 'c') <= 0)",
+        ),
+        ("ts > '20261225'", "ts > datetime(2026-12-25)"),
+        (
+            "ts BETWEEN '20261224' AND '20261225'",
+            "ts between (datetime(2026-12-24) .. datetime(2026-12-25))",
+        ),
+        ("code = '20261225'", "code =~ '20261225'"),
+        ("code > '20269999'", "strcmp(code, '20269999') > 0"),
+        ("a = .5", "a == 0.5"),
+        ("a = - -b", "a == -(-b)"),
+        (
+            "ts > DATEADD(day, -1, '2026-12-26')",
+            "ts > datetime_add('day', -1, datetime(2026-12-26))",
+        ),
+        (
+            "ts > DATEADD(day, 1, 'Dec 25 2026')",
+            "ts > datetime_add('day', 1, todatetime('Dec 25 2026'))",
+        ),
+        (
+            "DATEDIFF(hour, 0, ts) > DATEDIFF(hour, '20260101', 2)",
+            "datetime_diff('hour', ts, datetime(1900-01-01)) > datetime_diff('hour', datetime_add('day', 2, datetime(1900-01-01)), datetime(2026-01-01))",
+        ),
+    ] {
+        let sql = format!("SELECT * FROM T WHERE {sql}");
+        assert_eq!(kql(&sql), format!("T\n| where {want}"), "{sql}");
+    }
+    for (sql, want) in [
+        // Nor does it mix a long and a real; a dynamic number is either.
+        ("IIF(a > 1, 1, 0.5)", "iff(a > 1, 1.0, 0.5)"),
+        ("IIF(a > 1, b, -1)", "iff(a > 1, b, dynamic(-1))"),
+        ("IIF(a > 1, NULL, 1)", "iff(a > 1, long(null), 1)"),
+        ("ISNULL(a, .5)", "coalesce(a, dynamic(0.5))"),
+        (
+            "CASE WHEN a > 1 THEN 1 WHEN a > 0 THEN 0.5 END",
+            "case(a > 1, 1.0, a > 0, 0.5, real(null))",
+        ),
+        (
+            "CASE WHEN a > 1 THEN b ELSE 0 END",
+            "case(a > 1, b, dynamic(0))",
+        ),
+    ] {
+        let sql = format!("SELECT {sql} AS v FROM T");
+        assert_eq!(kql(&sql), format!("T\n| project v = {want}"), "{sql}");
+    }
 }
 
 #[test]

@@ -180,13 +180,21 @@ pub struct FieldState {
     /// primary-key read-only rule (a non-identity PK must be supplied) but
     /// still treats identity/computed/rowversion as database-generated.
     pub for_insert: bool,
+    /// The grid masks this column.
+    pub masked: bool,
 }
 
 impl FieldState {
+    /// Whether the value stays hidden and as it is. In a new row it is the
+    /// person's own.
+    pub fn is_hidden(&self) -> bool {
+        self.masked && !self.for_insert
+    }
+
     /// Whether the editor allows writing this field: the column must be
     /// writable per catalog metadata AND of a type the v1 editor can parse.
     pub fn is_editable(&self) -> bool {
-        if self.kind == FieldKind::Unsupported {
+        if self.kind == FieldKind::Unsupported || self.is_hidden() {
             return false;
         }
         // Binary is writable via file / NULL / DEFAULT, not as free-text hex.
@@ -695,6 +703,7 @@ impl RowEditorModel {
                     fk_lead,
                     fk_label,
                     for_insert,
+                    masked: false,
                 };
                 // A column the new row must supply (NOT NULL, no default, not
                 // generated) starts as an empty value to type into: NULL is
@@ -781,6 +790,33 @@ impl RowEditorModel {
             field.error = field.validation_error();
             field.fk_label = None;
         }
+    }
+
+    /// Which fields are masked now. What was entered in one that is newly
+    /// masked goes; returns the names of those.
+    pub fn set_masked(&mut self, masked: &[bool]) -> Vec<String> {
+        let mut dropped = Vec::new();
+        for (field, masked) in self.fields.iter_mut().zip(masked) {
+            if *masked && !field.masked {
+                if field.is_editable() && field.is_dirty() {
+                    dropped.push(field.column.name.clone());
+                }
+                field.draft = cell_to_draft(&field.original);
+                field.error = None;
+                field.fk_label = None;
+            }
+            field.masked = *masked;
+        }
+        dropped
+    }
+
+    /// The first hidden column among `names`.
+    pub fn hidden_among<'a>(&self, mut names: impl Iterator<Item = &'a String>) -> Option<String> {
+        let hidden = |name: &&String| {
+            let mut fields = self.fields.iter();
+            fields.any(|field| field.is_hidden() && field.column.name == **name)
+        };
+        names.find(hidden).cloned()
     }
 
     /// Reverts every field to the original row.
@@ -871,7 +907,8 @@ impl RowEditorModel {
             let resolve = |name: &str| -> Option<CellValue> {
                 let field = self.fields.iter().find(|f| f.column.name == name)?;
                 // An unparseable/invalid draft can't feed a reliable decision.
-                if field.validation_error().is_some() {
+                // A message must not tell anything about a hidden value either.
+                if field.is_hidden() || field.validation_error().is_some() {
                     return None;
                 }
                 Some(field.draft_cell())
@@ -1506,6 +1543,34 @@ mod tests {
         // Typing a raw value drops the stale label.
         model.set_text(1, "7".into());
         assert_eq!(model.fields[1].fk_label, None);
+    }
+
+    #[test]
+    fn a_masked_column_is_neither_changed_nor_judged() {
+        use sqlly_services::row_editing::CheckConstraintSpec;
+        let mut key = col("Id", "int");
+        key.is_primary_key = true;
+        let columns = vec![key, col("Low", "int"), col("High", "int")];
+        let row = vec![CellValue::I64(1), CellValue::I64(5), CellValue::I64(9)];
+        let mut session = session(columns, row);
+        session.check_constraints = vec![CheckConstraintSpec {
+            name: "CK_Range".into(),
+            definition: "([Low]<=[High])".into(),
+        }];
+        let mut model = RowEditorModel::new(session, DatabaseType::SqlServer);
+        model.set_text(1, "20".into());
+        assert_eq!(model.check_violations().len(), 1);
+        model.set_text(2, "30".into());
+        assert_eq!(model.set_masked(&[false, false, true]), ["High"]);
+        assert!(model.check_violations().is_empty());
+        let request = model.build_update_request().expect("Low is changed");
+        let low = |value| vec![("Low".to_string(), CellValue::I64(value))];
+        assert_eq!(
+            (request.changes, request.original_values),
+            (low(20), low(5))
+        );
+        let both = ["Low".to_string(), "High".to_string()];
+        assert_eq!(model.hidden_among(both.iter()).as_deref(), Some("High"));
     }
 
     #[test]

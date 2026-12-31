@@ -278,6 +278,7 @@ async fn act(action: &MaskedCopyAction) -> Result<Report, CliError> {
                         resolve_connection(&store, name)?,
                         target_database.clone(),
                     )?;
+                    super::connections::refuse_unknown_group(&store, &target)?;
                     let (production, select_only) = inherited_safety(&store, &target);
                     if production {
                         return Err(CliError::policy(

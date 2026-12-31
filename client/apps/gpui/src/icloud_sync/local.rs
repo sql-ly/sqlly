@@ -369,6 +369,9 @@ pub struct ApplyReport {
     pub applied: usize,
     /// Ids that could not be applied (retried next pass).
     pub failed: BTreeSet<String>,
+    /// Ids of connections that followed a renamed client or project here:
+    /// their new name still has to be sent.
+    pub followed: BTreeSet<String>,
     /// Which kinds of thing changed, for refreshing the app.
     pub connections_changed: bool,
     pub snippets_changed: bool,
@@ -446,10 +449,11 @@ fn decode_entity(id: &str, payload: &Value, images_dir: &Path) -> Option<Incomin
         serde_json::from_value(payload.get("safety").cloned().unwrap_or(Value::Null))
             .unwrap_or_default();
     let image_path = match payload.get("image").and_then(Value::as_str) {
-        Some(raw) => {
-            let image = decode_image(raw).ok()?;
-            Some(crate::credential_import::write_image(images_dir, &image).ok()?)
-        }
+        // The rules count more than the icon: without it, the entry still
+        // comes in.
+        Some(raw) => decode_image(raw)
+            .ok()
+            .and_then(|image| crate::credential_import::write_image(images_dir, &image).ok()),
         None => None,
     };
     Some(IncomingEntity {
@@ -497,13 +501,16 @@ fn apply_connections(store: &ConnectionStore, changes: &[&LocalChange], report: 
     }
     let mut applied = 0usize;
     let mut failed = BTreeSet::new();
-    let written = store.apply_sync(|data| {
+    let followed = store.apply_sync(|data| {
+        let mut delivered = Vec::new();
         for change in changes {
             let id = change.id();
             let kind = id.split(':').next().unwrap_or_default();
             let ok = match (kind, change) {
                 ("connection", LocalChange::Upsert { payload, .. }) => {
-                    upsert_connection(data, id, payload)
+                    let ok = upsert_connection(data, id, payload);
+                    delivered.extend(Uuid::parse_str(id_suffix(id)).ok().filter(|_| ok));
+                    ok
                 }
                 ("connection", LocalChange::Delete { .. }) => {
                     let target = id_suffix(id);
@@ -553,13 +560,16 @@ fn apply_connections(store: &ConnectionStore, changes: &[&LocalChange], report: 
                 failed.insert(id.to_string());
             }
         }
+        delivered
     });
-    if !written {
+    let Some(followed) = followed else {
         for change in changes {
             report.failed.insert(change.id().to_string());
         }
         return;
-    }
+    };
+    let ids = followed.iter().map(|id| format!("connection:{id}"));
+    report.followed.extend(ids);
     report.applied += applied;
     report.connections_changed |= applied > 0;
     report.failed.extend(failed);

@@ -46,12 +46,13 @@ const SECRET_KEYS: &[&str] = &[
     "application client secret",
 ];
 
-pub(super) fn looks_like(contents: &str) -> bool {
+/// Whether an XML file holds Kusto.Explorer connections.
+pub fn looks_like(contents: &str) -> bool {
     contents.contains("ArrayOfServerDescriptionBase")
         || (contents.contains("ServerDescriptionBase") && contents.contains("ConnectionString"))
 }
 
-pub(super) fn parse(contents: &str) -> Result<ToolImportPreview, String> {
+pub fn parse(contents: &str) -> Result<ToolImportPreview, String> {
     let text = contents.trim_start_matches('\u{feff}');
     let doc = roxmltree::Document::parse(text).map_err(|e| e.to_string())?;
     let mut preview = ToolImportPreview {
@@ -63,9 +64,55 @@ pub(super) fn parse(contents: &str) -> Result<ToolImportPreview, String> {
     Ok(preview)
 }
 
+/// [`parse`] for one of several group files: entries the file puts in no
+/// group of its own go in a group named after the file. The main
+/// `User*.xml` files are not groups.
+pub fn parse_group_file(stem: &str, contents: &str) -> Result<ToolImportPreview, String> {
+    let mut preview = parse(contents)?;
+    let stem = stem.trim();
+    if !stem.is_empty() && !stem.to_ascii_lowercase().starts_with("user") {
+        for connection in &mut preview.connections {
+            connection.group.get_or_insert_with(|| stem.to_string());
+        }
+    }
+    Ok(preview)
+}
+
+/// The cluster address and database a script selects with Kusto.Explorer's
+/// `#connect cluster('help').database('Samples')` line, read from the lines
+/// before the first query text. The address is only a hint to match a saved
+/// connection; nothing connects to it.
+pub fn connect_directive(script: &str) -> Option<(String, Option<String>)> {
+    let line = script
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .take_while(|line| line.is_empty() || line.starts_with("//") || line.starts_with('#'))
+        .find(|line| {
+            line.get(..8)
+                .is_some_and(|word| word.eq_ignore_ascii_case("#connect"))
+        })?;
+    let argument = |name: &str| {
+        let at = line.to_ascii_lowercase().find(&format!("{name}("))?;
+        let rest = line.get(at + name.len() + 1..)?.trim_start();
+        let quote = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+        let value = rest[1..].split(quote).next()?.trim();
+        (!value.is_empty()).then(|| value.to_string())
+    };
+    let cluster = argument("cluster")?;
+    // A bare name is a cluster in the public cloud, as in KQL's cluster().
+    let address = if cluster.contains('.') || cluster.contains("://") {
+        cluster
+    } else {
+        format!("{cluster}.kusto.windows.net")
+    };
+    let endpoint = KustoEndpoint::parse(&address).ok()?;
+    Some((endpoint.base_url, argument("database")))
+}
+
 /// Decodes the file's bytes: UTF-8 (with or without BOM) or UTF-16 with a
 /// BOM, which .NET writers produce when asked for `Encoding.Unicode`.
-pub(super) fn decode(bytes: &[u8]) -> Result<String, String> {
+pub fn decode(bytes: &[u8]) -> Result<String, String> {
     let utf16 = |be: bool| {
         let (pairs, _) = bytes[2..].as_chunks::<2>();
         let units: Vec<u16> = pairs
@@ -367,6 +414,42 @@ mod tests {
         assert_eq!(preview.connections[0].group.as_deref(), Some("A/B"));
         assert_eq!(preview.skipped.len(), 1);
         assert_eq!(preview.skipped[0].name, "Empty");
+    }
+
+    #[test]
+    fn a_group_file_names_the_group() {
+        let file = r#"<ArrayOfServerDescriptionBase>
+            <E><Name>A</Name><ConnectionString>Data Source=a.kusto.windows.net</ConnectionString></E>
+            <G><Name>Inner</Name><E><Name>B</Name><ConnectionString>Data Source=b.kusto.windows.net</ConnectionString></E></G>
+            </ArrayOfServerDescriptionBase>"#;
+        let groups = |stem| -> Vec<Option<String>> {
+            let preview = parse_group_file(stem, file).unwrap();
+            preview.connections.into_iter().map(|c| c.group).collect()
+        };
+        assert_eq!(
+            groups("Ops team"),
+            [Some("Ops team".to_string()), Some("Inner".to_string())]
+        );
+        assert_eq!(groups("UserConnections"), [None, Some("Inner".to_string())]);
+    }
+
+    #[test]
+    fn reads_the_connect_line_of_a_script() {
+        let read = |text: &str| connect_directive(text);
+        assert_eq!(
+            read("// hourly\r\n#connect cluster('help').database('Sam ples')\r\nT | count"),
+            Some((
+                "https://help.kusto.windows.net".to_string(),
+                Some("Sam ples".to_string())
+            ))
+        );
+        assert_eq!(
+            read("#connect cluster(\"https://c.westus.kusto.windows.net\")"),
+            Some(("https://c.westus.kusto.windows.net".to_string(), None))
+        );
+        assert_eq!(read("T | count\n#connect cluster('help')"), None);
+        assert_eq!(read("#connect"), None);
+        assert_eq!(read("#é"), None);
     }
 
     #[test]

@@ -144,7 +144,7 @@ impl ConnectionManagement {
                                         .map(|icon| img(icon).w(px(s(14.0))).h(px(s(14.0)))),
                                     )
                                 })
-                                .child(mode.label().to_string()),
+                                .child(mode.label_for(engine)),
                         )
                         .on_mouse_down(
                             MouseButton::Left,

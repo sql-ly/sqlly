@@ -104,6 +104,7 @@ impl FabricStudioView {
             .count();
         let header = self
             .section_header(Section::Lineage, cx)
+            .child(self.lineage_mode_switch(cx))
             .child(self.item_scope(item))
             .when(!wide, |d| {
                 d.child(segmented_control(

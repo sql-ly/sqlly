@@ -48,6 +48,36 @@ fn query_tab<'a>(cx: &'a mut TestAppContext, manual: bool, sql: &str) -> (Tab<'a
     (tab, index)
 }
 
+/// A model signs in with Entra, so its runs wait like any other.
+#[gpui::test]
+fn cancel_reaches_a_query_of_a_model(cx: &mut TestAppContext) {
+    const DAX: &str = "EVALUATE ROW(\"x\", 1)";
+    let _files = files();
+    let (mut tab, index) = query_tab(cx, false, DAX);
+    let server = tab.server.clone();
+    tab.with(|app, _| {
+        let profile = app.active_profile.as_mut().expect("connected");
+        profile.database_type = sqlly_core::DatabaseType::AnalysisServices;
+    });
+    for cancelled in [true, false] {
+        tab.with(|app, cx| app.execute_query(index, cx));
+        assert_eq!(waiting(&mut tab), 1);
+        tab.with(|app, _| assert!(app.tabs[index].can_cancel()));
+        if cancelled {
+            tab.with(cancel);
+        }
+        end_sign_in(&mut tab, None);
+        let sent: &[String] = if cancelled {
+            &[]
+        } else {
+            &[format!("execute {DAX}")]
+        };
+        assert_eq!(executed(&server), sent, "cancelled: {cancelled}");
+    }
+    server.running.lock().unwrap().clear();
+    settle(&mut tab);
+}
+
 fn cell_in<'a>(cx: &'a mut TestAppContext, manual: bool, cells: usize) -> Notebook<'a> {
     let mut nb = Notebook::open(cx, cells);
     let index = nb.index;
@@ -367,6 +397,31 @@ fn the_commit_mode_stays_while_a_run_waits(cx: &mut TestAppContext) {
     assert_eq!(server.log(), sent);
 }
 
+/// The tab gets another connection while a cell waits. The cells run where
+/// the notebook was started.
+#[gpui::test]
+fn a_cell_waits_for_its_own_connection(cx: &mut TestAppContext) {
+    let mut nb = cell_in(cx, false, 1);
+    let index = nb.index;
+    let own = nb.tab.profile.id.0;
+    let mut other =
+        ConnectionProfile::sql_login("Live", "live.example", "u", SecretRef::empty_in_memory());
+    other.database = Some("orders".into());
+    nb.run(RunScope::Cell, Some("1"));
+    assert_eq!(waiting(&mut nb.tab), 1);
+    nb.tab.with(|app, cx| {
+        let before = app.connection_choice(index);
+        app.connect_profile(other, cx);
+        assert_ne!(app.connection_choice(index), before);
+    });
+    end_sign_in(&mut nb.tab, None);
+    let sent = nb.tab.server.sent_to.lock().unwrap().clone();
+    let cell = sent.iter().find(|(sql, ..)| sql == "SELECT 1");
+    assert_eq!(cell.map(|(_, id, _)| *id), Some(own), "{}", nb.says("1"));
+    nb.tab.server.finish();
+    nb.becomes("1", CellStatus::Fresh);
+}
+
 /// The connection of a cell gets another server while the cell waits.
 #[gpui::test]
 fn a_cell_is_not_sent_with_old_settings(cx: &mut TestAppContext) {
@@ -384,4 +439,107 @@ fn a_cell_is_not_sent_with_old_settings(cx: &mut TestAppContext) {
     let why = crate::localization::text("shell.execute.connection_changed_before_run");
     assert_eq!(nb.says("1"), why);
     assert!(nb.is_over());
+}
+
+/// Before the first query on a Log Analytics workspace SQLLY reads what its
+/// tables cost. The query counts as on its way until then.
+#[gpui::test]
+fn cancel_reaches_a_query_that_waits_for_the_table_plans(cx: &mut TestAppContext) {
+    use sqlly_kusto::cost_warnings::{self, TableInfo, TablePlan, WorkspaceTables};
+    let _files = files();
+    let kql = "AppRequests | take 1";
+    let (mut tab, index) = query_tab(cx, false, kql);
+    let server = tab.server.clone();
+    let id = "11111111-2222-3333-4444-555555555555";
+    let (address, scope) = ("https://api.loganalytics.azure.com", Some(id));
+    let workspace = cost_warnings::billed_workspace(address, scope).unwrap();
+    let connection = tab.with(|app, _| {
+        app.late_sign_ins = None;
+        let profile = app.active_profile.as_mut().unwrap();
+        profile.database_type = sqlly_core::DatabaseType::Kusto;
+        profile.server = address.into();
+        profile.database = Some(id.into());
+        profile.id.0
+    });
+    let changed = crate::localization::text("shell.execute.connection_changed_before_run");
+    let cases = [
+        "cancel",
+        "disconnect",
+        "another run",
+        "another choice",
+        "never",
+    ];
+    for when in cases {
+        server.log.lock().unwrap().clear();
+        // As if an earlier query had asked for them: nothing goes to Azure.
+        let ticket = cost_warnings::begin(connection, workspace.clone());
+        tab.with(|app, cx| {
+            app.execute_query(index, cx);
+            assert!(app.tabs[index].can_cancel(), "{when}");
+        });
+        settle(&mut tab);
+        assert!(executed(&server).is_empty(), "{when}");
+        tab.with(|app, cx| match when {
+            "cancel" => cancel(app, cx),
+            "disconnect" => app.rollback_all_for_profile(connection, cx),
+            "another run" => {
+                app.pending.run_statement_selection = Some((".show tables".into(), 0));
+                app.execute_query(index, cx);
+            }
+            // The same connection, for example with another workspace.
+            "another choice" => app.connection_changed(index, cx),
+            _ => {}
+        });
+        let table = TableInfo {
+            name: "AppRequests".into(),
+            plan: TablePlan::Analytics,
+            gb_per_day: None,
+        };
+        let tables = WorkspaceTables {
+            tables: vec![table],
+            scan_price: None,
+        };
+        tab.with(|_, cx| {
+            cx.defer({
+                let workspace = workspace.clone();
+                move |cx| {
+                    let tables = Some(tables);
+                    let scan_cost = super::super::kusto_scan_cost::plans_are_read;
+                    scan_cost(ticket, connection, &workspace, tables, cx);
+                }
+            })
+        });
+        settle(&mut tab);
+        let expected: &[&str] = match when {
+            "never" => &["execute AppRequests | take 1"],
+            "another run" => &["execute .show tables"],
+            _ => &[],
+        };
+        assert_eq!(executed(&server), expected, "{when}");
+        if when == "another choice" {
+            assert_eq!(tab.status(), changed);
+        }
+        server.running.lock().unwrap().clear();
+        settle(&mut tab);
+    }
+}
+
+/// Nothing is loaded for a server whose databases are listed already, so
+/// nothing later would end "Connecting to…".
+#[gpui::test]
+fn choosing_the_connection_in_use_again_does_not_stay_on_connecting(cx: &mut TestAppContext) {
+    let _files = files();
+    let mut tab = Tab::open(cx);
+    let profile = tab.profile.clone();
+    for listed in [false, true] {
+        let chosen = profile.clone();
+        let level = tab.with(move |app, cx| {
+            app.sidebar
+                .update(cx, |s, cx| s.set_server_for_test(&chosen, listed, cx));
+            app.connect_profile(chosen, cx);
+            app.status_level
+        });
+        assert_eq!(level == StatusLevel::Busy, !listed, "listed: {listed}");
+    }
+    assert_eq!(tab.status(), "Connected to Shop");
 }

@@ -165,6 +165,19 @@ pub const LEAKS: &[(&str, &[&str])] = &[
     ),
     ("users | project x = [@'email']", &["x"]),
     ("users | project x = bag['email']", &["x"]),
+    // Every line break of the service ends a comment.
+    ("users | take 5 //\r| project x = email", &["x"]),
+    ("users | take 5 //\u{2028}| project x = email", &["x"]),
+    ("users | take 5 //\u{2029}| project x = email", &["x"]),
+    ("users | project x = ['em' 'ail']", &["x"]),
+    ("users | project x = ['em' // c\n \"ail\"]", &["x"]),
+    ("users | project x = ['em\\u0061il']", &["x"]),
+    ("users | project x = ['em\\x61il']", &["x"]),
+    ("users | project x = ['em\\141il']", &["x"]),
+    ("users | project x = bag[h```email```]", &["x"]),
+    ("let k = 'em' 'ail'; users | project x = bag[k]", &["x"]),
+    ("users | extend x = {pack_all}() | project x", &["x"]),
+    // SQLly and the service may read these differently.
     ("let k = 'email'; users | project x = bag[k]", &["x"]),
     (
         "users | extend x = extract_json('$.email', bag) | project x",
@@ -217,6 +230,17 @@ pub const LEAKS: &[(&str, &[&str])] = &[
     ("SELECT my_own_function(id) AS x FROM t", &["x"]),
     ("not a statement that parses select", &["x"]),
     ("", &["x"]),
+];
+
+/// Leaks like [`LEAKS`], of texts that only a Kusto service can run.
+#[allow(dead_code)] // other crates include this file for the rest
+pub const KUSTO_LEAKS: &[(&str, &[&str])] = &[
+    ("users | extend x = ['pack_' 'all']() | project x", &["x"]),
+    (
+        "users | extend a = long(') | project x = email //')",
+        &["x"],
+    ),
+    ("users | where city == '\\q' | project x = city", &["x"]),
 ];
 
 /// Statements none of whose columns can hold a masked value.
@@ -272,6 +296,14 @@ pub const HARMLESS: &[(&str, &[&str])] = &[
     (
         "AppTraces | where Message has \"email\" or City == @'a\\' | project TimeGenerated // it's",
         &["TimeGenerated"],
+    ),
+    (
+        "AppTraces | where Message == 'a\u{2028}b' // c\r\n| project City, Note = 'a note'",
+        &["City", "Note"],
+    ),
+    (
+        "AppTraces | where City in ('a', 'b') and At > datetime(2026-01-01) | project City",
+        &["City"],
     ),
     ("SHOW VARIABLES LIKE '%token%'", &["Variable_name", "Value"]),
     ("SHOW TABLES", &["name"]),

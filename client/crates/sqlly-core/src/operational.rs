@@ -310,7 +310,232 @@ pub fn redact_secrets(input: &str) -> String {
         output = redact_json_string_values(&output, key);
         output = redact_kv_pair_values(&output, key);
     }
-    output
+    let output = redact_storage_signatures(&output);
+    let output = redact_storage_keys(&output);
+    redact_obfuscated_literals(&output)
+}
+
+/// Where a quoted text or link that started before `from` ends: at `quote`,
+/// or at white space when there is none.
+fn literal_end(input: &str, from: usize, quote: Option<char>) -> usize {
+    let mut escaped = false;
+    for (at, c) in input[from..].char_indices() {
+        let ends = match quote {
+            Some(quote) => c == quote && !escaped,
+            None => c.is_whitespace() || matches!(c, '\'' | '"' | '`' | '\\' | '<' | '>'),
+        };
+        if ends {
+            return from + at;
+        }
+        escaped = c == '\\';
+    }
+    input.len()
+}
+
+/// Replace the account key or AWS keys after the `;` of a cloud storage link,
+/// as Kusto connection strings carry them
+/// (<https://learn.microsoft.com/kusto/api/connection-strings/storage-connection-strings>).
+fn redact_storage_keys(input: &str) -> String {
+    const STORES: [&str; 5] = [
+        ".blob.",
+        ".dfs.",
+        ".amazonaws.",
+        ".azuredatalakestore.",
+        ".onelake.",
+    ];
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+    while let Some(at) = find_ci(&lower, "://", cursor) {
+        let end = literal_end(input, at, None);
+        let link = &lower[at..end];
+        let key = link
+            .find(';')
+            .filter(|semicolon| STORES.iter().any(|s| link[..*semicolon].contains(s)))
+            .map(|semicolon| at + semicolon + 1)
+            .filter(|key| {
+                let value = &lower[*key..end];
+                !value.is_empty()
+                    && !value.starts_with("impersonate")
+                    && !value.starts_with("managed_identity=")
+            });
+        if let Some(key) = key {
+            out.push_str(&input[cursor..key]);
+            out.push_str(REDACTED);
+        } else {
+            out.push_str(&input[cursor..end]);
+        }
+        cursor = end;
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+/// Which quoted text a position in SQL, KQL or JSON is inside of, as far as
+/// one line tells.
+#[derive(Default)]
+struct OpenQuotes {
+    single: bool,
+    double: bool,
+}
+
+impl OpenQuotes {
+    /// Takes the next character; `before` holds what stands in front of it.
+    fn read(&mut self, before: &str, c: char, after: &str) {
+        match c {
+            '\n' => *self = Self::default(),
+            '\'' | '"' => {
+                let open = if c == '\'' {
+                    &mut self.single
+                } else {
+                    &mut self.double
+                };
+                let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+                if *open {
+                    // `\'` goes on when text follows: a path may end in `\`.
+                    *open = before.ends_with('\\') && letter(after.chars().next());
+                } else {
+                    // The apostrophe in "don't" opens nothing; N'…' does.
+                    let mut back = before.chars().rev();
+                    let last = back.next();
+                    let prefix = last.is_some_and(|c| "bBeEhHnNqQrRuUxX".contains(c));
+                    *open = !letter(last) || (prefix && !letter(back.next()));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Where the literal that began with `h` ends. In `h@'…'` a doubled quote
+/// stands for one and `\` means nothing.
+fn hidden_end(input: &str, from: usize, quote: char, verbatim: bool) -> usize {
+    if !verbatim {
+        return literal_end(input, from, Some(quote));
+    }
+    let mut at = from;
+    while let Some(found) = input[at..].find(quote) {
+        let end = at + found;
+        if !input[end + 1..].starts_with(quote) {
+            return end;
+        }
+        at = end + 2;
+    }
+    input.len()
+}
+
+/// How much of a hidden literal may stay: a storage link up to its key. A
+/// signature in it is replaced on its own.
+fn readable_link(hidden: &str) -> usize {
+    let scheme = hidden.find("://").filter(|at| {
+        *at > 0
+            && hidden[..*at]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    match scheme {
+        Some(_) => hidden.find(';').map_or(hidden.len(), |at| at + 1),
+        None => 0,
+    }
+}
+
+/// Replace what a KQL `h'…'` literal hides: its author marked it as secret.
+/// A link in one keeps its address. The text may sit inside JSON, where its
+/// double quotes are escaped. The end of a text like `'km/h'` looks the same,
+/// so a quote that closes one does not count.
+fn redact_obfuscated_literals(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut open = OpenQuotes::default();
+    let (mut copied, mut at) = (0, 0);
+    while let Some(c) = input[at..].chars().next() {
+        let next = at + c.len_utf8();
+        let starts = matches!(c, 'h' | 'H')
+            && !input[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|before| before.is_alphanumeric() || before == '_');
+        let rest = &input[next..];
+        let mark = rest.len() - rest.trim_start_matches(['@', '\\']).len();
+        let quote = rest[mark..].chars().next();
+        // Inside JSON the closing quote is escaped too, so it ends the text.
+        let in_json = quote == Some('"') && rest[..mark].ends_with('\\');
+        let closes = match quote {
+            Some('\'') => open.single,
+            Some('"') => open.double && !in_json,
+            _ => true,
+        };
+        let Some(quote) = quote.filter(|_| starts && !closes) else {
+            open.read(&input[..at], c, rest);
+            at = next;
+            continue;
+        };
+        let from = next + mark + 1;
+        let end = if in_json {
+            input[from..].find("\\\"").map_or(input.len(), |i| from + i)
+        } else {
+            hidden_end(input, from, quote, rest[..mark].contains('@'))
+        };
+        let keep = readable_link(&input[from..end]);
+        out.push_str(&input[copied..from + keep]);
+        if from + keep < end {
+            out.push_str(REDACTED);
+        }
+        copied = end;
+        // Behind the closing quote, so that it does not open a text.
+        at = match input[end..].strip_prefix('\\') {
+            Some(_) => (end + 2).min(input.len()),
+            None => (end + 1).min(input.len()),
+        };
+    }
+    out.push_str(&input[copied..]);
+    out
+}
+
+/// Replace the signature of every storage link (`…?sv=…&sig=…`). Whoever holds
+/// it can use the storage, like a password. The rest of the link stays. A `&`
+/// may arrive escaped, as it does inside JSON or another link.
+fn redact_storage_signatures(input: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+    while let Some(at) = find_ci(&lower, "sig", cursor) {
+        let after = at + "sig".len();
+        let before = &lower[..at];
+        // Only a parameter of a link: `a.sig=b.sig` compares two columns.
+        let starts_a_name = [
+            "?", "&", "&amp;", "'", "\"", "\\u0026", "\\u003f", "%26", "%3f",
+        ]
+        .iter()
+        .any(|s| before.ends_with(s));
+        let separator = ["=", "%3d", "\\u003d"]
+            .into_iter()
+            .find(|s| lower[after..].starts_with(s));
+        let (true, Some(separator)) = (starts_a_name, separator) else {
+            out.push_str(&input[cursor..after]);
+            cursor = after;
+            continue;
+        };
+        let start = after + separator.len();
+        let rest = &lower[start..];
+        let end = [
+            rest.find("%26"),
+            rest.find(|c: char| {
+                c.is_whitespace()
+                    || matches!(c, '&' | '\'' | '"' | '\\' | ';' | ',' | ')' | '<' | '>')
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(rest.len());
+        out.push_str(&input[cursor..start]);
+        if end > 0 {
+            out.push_str(REDACTED);
+        }
+        cursor = start + end;
+    }
+    out.push_str(&input[cursor..]);
+    out
 }
 
 /// Case-insensitive search for `needle` in `haystack` starting at `from`.
@@ -775,6 +1000,101 @@ mod tests {
         assert!(!redacted.contains("abc.def.ghi"), "{redacted}");
         assert!(!redacted.contains("s3cret"), "{redacted}");
         assert!(redacted.contains("Server=ok"));
+    }
+
+    #[test]
+    fn redact_secrets_scrubs_storage_signatures_and_keeps_the_link() {
+        for (input, expected) in [
+            (
+                ".ingest into table T (h'https://a.blob.core.windows.net/c/f.csv?sv=2019&sig=ab%2Fc%3D&se=2026') with (format='csv')",
+                ".ingest into table T (h'https://a.blob.core.windows.net/c/f.csv?sv=2019&sig=<redacted>&se=2026') with (format='csv')",
+            ),
+            ("https://a/b?SIG=abc", "https://a/b?SIG=<redacted>"),
+            (
+                r#"{"url":"https://a/b?sv=1\u0026sig=abc\u0026se=2"}"#,
+                r#"{"url":"https://a/b?sv=1\u0026sig=<redacted>\u0026se=2"}"#,
+            ),
+            (
+                "https://x/?u=https%3A%2F%2Fa%2Fb%3Fsv%3D1%26sig%3Dabc%26se%3D2",
+                "https://x/?u=https%3A%2F%2Fa%2Fb%3Fsv%3D1%26sig%3D<redacted>%26se%3D2",
+            ),
+            (
+                "design=1 and signal=2, sig alone",
+                "design=1 and signal=2, sig alone",
+            ),
+        ] {
+            let once = redact_secrets(input);
+            assert_eq!(once, expected);
+            assert_eq!(redact_secrets(&once), once);
+        }
+    }
+
+    #[test]
+    fn redact_secrets_scrubs_storage_keys_and_hidden_literals() {
+        for (input, expected) in [
+            (
+                "h'https://a.blob.core.windows.net/c/f.csv;KEY+/w==')",
+                "h'https://a.blob.core.windows.net/c/f.csv;<redacted>')",
+            ),
+            (
+                "'https://a.blob.core.windows.net/c;KEY' x",
+                "'https://a.blob.core.windows.net/c;<redacted>' x",
+            ),
+            (
+                "h@\"abfss://c@a.dfs.core.windows.net/f;sharedkey=KEY\"",
+                "h@\"abfss://c@a.dfs.core.windows.net/f;<redacted>\"",
+            ),
+            (
+                "'https://b.s3.us-east-1.amazonaws.com/f;AwsCredentials=ID,SECRETKEY'",
+                "'https://b.s3.us-east-1.amazonaws.com/f;<redacted>'",
+            ),
+            (
+                r#"{"sql":"T (h\"https://a.blob.core.windows.net/c;KEY\")"}"#,
+                r#"{"sql":"T (h\"https://a.blob.core.windows.net/c;<redacted>\")"}"#,
+            ),
+            (
+                "print h'hunter2', H\"x\"",
+                "print h'<redacted>', H\"<redacted>\"",
+            ),
+            ("print h'cut off", "print h'<redacted>"),
+            (
+                "h'https://a.blob.core.windows.net/c;impersonate'",
+                "h'https://a.blob.core.windows.net/c;<redacted>'",
+            ),
+        ] {
+            let once = redact_secrets(input);
+            assert_eq!(once, expected);
+            assert_eq!(redact_secrets(&once), once);
+        }
+        for kept in [
+            "'https://a.blob.core.windows.net/c;impersonate'",
+            "see https://sqlly.app/docs; then month='x' and path 'y'",
+            "Data Source=https://c.kusto.windows.net;Initial Catalog=Samples",
+            "SELECT * FROM a JOIN b ON a.sig=b.sig",
+            // The end of a text is not the start of a hidden one.
+            "DELETE FROM readings WHERE unit = 'km/h' AND sensor_id = 'A7'",
+            "IF @u = '24 h' DELETE FROM dbo.Audit WHERE kind = 'x'",
+            r#"{"unit":"km/h","kind":"x"}"#,
+        ] {
+            assert_eq!(redact_secrets(kept), kept);
+        }
+    }
+
+    #[test]
+    fn redact_secrets_finds_a_hidden_literal_behind_other_quotes() {
+        for input in [
+            "T | where unit == 'km/h' | where key == h'hunter2'",
+            "T // don't look, I'm new: h'hunter2'",
+            "T | where s == \"it's\" and key == h'hunter2'",
+            r#"{"csl":"T | where unit == 'km/h' and key == h'hunter2'"}"#,
+            r#"print h@'ab''hunter2'"#,
+            r#"print h@'C:\', h'hunter2'"#,
+            r#"print h'{"url":"https://a.example","key":"hunter2"}'"#,
+        ] {
+            let once = redact_secrets(input);
+            assert!(!once.contains("hunter2"), "{once}");
+            assert_eq!(redact_secrets(&once), once);
+        }
     }
 
     #[test]

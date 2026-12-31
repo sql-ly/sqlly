@@ -492,6 +492,9 @@ impl ConnectionManagement {
             HostValidationResult::InvalidInstance => Some(crate::localization::text(
                 "connections.management.invalid_instance",
             )),
+            HostValidationResult::InvalidModelAddress => {
+                crate::semantic_model::form::address_error(&self.server)
+            }
             HostValidationResult::InvalidClusterUri => Some(crate::localization::format(
                 "connections.management.invalid_cluster_uri",
                 &[("example", crate::engine_form::CLUSTER_URI_SHAPE)],
@@ -666,6 +669,19 @@ impl ConnectionManagement {
             );
         }
 
+        if self.database_type == DatabaseType::Kusto {
+            let server = self.server.clone();
+            self.kusto_form
+                .update(cx, |form, _| form.sync(&server, auth_mode));
+            auth_rows.push(
+                div()
+                    .px(px(s(12.0)))
+                    .py(px(s(8.0)))
+                    .child(self.kusto_form.clone())
+                    .into_any_element(),
+            );
+        }
+
         let database_control = self.render_database_control(database, cx);
 
         // Safety: profile-level toggles, then any flags forced on by the
@@ -702,9 +718,10 @@ impl ConnectionManagement {
                         cx,
                     ),
                 ]
-            } else if self.database_type == DatabaseType::Oracle {
+            } else if self.database_type == DatabaseType::Oracle || self.database_type.is_dax() {
                 // Oracle's TLS settings are in its own card; the two boxes
-                // below never reached its driver.
+                // below never reached its driver. A semantic model's address
+                // says http or https.
                 Vec::new()
             } else {
                 vec![
@@ -774,6 +791,17 @@ impl ConnectionManagement {
                     .child(crate::localization::text(
                         "connections.management.iam_tls_note",
                     ))
+                    .into_any_element(),
+            );
+        }
+        if let Some(note) = self.unknown_group_note() {
+            safety_rows.push(
+                div()
+                    .px(px(s(12.0)))
+                    .pb(px(s(6.0)))
+                    .text_size(px(Theme::font_size()))
+                    .text_color(Theme::warning())
+                    .child(note)
                     .into_any_element(),
             );
         }
@@ -887,6 +915,8 @@ impl ConnectionManagement {
         } else {
             crate::localization::text(if file_engine {
                 "connections.management.database_file_label"
+            } else if self.database_type.is_dax() {
+                "semantic_model.form.address_label"
             } else if cluster_uri {
                 "connections.editor.cluster_uri_label"
             } else {
@@ -943,6 +973,14 @@ impl ConnectionManagement {
                     ),
                 ));
             }
+        }
+        if self.database_type.is_dax() && host_error.is_none() {
+            server_rows.push(
+                crate::semantic_model::form::render_address_hint(&self.server)
+                    .px(px(s(12.0)))
+                    .pb(px(s(6.0)))
+                    .into_any_element(),
+            );
         }
         if let Some(msg) = host_error {
             server_rows.push(
@@ -1295,6 +1333,10 @@ fn localize_tree_labels(tree: &mut ConnectionManagementTree) {
         }
         if node.kind == ConnectionManagementNodeKind::FileDatabasesRoot {
             node.label = crate::localization::text("connections.management.files_root");
+            continue;
+        }
+        if node.kind == ConnectionManagementNodeKind::SemanticModelRoot {
+            node.label = crate::localization::text("connections.management.semantic_model_root");
             continue;
         }
         // Anything else is a name of the user's own: a folder or a client may

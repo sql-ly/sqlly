@@ -107,7 +107,9 @@ impl FakeServer {
                     let _ = match engine {
                         DatabaseType::MySql => serve_mysql(&socket, &log),
                         DatabaseType::Postgres => serve_postgres(&socket, &log),
-                        _ => serve_sql_server(&socket, &log),
+                        _ => {
+                            answer_as_proxy(&socket).and_then(|()| serve_sql_server(&socket, &log))
+                        }
                     };
                     let _ = socket.shutdown(Shutdown::Both);
                 });
@@ -210,6 +212,22 @@ impl FakeServer {
     }
 }
 
+/// Reached as an HTTP proxy, the server lets the caller through to itself,
+/// whichever host was asked for.
+fn answer_as_proxy(mut socket: &TcpStream) -> std::io::Result<()> {
+    let mut first = [0];
+    socket.peek(&mut first)?;
+    if first != *b"C" {
+        return Ok(());
+    }
+    let mut asked = Vec::new();
+    while !asked.ends_with(b"\r\n\r\n") {
+        socket.read_exact(&mut first)?;
+        asked.push(first[0]);
+    }
+    socket.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+}
+
 #[track_caller]
 fn assert_message<T: std::fmt::Debug>(result: StudioResult<T>, key: &str) {
     match result {
@@ -236,6 +254,34 @@ async fn a_write_that_reached_the_server_is_never_sent_twice() {
         server.hang_up_on(WRITE);
         let result = server.run(WRITE).await;
         assert_eq!(server.arrived(WRITE), 1, "{engine:?}: {result:?}");
+        assert_says_unknown(result);
+    }
+}
+
+/// A Fabric warehouse is reached as Azure SQL, under a host name of its own.
+#[tokio::test]
+async fn an_insert_on_a_fabric_warehouse_is_sent_once() {
+    use sqlly_core::connection::{ProxyHop, ProxyKind};
+    const INSERT: &str = "INSERT INTO dbo.orders (id) VALUES (1)";
+    for warm in [true, false] {
+        let mut server = FakeServer::start(DatabaseType::AzureSqlDatabase);
+        let at = &mut server.profile;
+        at.transport.proxy = Some(ProxyHop {
+            kind: ProxyKind::HttpConnect,
+            host: std::mem::replace(
+                &mut at.server,
+                "abc.datawarehouse.fabric.microsoft.com".into(),
+            ),
+            port: std::mem::replace(&mut at.port, 1433),
+            username: None,
+            password: None,
+        });
+        if warm {
+            server.run("SELECT 1").await.unwrap();
+        }
+        server.hang_up_on(INSERT);
+        let result = server.run(INSERT).await;
+        assert_eq!(server.arrived(INSERT), 1, "warm {warm}: {result:?}");
         assert_says_unknown(result);
     }
 }

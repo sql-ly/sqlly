@@ -147,7 +147,11 @@ fn column_matches_pattern_list(column_name: &str, patterns: &[String]) -> bool {
         let pattern = pattern.trim();
         !pattern.is_empty()
             && (matches_glob(pattern, column_name)
-                || (!pattern.contains('.') && matches_glob(pattern, bare)))
+                || (!pattern.contains('.') && matches_glob(pattern, bare))
+                || crate::masking::dax_column_parts(column_name).is_some_and(|(table, name)| {
+                    matches_glob(pattern, &name)
+                        || matches_glob(pattern, &format!("{table}.{name}"))
+                }))
     })
 }
 

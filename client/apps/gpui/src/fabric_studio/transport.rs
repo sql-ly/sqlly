@@ -7,6 +7,8 @@
 //! before the held one expires, and after an HTTP 401 asks once for a
 //! newly minted one and sends the request again.
 
+mod mcp;
+
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -34,6 +36,9 @@ impl ReqwestFabricTransport {
     pub fn new() -> Result<Self, String> {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder()
+            // Fabric marks its empty 202 answers as gzip; unpacking nothing
+            // fails, and an accepted change would read as a lost answer.
+            .no_gzip()
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_IDLE_TIMEOUT)
             // Never follow a redirect with the token attached; the client
@@ -244,6 +249,15 @@ impl LiveSession {
         FabricClient::new(&self.transport, &self.sleeper, &self.token)
     }
 
+    /// The client for a session started with `plane`'s scope
+    /// ([`FabricStudioView::with_token_for_scope`](super::FabricStudioView)).
+    pub fn client_for(
+        &self,
+        plane: sqlly_fabric::plane::Plane,
+    ) -> FabricClient<'_, LiveTransport<ReqwestFabricTransport>, TokioSleeper> {
+        FabricClient::for_plane(plane, &self.transport, &self.sleeper, &self.token)
+    }
+
     pub fn onelake(
         &self,
         lakehouse: sqlly_fabric::ResourceKey,
@@ -302,9 +316,17 @@ impl FabricTransport for ReqwestFabricTransport {
     async fn send(&self, req: &HttpRequest, bearer: &str) -> Result<HttpReply, String> {
         let builder = match req.method {
             Method::Get => self.client.get(&req.url),
-            Method::Post => self
+            Method::Post | Method::Put | Method::Patch | Method::Delete => self
                 .client
-                .post(&req.url)
+                .request(
+                    match req.method {
+                        Method::Put => reqwest::Method::PUT,
+                        Method::Patch => reqwest::Method::PATCH,
+                        Method::Delete => reqwest::Method::DELETE,
+                        _ => reqwest::Method::POST,
+                    },
+                    &req.url,
+                )
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(post_body(req.body.as_deref())),
         };
@@ -420,6 +442,54 @@ impl sqlly_fabric::delta_log::Offload for BlockingOffload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers one request like Fabric answers an accepted change: 202, no
+    /// body, marked as gzip when the client asked for it. Returns the request.
+    fn accepting_server() -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/jobs", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut buffer = [0; 1024];
+            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut buffer).unwrap();
+                assert_ne!(n, 0, "the request ended early");
+                seen.extend_from_slice(&buffer[..n]);
+            }
+            let request = String::from_utf8_lossy(&seen).to_ascii_lowercase();
+            let packed = if request.contains("accept-encoding: gzip") {
+                "Content-Encoding: gzip\r\n"
+            } else {
+                ""
+            };
+            write!(stream, "HTTP/1.1 202 Accepted\r\nLocation: https://x/instances/r1\r\n{packed}Connection: close\r\n\r\n").unwrap();
+            request
+        });
+        (url, served)
+    }
+
+    #[test]
+    fn an_accepted_change_with_an_empty_body_is_not_a_lost_answer() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (url, served) = accepting_server();
+        let request = HttpRequest {
+            method: Method::Post,
+            url,
+            body: None,
+            max_body_bytes: 1024,
+        };
+        let reply = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(ReqwestFabricTransport::new().unwrap().send(&request, "tok"))
+            .unwrap();
+        assert_eq!((reply.status, reply.body.as_str()), (202, ""));
+        assert_eq!(reply.header("location"), Some("https://x/instances/r1"));
+        assert!(served.join().unwrap().contains("content-length: "));
+    }
 
     fn block_on<T>(future: impl Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread()

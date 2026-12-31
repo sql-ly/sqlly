@@ -340,7 +340,7 @@ const QUERY_DATABASE: [&str; 2] = ["database_name", "schema_name"];
 const QUERY_TEXT_CHARS: usize = 300;
 
 /// What stands for a query that is not shown.
-pub(crate) const QUERY_HELD_BACK: &str = "[not shown because of the MCP table policy]";
+pub const QUERY_HELD_BACK: &str = "[not shown because of the MCP table policy]";
 
 /// Leave out the text of queries that `may_show` does not accept: it names
 /// tables and quotes values of other people's work. A text that was cut may

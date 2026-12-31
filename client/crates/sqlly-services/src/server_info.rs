@@ -134,7 +134,40 @@ pub fn probe_sql(db: DatabaseType) -> Option<&'static str> {
         ConnectionKind::DatabricksHttp => {
             Some("/* sqlly:databricks-catalog */ SELECT '{\"kind\":\"server_capability\"}'")
         }
+        ConnectionKind::AnalysisServicesHttp => {
+            Some("/* sqlly:semantic-model */ SELECT '{\"kind\":\"server_capability\"}'")
+        }
         _ => None,
+    }
+}
+
+/// A semantic model's details, from the driver's `ServerCapability` answer:
+/// version, then product. The model names no user, and names in it are not
+/// case-sensitive.
+fn semantic_model_info(profile: &ConnectionProfile, row: &[CellValue]) -> ServerInfo {
+    let endpoint = sqlly_core::SemanticModelEndpoint::parse(&profile.server).ok();
+    ServerInfo {
+        product: row
+            .get(1)
+            .and_then(cell_as_string)
+            .unwrap_or_else(|| profile.database_type.display_name().to_string()),
+        version: row.first().and_then(cell_as_string).unwrap_or_default(),
+        server_charset: None,
+        server_collation: None,
+        identifier_case: IdentifierCase::Insensitive,
+        current_user: None,
+        database: profile.database.clone().filter(|name| !name.is_empty()),
+        tls_in_use: endpoint.map(|e| {
+            !matches!(
+                e,
+                sqlly_core::SemanticModelEndpoint::Xmla {
+                    plaintext: true,
+                    ..
+                }
+            )
+        }),
+        latency_ms: None,
+        capabilities: Vec::new(),
     }
 }
 
@@ -180,6 +213,7 @@ fn probe_sql_minimal(db: DatabaseType) -> Option<&'static str> {
         | ConnectionKind::OracleNet
         | ConnectionKind::Resp
         | ConnectionKind::KustoHttp
+        | ConnectionKind::AnalysisServicesHttp
         | ConnectionKind::SnowflakeHttp
         | ConnectionKind::BigQueryHttp
         | ConnectionKind::DatabricksHttp
@@ -312,6 +346,13 @@ pub async fn collect_server_info(
 
     if db.is_http_warehouse() {
         return Ok(warehouse_info(
+            profile,
+            &execute_probe_row(queries, profile, sql).await?,
+        ));
+    }
+
+    if db.is_dax() {
+        return Ok(semantic_model_info(
             profile,
             &execute_probe_row(queries, profile, sql).await?,
         ));
@@ -950,6 +991,7 @@ mod warehouse_probe_tests {
             DatabaseType::Snowflake,
             DatabaseType::BigQuery,
             DatabaseType::Databricks,
+            DatabaseType::AnalysisServices,
         ] {
             assert_eq!(
                 super::probe_sql(db).unwrap(),

@@ -748,7 +748,7 @@ pub(super) async fn run(
             null(),
             null(),
             string(&client.wire.profile.server),
-            CellValue::Bool(false),
+            null(),
         ]],
         R::Configuration => show(client, "SHOW PARAMETERS")
             .await?

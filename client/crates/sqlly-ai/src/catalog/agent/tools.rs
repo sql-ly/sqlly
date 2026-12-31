@@ -57,11 +57,13 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "run_readonly_query".into(),
-            description: format!("Run a SELECT query and return up to {MAX_QUERY_ROWS} rows."),
+            description: format!(
+                "Run one read-only query in the language of the connection (a SELECT in SQL) and return up to {MAX_QUERY_ROWS} rows."
+            ),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "sql": { "type": "string", "description": "SELECT statement only" },
+                    "sql": { "type": "string", "description": "The query. In SQL, a SELECT statement only" },
                     "limit": { "type": "integer", "description": format!("1..={MAX_QUERY_ROWS}") }
                 },
                 "required": ["sql"]

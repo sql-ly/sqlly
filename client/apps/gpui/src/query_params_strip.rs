@@ -74,6 +74,8 @@ struct SpecCache {
     db: sqlly_lang::sqlmodel::DatabaseType,
     detect_placeholders: bool,
     specs: Vec<ParamSpec>,
+    /// Name and type of each parameter a KQL query declares itself.
+    kql_types: Vec<(String, String)>,
 }
 
 impl ParamStripState {
@@ -98,14 +100,30 @@ impl ParamStripState {
             return cache.specs.clone();
         }
         let specs = crate::query_params::strip_specs(db, text, detect_placeholders);
+        let kql_types = if db.is_kql() {
+            sqlly_lang::kql::request::declared_parameters(text)
+                .into_iter()
+                .map(|p| (p.name, p.ty))
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.spec_cache = Some(SpecCache {
             text_hash,
             text_len: text.len(),
             db,
             detect_placeholders,
             specs: specs.clone(),
+            kql_types,
         });
         specs
+    }
+
+    /// The type a KQL query declares for `name`, as last read.
+    fn kql_type(&self, name: &str) -> Option<&str> {
+        let cache = self.spec_cache.as_ref()?;
+        let mut types = cache.kql_types.iter();
+        types.find(|(n, _)| n == name).map(|(_, ty)| ty.as_str())
     }
 }
 
@@ -211,6 +229,24 @@ fn restored_param_values(
         .collect()
 }
 
+/// Placeholder text for a parameter a KQL query declares as `ty`.
+fn kql_placeholder(ty: &str) -> String {
+    let example = match ty.to_ascii_lowercase().as_str() {
+        "string" => return crate::localization::text("query.params_strip.placeholder_kql_text"),
+        "bool" | "boolean" => "true",
+        "datetime" | "date" => "2026-12-31 14:30",
+        "timespan" | "time" => "1h",
+        "guid" | "uuid" | "uniqueid" => "00000000-0000-0000-0000-000000000000",
+        "dynamic" => "[1, 2]",
+        "real" | "double" | "decimal" => "0.5",
+        _ => "42",
+    };
+    crate::localization::format(
+        "query.params_strip.placeholder_kql_example",
+        &[("value", example)],
+    )
+}
+
 /// Placeholder text for a parameter's input, by type.
 fn param_placeholder(ty: ParamType) -> String {
     let key = match ty {
@@ -270,7 +306,10 @@ impl crate::app::AppView {
                 });
                 continue;
             }
-            let placeholder = param_placeholder(spec.ty);
+            let placeholder = match self.tabs[tab_idx].query_params.kql_type(&spec.name) {
+                Some(ty) => kql_placeholder(ty),
+                None => param_placeholder(spec.ty),
+            };
             let initial = value.clone();
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -357,8 +396,27 @@ impl crate::app::AppView {
             .map(|row| self.param_history.suggestions(&row.spec.name).to_vec())
             .collect();
 
+        let kql = tab
+            .query_params
+            .rows
+            .iter()
+            .any(|row| tab.query_params.kql_type(&row.spec.name).is_some());
         let mut rows_el = div().flex().flex_col();
         for (idx, row) in tab.query_params.rows.iter().enumerate() {
+            let kql_type = tab.query_params.kql_type(&row.spec.name);
+            let valid = |value: &str| match kql_type {
+                // A default stands in the query as a literal already.
+                Some(_) if row.value.trim().is_empty() => Ok(()),
+                Some(ty) => sqlly_lang::kql::request::parameter_literal(ty, value)
+                    .map(|_| ())
+                    .ok_or_else(|| {
+                        crate::localization::format(
+                            "query.params.value_type_invalid",
+                            &[("parameter_type", ty)],
+                        )
+                    }),
+                None => crate::query_params::validate_spec_value(&row.spec, value),
+            };
             let effective = if row.value.trim().is_empty() {
                 row.spec.default.as_deref()
             } else {
@@ -369,7 +427,7 @@ impl crate::app::AppView {
                     crate::localization::text("query.params_strip.required_status"),
                     true,
                 )),
-                Some(value) => match crate::query_params::validate_spec_value(&row.spec, value) {
+                Some(value) => match valid(value) {
                     Err(err) => Some((err, true)),
                     Ok(()) if row.value.trim().is_empty() => Some((
                         crate::localization::format(
@@ -405,8 +463,8 @@ impl crate::app::AppView {
                         .flex_shrink_0()
                         .text_size(px(Theme::font_size_ratio(0.78)))
                         .text_color(Theme::text_dim())
-                        .child(row.spec.ty.label());
-                    if row.spec.ty == ParamType::Auto {
+                        .child(kql_type.unwrap_or(row.spec.ty.label()).to_string());
+                    if row.spec.ty == ParamType::Auto && kql_type.is_none() {
                         label
                             .app_tooltip_text(crate::localization::text(
                                 "query.params_strip.auto_type_tooltip",
@@ -474,10 +532,13 @@ impl crate::app::AppView {
                     );
                 }
             }
-            if let Some((text, is_error)) = status {
+            // Always there, so that the inputs of all rows end at one line.
+            {
+                let (text, is_error) = status.unwrap_or_default();
                 row_el = row_el.child(
                     div()
                         .flex_shrink_0()
+                        .min_w(px(s(110.0)))
                         .max_w(px(s(260.0)))
                         .truncate()
                         .text_size(px(Theme::font_size_ratio(0.78)))
@@ -506,7 +567,11 @@ impl crate::app::AppView {
                         .py(px(s(2.0)))
                         .text_size(px(Theme::font_size_ratio(0.75)))
                         .text_color(Theme::text_dim())
-                        .child(crate::localization::text("query.params_strip.header")),
+                        .child(crate::localization::text(if kql {
+                            "query.params_strip.header_kql"
+                        } else {
+                            "query.params_strip.header"
+                        })),
                 )
                 .child(
                     div()
@@ -523,6 +588,17 @@ impl crate::app::AppView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kql_query_keeps_the_types_it_declares() {
+        let kql = "declare query_parameters(name:string, wait:timespan = 1h);\nT | take 1";
+        let mut strip = ParamStripState::default();
+        strip.specs_for(sqlly_lang::sqlmodel::DatabaseType::Kusto, kql, true);
+        assert_eq!(strip.kql_type("name"), Some("string"));
+        assert_eq!(strip.kql_type("wait"), Some("timespan"));
+        strip.specs_for(sqlly_lang::sqlmodel::DatabaseType::Postgres, kql, true);
+        assert_eq!(strip.kql_type("name"), None);
+    }
     use crate::query_params::ParamType;
 
     fn row(name: &str, ty: ParamType, value: &str) -> ParamRow {

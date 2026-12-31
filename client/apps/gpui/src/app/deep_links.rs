@@ -60,6 +60,7 @@ pub(crate) fn deep_link_candidate(arg: &str) -> bool {
     arg.starts_with("sqlly://")
         || arg.starts_with("file://")
         || sqlly_core::connect_url::is_raw_connection_uri(arg)
+        || sqlly_services::kusto_link::parse(arg).is_some()
         || file_database_engine(Path::new(arg)).is_some()
 }
 
@@ -122,6 +123,9 @@ impl AppView {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn handle_deep_link_raw(&mut self, raw: String, cx: &mut Context<Self>) {
+        if self.offer_kusto_link(&raw, cx) {
+            return;
+        }
         let link = match parse_deep_link(&raw) {
             Ok(link) => link,
             Err(error) => {
@@ -137,7 +141,7 @@ impl AppView {
             DeepLink::OpenDatabaseFile { path, engine } => {
                 self.find_file_profile(path, *engine).is_some()
             }
-            DeepLink::NewConnection { .. } => true,
+            DeepLink::NewConnection { .. } | DeepLink::Fabric { .. } => true,
             DeepLink::ConnectUrl { parsed } => {
                 let profiles = ConnectionStore::global().list();
                 let matched = if parsed.engine.is_lance() {
@@ -212,7 +216,7 @@ impl AppView {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn confirm_deep_link(&mut self, link: DeepLink, cx: &mut Context<Self>) {
+    pub(super) fn confirm_deep_link(&mut self, link: DeepLink, cx: &mut Context<Self>) {
         match link {
             DeepLink::Open {
                 connection,
@@ -282,6 +286,9 @@ impl AppView {
                 });
             }
             DeepLink::ConnectUrl { parsed } => self.connect_from_url(*parsed, cx),
+            DeepLink::Fabric { workspace, item } => {
+                self.open_fabric_link(workspace, item, cx);
+            }
             DeepLink::OpenDatabaseFile { path, engine } => {
                 let profile = if let Some(existing) = self.find_file_profile(&path, engine) {
                     existing
@@ -306,6 +313,35 @@ impl AppView {
 }
 
 impl AppView {
+    /// Opens Fabric Studio's Discover section on the linked workspace or
+    /// item. It only selects: loading and connecting stay with the user.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_fabric_link(
+        &mut self,
+        workspace: String,
+        item: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let app_view = cx.entity();
+        cx.defer(move |app| {
+            let Some(win) = app.active_window() else {
+                return;
+            };
+            let _ = win.update(app, |_root, window, app| {
+                app_view.update(app, |this, cx| {
+                    this.open_fabric_studio_tab(window, cx);
+                    let view = this
+                        .tabs
+                        .get(this.active_tab)
+                        .and_then(|tab| tab.fabric_studio.clone());
+                    if let Some(view) = view {
+                        view.update(cx, |view, cx| view.show_fabric_link(workspace, item, cx));
+                    }
+                });
+            });
+        });
+    }
+
     /// Gridex #18: connect to the saved connection a raw connection URL
     /// names (taking the URL's database), or else to a session-only
     /// connection built from it. The URL's password is used only in memory.

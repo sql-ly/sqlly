@@ -238,12 +238,15 @@ pub fn plan_local_changes(
 
 /// The sync record after a pass. `after` is this Mac re-read once the
 /// changes were applied; `failed` lists changes that could not be applied
-/// (their old record is kept, so the next pass retries them).
+/// (their old record is kept, so the next pass retries them). `followed`
+/// lists connections that applying the changes gave another name: they are
+/// recorded as they were synced, so the next pass sends them.
 pub fn next_state(
     previous: &SyncState,
     after: &LocalSnapshot,
     merged: &BTreeMap<String, SyncItem>,
     failed: &BTreeSet<String>,
+    followed: &BTreeSet<String>,
 ) -> SyncState {
     let mut items = previous.items.clone();
     for (id, item) in merged {
@@ -256,7 +259,11 @@ pub fn next_state(
         items.insert(
             id.clone(),
             StateEntry {
-                local_hash: after.local_hash(id).unwrap_or_default(),
+                local_hash: if followed.contains(id) {
+                    item.hash()
+                } else {
+                    after.local_hash(id).unwrap_or_default()
+                },
                 synced_hash: item.hash(),
                 modified_at: item.modified_at,
                 deleted: item.deleted,

@@ -14,7 +14,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tab::{Tab, TabBar};
-use gpui_component::{Disableable as _, IconName, Selectable as _, Sizable as _};
+use gpui_component::{Disableable as _, IconName, Sizable as _};
 use sqlly_core::{ConnectionProfile, DisplayMessage, StudioError, StudioResult};
 use sqlly_engines::oracle::debug::{
     Breakpoint, BreakpointStatus, CompileFor, DebugEvent, DebugLaunch, DebugSource, DebugUnit,
@@ -28,6 +28,7 @@ use super::keys::{self, DebugCommand};
 use super::levels::{self, Levels, SavedLevel};
 use super::model::{DebuggerModel, Effect, Phase, Place, Program, classify_program};
 use super::text;
+use crate::chosen_button::ChosenButton as _;
 use crate::editor::SqlEditor;
 use crate::localization;
 use crate::pane_divider::{CollapseDirection, PaneDivider};
@@ -659,7 +660,7 @@ impl PlsqlDebuggerPanel {
         true
     }
 
-    fn answer_yes(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn answer_yes(&mut self, cx: &mut Context<Self>) {
         let question = self.question.take();
         if question.is_some() && self.model.phase.is_live() {
             self.fail(still_running());
@@ -1454,9 +1455,8 @@ impl PlsqlDebuggerPanel {
             Button::new(format!("plsql-debugger-level-{shown}"))
                 .debug_selector(move || format!("plsql-level-{shown}"))
                 .label(label)
-                .outline()
                 .small()
-                .selected(chosen == level)
+                .chosen(chosen == level)
                 .on_click(cx.listener(move |this, _, _, cx| this.choose_level(level, cx)))
         };
         let keep = match now {
@@ -2511,10 +2511,13 @@ mod tests {
                         .find(|e| e.name == "Staging")
                         .expect("a built-in environment");
                     staging.safety = safety;
-                    store.upsert_environment(staging);
+                    store.upsert_environment(staging)
                 }
             }
         };
+        // A name without an entry would allow SELECT only.
+        set(0, false);
+        set(1, false);
         assert_eq!(refusal(&panel, cx), None);
         for group in 0..3 {
             set(group, true);

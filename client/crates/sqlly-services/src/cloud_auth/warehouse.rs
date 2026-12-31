@@ -89,6 +89,9 @@ pub async fn signed_in(profile: &ConnectionProfile) -> StudioResult<SignedIn<'_>
             DatabaseType::Databricks => super::databricks::token_for_profile(profile)
                 .await
                 .map_err(super::databricks::DatabricksAuthError::into_studio)?,
+            DatabaseType::Kusto => super::azure::token_for_profile(profile)
+                .await
+                .map_err(super::azure::AzureAuthError::into_studio)?,
             _ => None,
         };
         ready.runtime_cloud_iam_token = token.map(|token| token.value);
@@ -223,6 +226,30 @@ mod tests {
         .await;
         assert!(outcome.is_err());
         assert!(!opened.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    fn azure(server: &str) -> ConnectionProfile {
+        let mut profile =
+            ConnectionProfile::sql_login("k", server, "", SecretRef::empty_in_memory());
+        profile.database_type = DatabaseType::Kusto;
+        profile.authentication =
+            AuthenticationType::Warehouse(WarehouseAuth::AzureServicePrincipal {
+                tenant: "contoso.example".into(),
+                client_id: "app".into(),
+                secret_ref: SecretRef::empty_in_memory(),
+            });
+        profile
+    }
+
+    #[tokio::test]
+    async fn an_azure_token_is_never_minted_for_a_look_alike_or_an_emulator() {
+        assert!(matches!(
+            signed_in(&azure("https://c.kusto.windows.net.evil.test")).await,
+            Err(StudioError::InvalidProfile(_))
+        ));
+        let emulator = azure("http://localhost:8080");
+        let ready = signed_in(&emulator).await.unwrap();
+        assert_eq!(ready.profile.runtime_cloud_iam_token, None);
     }
 
     #[tokio::test]

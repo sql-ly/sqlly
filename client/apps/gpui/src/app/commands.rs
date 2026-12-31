@@ -190,8 +190,6 @@ impl AppView {
         self.menus_reflect_engine = engine;
         self.menus_reflect_localization_revision = localization_revision;
         self.menus_reflect_theme = theme;
-        self.production_unlock = None;
-        self.production_unlock_tick = None;
         let bar = self.window_menu_bar.clone();
         cx.defer(move |app| {
             // Native macOS application menu. gpui's native menu items carry no
@@ -1053,6 +1051,8 @@ impl AppView {
             "query.explainError" => self.handle_explain_last_error(cx),
             "query.explainPlanAi" => self.handle_explain_plan_with_ai(cx),
             "ai.analyzeLastRun" => self.handle_analyze_last_run_with_ai(cx),
+            "kusto.explainQuery" => self.handle_explain_kql_with_ai(cx),
+            "kusto.makeCheaper" => self.handle_make_kql_cheaper_with_ai(cx),
             #[cfg(not(target_arch = "wasm32"))]
             "ai.buildCatalog" => self.handle_build_ai_catalog(cx),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1181,9 +1181,20 @@ impl AppView {
             "tools.fabricStudio" => self.handle_fabric_studio(&FabricStudio, window, cx),
             #[cfg(not(target_arch = "wasm32"))]
             "tools.reportServers" => self.open_report_servers_tab(window, cx),
+            "tools.modelExplorer" => self.open_model_explorer(None, window, cx),
             "tools.sqlToKql" => self.open_sql_to_kql_tab(cx),
             #[cfg(not(target_arch = "wasm32"))]
             "kusto.extentXray" => self.open_extent_xray_from_selection(cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "kusto.studio" => self.open_kusto_studio_section("health", cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "kusto.connectionDetails" => self.open_kusto_connection_details(cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "kusto.openLink" => self.open_kusto_link_from_clipboard(cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "kusto.copyLink" => self.copy_kusto_link(cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            "kusto.openInDataExplorer" => self.open_in_data_explorer(cx),
             "query.explainAccess" => {
                 self.handle_explain_query_access(&ExplainQueryAccess, window, cx)
             }
@@ -1638,8 +1649,16 @@ impl AppView {
         "tools.fabricStudio",
         #[cfg(not(target_arch = "wasm32"))]
         "tools.reportServers",
+        "tools.modelExplorer",
         "tools.sqlToKql",
         "kusto.extentXray",
+        "kusto.studio",
+        "kusto.connectionDetails",
+        "kusto.openLink",
+        "kusto.copyLink",
+        "kusto.openInDataExplorer",
+        "kusto.explainQuery",
+        "kusto.makeCheaper",
         "query.explainAccess",
         "tools.designers",
         "tools.structure_editor",
@@ -3181,18 +3200,21 @@ impl AppView {
         self.reopen_closed_tab(cx);
     }
 
+    fn say_no_connection_to_lock(&mut self, cx: &mut Context<Self>) {
+        self.set_status(
+            StatusLevel::Info,
+            crate::localization::text("shell.commands.production_lock_no_active_connection"),
+        );
+        cx.notify();
+    }
+
     pub(super) fn unlock_production_writes(
         &mut self,
         window: sqlly_intel::query::safety::UnlockWindow,
         cx: &mut Context<Self>,
     ) {
         let Some(profile) = self.active_profile.as_ref() else {
-            self.set_status(
-                StatusLevel::Info,
-                crate::localization::text("shell.commands.production_lock_no_active_connection"),
-            );
-            cx.notify();
-            return;
+            return self.say_no_connection_to_lock(cx);
         };
         let store = ConnectionStore::global();
         let safety = crate::mutation_review::SafetyFeatures::effective_for_profile(profile, store);
@@ -3205,7 +3227,8 @@ impl AppView {
             return;
         }
         let now = sqlly_intel::query::safety::Instant::now();
-        self.production_unlock = Some(sqlly_intel::query::safety::WriteUnlock::start(window, now));
+        let unlock = sqlly_intel::query::safety::WriteUnlock::start(window, now);
+        self.production_unlocks.give(profile, unlock);
         self.set_status(
             StatusLevel::Info,
             crate::localization::text(match window {
@@ -3224,9 +3247,20 @@ impl AppView {
         cx.notify();
     }
 
+    /// A press of a run shortcut was taken for a repeat of the one before.
+    #[cfg(any(test, not(any(target_os = "macos", target_arch = "wasm32"))))]
+    pub(crate) fn say_key_is_held(&mut self, cx: &mut Context<Self>) {
+        let says = crate::localization::text("shell.commands.shortcut_held");
+        self.set_status(StatusLevel::Info, says);
+        cx.notify();
+    }
+
+    /// Locks the connection that is shown. Others keep their unlock.
     pub(super) fn lock_production_writes(&mut self, cx: &mut Context<Self>) {
-        self.production_unlock = None;
-        self.production_unlock_tick = None;
+        let Some(id) = self.active_profile.as_ref().map(|profile| profile.id.0) else {
+            return self.say_no_connection_to_lock(cx);
+        };
+        self.production_unlocks.end(id);
         self.set_status(
             StatusLevel::Info,
             crate::localization::text("shell.commands.production_locked"),
@@ -3235,7 +3269,7 @@ impl AppView {
     }
 
     pub(super) fn schedule_production_unlock_tick(&mut self, cx: &mut Context<Self>) {
-        if self.production_unlock.is_none() {
+        if self.production_unlocks.is_empty() {
             self.production_unlock_tick = None;
             return;
         }
@@ -3247,19 +3281,15 @@ impl AppView {
             this.update(cx, |this, cx| {
                 this.production_unlock_tick = None;
                 let now = sqlly_intel::query::safety::Instant::now();
-                if this
-                    .production_unlock
-                    .as_ref()
-                    .is_some_and(|unlock| !unlock.is_active(now))
-                {
-                    this.production_unlock = None;
+                let shown = this.active_profile.as_ref().map(|profile| profile.id.0);
+                let ended = this.production_unlocks.end_expired(now);
+                if shown.is_some_and(|shown| ended.contains(&shown)) {
                     this.set_status(
                         StatusLevel::Info,
                         crate::localization::text("shell.commands.production_lock_expired"),
                     );
-                } else if this.production_unlock.is_some() {
-                    this.schedule_production_unlock_tick(cx);
                 }
+                this.schedule_production_unlock_tick(cx);
                 cx.notify();
             });
         }));

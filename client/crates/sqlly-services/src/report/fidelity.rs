@@ -57,6 +57,8 @@ pub enum FidelityKind {
     /// A chart had more categories than it can draw; `folded` of them are
     /// grouped under "Other".
     CategoriesCapped { folded: usize },
+    /// A chart had more points than it can draw; `count` of them are not drawn.
+    PointsLeftOut { count: usize },
     /// A table or chart holds only part of its query's result (truncated,
     /// sampled, stopped early, or computed from such data).
     IncompleteData,
@@ -195,6 +197,11 @@ impl FidelityNote {
                 format!("A chart has too many categories to draw; {folded} of them are grouped under Other."),
             )
             .with_arg("count", folded.to_string()),
+            K::PointsLeftOut { count } => DisplayMessage::new(
+                "notebook.report.fidelity.points_left_out",
+                format!("A chart has too many points to draw them all; {count} of them are left out."),
+            )
+            .with_arg("count", count.to_string()),
             K::IncompleteData => DisplayMessage::new(
                 "notebook.report.fidelity.incomplete_data",
                 "Some tables or charts hold only part of their query's result (truncated, sampled or stopped early).",
@@ -244,8 +251,8 @@ impl FidelityReport {
         }
     }
 
-    /// Notes for a drawn chart: a failed drawing, or categories folded into
-    /// "Other".
+    /// Notes for a drawn chart: a failed drawing, categories folded into
+    /// "Other", or points left out.
     pub fn note_chart(&mut self, rendered: &super::svg::RenderedChart, block: Option<&str>) {
         if rendered.error.is_some() {
             self.note(FidelityKind::ChartFailed, block);
@@ -254,6 +261,14 @@ impl FidelityReport {
             self.note(
                 FidelityKind::CategoriesCapped {
                     folded: rendered.capped_categories,
+                },
+                block,
+            );
+        }
+        if rendered.left_out > 0 {
+            self.note(
+                FidelityKind::PointsLeftOut {
+                    count: rendered.left_out,
                 },
                 block,
             );

@@ -64,6 +64,8 @@ pub(crate) struct KqlEditorState {
     /// Whether the popup's items include sampled values (the provider's
     /// own flag, so the footer note never reads an item's display text).
     popup_values_sampled: bool,
+    /// The Rename bar, while it is open.
+    pub(super) rename: Option<super::kql_symbols::KqlRenameBar>,
 }
 
 /// What a cached time range chip was computed from.
@@ -122,6 +124,7 @@ impl Default for KqlEditorState {
             command_cache: std::cell::Cell::new(None),
             stage_anchor: None,
             popup_values_sampled: false,
+            rename: None,
         }
     }
 }
@@ -142,7 +145,7 @@ fn service() -> &'static NativeKqlService {
 /// Whether `text` is in management-command mode: its first statement
 /// (after blank lines and `//` comments) starts with `.`.
 pub(crate) fn is_command_script(text: &str) -> bool {
-    for line in text.lines() {
+    for line in sqlly_lang::kql::lexer::lines_inclusive(text) {
         let line = line.trim_start();
         if line.is_empty()
             || line.starts_with("//")
@@ -162,11 +165,23 @@ pub(crate) fn is_command_script(text: &str) -> bool {
 pub(crate) fn line_states(text: &str) -> Vec<crate::sql_syntax::CommentState> {
     sqlly_intel::kql::line_states(text)
         .into_iter()
-        .map(|state| crate::sql_syntax::CommentState {
-            depth: state.fence.map_or(0, u16::from),
-            cypher_tag: None,
-        })
+        .map(comment_state)
         .collect()
+}
+
+pub(super) fn comment_state(
+    state: sqlly_intel::kql::KqlLineState,
+) -> crate::sql_syntax::CommentState {
+    crate::sql_syntax::CommentState {
+        depth: state.fence.map_or(0, u16::from),
+        cypher_tag: None,
+    }
+}
+
+pub(super) fn line_state(entry: crate::sql_syntax::CommentState) -> sqlly_intel::kql::KqlLineState {
+    sqlly_intel::kql::KqlLineState {
+        fence: (entry.depth > 0).then_some(entry.depth as u8),
+    }
 }
 
 /// (start, end, color, bold) for every colored word of one KQL line.
@@ -175,13 +190,20 @@ pub(crate) fn spans(
     entry: crate::sql_syntax::CommentState,
     bold: &crate::preferences::SyntaxBoldPreferences,
 ) -> Vec<(usize, usize, Hsla, bool)> {
+    token_spans(
+        sqlly_intel::kql::classify_line(line, line_state(entry)).0,
+        bold,
+    )
+}
+
+/// The theme's colors for classified words.
+pub(super) fn token_spans(
+    tokens: Vec<sqlly_intel::kql::KqlToken>,
+    bold: &crate::preferences::SyntaxBoldPreferences,
+) -> Vec<(usize, usize, Hsla, bool)> {
     use crate::sql_syntax::SyntaxTokenKind;
-    use sqlly_intel::kql::{KqlLineState, KqlTokenKind as K};
-    let entry = KqlLineState {
-        fence: (entry.depth > 0).then_some(entry.depth as u8),
-    };
-    sqlly_intel::kql::classify_line(line, entry)
-        .0
+    use sqlly_intel::kql::KqlTokenKind as K;
+    tokens
         .into_iter()
         .map(|token| {
             let (kind, weight) = match token.kind {
@@ -224,9 +246,9 @@ pub(crate) fn text_decorations(
     decorations
 }
 
-/// The runnable query blocks of a KQL script (blank-line separated).
+/// The queries of a KQL script, as Run splits it.
 pub(crate) fn statement_spans(text: &str) -> Vec<super::statements::StatementSpan> {
-    sqlly_intel::kql::query_blocks(text)
+    sqlly_intel::kql::query_ranges(text)
         .into_iter()
         .map(|(start, end)| super::statements::StatementSpan { start, end })
         .collect()
@@ -817,12 +839,12 @@ impl SqlEditor {
         trigger: super::format_decline::FormatTrigger,
         cx: &mut Context<Self>,
     ) {
-        use sqlly_lang::kql::format::{FormatError, format_kql};
+        use sqlly_lang::kql::format::{FormatError, format_kql_part};
         let range = super::utf8_safe_edit_range(&self.content, range);
         let target = &self.content[range.clone()];
         // `format_kql` normalizes `-- sqlly` directive lines internally while
         // emitting their original text verbatim.
-        let formatted = match format_kql(target) {
+        let formatted = match format_kql_part(&self.content, range.clone()) {
             Ok(formatted) => formatted,
             Err(error) => {
                 if trigger == super::format_decline::FormatTrigger::Command {
@@ -855,19 +877,38 @@ impl SqlEditor {
             }
         };
         if formatted == target {
+            if trigger == super::format_decline::FormatTrigger::Command
+                && sqlly_lang::kql::request::is_tsql(target)
+            {
+                cx.emit(SqlEditorEvent::Status {
+                    level: crate::app::StatusLevel::Info,
+                    message: crate::localization::text("kql_pack.format.refused_unsafe")
+                        .to_string(),
+                });
+            }
             return;
         }
+        self.replace_formatted(range, &formatted, cx);
+    }
+
+    /// Put `formatted` in place of `range`, keeping the caret on its word.
+    pub(super) fn replace_formatted(
+        &mut self,
+        range: std::ops::Range<usize>,
+        formatted: &str,
+        cx: &mut Context<Self>,
+    ) {
         self.clear_extra_cursors();
         // Keep the caret on the same token: count the non-whitespace
         // characters before it in the range, then find the same count in
         // the formatted text.
         let caret = (self.cursor >= range.start && self.cursor <= range.end).then(|| {
             let before = &self.content[range.start..self.cursor];
-            range.start + map_caret_through_format(before, &formatted)
+            range.start + map_caret_through_format(before, formatted)
         });
         self.selection_anchor = Some(range.start);
         self.cursor = range.end;
-        self.replace_selection(&formatted, cx);
+        self.replace_selection(formatted, cx);
         if let Some(caret) = caret {
             self.cursor = caret.min(self.content.len());
             self.selection_anchor = None;
@@ -1004,11 +1045,11 @@ fn map_caret_through_format(before: &str, formatted: &str) -> usize {
 
 /// Whether the caret is in (or at either end of) a finding's span: the
 /// token there may still be being typed.
-fn caret_in(d: &KqlDiagnostic, caret: usize) -> bool {
+pub(super) fn caret_in(d: &KqlDiagnostic, caret: usize) -> bool {
     d.start <= caret && caret <= d.end
 }
 
-fn kql_validation_diagnostic(d: &KqlDiagnostic, line: usize) -> ValidationDiagnostic {
+pub(super) fn kql_validation_diagnostic(d: &KqlDiagnostic, line: usize) -> ValidationDiagnostic {
     ValidationDiagnostic {
         severity: match d.severity {
             KqlSeverity::Error => DiagnosticSeverity::Error,
@@ -1119,7 +1160,7 @@ mod tests {
             // Query blocks, not SQL statements.
             assert_eq!(
                 editor.statement_span_at_cursor(),
-                Some((0, editor.content.len()))
+                Some((0, editor.content.trim_end().len()))
             );
             assert!(!editor.kql_command_mode());
         });
@@ -1383,6 +1424,27 @@ mod tests {
             editor.insert("// note\n", cx);
             assert_eq!(editor.kql_stage_anchor(), None);
         });
+    }
+
+    #[gpui::test]
+    fn feedback_leaves_out_sampled_values_and_their_counts(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = kusto_editor(cx, "StormEvents | where State == \"");
+        view.update(cx, |editor, cx| {
+            let key = editor.kql_complete_now().value_request.unwrap().key;
+            editor.kql.values.insert(
+                key,
+                sqlly_intel::kql::sampled_values_from_rows([("NEW TEXAS", "1372")]),
+            );
+            editor.trigger_kql_completions(IntelliSenseTriggerKind::ManualShortcut, true, cx);
+        });
+        cx.run_until_parked();
+        let report = super::super::tests::feedback_without_values(
+            &view,
+            cx,
+            &["NEW TEXAS", "sampled \u{b7} 1,372"],
+        );
+        let offered = &report.kql.expect("a Kusto block").offered;
+        assert!(offered.iter().any(|i| i.label == "<sampled value>"));
     }
 
     #[gpui::test]

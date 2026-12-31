@@ -2984,7 +2984,9 @@ impl SecurityDialog {
         let m = &event.keystroke.modifiers;
         // ⌘↩ applies from anywhere in the dialog, text fields included.
         if m.platform && !m.control && !m.alt && event.keystroke.key == "enter" {
-            self.apply(cx);
+            if !event.is_held {
+                self.apply(cx);
+            }
             cx.stop_propagation();
             return;
         }

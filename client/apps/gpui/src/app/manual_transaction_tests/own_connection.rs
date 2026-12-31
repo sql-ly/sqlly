@@ -10,6 +10,8 @@ use crate::connection::{ConnectionStore, TestStoreGuard};
 use crate::notebook::doc_adapter::RunScope;
 use crate::notebook::view::CellStatus;
 
+mod ai_sql;
+
 impl Desk<'_> {
     fn agent_opens(&mut self, profile: &ConnectionProfile) {
         self.ask("open", profile);
@@ -36,9 +38,13 @@ impl Desk<'_> {
             .collect()
     }
 
+    /// Written for the place where the window is.
     fn panel_sends(&mut self, event: crate::ai_panel::AiPanelEvent) {
         self.tab.with(|app, cx| {
             let panel = app.ai_panel.clone();
+            if let Some(window) = app.active_profile.clone() {
+                panel.update(cx, |panel, cx| panel.retarget_profile(window, cx));
+            }
             app.handle_ai_event(panel, &event, cx);
         });
         settle(&mut self.tab);
@@ -836,18 +842,153 @@ fn an_edited_or_renamed_connection(cx: &mut TestAppContext) {
     desk.goes(0, "SELECT 'other'", &pin(&elsewhere));
 }
 
-/// A saved connection was deleted: the tab that names it uses the window's.
+/// A saved connection was deleted: the tab that names it runs nowhere until the
+/// person chooses another one for it.
 #[gpui::test]
 fn a_tab_of_a_deleted_connection(cx: &mut TestAppContext) {
+    for in_front in [false, true] {
+        let mut desk = Desk::open(&mut *cx);
+        let gone = desk.third();
+        let shop = desk.tab.profile.clone();
+        // Tab 0 is on the one that goes, tab 1 on the other.
+        desk.picks(&gone);
+        desk.all_signed_in();
+        desk.tab.with(|app, cx| {
+            app.new_tab(cx, None);
+            app.tabs[1].transaction_mode = crate::tabs::TransactionMode::Auto;
+        });
+        desk.picks(&shop);
+        desk.all_signed_in();
+        assert_eq!(desk.active(), pin(&shop));
+        if in_front {
+            desk.select(0);
+            desk.all_signed_in();
+            assert_eq!(desk.active(), pin(&gone));
+        }
+        desk.deletes(&gone);
+
+        // Also while it is behind the other one, as for a refresh. Clicking it
+        // leaves the window where it is.
+        for clicked in [false, true] {
+            if clicked {
+                let before = desk.active();
+                desk.select(0);
+                assert_eq!(desk.active(), before, "{in_front}");
+            }
+            desk.is_refused(0, "UPDATE t SET n = 1");
+            let status = desk.tab.status();
+            assert!(status.contains("Prod / stock"), "{status}");
+            assert!(status.contains("no longer exists"), "{status}");
+            desk.tab.with(|app, _| {
+                let own = app.tabs[0].connection_target.as_ref().expect("kept");
+                assert_eq!(own.profile_id, gone.id.0);
+                let label = app.tab_profile(&app.tabs[0]).map(|p| p.name);
+                assert_eq!(label, None, "no other one is shown");
+            });
+        }
+
+        // The other tab still has its own, and going there changes nothing here.
+        desk.select(1);
+        desk.signs_in_at_once();
+        desk.goes(1, "SELECT b1", &pin(&shop));
+        desk.select(0);
+        assert_eq!(desk.active(), pin(&shop));
+        desk.is_refused(0, "UPDATE t SET n = 2");
+        desk.picks(&shop);
+        desk.signs_in_at_once();
+        desk.goes(0, "SELECT a1", &pin(&shop));
+    }
+}
+
+/// With the window on another one, neither its rows are edited there nor is a
+/// plan taken.
+#[gpui::test]
+fn rows_and_plans_of_a_deleted_connection(cx: &mut TestAppContext) {
+    use crate::execution_plan_view::PlanKind;
     let mut desk = Desk::open(cx);
-    let own = pin(&desk.tab.profile);
-    desk.tab.with(|app, _| {
+    let gone = desk.third();
+    let shop = desk.tab.profile.clone();
+    desk.picks(&gone);
+    desk.signs_in_at_once();
+    desk.goes(0, "SELECT a FROM t", &pin(&gone));
+    desk.tab.with(|app, cx| app.new_tab(cx, None));
+    desk.picks(&shop);
+    desk.all_signed_in();
+    desk.deletes(&gone);
+    desk.select(0);
+    assert_eq!(desk.active(), pin(&shop));
+    for edit in ROW_EDITS {
+        assert!(!desk.edits_rows(edit), "{edit}");
+        let status = desk.tab.status();
+        assert!(status.contains("no longer exists"), "{edit}: {status}");
+    }
+    for kind in [PlanKind::Actual, PlanKind::Estimated] {
+        desk.tab.with(|app, cx| {
+            app.status_message.clear();
+            app.explain_query_kind(kind, cx);
+            let results = app.tabs[0].results.read(cx);
+            assert!(!results.is_capturing_execution_plan(cx), "{kind:?}");
+        });
+        let status = desk.tab.status();
+        assert!(status.contains("no longer exists"), "{kind:?}: {status}");
+    }
+    assert_eq!(desk.active(), pin(&shop));
+}
+
+/// "Resume connection" looks for a connection to the same server: it does not
+/// choose one for a tab whose own was deleted.
+#[gpui::test]
+fn a_deleted_connection_is_not_resumed_as_another(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx);
+    let gone = desk.third();
+    desk.explorer_lists_nothing();
+    desk.picks(&gone);
+    desk.all_signed_in();
+    desk.deletes(&gone);
+    assert_eq!(desk.active(), None);
+    for asks in [true, false] {
+        desk.tab.with(|app, _| {
+            let tab = &mut app.tabs[0];
+            tab.has_pending_resume_confirmation = true;
+            tab.suppress_resume_connection_confirmation = !asks;
+            tab.pending_resume_connection =
+                Some(crate::query_ai_summary::QueryConnectionMetadata {
+                    server: gone.server.clone(),
+                    database: gone.database.clone(),
+                });
+        });
+        desk.is_refused(0, "UPDATE t SET n = 1");
+        desk.all_signed_in();
+        assert_eq!((desk.active(), desk.pin(0)), (None, pin(&gone)), "{asks}");
+        desk.tab
+            .with(|app, _| assert!(app.pending.resume_confirmation.is_none()));
+    }
+    // A tab without a connection of its own still gets the one to that server.
+    desk.tab.with(|app, _| app.tabs[0].connection_target = None);
+    desk.run_in(0, "SELECT a1");
+    desk.all_signed_in();
+    let resumed = database("stock", &desk.other);
+    assert_eq!(desk.active(), pin(&resumed));
+}
+
+/// What opens next takes the window elsewhere: this tab does not go along.
+#[gpui::test]
+fn a_tab_of_a_deleted_connection_is_not_given_the_windows(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx);
+    let gone = uuid::Uuid::new_v4();
+    desk.tab.with(|app, cx| {
+        app.new_tab(cx, None);
+        app.tabs[1].connection_target = None;
         app.tabs[0].connection_target = Some(crate::tabs::TabConnectionTarget {
-            profile_id: uuid::Uuid::new_v4(),
+            profile_id: gone,
             database: Some("gone".into()),
         });
+        app.keep_tabs_on_their_connection();
+        let own = |index: usize| app.tabs[index].connection_target.as_ref().unwrap();
+        assert_eq!(own(0).profile_id, gone);
+        // One that never had a connection takes the window's.
+        assert_eq!(own(1).profile_id, app.active_profile.as_ref().unwrap().id.0);
     });
-    desk.goes(0, "SELECT a1", &own);
 }
 
 #[gpui::test]
@@ -905,9 +1046,8 @@ fn after_a_use_in_the_text(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx);
     let hr = pin(&database("hr", &desk.tab.profile));
     desk.run_in(0, "USE hr");
-    for tx in desk.tab.server.running.lock().unwrap().iter() {
-        tx.try_send(QueryEvent::DatabaseChanged { name: "hr".into() })
-            .expect("room");
+    for statement in desk.tab.server.running.lock().unwrap().iter() {
+        statement.tell(QueryEvent::DatabaseChanged { name: "hr".into() });
     }
     desk.done();
     assert!(desk.tab.until(|app| {
@@ -971,9 +1111,16 @@ fn the_first_run_after_the_start(cx: &mut TestAppContext) {
     });
     desk.goes(0, "SELECT a1", &own);
 
-    // Its connection is not on this machine: it uses the window's.
+    // Its connection is no longer on this machine: it does not use the
+    // window's.
     desk.select(index);
     ConnectionStore::global().change_in_memory(prod.id.0, None);
+    desk.is_refused(index, "SELECT a2");
+    assert_eq!(desk.active(), own);
+    // The person chooses one for it.
+    let picked = desk.tab.profile.clone();
+    desk.tab.with(|app, cx| app.connect_profile(picked, cx));
+    assert_eq!(desk.pin(index), own);
     desk.goes(index, "SELECT a2", &own);
     // Nothing is connected.
     desk.tab.with(|app, _| app.active_profile = None);
@@ -1131,9 +1278,8 @@ fn rows_are_not_edited_after_a_failed_sign_in(cx: &mut TestAppContext) {
 fn rows_are_edited_after_a_use_or_a_new_database_name(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx);
     desk.run_in(0, "USE hr; SELECT a FROM t");
-    for tx in desk.tab.server.running.lock().unwrap().iter() {
-        tx.try_send(QueryEvent::DatabaseChanged { name: "hr".into() })
-            .expect("room");
+    for statement in desk.tab.server.running.lock().unwrap().iter() {
+        statement.tell(QueryEvent::DatabaseChanged { name: "hr".into() });
     }
     desk.done();
     assert!(desk.tab.until(|app| {
@@ -1575,6 +1721,12 @@ impl Desk<'_> {
         }
     }
 
+    /// Like [`Self::all_signed_in`], and later sign-ins are not held back.
+    fn signs_in_at_once(&mut self) {
+        self.all_signed_in();
+        self.tab.with(|app, _| app.late_sign_ins = None);
+    }
+
     fn picks(&mut self, profile: &ConnectionProfile) {
         let picked = profile.clone();
         self.tab.with(|app, cx| {
@@ -1657,9 +1809,8 @@ fn what_is_no_change_of_the_connection(cx: &mut TestAppContext) {
                 desk.select(0);
             }
             "USE of an earlier run" => {
-                for tx in desk.tab.server.running.lock().unwrap().iter() {
-                    tx.try_send(QueryEvent::DatabaseChanged { name: "hr".into() })
-                        .expect("room");
+                for statement in desk.tab.server.running.lock().unwrap().iter() {
+                    statement.tell(QueryEvent::DatabaseChanged { name: "hr".into() });
                 }
                 desk.done();
             }
@@ -1767,7 +1918,7 @@ fn ordinary_rows_stay_editable(cx: &mut TestAppContext) {
         // Saved, and read again.
         desk.tab.with(|app, cx| {
             let results = app.tabs[1].results.clone();
-            app.refresh_results_after_row_edit(results, cx);
+            app.refresh_results_after_row_edit(results, SaveEnd::Saved, cx);
         });
         settle(&mut desk.tab);
         desk.done();
@@ -1792,9 +1943,8 @@ fn rows_read_before_a_use_are_read_only(cx: &mut TestAppContext) {
         let mut desk = Desk::open(&mut *cx);
         desk.run_in(0, script);
         if let Some(end) = end {
-            for tx in desk.tab.server.running.lock().unwrap().iter() {
-                tx.try_send(QueryEvent::DatabaseChanged { name: end.into() })
-                    .expect("room");
+            for statement in desk.tab.server.running.lock().unwrap().iter() {
+                statement.tell(QueryEvent::DatabaseChanged { name: end.into() });
             }
         }
         desk.done();
@@ -1918,9 +2068,8 @@ fn rows_after_a_use_are_from_its_database(cx: &mut TestAppContext) {
         );
     }
     desk.run_in(0, script);
-    for tx in desk.tab.server.running.lock().unwrap().iter() {
-        tx.try_send(QueryEvent::DatabaseChanged { name: "hr".into() })
-            .expect("room");
+    for statement in desk.tab.server.running.lock().unwrap().iter() {
+        statement.tell(QueryEvent::DatabaseChanged { name: "hr".into() });
     }
     desk.done();
     for edit in ROW_EDITS {
@@ -2288,10 +2437,9 @@ impl Desk<'_> {
 
     /// The script ends in another database, as the server says last.
     fn done_in(&mut self, database: &str) {
-        for tx in self.tab.server.running.lock().unwrap().iter() {
+        for statement in self.tab.server.running.lock().unwrap().iter() {
             let name = database.to_string();
-            tx.try_send(QueryEvent::DatabaseChanged { name })
-                .expect("room");
+            statement.tell(QueryEvent::DatabaseChanged { name });
         }
         self.done();
     }
@@ -2320,11 +2468,13 @@ fn another_workspace_opened_during_a_sign_in(cx: &mut TestAppContext) {
         assert_eq!(desk.tab.with(|app, _| app.tabs[0].id.clone()), id);
         let place = (desk.active(), desk.pin(0));
         let said = desk.tab.with(|app, _| app.said_in_corner.len());
-        let sent = desk.tab.server.running.lock().unwrap().len();
+        // What a new connection sends. Reads for the agent can still follow.
+        let first = desk.tab.profile.database_type.trivial_query();
+        let sent = desk.sent(first);
         desk.all_signed_in();
         assert_eq!((desk.active(), desk.pin(0)), place, "{picks} {runs}");
         assert_eq!(said, usize::from(runs));
-        assert_eq!(desk.tab.server.running.lock().unwrap().len(), sent);
+        assert_eq!(desk.sent(first), sent);
         assert_eq!(desk.sent("SELECT a1"), [] as [Pin; 0]);
     }
 }
@@ -2585,7 +2735,7 @@ fn an_older_copy_that_is_picked_gets_the_saved_rules(cx: &mut TestAppContext) {
 #[gpui::test]
 fn use_of_something_else_than_a_database(cx: &mut TestAppContext) {
     use sqlly_core::DatabaseType;
-    let _runtime = crate::tokio_handle().enter();
+    enter_runtime();
     let mut wrong = Vec::new();
     for (engine, script) in [
         (DatabaseType::Snowflake, "SELECT a FROM t"),
@@ -2734,7 +2884,7 @@ fn another_relay_device_never_gets_the_old_session(cx: &mut TestAppContext) {
 /// The toolbar of another window saves the role it picks with the connection.
 #[gpui::test]
 fn a_role_picked_in_another_window_stays_there(cx: &mut TestAppContext) {
-    let _runtime = crate::tokio_handle().enter();
+    enter_runtime();
     let mut desk = Desk::open(cx);
     desk.explorer_lists_nothing();
     let mut shop = desk.tab.profile.clone();
@@ -2863,6 +3013,26 @@ fn a_suggestion_with_a_restored_tab_in_front(cx: &mut TestAppContext) {
         desk.is_sent_only_to(sql, &own);
         assert_eq!(desk.text_of(0).0, sql);
         assert_eq!(desk.tab.with(|app, _| app.tabs.len()), tabs);
+    }
+}
+
+/// A tool in front has no text of its own to run: the suggestion gets a tab.
+#[gpui::test]
+fn a_suggestion_with_a_tool_in_front(cx: &mut TestAppContext) {
+    for sql in SUGGESTED {
+        let mut desk = Desk::open(&mut *cx);
+        let own = pin(&desk.tab.profile);
+        let tool = desk.tab.with(|app, cx| {
+            app.open_sql_to_kql_tab(cx);
+            app.active_tab
+        });
+        let before = desk.text_of(tool);
+        desk.runs_suggestion(sql);
+        desk.is_sent_only_to(sql, &own);
+        assert_eq!(desk.text_of(tool), before, "{sql}");
+        let front = desk.tab.with(|app, _| app.active_tab);
+        assert_ne!(front, tool, "{sql}");
+        assert_eq!(desk.text_of(front).0, sql);
     }
 }
 

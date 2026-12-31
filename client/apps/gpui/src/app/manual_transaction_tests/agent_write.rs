@@ -227,7 +227,7 @@ fn a_change_without_a_trial_run_is_sent_only_when_approved(cx: &mut TestAppConte
     let _files = files();
     let mut tab = Tab::open(cx);
     // As on the main thread of the app.
-    let _runtime = crate::tokio_handle().enter();
+    enter_runtime();
     for (engine, sql) in [
         (DatabaseType::MySql, "UPDATE t SET a = 1 WHERE id = 2"),
         (DatabaseType::MariaDb, "DELETE FROM t WHERE id = 2"),

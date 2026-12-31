@@ -10,6 +10,7 @@ use super::debug_plan::{
 };
 use super::debug_plan::{build_stage_request, plan_debug};
 use super::lexer::{TokenKind, lex};
+use super::queries::queries;
 use super::tokens::bracket_delta;
 
 /// Rows kept per list of a [`RowDiff`] by default.
@@ -108,7 +109,11 @@ pub fn fork_stage(
     if forked.refusal == Some(PlanRefusal::ManagementCommand) {
         return Err(ForkError::ManagementCommand);
     }
-    if forked.statement_index != plan.statement_index || forked.stages.len() != plan.stages.len() {
+    // A blank line in the candidate would end the query there.
+    if forked.statement_index != plan.statement_index
+        || forked.stages.len() != plan.stages.len()
+        || queries(&out).len() != queries(src).len()
+    {
         return Err(ForkError::MultipleStages);
     }
     Ok(out)
@@ -413,6 +418,11 @@ mod tests {
         assert_eq!(fork_stage(SRC, &p, 1, "// c"), Err(ForkError::Empty));
         assert_eq!(
             fork_stage(SRC, &p, 1, "where a | take 1"),
+            Err(ForkError::MultipleStages)
+        );
+        // The blank line would end the query and make the rest another one.
+        assert_eq!(
+            fork_stage(SRC, &p, 3, "take 10\n\nU"),
             Err(ForkError::MultipleStages)
         );
         assert_eq!(

@@ -142,6 +142,19 @@ pub fn import_connection_file(
     path: &Path,
     store: &ConnectionStore,
 ) -> Result<Option<String>, String> {
+    let before: std::collections::HashSet<_> = store.list().iter().map(|p| p.id).collect();
+    let message = import_file(text, path, store)?;
+    let added = store.list();
+    let warning = crate::connection::readable_password_warning(
+        added.iter().filter(|p| !before.contains(&p.id)),
+    );
+    Ok(message.map(|message| match warning {
+        Some(warning) => format!("{message}\n{warning}"),
+        None => message,
+    }))
+}
+
+fn import_file(text: &str, path: &Path, store: &ConnectionStore) -> Result<Option<String>, String> {
     if sqlly_core::credential_import::is_credential_file(text) {
         return import_credential_text(text, store)
             .map(|summary| {
@@ -540,6 +553,33 @@ mod tests {
             "{message}"
         );
         assert_eq!(store.list()[0].name, "Old export");
+    }
+
+    /// A password sent to an address anyone can listen in on is said so
+    /// when the connection arrives, not only when it is edited.
+    #[test]
+    fn an_imported_model_with_a_readable_password_is_named() {
+        let file = |server: &str| {
+            serde_json::json!({ "format": "sqlly-credentials", "version": 1, "connections": [
+                { "name": "Plain BI", "engine": "AnalysisServices", "server": server,
+                  "database": "M",
+                  "authentication": { "type": "sql-login", "username": "u", "password": "p" } }
+            ] })
+            .to_string()
+        };
+        for (server, warns) in [
+            ("http://bi.example/olap/msmdpump.dll", true),
+            ("https://bi.example/olap/msmdpump.dll", false),
+            ("http://localhost/olap/msmdpump.dll", false),
+        ] {
+            let (_dir, store) = temp_store();
+            let message = import_connection_file(&file(server), Path::new("f.json"), &store)
+                .unwrap()
+                .unwrap();
+            assert!(message.contains("1 connection"), "{message}");
+            assert_eq!(message.contains("http://"), warns, "{message}");
+            assert_eq!(message.contains("Plain BI"), warns, "{message}");
+        }
     }
 
     #[test]

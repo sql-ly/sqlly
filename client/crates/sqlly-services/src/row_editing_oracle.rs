@@ -22,10 +22,11 @@ use sqlly_engines::oracle::{
     OracleClient, execute_params_on_client, execute_returning_text_on_client, query_rows_on_client,
 };
 
+use crate::row_editing::one_row::Behind;
 use crate::row_editing::oracle_sql::{
     OracleTableColumn, ROWID_COLUMN, ROWID_OUT_BIND, base_type, build_delete_sql, build_insert_sql,
-    build_select_row_sql, build_update_sql, describe_wrapper_sql, row_edit_columns,
-    single_source_table,
+    build_select_row_sql, build_update_sql, describe_columns, describe_wrapper_sql,
+    row_edit_columns, single_source_table,
 };
 use crate::row_editing::{
     CheckConstraintSpec, DeleteRowRequest, DescribeColumn, FkColumnRow, ForeignKeySpec,
@@ -173,7 +174,7 @@ impl<'a> OracleEngine<'a> {
             Some("SYNONYM") => {
                 let set = self
                     .run_query(
-                        "SELECT table_owner, table_name FROM all_synonyms WHERE owner = :1 AND synonym_name = :2",
+                        "SELECT table_owner, table_name, db_link FROM all_synonyms WHERE owner = :1 AND synonym_name = :2",
                         &[SqlParam::String(synonym_owner), SqlParam::String(table.clone())],
                     )
                     .await?;
@@ -182,9 +183,9 @@ impl<'a> OracleEngine<'a> {
                         &quoted,
                     )));
                 };
-                let target = TableTarget {
-                    schema: cell_str(row.first()).unwrap_or_default(),
-                    table: cell_str(row.get(1)).unwrap_or_default(),
+                let target = match synonym_target(row) {
+                    Ok(target) => target,
+                    Err(reason) => return Ok(Err(reason)),
                 };
                 let set = self
                     .run_query(
@@ -300,6 +301,18 @@ fn cell_str(cell: Option<&CellValue>) -> Option<String> {
     }
 }
 
+/// The table a synonym stands for, from its `table_owner, table_name, db_link`.
+/// Over a database link it is in another database, whatever its name.
+fn synonym_target(row: &[CellValue]) -> Result<TableTarget, sqlly_core::DisplayMessage> {
+    if let Some(link) = cell_str(row.get(2)).filter(|link| !link.is_empty()) {
+        return Err(crate::row_editing::not_editable::other_database(&link));
+    }
+    Ok(TableTarget {
+        schema: cell_str(row.first()).unwrap_or_default(),
+        table: cell_str(row.get(1)).unwrap_or_default(),
+    })
+}
+
 fn cell_i64(cell: Option<&CellValue>) -> Option<i64> {
     match cell {
         Some(CellValue::I64(n)) => Some(*n),
@@ -341,25 +354,26 @@ impl RowEditEngine for OracleEngine<'_> {
                 }
             };
         let types = self.table_types(&target).await?;
-        Ok(Ok(projection
-            .columns
-            .iter()
-            .map(|column| {
-                let is_rowid = column.name.eq_ignore_ascii_case(ROWID_COLUMN);
-                let source = types
-                    .iter()
-                    .find(|c| c.name == column.name)
-                    .map(|c| c.name.clone())
-                    .or_else(|| is_rowid.then(|| ROWID_COLUMN.to_string()));
-                DescribeColumn {
-                    name: column.name.clone(),
-                    is_hidden: false,
-                    source_schema: source.as_ref().map(|_| target.schema.clone()),
-                    source_table: source.as_ref().map(|_| target.table.clone()),
-                    source_column: source,
-                }
-            })
-            .collect()))
+        let labels: Vec<String> = projection.columns.into_iter().map(|c| c.name).collect();
+        Ok(Ok(describe_columns(sql, &labels, &target, &types)))
+    }
+
+    /// A synonym of the table, or its name without the owner.
+    async fn behind(&mut self, name: &[String]) -> StudioResult<Behind> {
+        let [owner @ .., table] = name else {
+            return Ok(Behind::Rows);
+        };
+        let found = self
+            .resolve_table(owner.last().cloned(), table.clone())
+            .await?;
+        Ok(match found {
+            Ok(target) => Behind::Text(format!(
+                "SELECT * FROM {}",
+                dialect::quote_table(self.db, &target)
+            )),
+            // Only in a subquery: `describe` takes a single table.
+            Err(_) => Behind::Rows,
+        })
     }
 
     async fn load_table(
@@ -550,5 +564,26 @@ impl RowEditEngine for OracleEngine<'_> {
         let (fetch, params) = build_select_row_sql(self.db, &request.target, &key, &types);
         let set = self.run_query(&fetch, &params).await?;
         crate::row_editing_engines::expect_single_inserted_row(set)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_synonym_over_a_database_link_is_refused() {
+        let row = |link: CellValue| {
+            let name = |text: &str| CellValue::String(text.into());
+            vec![name("HR"), name("EMP"), link]
+        };
+        let here = TableTarget {
+            schema: "HR".into(),
+            table: "EMP".into(),
+        };
+        assert_eq!(synonym_target(&row(CellValue::Null)), Ok(here));
+        let link = CellValue::String("BRANCH.EXAMPLE.COM".into());
+        let refused = synonym_target(&row(link)).unwrap_err();
+        assert!(refused.contains("another database, BRANCH.EXAMPLE.COM;"));
     }
 }

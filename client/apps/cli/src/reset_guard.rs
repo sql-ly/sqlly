@@ -143,6 +143,7 @@ fn saves(command: &Commands) -> Saves {
         | Commands::Doctor
         | Commands::DumpDatabase { .. }
         | Commands::Fabric(_)
+        | Commands::Kusto { .. }
         | Commands::Lance { .. }
         | Commands::MaskedCopy { .. }
         | Commands::MigrateAds(_)
@@ -237,6 +238,7 @@ mod tests {
             ("ingest --config a.json --write", LANCE_AUDIT),
             ("connections list", Saves::No),
             ("doctor", Saves::No),
+            ("kusto format --file a.kql", Saves::No),
         ] {
             assert_eq!(saves(&command(args)), expected, "{args}");
         }

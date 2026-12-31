@@ -69,15 +69,21 @@ mod export;
 mod export_all;
 mod fk_labels;
 mod formula_bar;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod kusto_chart;
 mod kusto_stats;
 mod kusto_stats_pane;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod kusto_view;
 mod lock;
 mod masked_export;
 mod notebook_masks;
 mod redis_ttl;
 mod render;
+mod restriction_chip;
 mod result_settings;
 mod script_use;
+mod session_names;
 mod spill;
 mod spill_drill;
 pub(crate) mod staging;
@@ -87,7 +93,9 @@ pub(crate) use clickhouse_telemetry::format_compact_bytes;
 pub(crate) use fk_labels::FkLabelHeaderMenuInfo;
 pub use lock::LockSnapshot;
 pub use masked_export::{ExportMasks, MaskedExport, export_masked_text};
+pub(crate) use restriction_chip::{RestrictionSource, evidence_key};
 pub(crate) use spill::read_spill_column;
+use staging::HeldCell;
 
 /// The row index a slot's backing store uses for a row the grid reports.
 ///
@@ -203,6 +211,7 @@ impl AutoSizeTrack {
 struct MaskMemo {
     sql: Option<String>,
     engine: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    names: crate::masking_rules::Names,
     words: Option<Vec<String>>,
     rules: crate::masking_rules::MaskingRules,
     overrides: sqlly_core::MaskingOverrides,
@@ -997,9 +1006,13 @@ pub struct ResultsView {
     /// and whether the tab is on screen. Survives `clear`.
     kusto_stats: kusto_stats_pane::KustoStatsTab,
     warehouse_stats: warehouse_stats_pane::WarehouseStatsTab,
+    /// What may hold data back on a Fabric connection.
+    restrictions: restriction_chip::RestrictionState,
     /// Chart requests from the latest run (Kusto `render`), keyed by result
     /// set index. Cleared when a run starts.
     result_visualizations: std::collections::BTreeMap<usize, sqlly_core::ResultVisualization>,
+    #[cfg(not(target_arch = "wasm32"))]
+    kusto_views: kusto_view::KustoViews,
     /// Instant when `start_query` was called — the zero point for
     /// server-round-trip timing.
     query_start: Option<Instant>,
@@ -1187,6 +1200,8 @@ pub struct ResultsView {
     /// The SQL text of the most recent query, used to parse result-set names
     /// and canvas layout from SQL comments.
     query_sql: Option<String>,
+    /// The connections on which the tab's session has names of its own.
+    own_names: Vec<String>,
     mask_memo: std::cell::RefCell<Option<MaskMemo>>,
     /// The editor's query was changed by Add to Query after these rows came
     /// back, so the footer says the rows no longer match it until the next run.
@@ -1233,6 +1248,10 @@ pub struct ResultsView {
     /// path, so the grid, the WHERE menu and the executed action never
     /// disagree about the engine.
     source_db_type: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    /// The schema and Fabric item of the connection that ran the query, for
+    /// recognising vector columns and strings an endpoint cut off.
+    source_model: Option<std::sync::Arc<sqlly_lang::sqlmodel::ModelSnapshot>>,
+    source_fabric: Option<sqlly_intel::fabric_tsql::FabricSurface>,
     /// The results come from several engines, of which `source_db_type` is one.
     several_engines: bool,
     /// Server/database/default-schema scope for persisted column layouts.
@@ -2293,7 +2312,10 @@ impl ResultsView {
             server_statistics: None,
             kusto_stats: kusto_stats_pane::KustoStatsTab::default(),
             warehouse_stats: warehouse_stats_pane::WarehouseStatsTab::default(),
+            restrictions: restriction_chip::RestrictionState::default(),
             result_visualizations: std::collections::BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            kusto_views: kusto_view::KustoViews::default(),
             query_start: None,
             first_response_ms: None,
             response_finished_ms: None,
@@ -2361,6 +2383,7 @@ impl ResultsView {
             editor: None,
             layout_mode: LayoutMode::default(),
             query_sql: None,
+            own_names: Vec::new(),
             mask_memo: Default::default(),
             query_changed_since_run: false,
             auto_refresh_secs: None,
@@ -2376,6 +2399,8 @@ impl ResultsView {
             command_clock: None,
             collapsed_cards: Vec::new(),
             source_db_type: None,
+            source_model: None,
+            source_fabric: None,
             several_engines: false,
             layout_scope: None,
             saved_filter_store_for_test: None,
@@ -2565,13 +2590,8 @@ impl ResultsView {
             crate::cell_detail_panel::CellDetailEvent::OpenAsDialog => {
                 self.open_cell_detail_dialog(cx);
             }
-            crate::cell_detail_panel::CellDetailEvent::StageEdit {
-                run,
-                slot,
-                focus,
-                edit,
-            } => {
-                self.stage_cell_detail_edit(*run, *slot, *focus, edit.clone(), cx);
+            crate::cell_detail_panel::CellDetailEvent::StageEdit { cell, edit } => {
+                self.stage_cell_detail_edit((**cell).clone(), edit.clone(), cx);
             }
             crate::cell_detail_panel::CellDetailEvent::InsertText(text) => {
                 cx.emit(ResultsViewEvent::InsertIntoEditor(text.clone()));
@@ -2645,24 +2665,16 @@ impl ResultsView {
         let Some((column_name, preview, raw)) = panel.read(cx).preview_for_open() else {
             return;
         };
-        // `focus.source_row` is grid-resident: on a spill-backed (windowed)
-        // grid it is relative to the loaded window, while truncation entries
-        // and the spill pager are keyed by the absolute row.
-        let window_offset = self
-            .active_grid_state(cx)
-            .and_then(|state| state.read(cx).window.map(|w| w.offset));
-        if let Some((_, focus)) = self.last_focus
-            && let grid_row = backing_row_for_grid_row(window_offset, focus.source_row)
-            && !self.cell_is_hidden(self.active_tab, grid_row, focus.column)
-            && let trunc_row =
-                self.truncation_row_for_grid(self.active_tab, focus.source_row, window_offset)
+        // A pinned panel shows its own cell, not the grid's.
+        if let Some((slot, focus)) = panel.read(cx).pinned().or(self.last_focus)
+            && !self.source_cell_is_hidden(slot, focus.source_row, focus.column)
             && self
-                .truncated_cell(self.active_tab, trunc_row, focus.column)
+                .truncated_cell(slot, focus.source_row, focus.column)
                 .is_some()
         {
             self.request_cell_hydration(
-                self.active_tab,
-                trunc_row,
+                slot,
+                focus.source_row,
                 focus.column,
                 crate::cell_hydration::HydratePurpose::Viewer,
                 cx,
@@ -2697,7 +2709,12 @@ impl ResultsView {
         self.hydration_requested = None;
         let slot = self.active_tab;
         if let Some(panel) = self.cell_detail.clone() {
-            panel.update(cx, |p, cx| p.set_detail(slot, None, None, cx));
+            let run = self.run_generation;
+            panel.update(cx, |p, cx| {
+                // First, so that it knows whether a draft is of this run.
+                p.set_run(run);
+                p.set_detail(slot, None, None, cx);
+            });
         }
         self.sync_cell_detail(slot, cx);
         // A pinned panel keeps its own cell, which the grid focus no longer
@@ -2731,9 +2748,22 @@ impl ResultsView {
             // focus is a result column, never the staged-edit marker.
             let marker = self.grid_marker_width_of(slot, s);
             let selection = selection_in_result_columns(&s.selection, marker);
-            crate::cell_detail_model::focused_cell(&selection, &s.display_indices)
+            crate::cell_detail_model::focused_cell(&selection, &[]).and_then(|mut focus| {
+                focus.source_row = self.result_row_shown_at(slot, s, focus.display_row)?;
+                Some(focus)
+            })
         };
         let next = focus.map(|f| (slot, f));
+        // The rows moved under the selection, or none is there any more. A draft
+        // stays with its own.
+        if let Some((was_in, was)) = self.last_focus
+            && was_in == slot
+            && focus
+                .is_none_or(|now| (was.display_row, was.column) == (now.display_row, now.column))
+            && panel.read(cx).is_editing()
+        {
+            return;
+        }
         if !crate::cell_detail_model::focus_changed(self.last_focus, next) {
             return;
         }
@@ -2764,37 +2794,27 @@ impl ResultsView {
         {
             return;
         }
-        let Some(state) = self.grid_state_for_slot(slot, cx) else {
+        if self.grid_state_for_slot(slot, cx).is_none() {
             return;
-        };
-        let (window_offset, committed_grid_rows) = {
-            let s = state.read(cx);
-            let marker = self.grid_marker_width_of(slot, s);
-            // Staged inserted rows follow the committed rows in the grid.
-            let staged_inserts = if marker > 0 {
-                self.pending.current().new_rows.len()
-            } else {
-                0
-            };
-            (
-                s.window.map(|w| w.offset),
-                s.data.rows.len().saturating_sub(staged_inserts),
-            )
-        };
-        let mut source_row = focus.source_row;
-        if let Some(offset) = window_offset {
-            source_row = offset.saturating_add(focus.source_row);
+        }
+        let source_row = focus.source_row;
+        let committed = self.row_of_result(slot, source_row, cx);
+        // Its row is somewhere else, or no longer among those shown.
+        if let Some(held) = panel.read(cx).pinned_cell()
+            && held.is_another_row_of(self.run_generation, committed.as_deref())
+        {
+            return;
         }
         // The panel shows what the grid paints: staged inserted rows and
         // staged cell values, not just the committed rows.
-        let staged_insert =
-            self.pending_slot == Some(slot) && focus.source_row >= committed_grid_rows;
+        let new_row = source_row.checked_sub(self.row_count_for_slot(slot));
+        let new_row = new_row.and_then(|index| self.staged_insert_row(slot, index));
+        let staged_insert = new_row.is_some();
         let mut staged_expression = false;
         let (row, staged_focus) = if staged_insert {
-            let row = self.staged_insert_row(slot, focus.source_row - committed_grid_rows);
-            (row, true)
+            (new_row, true)
         } else {
-            match self.source_row_for_slot(slot, source_row, cx) {
+            match committed {
                 Some(mut row) => {
                     staged_expression = self.staged_expression_at(slot, &row, focus.column);
                     let staged = self.apply_staged_edits_to_row(slot, &mut row);
@@ -2804,23 +2824,26 @@ impl ResultsView {
             }
         };
         let Some(row) = row else {
-            panel.update(cx, |p, cx| p.set_detail(slot, None, Some(focus), cx));
+            let run = self.run_generation;
+            panel.update(cx, |p, cx| {
+                p.set_run(run);
+                p.set_detail(slot, None, Some(focus), cx);
+            });
             return;
         };
         let Some(rs) = self.result_set_at(slot) else {
             return;
         };
         let total_rows = self.row_count_for_slot(slot);
-        let hidden = self.cell_is_hidden(slot, source_row, focus.column);
+        let hidden = self.source_cell_is_hidden(slot, source_row, focus.column);
         let shown = self.row_as_shown(slot, source_row, row.clone());
         let detail = crate::cell_detail_model::build_detail(&rs.columns, &shown, focus, total_rows);
-        let trunc_row = self.source_index(slot, source_row);
         // A staged value is complete; hydrating would replace it with the
         // committed one.
         let truncated = if staged_focus || hidden {
             None
         } else {
-            self.truncated_cell(slot, trunc_row, focus.column)
+            self.truncated_cell(slot, source_row, focus.column)
         };
         let gate = self.cell_detail_edit_gate(
             slot,
@@ -2834,20 +2857,28 @@ impl ResultsView {
             },
         );
         let engine = self.results_engine();
+        let fabric = self.source_fabric;
+        let cell = if staged_insert {
+            None
+        } else {
+            self.hold_cell(slot, source_row, focus.column, cx)
+        };
         let run = self.run_generation;
         panel.update(cx, |p, cx| {
-            p.set_engine(engine);
+            p.set_fabric_surface(fabric);
             p.set_run(run);
+            p.set_engine(engine);
             p.set_detail(slot, detail, Some(focus), cx);
             p.set_edit_gate(slot, focus, gate, cx);
+            p.set_cell(slot, focus, cell);
         });
         if truncated.is_some() {
-            let key = (slot, trunc_row, focus.column);
+            let key = (slot, source_row, focus.column);
             if self.hydration_requested != Some(key) {
                 self.hydration_requested = Some(key);
                 self.request_cell_hydration(
                     slot,
-                    trunc_row,
+                    source_row,
                     focus.column,
                     crate::cell_hydration::HydratePurpose::Dock,
                     cx,
@@ -2930,28 +2961,21 @@ impl ResultsView {
     /// path as the grid's cell menu (Set NULL, transforms, …): the host
     /// opens the row's edit session, validates the value for the column,
     /// and stages it, so Save / Review / Discard and the grid's staged
-    /// marker work unchanged. `focus` is the panel's cell — the pinned one
+    /// marker work unchanged. `cell` is the panel's cell — the pinned one
     /// when the panel is pinned, not necessarily the grid's focus.
     fn stage_cell_detail_edit(
         &mut self,
-        run: u64,
-        slot: usize,
-        focus: crate::cell_detail_model::FocusedCell,
+        cell: HeldCell,
         edit: crate::cell_detail_model::PanelEdit,
         cx: &mut Context<Self>,
     ) {
-        let window_offset = self.grid_window_offset(slot, cx);
-        let source_row = window_offset.map_or(focus.source_row, |offset| {
-            offset.saturating_add(focus.source_row)
-        });
         let action = match edit {
             crate::cell_detail_model::PanelEdit::Text(text) => {
                 crate::cell_actions::CellAction::SetText(text)
             }
             crate::cell_detail_model::PanelEdit::Null => crate::cell_actions::CellAction::SetNull,
         };
-        let grid_column = focus.column + self.marker_offset(slot);
-        self.request_cell_action_of(run, slot, (source_row, grid_column), action, cx);
+        self.act_on_cell(cell, action, cx);
     }
 
     pub fn apply_hydrated_cell_value(
@@ -5977,6 +6001,8 @@ impl ResultsView {
         // A transposed copy was made from the old values.
         self.transposed.iter_mut().for_each(|grid| *grid = None);
         self.transpose_active.iter_mut().for_each(|on| *on = false);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.close_remasked_kusto_charts(cx);
         let results = cx.entity();
         cx.defer(move |cx| {
             crate::map_view::refresh_open(&results, cx);
@@ -6024,10 +6050,13 @@ impl ResultsView {
         let table = sql.and_then(crate::column_layout::single_table_target);
         let words =
             sql.map(|sql| sqlly_services::masking::identifiers_on(source.only_engine(), sql));
+        let names =
+            crate::masking_rules::Names::in_result(source.only_engine(), sql.unwrap_or_default());
         let masked: Vec<bool> = columns
             .iter()
             .map(|column| {
-                crate::masking_rules::should_mask_result(
+                crate::masking_rules::should_mask_result_in(
+                    names,
                     &rules,
                     &overrides,
                     &column.name,
@@ -6113,6 +6142,10 @@ impl ResultsView {
         });
         let memo = memo.insert(current.unwrap_or_else(|| MaskMemo {
             words: self.query_words(),
+            names: crate::masking_rules::Names::in_result(
+                self.only_engine(),
+                self.query_sql.as_deref().unwrap_or_default(),
+            ),
             sql: self.query_sql.clone(),
             engine: self.only_engine(),
             rules,
@@ -6124,7 +6157,8 @@ impl ResultsView {
             if let Some(masked) = memo.masked.get(&column.name) {
                 return *masked;
             }
-            let masked = crate::masking_rules::should_mask_result(
+            let masked = crate::masking_rules::should_mask_result_in(
+                memo.names,
                 &memo.rules,
                 &memo.overrides,
                 &column.name,
@@ -6235,12 +6269,30 @@ impl ResultsView {
         crate::result_cell_format::apply_export_masks(&rs.columns, rows, &fmt)
     }
 
-    /// Whether the grid masks the cell at `grid_row` and `column`.
-    fn cell_is_hidden(&self, slot: usize, grid_row: usize, column: usize) -> bool {
-        self.source_cell_is_hidden(slot, self.source_index(slot, grid_row), column)
+    /// Whether `column`, which need not be in the result, is masked here.
+    pub(crate) fn masks_column(&self, slot: usize, column: &ResultColumn) -> bool {
+        let shown = self.result_sets.get(slot).map(|rs| &rs.columns[..]);
+        let shown = shown.unwrap_or_default();
+        if shown.iter().any(|at| at.name == column.name) {
+            let masked = self.masked_columns(slot);
+            return masked.iter().any(|at| shown[*at].name == column.name);
+        }
+        let column = std::slice::from_ref(column);
+        let (own, rules) = (
+            self.formatting_for_columns(column),
+            self.column_masks(column),
+        );
+        let fmt = effective_formatting(&own, &rules, column, &HashSet::new());
+        masked_by(&fmt, column).contains(&true)
     }
 
-    /// [`Self::cell_is_hidden`] for a row of the result itself.
+    /// Where the result set `index` of the statement is shown.
+    pub(crate) fn slot_of_result(&self, index: usize) -> usize {
+        let slot = self.result_sets.iter().position(|set| set.index == index);
+        slot.unwrap_or(index)
+    }
+
+    /// Whether the grid hides `column` of `row`, a row of the result itself.
     pub(crate) fn source_cell_is_hidden(&self, slot: usize, row: usize, column: usize) -> bool {
         let revealed = self.revealed_cells.get(slot);
         self.masked_columns(slot).contains(&column)
@@ -6260,13 +6312,12 @@ impl ResultsView {
             .collect()
     }
 
-    /// `row`, the one at `grid_row`, as the grid shows it.
-    fn row_as_shown(&self, slot: usize, grid_row: usize, row: Vec<CellValue>) -> Vec<CellValue> {
+    /// `row`, which is `source_row` of the result, as the grid shows it.
+    fn row_as_shown(&self, slot: usize, source_row: usize, row: Vec<CellValue>) -> Vec<CellValue> {
         let mut shown = self
             .hide_masked(slot, vec![row.clone()])
             .pop()
             .unwrap_or_default();
-        let source_row = self.source_index(slot, grid_row);
         let revealed = self.revealed_cells.get(slot).into_iter().flatten();
         for (_, column) in revealed.filter(|(at, _)| *at == source_row) {
             if let (Some(cell), Some(own)) = (shown.get_mut(*column), row.get(*column)) {
@@ -6670,6 +6721,8 @@ impl ResultsView {
                 .unwrap_or(0);
         }
         self.auto_size_columns(slot, cx);
+        // The selection may be on another row now.
+        self.sync_cell_detail(slot, cx);
         cx.notify();
     }
 
@@ -7163,54 +7216,14 @@ impl ResultsView {
         action: crate::cell_actions::CellAction,
         cx: &mut Context<Self>,
     ) {
-        if self.historical_banner.is_some() {
+        if matches!(action, crate::cell_actions::CellAction::SaveToFile { .. })
+            && self.hides_grid_cell(slot, source_row_index, column_index)
+        {
             return;
         }
-        let Some(sql) = self.query_sql.clone() else {
-            return;
-        };
-        let Some(rs) = self.result_sets.get(slot) else {
-            return;
-        };
-        let marker = self.marker_offset(slot);
-        if marker == 1 && column_index == 0 {
-            return;
+        if let Some(cell) = self.hold_grid_cell(slot, source_row_index, column_index, cx) {
+            self.act_on_cell(cell, action, cx);
         }
-        let result_col = column_index.saturating_sub(marker);
-        let Some(column_name) = rs.columns.get(result_col).map(|column| column.name.clone()) else {
-            return;
-        };
-        if matches!(action, crate::cell_actions::CellAction::SaveToFile(_)) {
-            let row = match self.spill_backings.get(slot) {
-                Some(Some(_)) => source_row_index,
-                _ => self.source_index(slot, source_row_index),
-            };
-            if self.source_cell_is_hidden(slot, row, result_col) {
-                return;
-            }
-        }
-        let row = match self.spill_backings.get(slot) {
-            Some(Some(backing)) => backing
-                .pager
-                .borrow_mut()
-                .page(source_row_index, 1)
-                .into_iter()
-                .next(),
-            _ => self.source_row_for_slot(slot, source_row_index, cx),
-        };
-        let Some(row) = row else {
-            return;
-        };
-        self.staging_slot = Some(slot);
-        cx.emit(ResultsViewEvent::CellActionRequested {
-            result_set_index: rs.index,
-            columns: rs.columns.clone(),
-            row,
-            sql,
-            column_name,
-            result_column: result_col,
-            action,
-        });
     }
 
     pub fn open_row_editor_stage_with(
@@ -7706,10 +7719,7 @@ impl ResultsView {
             return;
         };
         self.pending.unstage_key(&key);
-        if self.pending.is_empty() {
-            self.pending_slot = None;
-            self.leave_preview_sql_when_nothing_staged(cx);
-        }
+        self.leave_preview_sql_when_nothing_staged(cx);
         self.schedule_preview_sql_refresh(cx);
         self.rebuild_slot_with_pending_markers(slot, cx);
         cx.notify();
@@ -7740,13 +7750,28 @@ impl ResultsView {
         columns: &[ResultColumn],
         data: sqlly_datatable::GridData,
     ) -> sqlly_datatable::GridData {
-        use sqlly_datatable::CellValue as GridCell;
         if self.pending_slot != Some(slot) || self.pending.is_empty() {
             return data;
         }
-        let Some(session) = self.pending.current().session.as_ref() else {
+        let Some(rows) = self.rows_with_staged_edits(slot, columns, &data.rows, true) else {
             return data;
         };
+        let mut grid_columns = vec![crate::grid_bridge::marker_column()];
+        grid_columns.extend(data.columns.clone());
+        sqlly_datatable::GridData::new(grid_columns, rows).unwrap_or(data)
+    }
+
+    /// `grid_rows` as the grid paints them while something is staged: each
+    /// behind its marker, and with `new_rows` the staged new ones after them.
+    fn rows_with_staged_edits(
+        &self,
+        slot: usize,
+        columns: &[ResultColumn],
+        grid_rows: &[Vec<sqlly_datatable::CellValue>],
+        new_rows: bool,
+    ) -> Option<Vec<Vec<sqlly_datatable::CellValue>>> {
+        use sqlly_datatable::CellValue as GridCell;
+        let session = self.pending.current().session.as_ref()?;
         let marker_cell = |glyph: &str| {
             if glyph.is_empty() {
                 GridCell::None
@@ -7754,8 +7779,8 @@ impl ResultsView {
                 GridCell::Text(glyph.to_string())
             }
         };
-        let mut rows = Vec::with_capacity(data.rows.len() + self.pending.current().new_rows.len());
-        for row in &data.rows {
+        let mut rows = Vec::with_capacity(grid_rows.len() + self.pending.current().new_rows.len());
+        for row in grid_rows {
             let core: Vec<sqlly_core::CellValue> = row
                 .iter()
                 .map(crate::grid_bridge::grid_cell_to_core)
@@ -7791,7 +7816,8 @@ impl ResultsView {
             }
             rows.push(prefixed);
         }
-        for insert_values in &self.pending.current().new_rows {
+        let staged = &self.pending.current().new_rows;
+        for insert_values in staged.iter().filter(|_| new_rows) {
             let mut core_row = vec![sqlly_core::CellValue::Null; columns.len()];
             for (name, edit) in insert_values {
                 if let Some(index) =
@@ -7822,15 +7848,14 @@ impl ResultsView {
             prefixed.extend(grid_cells);
             rows.push(prefixed);
         }
-        let mut grid_columns = vec![crate::grid_bridge::marker_column()];
-        grid_columns.extend(data.columns.clone());
-        sqlly_datatable::GridData::new(grid_columns, rows).unwrap_or(data)
+        Some(rows)
     }
 
     fn pending_row_backgrounds(
         &self,
         slot: usize,
         data: &sqlly_datatable::GridData,
+        insert_count: usize,
     ) -> Vec<Option<gpui::Hsla>> {
         if self.pending_slot != Some(slot) || self.pending.is_empty() {
             return Vec::new();
@@ -7845,7 +7870,6 @@ impl ResultsView {
             .columns
             .first()
             .is_some_and(|c| c.name == crate::grid_bridge::MARKER_COLUMN_NAME);
-        let insert_count = self.pending.current().new_rows.len();
         let source_count = data.rows.len().saturating_sub(insert_count);
         let tint = |color: gpui::Hsla| Some(color.opacity(crate::grid_bridge::MARKER_TINT_ALPHA));
         let mut out = Vec::with_capacity(data.rows.len());
@@ -7878,10 +7902,7 @@ impl ResultsView {
             if let Some(slot) = self.pending_slot {
                 self.rebuild_slot_with_pending_markers(slot, cx);
             }
-            if self.pending.is_empty() {
-                self.pending_slot = None;
-                self.leave_preview_sql_when_nothing_staged(cx);
-            }
+            self.leave_preview_sql_when_nothing_staged(cx);
             self.schedule_preview_sql_refresh(cx);
             cx.notify();
         }
@@ -7910,11 +7931,10 @@ impl ResultsView {
     }
 
     pub fn discard_staged(&mut self, cx: &mut Context<Self>) {
-        let slot = self.pending_slot;
         self.pending.clear();
-        self.pending_slot = None;
         self.preview_sql_text.clear();
-        if let Some(slot) = slot {
+        // The slot stays: Undo shows the edits there again.
+        if let Some(slot) = self.pending_slot {
             self.rebuild_slot_with_pending_markers(slot, cx);
         }
         self.leave_preview_sql_when_nothing_staged(cx);
@@ -8046,8 +8066,32 @@ impl ResultsView {
             &view.read(cx).state.read(cx).selection,
             old_marker as usize,
         );
+        // A paged result has its rows in a file, not in the result set: the new
+        // grid gets the same ones again, and stays where it was scrolled to.
+        let paged = {
+            let s = view.read(cx).state.read(cx);
+            s.window.map(|window| {
+                (
+                    window.offset,
+                    s.data.rows.len(),
+                    s.scroll_handle.clone(),
+                    s.bounds,
+                )
+            })
+        };
         self.grid_views[slot] = None;
         self.ensure_grid_for_slot(slot, cx);
+        if let Some((start, len, scroll, bounds)) = paged
+            && let Some(state) = self.grid_state_for_slot(slot, cx)
+        {
+            state.update(cx, |s, _| {
+                s.scroll_handle = scroll;
+                // Until it is painted. Without a size it would read the top.
+                s.bounds = bounds;
+            });
+            let effective = self.effective_formatting_for_slot(slot);
+            self.reload_spill_window(slot, start, len, &effective, cx);
+        }
         if !matches!(kept_selection, Selection::None)
             && let Some(state) = self.grid_state_for_slot(slot, cx)
         {
@@ -8187,7 +8231,7 @@ impl ResultsView {
     /// never a whole-set read).
     fn form_row(&self, slot: usize, row_index: usize, cx: &gpui::App) -> Option<Vec<CellValue>> {
         let row = self.form_source_row(slot, row_index, cx)?;
-        Some(self.row_as_shown(slot, row_index, row))
+        Some(self.row_as_shown(slot, self.source_index(slot, row_index), row))
     }
 
     fn form_source_row(
@@ -12526,6 +12570,8 @@ impl ResultsView {
         self.server_statistics = None;
         self.warehouse_stats.run.clear();
         self.result_visualizations.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.kusto_views.clear();
         self.query_start = None;
         self.command_clock = None;
         self.result_durations.clear();
@@ -12590,6 +12636,17 @@ impl ResultsView {
     ) {
         self.execution_error_headline = headline;
         cx.notify();
+    }
+
+    /// Describe the connection a run is about to use beyond its engine.
+    /// `model` is `None` when its schema is not the one loaded.
+    pub(crate) fn set_source_schema(
+        &mut self,
+        model: Option<std::sync::Arc<sqlly_lang::sqlmodel::ModelSnapshot>>,
+        fabric: Option<sqlly_intel::fabric_tsql::FabricSurface>,
+    ) {
+        self.source_model = model;
+        self.source_fabric = fabric;
     }
 
     /// Record the engine behind the connection this view's next results come
@@ -13982,9 +14039,11 @@ impl ResultsView {
             return String::new();
         };
         let row_count = self.row_count_for_slot(slot);
-        // Kusto closes every result with its row count; a KQL read changes
+        // Kusto closes every result with its row count; a KQL or DAX read changes
         // nothing, so it never takes the "affected" wording.
-        let kql = self.source_db_type.is_some_and(|db| db.is_kql());
+        let kql = self
+            .source_db_type
+            .is_some_and(|db| db.is_kql() || db.is_dax());
         if row_count == 0
             && !kql
             && let Some(affected) = rs.rows_affected
@@ -14174,8 +14233,15 @@ impl ResultsView {
                     .map(|_| Instant::now());
                 self.set_pivot_loading(true, cx);
             }
-            QueryEvent::ResultSet { index, columns } => {
+            QueryEvent::ResultSet { index, mut columns } => {
                 self.record_first_response();
+                if let Some(model) = &self.source_model {
+                    crate::vector_columns::tag_vector_columns(
+                        &mut columns,
+                        self.query_sql.as_deref(),
+                        model,
+                    );
+                }
                 // Computed columns join the result here; rows are extended
                 // as they arrive.
                 let plan = crate::computed_columns::ComputedPlan::new(
@@ -14518,6 +14584,8 @@ impl ResultsView {
                 }
                 self.retain_completed_diff_run(cx);
                 self.record_kusto_run(kusto_stats::RunOutcome::Completed);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.auto_open_kusto_chart(cx);
                 cx.emit(ResultsViewEvent::QueryCompleted);
                 self.hydration_requested = None;
                 self.refresh_cell_detail(cx);
@@ -14553,6 +14621,8 @@ impl ResultsView {
                     elapsed_ms: manifest.elapsed_ms,
                 };
                 self.set_spill_manifest(gpui_manifest, cx);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.auto_open_kusto_chart(cx);
             }
         }
         if streaming {
@@ -15789,7 +15859,8 @@ impl ResultsView {
         if marker_active {
             data = self.overlay_pending_markers_on_grid_data(slot, &columns, data);
         }
-        let tints = self.pending_row_backgrounds(slot, &data);
+        let tints =
+            self.pending_row_backgrounds(slot, &data, self.pending.current().new_rows.len());
         // Overrides are per result column; the marker column shifts them.
         align_config_to_marker(&mut config, usize::from(marker_active));
         let theme = build_grid_theme();
@@ -16081,7 +16152,8 @@ impl ResultsView {
         // Carry the old grid's theme through the builder (not a post-build
         // state write) so the rebuilt grid stays host-themed — see
         // `ensure_grid_for_slot`.
-        let tints = self.pending_row_backgrounds(slot_idx, &data);
+        let tints =
+            self.pending_row_backgrounds(slot_idx, &data, self.pending.current().new_rows.len());
         let (row_edit_enabled, row_action_handler) = self.row_actions_for_slot(slot_idx, cx);
         let mut new_view = SqllyDataTable::builder(data)
             .config(config)
@@ -16282,13 +16354,8 @@ impl ResultsView {
         if let Some(synced) = self.synced_rows.get_mut(slot) {
             *synced = 0;
         }
-        state.update(cx, |s, cx| {
-            if let Some(w) = &mut s.window {
-                w.total_rows = total;
-                cx.notify();
-            }
-        });
         self.register_computed_spill(slot, spill_file);
+        self.grow_spill_window(slot, total, cx);
         self.sync_row_source_for_slot(slot, cx);
         self.maybe_page_spill(slot, cx);
         cx.notify();
@@ -16352,6 +16419,12 @@ impl ResultsView {
             _owned_file: None,
         };
 
+        let new_rows =
+            self.pending_slot == Some(slot) && !self.pending.current().new_rows.is_empty();
+        let before = self.result_sets.get(slot).map_or(0, |rs| rs.rows.len());
+        if new_rows && before > 0 && before != total {
+            self.deselect_moved_new_rows(slot, before, cx);
+        }
         // Free the streamed in-memory rows — the file holds the full set.
         if let Some(rs) = self.result_sets.get_mut(slot) {
             rs.rows = Vec::new();
@@ -16364,7 +16437,7 @@ impl ResultsView {
         // (usually the top, but the user may have scrolled mid-stream).
         let prefs = &self.perf_prefs;
         let (first, last) = state.read(cx).visible_row_range();
-        let start = first.saturating_sub(prefs.window_rows());
+        let start = first.saturating_sub(prefs.window_rows()).min(total);
         let end = (last + prefs.window_rows()).min(total).max(start);
         let columns = self
             .result_sets
@@ -16383,14 +16456,7 @@ impl ResultsView {
             &format_hints,
             Some(&effective),
         );
-        let mut rows = rows;
-        self.apply_truncation_markers(slot, start, &mut rows);
-        state.update(cx, |s, cx| {
-            if let Err(e) = s.set_row_window(total, start, rows) {
-                tracing::warn!("spill window rejected: {e}");
-            }
-            cx.notify();
-        });
+        self.fill_spill_window(slot, start, total, rows, cx);
 
         // A replacement backing ends any drill-through on the slot.
         if let Some(drill) = self.spill_drills.get_mut(slot) {
@@ -16426,31 +16492,62 @@ impl ResultsView {
         let Some(Some(backing)) = self.spill_backings.get(slot) else {
             return;
         };
-        let Some(Some(view)) = self.grid_views.get(slot) else {
-            return;
-        };
-        let state = view.read(cx).state.clone();
         let total = backing.total;
+        // A file that is still written can have more rows than are safe to read.
+        let len = len.min(total.saturating_sub(start));
         let page = backing.pager.borrow_mut().page(start, len);
-        let short = page.len() < len.min(total.saturating_sub(start));
-        let mut rows = crate::grid_bridge::convert_rows_owned_with_formats(
+        let short = page.len() < len;
+        let rows = crate::grid_bridge::convert_rows_owned_with_formats(
             self.classification_db(),
             page,
             &self.result_sets[slot].columns,
             &self.format_hints,
             Some(effective),
         );
-        self.apply_truncation_markers(slot, start, &mut rows);
-        state.update(cx, |s, cx| {
-            if let Err(e) = s.set_row_window(total, start, rows) {
-                tracing::warn!("spill window rejected: {e}");
-            }
-            cx.notify();
-        });
+        self.fill_spill_window(slot, start, total, rows, cx);
         // The browser's pager only has cached rows; read the rest.
         if short {
             self.schedule_spill_page(slot, start, (start + len).min(total), cx);
         }
+    }
+
+    /// Put `rows`, which begin at `start` of the `total` rows in the file, into
+    /// the grid. While something is staged it shows there as in a small result:
+    /// in its rows, and new rows after the last one.
+    fn fill_spill_window(
+        &self,
+        slot: usize,
+        start: usize,
+        total: usize,
+        mut rows: Vec<Vec<sqlly_datatable::CellValue>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.grid_state_for_slot(slot, cx) else {
+            return;
+        };
+        self.apply_truncation_markers(slot, start, &mut rows);
+        let staged = self.grid_marker_width_of(slot, state.read(cx)) > 0;
+        let new_rows = if staged {
+            self.pending.current().new_rows.len()
+        } else {
+            0
+        };
+        let at_the_end = start + rows.len() >= total;
+        if staged
+            && let Some(rs) = self.result_sets.get(slot)
+            && let Some(marked) = self.rows_with_staged_edits(slot, &rs.columns, &rows, at_the_end)
+        {
+            rows = marked;
+        }
+        state.update(cx, |s, cx| {
+            if let Err(e) = s.set_row_window(total + new_rows, start, rows) {
+                tracing::warn!("spill window rejected: {e}");
+            }
+            let shown_new = if at_the_end { new_rows } else { 0 };
+            let tints = self.pending_row_backgrounds(slot, &s.data, shown_new);
+            s.set_row_backgrounds(tints);
+            cx.notify();
+        });
     }
 
     /// Live growing-file paging for a suppressed set mid-query. First
@@ -16493,18 +16590,58 @@ impl ResultsView {
         };
         *backing.pager.borrow_mut() = pager;
         backing.total = rows_available;
-        if let Some(Some(view)) = self.grid_views.get(slot) {
-            let state = view.read(cx).state.clone();
-            state.update(cx, |s, cx| {
-                if let Some(w) = &mut s.window {
-                    // Grow the virtual total in place (what `append_rows`
-                    // does internally) — `set_row_window` would re-clone the
-                    // resident rows per tick for no benefit.
-                    w.total_rows = rows_available;
-                    cx.notify();
-                }
-            });
+        self.grow_spill_window(slot, rows_available, cx);
+    }
+
+    /// The rows of the result end at `total` now, not at `before`. The staged
+    /// new rows move to the new end, and a selection among them would be on
+    /// rows of the table.
+    fn deselect_moved_new_rows(&self, slot: usize, before: usize, cx: &mut Context<Self>) {
+        let Some(state) = self.grid_state_for_slot(slot, cx) else {
+            return;
+        };
+        state.update(cx, |s, cx| {
+            let last = s.selection.normalized_bounds().map(|(_, _, row, _)| row);
+            // Whole columns go down to the last row, whichever it is.
+            if last.is_some_and(|row| row >= before && row != usize::MAX) {
+                s.selection = sqlly_datatable::Selection::None;
+                cx.notify();
+            }
+        });
+    }
+
+    /// The file has `total` rows by now. Staged new rows move to the new end.
+    fn grow_spill_window(&mut self, slot: usize, total: usize, cx: &mut Context<Self>) {
+        let Some(state) = self.grid_state_for_slot(slot, cx) else {
+            return;
+        };
+        let (window, resident, staged) = {
+            let s = state.read(cx);
+            let staged = self.grid_marker_width_of(slot, s) > 0;
+            (s.window, s.data.rows.len(), staged)
+        };
+        let Some(window) = window else {
+            return;
+        };
+        let new_rows = self.pending.current().new_rows.len();
+        if staged && new_rows > 0 {
+            let before = window.total_rows.saturating_sub(new_rows);
+            if total != before {
+                self.deselect_moved_new_rows(slot, before, cx);
+            }
+            let effective = self.effective_formatting_for_slot(slot);
+            self.reload_spill_window(slot, window.offset.min(total), resident, &effective, cx);
+            return;
         }
+        state.update(cx, |s, cx| {
+            if let Some(w) = &mut s.window {
+                // Grow the virtual total in place (what `append_rows` does
+                // internally) — `set_row_window` would re-clone the resident
+                // rows per tick for no benefit.
+                w.total_rows = total;
+                cx.notify();
+            }
+        });
     }
 
     /// Client filters cannot run against a windowed (spill-backed) grid: drop
@@ -16589,7 +16726,8 @@ impl ResultsView {
         // scroll pages once per chunk instead of on every notify, and the
         // loaded ranges stay stable/predictable.
         let chunk = prefs.page_chunk_rows().max(1);
-        let mut start = first.saturating_sub(prefs.window_rows());
+        // Staged new rows are shown after the last one of the file.
+        let mut start = first.saturating_sub(prefs.window_rows()).min(total);
         start -= start % chunk;
         let end = (last + prefs.window_rows()).min(total).max(start);
         self.schedule_spill_page_inner(slot, start, end, completely_outside, cx);
@@ -16767,25 +16905,14 @@ impl ResultsView {
             self.note_spill_page_read_error(cx);
             return;
         };
-        let mut rows = rows;
-        self.apply_truncation_markers(slot, start, &mut rows);
         let Some(Some(backing)) = self.spill_backings.get(slot) else {
             return;
         };
         // A `SpillWindow` may have grown the total while this read was in
         // flight — never shrink the virtual set back to the captured value.
         let total = total.max(backing.total);
-        let Some(Some(view)) = self.grid_views.get(slot) else {
-            return;
-        };
         tracing::debug!(slot, generation, start, total, n = rows.len(),);
-        let state = view.read(cx).state.clone();
-        state.update(cx, |s, cx| {
-            if let Err(e) = s.set_row_window(total, start, rows) {
-                tracing::warn!("spill window rejected: {e}");
-            }
-            cx.notify();
-        });
+        self.fill_spill_window(slot, start, total, rows, cx);
         cx.notify();
     }
 

@@ -21,6 +21,7 @@
 //!   and parsers for SQL/PGQ, SQL Server MATCH and Cypher). Pure and
 //!   dialect-parameterised; it never feeds the dialect-invariant surfaces.
 
+pub mod dax;
 pub mod fsmodel;
 pub mod graph;
 pub mod kql;

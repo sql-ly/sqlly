@@ -1,6 +1,6 @@
 [package]
 name = "sqlly-services"
-version = "1.84.0"
+version = "1.85.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -29,6 +29,8 @@ sqlparser = { workspace = true }
 hmac = "0.13"
 # Notebook assertion patterns; linear-time matching with compile size limits.
 regex = "1"
+# A masking rule covers `ñ` also where its accent is a character of its own.
+unicode-normalization = "0.1"
 # Markdown cells in notebook reports, parsed to a tree and re-emitted safely.
 markdown = { workspace = true }
 # Freshness checks read zone-less timestamps in a named time zone.

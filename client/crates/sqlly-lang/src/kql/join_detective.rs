@@ -543,6 +543,10 @@ pub fn candidate_fixes(
         }
     }
     let right_keys = quoted_list(&key_names(spec, JoinSide::Right));
+    // Ordering by a key says nothing within one key, and `arg_max(key, *) by
+    // key` would return the key twice.
+    let dedup_order_column =
+        dedup_order_column.filter(|c| !key_names(spec, JoinSide::Right).contains(c));
     let agg = match dedup_order_column {
         Some(c) => format!("arg_max({}, *)", quote_identifier(c)),
         None => "take_any(*)".to_string(),
@@ -721,6 +725,14 @@ mod tests {
         assert_eq!(
             fixes[1].statement,
             "Orders\n| where Day > ago(1d)\n| join kind=inner (Customers | where Active) on CustomerId\n| project Name"
+        );
+        // A key orders nothing within one key.
+        let by_key = candidate_fixes(&plan, SRC, &spec, Some("CustomerId"));
+        assert_eq!(by_key[2].fix, JoinFix::DedupRight { order_column: None });
+        assert!(
+            by_key[2]
+                .statement
+                .contains("summarize take_any(*) by CustomerId)")
         );
         assert_eq!(
             fixes[2].statement,

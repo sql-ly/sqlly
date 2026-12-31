@@ -424,6 +424,11 @@ pub enum NodeKind {
         table: String,
         content: super::lance_menu::LanceFolderContent,
     },
+    /// Objects of a Kusto database that share a `folder` property, preloaded
+    /// with the listing they came from.
+    KustoFolder {
+        path: String,
+    },
     /// A read-only fact leaf inside a Lance folder (a fragment summary line).
     LanceInfo,
     /// One statistics object under a table's Statistics folder. A leaf.
@@ -660,7 +665,8 @@ impl NodeKind {
             | NodeKind::EventsFolder
             | NodeKind::MaterializedViewsFolder
             | NodeKind::PackagesFolder
-            | NodeKind::ExternalTablesFolder => "",
+            | NodeKind::ExternalTablesFolder
+            | NodeKind::KustoFolder { .. } => "",
             NodeKind::Table { .. } => "T",
             NodeKind::ExternalTable { .. } => "XT",
             NodeKind::View { .. } => "V",
@@ -804,6 +810,7 @@ impl NodeKind {
                 | NodeKind::IndexesFolder { .. }
                 | NodeKind::VersionsFolder { .. }
                 | NodeKind::LanceFolder { .. }
+                | NodeKind::KustoFolder { .. }
                 | NodeKind::StatisticsFolder { .. }
                 | NodeKind::ForeignKeysFolder { .. }
                 | NodeKind::TypesFolder

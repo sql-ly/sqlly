@@ -179,6 +179,7 @@ impl RowEditEngine for MySqlEngine<'_> {
                     source_schema: sourced.then(|| origin.schema.clone()),
                     source_table: sourced.then(|| origin.base_table.clone()),
                     source_column: sourced.then(|| origin.origin_column.clone()),
+                    ..DescribeColumn::default()
                 }
             })
             .collect()))

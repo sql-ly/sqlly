@@ -501,6 +501,11 @@ impl WarehouseDraft {
                     self.set(Field::Username, db_user.clone());
                     WarehouseSignIn::AwsIam
                 }
+                // Azure Data Explorer only, which has its own section.
+                WarehouseAuth::AzureCli { .. }
+                | WarehouseAuth::AzureManagedIdentity { .. }
+                | WarehouseAuth::AzureServicePrincipal { .. }
+                | WarehouseAuth::AzureServicePrincipalCertificate { .. } => return,
             },
             _ => return,
         };

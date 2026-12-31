@@ -18,7 +18,10 @@ app/execute.rs spawn_query_execution | keeps the rows with their masks for a lat
 app/explain.rs capture_plan_sql | reads the text of a plan
 app/explain.rs collect_first_cell | reads the text of a plan
 app/explorer.rs handle_snapshot_browser_event | opens the file in a results grid with the masks the file lists
+app/fabric_context.rs probe_fabric_surface | reads what kind of Fabric endpoint the server is
+app/fabric_restrictions.rs show_restrictions | reads the security rules in the server's catalog, not from tables
 app/fabric_studio.rs read_fabric_endpoint_columns | reads names and settings from the server's catalog, not from tables
+app/fabric_studio.rs run_fabric_panel_query | Monitor's grids mask with masked_column_indices, the other sections read the catalog, counts and settings
 app/files.rs collect_table_rows | exports a table the user chose from the schema tree, with its values
 app/files.rs collect_table_script | exports a table the user chose from the schema tree, with its values
 app/files.rs handle_open_sqlly_export | opens the file in a results grid with the masks the file lists
@@ -79,6 +82,10 @@ graph/studio/view.rs run_aux | a tool view that shows its own query's values as 
 import_export.rs parse_sqlly_export | reads a file to import into a table, without the columns it lists as masked
 index_analyzer.rs refresh | reads names and settings from the server's catalog, not from tables
 kql_debugger/run.rs fold_event | the debugger's grids mask with masked_columns
+kusto_studio/ingest_failures.rs render_body | names a message, reads no value
+kusto_studio/kit.rs fetch | dashboards, form tests and the table profile hide masked columns; the rest reads names, counts and management commands
+kusto_studio/kit.rs render | names a message, reads no value
+kusto_studio/policies/read.rs fetch | reads policies, not tables
 lance/management/query_source.rs stage_query_rows | writes the rows of a query into a dataset, which needs the values
 lance/view_support.rs content_height | counts rows or reads column names, shows no value
 lance/view_support.rs grid_rows_height | counts rows or reads column names, shows no value
@@ -182,6 +189,9 @@ result_grid_menu.rs open_top_values | counts a masked column as one hidden value
 result_grid_menu.rs raw_cell | gives the mask for a masked cell
 result_grid_menu.rs resolve_export_payload | masks with apply_export_masks before the rows leave
 result_grid_menu.rs result_set | is one of the ways to the rows; its callers are listed here
+result_grid_menu/kql_datatable.rs kql_datatable_action | resolve_export_payload puts the masks in, as for a copy
+result_grid_menu/kql_share.rs kql_share_action | resolve_export_payload puts the masks in, and the file lists them
+result_grid_menu.rs save_later | holds the row for a later edit and shows nothing of it
 result_grid_menu/kql_stages.rs kql_stage_action | raw_cell gives the mask for a masked cell
 result_grid_menu/redis_keys.rs redis_selected_keys_action | reads the key names the action is for
 results/cell_copy.rs copy_focused_cell_value | cell_copy_text masks
@@ -194,8 +204,16 @@ results/fk_labels.rs maybe_start_fk_labels | counts rows or reads column names, 
 results/fk_labels.rs rediscover_fk_labels | finds the foreign keys of the table, shows no value
 results/formula_bar.rs formula_highlights | counts rows or reads column names, shows no value
 results/formula_bar.rs recompute_computed_columns | computes from the values; the computed column is masked with what it reads
+results/kusto_chart.rs rebuild | gets its rows without the masked columns
+results/kusto_chart.rs render_notes | names a message, reads no value
+results/kusto_chart.rs select_lane | gets its rows without the masked columns
+results/kusto_chart.rs show_timeline | gets its rows without the masked columns
 results/kusto_stats.rs tidy_cache_group | rows of query statistics
 results/kusto_stats_pane.rs render_stat_table | rows of query statistics
+results/kusto_view.rs grid_hides_rows | counts the rows and reads no value
+results/kusto_view.rs kusto_chart_data | without_masked_columns leaves the masked columns out
+results/kusto_view.rs read_full_kusto_values | without_masked_columns leaves the masked columns out
+results/kusto_view.rs without_masked_columns | leaves the masked columns out
 results/mod.rs (top) | is one of the ways to the rows; its callers are listed here
 results/mod.rs apply_cell_reveals | puts back the cells the user asked to see
 results/mod.rs apply_cell_reveals_to_data | puts back the cells the user asked to see
@@ -223,6 +241,7 @@ results/mod.rs grid_find_replace | edits the row, which needs its values
 results/mod.rs grid_source_row | is one of the ways to the rows; its callers are listed here
 results/mod.rs grid_source_rows | is one of the ways to the rows; its callers are listed here
 results/mod.rs handle_event | fills the grid, whose columns have the masks in their formats
+results/mod.rs grow_spill_window | only counts the rows, and has reload_spill_window fill the grid again
 results/mod.rs handle_spill_window | fills the grid, whose columns have the masks in their formats
 results/mod.rs has_active_result_set | counts rows or reads column names, shows no value
 results/mod.rs install_retained_sets | keeps the rows with their masks for a later view
@@ -302,9 +321,15 @@ results/spill.rs scan_rows | has the masks of the grid in its plan
 results/spill_drill.rs finish_spill_drill | opens the file of a drill-down for the grid
 results/spill_drill.rs show_spill_window_from_top | fills the grid, whose columns have the masks in their formats
 results/spill_drill.rs write_drill_file | writes the rows of a drill-down for the grid
+results/staging.rs hold_cell | holds the row for a later edit; nobody else can read it from there
+results/staging.rs hold_grid_cell | holds the row for a later edit; nobody else can read it from there
+results/staging.rs is_new_row | only counts the rows, and answers yes or no
+results/staging.rs result_row_shown_at | only counts the rows
+results/staging.rs row_of_result | is one of the ways to the rows; its callers are listed here
 schema_compare.rs load_databases | reads names and settings from the server's catalog, not from tables
 schema_compare.rs run_side | reads names and settings from the server's catalog, not from tables
 schema_history.rs save | reads names and settings from the server's catalog, not from tables
+schema_tree/kusto.rs read_whole | reads names and settings from the server's catalog, not from tables
 schema_tree/redis.rs list_indexes | reads names and settings from the server's catalog, not from tables
 schema_tree/redis.rs load_redis_children | reads names and settings from the server's catalog, not from tables
 schema_tree/redis.rs scan | reads the Redis server or the key it changes; Redis keys have no columns to mask

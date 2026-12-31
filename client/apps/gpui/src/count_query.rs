@@ -23,6 +23,11 @@ pub enum CountWrapError {
 
 /// `SELECT COUNT(*) FROM (<inner>) AS sqlly_count` for the given engine.
 pub fn count_wrapper_sql(db: DatabaseType, sql: &str) -> Result<String, CountWrapError> {
+    if db.is_dax() {
+        return Err(CountWrapError::NotSelectOnly(
+            "a DAX query cannot be nested in a SELECT".into(),
+        ));
+    }
     let classified = sqlly_intel::query::safety::classify_select_only_for(db, sql);
     if !classified.select_only {
         return Err(CountWrapError::NotSelectOnly(
@@ -325,6 +330,13 @@ mod tests {
             .strip_prefix("SELECT COUNT(*) FROM (\n")
             .and_then(|s| s.strip_suffix("\n) AS sqlly_count"))
             .expect("wrapper shape")
+    }
+
+    #[test]
+    fn a_dax_query_is_never_wrapped() {
+        for query in ["EVALUATE Sales", "SELECT * FROM $SYSTEM.TMSCHEMA_TABLES"] {
+            assert!(count_wrapper_sql(DatabaseType::AnalysisServices, query).is_err());
+        }
     }
 
     #[test]

@@ -2520,6 +2520,10 @@ pub struct ResultFormattingPreferences {
     /// the per-table Recent filters list (`recent_filters.rs`).
     #[serde(default = "default_true")]
     pub remember_recent_filters: bool,
+    /// After a run on a Fabric SQL connection, ask the database what may
+    /// filter or mask its rows (`app/fabric_restrictions.rs`).
+    #[serde(default = "default_true")]
+    pub check_fabric_restrictions: bool,
     /// How many recent filter expressions each table keeps.
     #[serde(default = "crate::recent_filters::default_limit")]
     pub recent_filters_limit: u32,
@@ -2678,6 +2682,7 @@ impl Default for ResultFormattingPreferences {
             syntax_color_structured: false,
             epoch_auto_detect: EpochAutoDetect::Off,
             remember_recent_filters: true,
+            check_fabric_restrictions: true,
             recent_filters_limit: crate::recent_filters::DEFAULT_LIMIT,
 
             json_edit_storage: Default::default(),
@@ -2813,7 +2818,7 @@ impl ResultFormattingPreferences {
     }
 
     pub fn save(&self) {
-        RESULT_FORMATTING_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        RESULT_FORMATTING_REVISION.bump();
         #[cfg(target_arch = "wasm32")]
         return wasm_save_json("result-formatting.json", self);
         #[cfg(not(target_arch = "wasm32"))]
@@ -4701,27 +4706,77 @@ fn media_search_encoder_prefs_path() -> PathBuf {
     p
 }
 
-static MASKING_RULES_REVISION: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+/// Counts the saves of a settings file.
+struct Revision {
+    #[cfg(not(test))]
+    saves: std::sync::atomic::AtomicUsize,
+    /// Per thread: tests run side by side, and a save in one must not make the
+    /// others read again what they show.
+    #[cfg(test)]
+    saves: &'static std::thread::LocalKey<std::cell::Cell<usize>>,
+}
+
+impl Revision {
+    fn get(&self) -> usize {
+        #[cfg(not(test))]
+        return self.saves.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        self.saves.get()
+    }
+
+    fn bump(&self) {
+        #[cfg(not(test))]
+        self.saves
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        self.saves.set(self.saves.get() + 1);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_MASKING_SAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_FORMAT_SAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+static MASKING_RULES_REVISION: Revision = Revision {
+    #[cfg(not(test))]
+    saves: std::sync::atomic::AtomicUsize::new(0),
+    #[cfg(test)]
+    saves: &TEST_MASKING_SAVES,
+};
 
 /// Changes whenever the masking rules are saved, so results on screen know to
 /// load them again.
 pub(crate) fn masking_rules_revision() -> usize {
-    MASKING_RULES_REVISION.load(std::sync::atomic::Ordering::Relaxed)
+    MASKING_RULES_REVISION.get()
 }
 
-static RESULT_FORMATTING_REVISION: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+static RESULT_FORMATTING_REVISION: Revision = Revision {
+    #[cfg(not(test))]
+    saves: std::sync::atomic::AtomicUsize::new(0),
+    #[cfg(test)]
+    saves: &TEST_FORMAT_SAVES,
+};
 
 /// Changes whenever the result formats are saved; a Mask may be among them.
 pub(crate) fn result_formatting_revision() -> usize {
-    RESULT_FORMATTING_REVISION.load(std::sync::atomic::Ordering::Relaxed)
+    RESULT_FORMATTING_REVISION.get()
 }
 
 /// As after a save, without writing the file of whoever runs the test.
 #[cfg(test)]
 pub(crate) fn result_formats_changed_for_test() {
-    RESULT_FORMATTING_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    RESULT_FORMATTING_REVISION.bump();
+}
+
+/// The saved masking rules, or why they cannot be read. [`MaskingRulesFile`]
+/// takes the default rules in that case.
+pub(crate) fn read_masking_rules() -> Result<MaskingRules, String> {
+    #[cfg(target_arch = "wasm32")]
+    return Ok(MaskingRules::load());
+    #[cfg(not(target_arch = "wasm32"))]
+    sqlly_services::mcp::rules::read_masking_file(&masking_rules_path())
 }
 
 /// Loading and saving [`MaskingRules`] with the app's other settings files.
@@ -4864,7 +4919,7 @@ impl PreferencesStore {
     pub fn set_masking_rules(&self, prefs: MaskingRules) {
         self.inner.write().masking_rules = prefs.clone();
         prefs.save();
-        MASKING_RULES_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        MASKING_RULES_REVISION.bump();
     }
 
     pub fn export(&self) -> ExportPreferences {
@@ -5013,6 +5068,18 @@ impl Default for PreferencesStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fabric_restriction_check_is_on_until_it_is_turned_off() {
+        let old: ResultFormattingPreferences = serde_json::from_str("{}").unwrap();
+        assert!(old.check_fabric_restrictions);
+        let mut prefs = ResultFormattingPreferences::default();
+        assert!(prefs.check_fabric_restrictions);
+        prefs.check_fabric_restrictions = false;
+        let text = serde_json::to_string(&prefs).unwrap();
+        let kept: ResultFormattingPreferences = serde_json::from_str(&text).unwrap();
+        assert!(!kept.check_fabric_restrictions);
+    }
 
     #[test]
     fn sql_library_preferences_default_and_effective_root() {

@@ -159,7 +159,61 @@ pub fn analyze(sql: &str) -> Option<Analysis> {
 /// libSQL unit the driver sends as one statement — since deploying a
 /// definition executes none of its body's DML.
 pub fn analyze_for(db: sqlly_core::DatabaseType, sql: &str) -> Option<Analysis> {
-    analyze_in(Some(db), sql)
+    match reads_as(db, sql) {
+        Language::Sql => analyze_in(Some(db), sql),
+        Language::Kql => analyze_kql(sql),
+        // SQLLY sends a model nothing but queries.
+        Language::Dax => None,
+    }
+}
+
+/// The language a text for some engine is written in.
+enum Language {
+    Sql,
+    Kql,
+    Dax,
+}
+
+fn reads_as(db: sqlly_core::DatabaseType, text: &str) -> Language {
+    if db.is_dax() {
+        Language::Dax
+    } else if db.is_kql() && !sqlly_lang::kql::request::is_tsql(text) {
+        Language::Kql
+    } else {
+        Language::Sql
+    }
+}
+
+/// [`analyze_for`] for KQL. Its commands have no SQL verb to name, except
+/// `.delete`, which like a SQL DELETE takes every row without a `where`.
+/// Stopping a running operation changes no data.
+fn analyze_kql(text: &str) -> Option<Analysis> {
+    use sqlly_intel::query::safety::kusto::{KustoAccess, non_read_statements};
+    let changes: Vec<_> = non_read_statements(text)
+        .into_iter()
+        .filter(|found| found.access == KustoAccess::Write)
+        .collect();
+    let first = changes.first()?;
+    Some(Analysis {
+        ambiguity: first.is_unclear().then(|| first.reason.to_string()),
+        statements: changes
+            .iter()
+            .filter(|found| found.name == ".delete")
+            .map(|found| StatementFinding {
+                change_type: ChangeType::Delete,
+                has_where_clause: sqlly_lang::kql::lexer::lex(&text[found.start..found.end])
+                    .iter()
+                    .any(|token| {
+                        !token.kind.is_trivia()
+                            && matches!(
+                                &text[found.start + token.start..found.start + token.end],
+                                "where" | "filter"
+                            )
+                    }),
+            })
+            .collect(),
+        always_confirm: false,
+    })
 }
 
 fn analyze_in(db: Option<sqlly_core::DatabaseType>, sql: &str) -> Option<Analysis> {
@@ -237,17 +291,32 @@ fn review_views(
     }
 }
 
-/// Strict classifier for the "anything other than a SELECT" gates (production
-/// read-only, notebook write detection), for an unknown engine: `true` if any
+/// [`contains_non_select_statement_for`] for an unknown engine: `true` if any
 /// statement, under any engine's reading, is not a read-only SELECT.
-pub fn contains_non_select_statement(sql: &str) -> bool {
+#[cfg(test)]
+fn contains_non_select_statement(sql: &str) -> bool {
     non_select_in(None, sql)
 }
 
-/// [`contains_non_select_statement`] for text bound for `db`. An ambiguous
-/// batch counts as non-SELECT (fail closed).
+/// Strict classifier for the "anything other than a SELECT" gate of
+/// production connections: `true` if any statement in text bound for `db` is
+/// not a read-only SELECT. An ambiguous batch counts as non-SELECT (fail
+/// closed).
 pub fn contains_non_select_statement_for(db: sqlly_core::DatabaseType, sql: &str) -> bool {
-    non_select_in(Some(db), sql)
+    use sqlly_intel::query::safety::{dax, kusto};
+    match reads_as(db, sql) {
+        Language::Sql => non_select_in(Some(db), sql),
+        Language::Kql => kusto::first_non_read(sql).is_some(),
+        Language::Dax => dax::first_non_query(sql).is_some(),
+    }
+}
+
+/// Whether text bound for `db` may be sent again without asking: every
+/// statement in it is a SELECT, and no word in it changes anything, also not
+/// one that follows without a `;`.
+pub(crate) fn certainly_only_reads(db: sqlly_core::DatabaseType, sql: &str) -> bool {
+    !contains_non_select_statement_for(db, sql)
+        && sqlly_intel::query::safety::classify_select_only_for(db, sql).select_only
 }
 
 fn non_select_in(db: Option<sqlly_core::DatabaseType>, sql: &str) -> bool {
@@ -350,35 +419,17 @@ impl SafetyFeatures {
             safety.require_ai_review_for_data_changes |= entity.require_ai_review_for_data_changes;
             safety.require_approved_changes |= entity.require_approved_changes;
         };
-        if let Some(client) = profile
-            .client
-            .as_deref()
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            && let Some(e) = store
-                .clients()
-                .into_iter()
-                .find(|e| e.name.eq_ignore_ascii_case(client))
+        let (client, project) = store.group_names(profile);
+        for (_, handed_down) in
+            store.inherited_rules(client.as_deref(), project.as_deref(), profile.environment)
         {
-            fold(&e.safety);
+            fold(&handed_down);
         }
-        if let Some(project) = profile
-            .project
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            && let Some(e) = store
-                .projects()
-                .into_iter()
-                .find(|e| e.name.eq_ignore_ascii_case(project))
-        {
-            fold(&e.safety);
-        }
-        let environments = store.environments();
-        if let Some(e) = profile.environment.find_entity(&environments, |e| &e.name) {
-            fold(&e.safety);
-        }
-        safety.is_production = profile.production_override.unwrap_or(safety.is_production);
+        // Rules that are unknown may be any.
+        let unknown = !store.unknown_groups(profile).is_empty();
+        safety.only_allow_select |= unknown;
+        safety.is_production |= unknown;
+        safety.is_production = profile.counts_as_production(safety.is_production);
         safety
     }
 
@@ -467,6 +518,16 @@ pub fn rolls_back(profile: &ConnectionProfile) -> bool {
         || current_rules(profile).is_some_and(|rules| rules.use_outer_transaction_rollback_scope)
 }
 
+/// Why `profile` allows SELECT only when its client or project has no entry.
+pub fn unknown_group_refusal(
+    profile: &ConnectionProfile,
+    store: &crate::connection::ConnectionStore,
+) -> Option<String> {
+    let names = store.unknown_groups(profile).join(", ");
+    let args = [("names", names.as_str())];
+    (!names.is_empty()).then(|| crate::localization::format("shell.execute.unknown_group", &args))
+}
+
 /// Why a write that goes straight to `profile` is refused: it allows SELECT
 /// only, takes changes only through an approved request, or is gone.
 pub fn direct_write_refusal(profile: &ConnectionProfile) -> Option<String> {
@@ -474,6 +535,10 @@ pub fn direct_write_refusal(profile: &ConnectionProfile) -> Option<String> {
         Some(crate::localization::text(
             "results.data_transfer.target_gone",
         ))
+    } else if let Some(reason) =
+        unknown_group_refusal(profile, crate::connection::ConnectionStore::global())
+    {
+        Some(reason)
     } else if allows_select_only(profile) {
         Some(crate::localization::text("shell.transactions.select_only"))
     } else {
@@ -487,6 +552,33 @@ pub fn direct_write_refusal(profile: &ConnectionProfile) -> Option<String> {
 pub fn with_write_rules(mut profile: ConnectionProfile) -> ConnectionProfile {
     profile.block_all_but_select = allows_select_only(&profile);
     profile.require_approved_changes = requires_approved_changes(&profile);
+    profile
+}
+
+/// `profile` carrying the write rules it has now, its own as saved and those
+/// of its client, project and environment. For a tool that keeps a profile
+/// while it is open and sends changes without the editor's run path. Production
+/// is locked there: a timed unlock counts for query tabs only. A connection
+/// that is gone or leads elsewhere by now allows SELECT only.
+pub fn with_current_write_rules(
+    mut profile: ConnectionProfile,
+    store: &crate::connection::ConnectionStore,
+) -> ConnectionProfile {
+    let mut sources = vec![profile.clone()];
+    match store.current(&profile) {
+        Some(current) => sources.push(current),
+        None => profile.block_all_but_select = true,
+    }
+    for source in sources {
+        let rules = SafetyFeatures::effective_for_profile(&source, store);
+        profile.block_all_but_select |= rules.only_allow_select
+            || rules
+                .production_guard()
+                .forces_select_only(None, sqlly_intel::query::safety::Instant::now());
+        profile.require_approved_changes |= rules.require_approved_changes;
+        profile.auto_wrap_rollback |= rules.use_outer_transaction_rollback_scope;
+        profile.enforce_read_only |= source.enforce_read_only;
+    }
     profile
 }
 
@@ -1902,6 +1994,61 @@ mod tests {
     }
 
     #[test]
+    fn an_open_tool_follows_rules_set_later_and_those_of_its_client() {
+        use crate::connection::{ClientEntity, ConnectionStore, SafetyFeatures as Saved};
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConnectionStore::from_path(dir.path().join("c.json"));
+        let mut open = profile();
+        open.client = Some("Acme".into());
+        let client = |safety| ClientEntity {
+            id: uuid::Uuid::from_u128(7),
+            name: "Acme".into(),
+            color_hex: None,
+            image_path: None,
+            safety,
+        };
+        store.add(open.clone());
+        store.upsert_client(client(Saved::default()));
+        let now = |store: &ConnectionStore| with_current_write_rules(open.clone(), store);
+        assert!(!now(&store).selects_only());
+
+        store.upsert_client(client(Saved {
+            require_approved_changes: true,
+            ..Saved::default()
+        }));
+        assert!(now(&store).require_approved_changes);
+        store.upsert_client(client(Saved {
+            only_allow_select: true,
+            ..Saved::default()
+        }));
+        assert!(now(&store).block_all_but_select);
+        store.upsert_client(client(Saved {
+            is_production: true,
+            ..Saved::default()
+        }));
+        assert!(now(&store).block_all_but_select);
+        store.upsert_client(client(Saved {
+            use_outer_transaction_rollback_scope: true,
+            ..Saved::default()
+        }));
+        assert!(now(&store).auto_wrap_rollback && !now(&store).selects_only());
+        store.upsert_client(client(Saved::default()));
+
+        // Turned on in the connection itself while the tool was open.
+        let mut edited = open.clone();
+        edited.require_approved_changes = true;
+        store.update(open.id.0, edited);
+        assert!(now(&store).require_approved_changes);
+
+        let mut moved = open.clone();
+        moved.server = "elsewhere".into();
+        store.update(open.id.0, moved);
+        assert!(now(&store).block_all_but_select);
+        store.update(open.id.0, open.clone());
+        assert!(!now(&store).selects_only());
+    }
+
+    #[test]
     fn redis_flush_confirms_whatever_the_permissive_settings_say() {
         use sqlly_intel::query::safety::ProductionDecision::NotProduction;
         let wholesale = analyze_redis("GET a\nFLUSHALL").expect("writes");
@@ -2133,6 +2280,30 @@ mod tests {
         assert!(contains_non_select_statement(
             "WITH c AS (SELECT 1) DELETE FROM t"
         ));
+    }
+
+    #[test]
+    fn only_text_without_any_change_is_sent_again() {
+        for (sql, reads) in [
+            ("SELECT id, a FROM t", true),
+            ("SELECT id, a FROM t;\nSELECT 1", true),
+            ("WITH c AS (SELECT 1 AS a) SELECT a FROM c", true),
+            ("SELECT id AS [delete] FROM t -- update", true),
+            ("SELECT id, a FROM t\nDELETE FROM log WHERE id = 1", false),
+            (
+                "SELECT id, a FROM t UPDATE log SET a = 1 WHERE id = 1",
+                false,
+            ),
+            ("SELECT id, a FROM t\nEXEC clean_up", false),
+            ("SELECT id, a FROM t\nGO\nTRUNCATE TABLE log", false),
+            ("SELECT id, a INTO copy FROM t", false),
+            ("INSERT INTO log VALUES (1); SELECT id, a FROM t", false),
+            ("EXEC read_all", false),
+            ("", false),
+        ] {
+            let db = sqlly_core::DatabaseType::SqlServer;
+            assert_eq!(certainly_only_reads(db, sql), reads, "{sql}");
+        }
     }
 
     #[test]
@@ -2789,5 +2960,50 @@ mod redis_validation_tests {
         assert_eq!(found[0].start_byte, "HGET user:1001 \n".len());
         // With the caret on the blocking line, it is spared too.
         assert!(redis_background_diagnostics(text, 2).is_empty());
+    }
+
+    /// KQL and DAX are no SQL: reading them as SQL refused every query on a
+    /// production connection and let every Kusto command run unasked.
+    #[test]
+    fn kql_and_dax_are_read_by_their_own_rules() {
+        use crate::mutation_review::{ChangeType, analyze_for, contains_non_select_statement_for};
+        use sqlly_core::DatabaseType::{AnalysisServices, Kusto};
+        for query in [
+            "Events | take 2",
+            "// don't stop here\nEvents | where Kind == 'delete' | project update",
+            "let limit = 5;\nEvents | take limit",
+            ".show tables",
+            "--\nselect * from Events",
+        ] {
+            assert!(!contains_non_select_statement_for(Kusto, query), "{query}");
+            assert_eq!(analyze_for(Kusto, query), None, "{query}");
+        }
+        for change in [
+            ".drop table Events",
+            ".set-or-append Events <| Requests | take 1",
+            ".clear table Events data",
+        ] {
+            assert!(contains_non_select_statement_for(Kusto, change), "{change}");
+            let analysis = analyze_for(Kusto, change).expect(change);
+            assert_eq!(
+                analysis.bottom_line(),
+                crate::localization::text("results.mutation_review.data_changes")
+            );
+            assert!(!analysis.has_dangerous_unbounded_change(), "{change}");
+        }
+        let stop = ".cancel query 'a'";
+        assert!(contains_non_select_statement_for(Kusto, stop));
+        assert_eq!(analyze_for(Kusto, stop), None);
+
+        for (records, all) in [("Events", true), ("Events | where Day < ago(1d)", false)] {
+            let analysis =
+                analyze_for(Kusto, &format!(".delete table Events records <| {records}")).unwrap();
+            assert_eq!(analysis.change_types(), [ChangeType::Delete]);
+            assert_eq!(analysis.has_dangerous_unbounded_change(), all, "{records}");
+        }
+
+        let query = "EVALUATE FILTER(Sales, Sales[Kind] = \"delete\")";
+        assert!(!contains_non_select_statement_for(AnalysisServices, query));
+        assert_eq!(analyze_for(AnalysisServices, query), None);
     }
 }

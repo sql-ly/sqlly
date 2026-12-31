@@ -57,6 +57,9 @@ pub struct ParsedConnectionUrl {
     /// Oracle URLs only: the role, proxy user, wallet and other options the
     /// query string carried.
     pub oracle_options: Option<crate::oracle_tns::OracleConnectionOptions>,
+    /// Analysis Services connection strings only: whose view of the model to
+    /// ask for.
+    pub semantic_model: Option<crate::SemanticModelSettings>,
     /// Remaining query/option pairs the form does not model, for the status line.
     pub extra_options: Vec<(String, String)>,
 }
@@ -87,6 +90,7 @@ impl std::fmt::Debug for ParsedConnectionUrl {
             .field("warehouse", &self.warehouse)
             .field("warehouse_auth", &self.warehouse_auth)
             .field("oracle_options", &self.oracle_options)
+            .field("semantic_model", &self.semantic_model)
             .field("extra_options", &self.extra_options)
             .finish()
     }
@@ -104,6 +108,23 @@ pub enum ParseUrlError {
     InvalidPort(String),
     #[error("invalid URL: {0}")]
     Url(String),
+    /// A semantic model option that decides which rows come back and has no
+    /// place in a connection.
+    #[error(
+        "SQLLY cannot apply {0}=, and without it you could see rows it was meant to hide. Remove it to connect without it"
+    )]
+    ModelViewOption(String),
+    /// The same, spelled almost like one that is kept.
+    #[error("{option}= is not a setting for semantic models; did you mean {suggestion}=?")]
+    ModelOptionMisspelled {
+        option: String,
+        suggestion: &'static str,
+    },
+    /// A semantic model option that decides who signs in.
+    #[error(
+        "SQLLY cannot sign in with {0}= here, and another sign-in could see different rows. Remove it and choose a sign-in in SQLLY"
+    )]
+    ModelSignInOption(String),
 }
 
 impl ParseUrlError {
@@ -132,6 +153,22 @@ impl ParseUrlError {
                 self.to_string(),
             )
             .with_arg("detail", detail),
+            Self::ModelViewOption(option) => DisplayMessage::new(
+                "services.connection_url.errors.model_view_option",
+                self.to_string(),
+            )
+            .with_arg("option", option),
+            Self::ModelOptionMisspelled { option, suggestion } => DisplayMessage::new(
+                "services.connection_url.errors.model_option_misspelled",
+                self.to_string(),
+            )
+            .with_arg("option", option)
+            .with_arg("suggestion", *suggestion),
+            Self::ModelSignInOption(option) => DisplayMessage::new(
+                "services.connection_url.errors.model_sign_in_option",
+                self.to_string(),
+            )
+            .with_arg("option", option),
         }
     }
 }
@@ -155,6 +192,22 @@ pub fn parse_connection_url(input: &str) -> Result<ParsedConnectionUrl, ParseUrl
 
     if !is_jdbc && let Some(parsed) = parse_kusto_value(working) {
         return Ok(parsed);
+    }
+
+    if !is_jdbc && let Some(parsed) = parse_semantic_model_value(working) {
+        return parsed;
+    }
+    // Any engine that took this would keep a password in the address and
+    // drop the roles.
+    if let Some((address, _)) = working.split_once(';')
+        && address.contains("://")
+        && !address.contains('=')
+        && crate::semantic_model_endpoint::is_semantic_model_address(address)
+    {
+        return Err(ParseUrlError::Url(
+            "settings follow the address; paste the whole connection string, starting with Data Source="
+                .to_string(),
+        ));
     }
 
     if is_ado_net(working) {
@@ -493,6 +546,56 @@ fn parse_kusto_value(input: &str) -> Option<ParsedConnectionUrl> {
     })
 }
 
+/// A Power BI workspace or semantic model address, or the address of an
+/// Analysis Services `msmdpump.dll`, alone or in a connection string. Only
+/// what can mean nothing else is claimed. An option that decides whose rows
+/// come back is kept or refuses the string; the rest are listed as ignored.
+fn parse_semantic_model_value(input: &str) -> Option<Result<ParsedConnectionUrl, ParseUrlError>> {
+    use crate::semantic_model_endpoint::{
+        PastedModel, SemanticModelEndpoint, is_semantic_model_address,
+    };
+    let pasted = PastedModel::read(input);
+    if !is_semantic_model_address(input) && !pasted.names_a_model {
+        return None;
+    }
+    if let Some(refused) = pasted.refused {
+        return Some(Err(refused));
+    }
+    let endpoint = match pasted.endpoint() {
+        Ok(endpoint) => endpoint,
+        Err(error) => return Some(Err(ParseUrlError::Url(error.to_string()))),
+    };
+    let server = match &endpoint {
+        SemanticModelEndpoint::Xmla { url, .. } => url.clone(),
+        SemanticModelEndpoint::PowerBi { .. } => pasted.address.clone(),
+    };
+    let port = if server.starts_with("http://") {
+        80
+    } else {
+        443
+    };
+    let port = url::Url::parse(&server)
+        .ok()
+        .and_then(|url| url.port())
+        .unwrap_or(port);
+    Some(Ok(ParsedConnectionUrl {
+        engine: DatabaseType::AnalysisServices,
+        server,
+        port: Some(port),
+        database: endpoint.catalog().map(str::to_string),
+        username: pasted.username,
+        password: pasted.password,
+        semantic_model: pasted.settings,
+        // Names only: an unknown key may hold a secret.
+        extra_options: pasted
+            .ignored
+            .into_iter()
+            .map(|key| (key, String::new()))
+            .collect(),
+        ..Default::default()
+    }))
+}
+
 fn engine_from_scheme(scheme: &str) -> Result<DatabaseType, ParseUrlError> {
     match scheme.to_ascii_lowercase().as_str() {
         "postgres" | "postgresql" => Ok(DatabaseType::Postgres),
@@ -785,6 +888,12 @@ pub(crate) fn apply_option_pairs(
                 || key_lower == "ssl"
             {
                 parsed.encrypt = Some(b);
+                if is_sqlserver
+                    && key_lower == "encrypt"
+                    && value.trim().eq_ignore_ascii_case("strict")
+                {
+                    parsed.tls_direct = Some(true);
+                }
                 if let Some(mode) = parse_tls_mode_value(&value) {
                     parsed.tls_mode = Some(mode);
                 }
@@ -1147,7 +1256,12 @@ fn parse_jdbc_sqlserver(remainder: &str) -> Result<ParsedConnectionUrl, ParseUrl
                         parsed.integrated_security = true;
                     }
                 }
-                "encrypt" => parsed.encrypt = Some(parse_bool_value(value)),
+                "encrypt" => {
+                    parsed.encrypt = Some(parse_bool_value(value));
+                    if value.trim().eq_ignore_ascii_case("strict") {
+                        parsed.tls_direct = Some(true);
+                    }
+                }
                 "trustservercertificate" => {
                     parsed.trust_server_certificate = Some(parse_bool_value(value));
                 }
@@ -1262,6 +1376,8 @@ fn parse_ado_net(input: &str) -> Result<ParsedConnectionUrl, ParseUrlError> {
     let mut encrypt = None::<bool>;
     let mut trust = None::<bool>;
     let mut integrated = false;
+    // `Encrypt=Strict` is TDS 8.0: TLS before the first TDS message.
+    let mut strict = false;
     let mut engine = DatabaseType::SqlServer;
     let mut extra = Vec::new();
 
@@ -1285,7 +1401,10 @@ fn parse_ado_net(input: &str) -> Result<ParsedConnectionUrl, ParseUrlError> {
             "database" | "initial catalog" => database = Some(value),
             "user id" | "uid" | "user" | "username" => username = Some(value),
             "password" | "pwd" => password = Some(value),
-            "encrypt" => encrypt = Some(parse_bool_value(&value)),
+            "encrypt" => {
+                encrypt = Some(parse_bool_value(&value));
+                strict = value.trim().eq_ignore_ascii_case("strict");
+            }
             "trustservercertificate" | "trust server certificate" => {
                 trust = Some(parse_bool_value(&value));
             }
@@ -1314,6 +1433,7 @@ fn parse_ado_net(input: &str) -> Result<ParsedConnectionUrl, ParseUrlError> {
         tls_client_key_file: None,
         integrated_security: integrated,
         extra_options: extra,
+        tls_direct: strict.then_some(true),
         ..Default::default()
     })
 }
@@ -1321,6 +1441,65 @@ fn parse_ado_net(input: &str) -> Result<ParsedConnectionUrl, ParseUrlError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encrypt_strict_asks_for_tds_8() {
+        let parse = |encrypt: &str| {
+            parse_connection_url(&format!(
+                "Server=sql.example;Database=Sales;Encrypt={encrypt}"
+            ))
+            .unwrap()
+        };
+        let strict = parse("Strict");
+        assert_eq!(strict.encrypt, Some(true));
+        assert_eq!(strict.tls_direct, Some(true));
+        assert_eq!(parse("True").tls_direct, None);
+
+        let url = |scheme: &str, encrypt: &str| {
+            parse_connection_url(&format!(
+                "{scheme}://sa@sql.example/Sales?encrypt={encrypt}"
+            ))
+            .unwrap()
+        };
+        let strict = url("sqlserver", "strict");
+        assert_eq!(strict.encrypt, Some(true));
+        assert_eq!(strict.tls_direct, Some(true));
+        assert_eq!(url("sqlserver", "true").tls_direct, None);
+        assert_eq!(url("postgres", "strict").tls_direct, None);
+    }
+
+    #[test]
+    fn semantic_model_addresses_are_recognized() {
+        let parsed = parse_connection_url(
+            "Data Source=powerbi://api.powerbi.com/v1.0/myorg/Sales Team;Initial Catalog=Adventure Works",
+        )
+        .unwrap();
+        assert_eq!(parsed.engine, DatabaseType::AnalysisServices);
+        assert_eq!(
+            parsed.server,
+            "powerbi://api.powerbi.com/v1.0/myorg/Sales Team"
+        );
+        assert_eq!(parsed.database.as_deref(), Some("Adventure Works"));
+        let parsed = parse_connection_url("http://ssas01:8081/olap/msmdpump.dll").unwrap();
+        assert_eq!(parsed.engine, DatabaseType::AnalysisServices);
+        assert_eq!(parsed.port, Some(8081));
+        let parsed = parse_connection_url(
+            "Provider=MSOLAP;Data Source=https://bi/olap/msmdpump.dll;Initial Catalog=Sales;Roles=\"Reader,West\";EffectiveUserName=ann@example.com;User ID=u;Password=\"p;w\";Timeout=9",
+        )
+        .unwrap();
+        assert_eq!(parsed.server, "https://bi/olap/msmdpump.dll");
+        assert_eq!(parsed.database.as_deref(), Some("Sales"));
+        assert_eq!(parsed.username.as_deref(), Some("u"));
+        assert_eq!(parsed.password.as_deref(), Some("p;w"));
+        assert_eq!(
+            parsed.semantic_model,
+            crate::SemanticModelSettings::from_text("Reader,West", "ann@example.com")
+        );
+        assert_eq!(parsed.extra_options, [("timeout".into(), String::new())]);
+        // Other web addresses keep their meaning.
+        let parsed = parse_connection_url("https://my-db.turso.io").unwrap();
+        assert_eq!(parsed.engine, DatabaseType::LibSql);
+    }
 
     #[test]
     fn kusto_cluster_uris_and_connection_strings_parse_as_kusto() {
@@ -2239,5 +2418,136 @@ mod tests {
         // Other engines still take the first host only.
         let pg = parse_connection_url("postgres://h1:5432,h2:5433/db").unwrap();
         assert_eq!(pg.server, "h1");
+    }
+
+    /// An address with half a connection string behind it names roles that
+    /// would be lost, so no engine may claim it.
+    #[test]
+    fn a_semantic_model_address_with_a_tail_is_refused() {
+        for bad in [
+            "https://bi/olap/msmdpump.dll;Password=hunter2;Roles=West",
+            "powerbi://api.powerbi.com/v1.0/myorg/Sales;Password=hunter2;Roles=West",
+        ] {
+            let error = parse_connection_url(bad).expect_err(bad);
+            assert!(!format!("{error} {error:?}").contains("hunter2"), "{error}");
+        }
+    }
+
+    /// An option that decides whose rows come back is never left out quietly.
+    #[test]
+    fn a_model_option_that_cannot_be_kept_refuses_the_string() {
+        const HTTP: &str = "Data Source=https://bi.example/olap/msmdpump.dll;Initial Catalog=M";
+        const CLOUD: &str = "Data Source=powerbi://api.powerbi.com/v1.0/myorg/W;Initial Catalog=M";
+        for (base, option, says) in [
+            (HTTP, "Role=West", "did you mean Roles=?"),
+            (HTTP, "role = West", "did you mean Roles=?"),
+            (HTTP, "Role Name=West", "did you mean Roles=?"),
+            (
+                HTTP,
+                "Effective User=ann",
+                "did you mean EffectiveUserName=?",
+            ),
+            // Only the two spellings the client libraries read.
+            (
+                HTTP,
+                "Effective Username=ann",
+                "did you mean EffectiveUserName=?",
+            ),
+            (
+                HTTP,
+                "Effective_User_Name=ann",
+                "did you mean EffectiveUserName=?",
+            ),
+            (HTTP, "CustomData=ann", "CustomData="),
+            (HTTP, "Custom_Data=\"ann\"", "CustomData="),
+            // An empty list means "no role at all" to the server.
+            (HTTP, "Roles=", "Roles="),
+            (HTTP, "Roles=' '", "Roles="),
+            (HTTP, "Default MDX Visual Mode=1", "VisualMode="),
+            (HTTP, "VisualMode=1", "VisualMode="),
+            (HTTP, "Integrated Security=SSPI", "Integrated Security="),
+            (HTTP, "SSPI=Kerberos", "SSPI="),
+            (
+                HTTP,
+                "Impersonation Level=Anonymous",
+                "Impersonation Level=",
+            ),
+            (HTTP, "Identity Mode=CurrentUser", "Identity Mode="),
+            (HTTP, "AccessToken=hunter2", "AccessToken="),
+            (CLOUD, "Role=West", "did you mean Roles=?"),
+            (CLOUD, "CustomData=ann", "CustomData="),
+            (CLOUD, "User ID=app:1@t;Password=hunter2", "User ID="),
+            (CLOUD, "Password=hunter2", "Password="),
+            (CLOUD, "Integrated Security=SSPI", "Integrated Security="),
+        ] {
+            let text = format!("{base};{option};Timeout=9");
+            let error = parse_connection_url(&text).expect_err(&text).to_string();
+            assert!(error.contains(says), "{text}: {error}");
+            assert!(!error.contains("hunter2"), "{error}");
+        }
+        // An unclosed quote in one setting hides the next.
+        for hidden in [
+            "Application Name=Bob's;Roles=West",
+            "Extended Properties=\"Roles=West;Timeout=1\"",
+            "Extended Properties=\"Roles=West\"",
+            "Extended Properties=Roles=West",
+            "Extended_Properties='EffectiveUserName=ann'",
+        ] {
+            let text = format!("{HTTP};{hidden}");
+            assert!(parse_connection_url(&text).is_err(), "{text}");
+        }
+        // A string that is for a model stays one, whatever its address says.
+        for text in [
+            "Data Source=ssas01;Initial Catalog=M;Roles=West",
+            "Provider=MSOLAP.8;Data Source=ssas01;Role=West",
+            "Data Source=asazure://west.asazure.windows.net/s;CustomData=x",
+            "Data Source=pbiazure://api.powerbi.com;EffectiveUserName=ann",
+            "Data Source=https://bi.example/olap;Role=West",
+            "Data_Source=https://bi.example/olap/msmdpump.dll;Role=West",
+        ] {
+            assert!(parse_connection_url(text).is_err(), "{text}");
+        }
+        let parsed =
+            parse_connection_url("Data Source=https://bi.example/olap;Roles=West").unwrap();
+        assert_eq!(parsed.engine, DatabaseType::AnalysisServices);
+        assert_eq!(
+            parsed.semantic_model,
+            crate::SemanticModelSettings::from_text("West", "")
+        );
+        // What Excel and Power BI write, and settings that name nobody.
+        for (base, harmless) in [
+            (
+                CLOUD,
+                "Provider=MSOLAP.8;Integrated Security=ClaimsToken;Persist Security Info=True;MDX Compatibility=1;Safety Options=2;MDX Missing Member Mode=Error;Identity Provider=https://login.microsoftonline.com/common;Update Isolation Level=2",
+            ),
+            (CLOUD, "User ID=;Password="),
+            (HTTP, "Integrated Security=Basic;User ID=u;Password=p"),
+            (
+                HTTP,
+                "VisualMode=0;Cube=Sales;Application Name=x;EffectiveUserName=",
+            ),
+        ] {
+            let text = format!("{base};{harmless}");
+            let parsed = parse_connection_url(&text).expect(&text);
+            assert_eq!(parsed.engine, DatabaseType::AnalysisServices);
+            assert_eq!(parsed.semantic_model, None);
+        }
+        // As Excel's connection properties show it, and with a stray `;`.
+        for start in ["OLEDB;Provider=MSOLAP.8;", "oledb; ", ";"] {
+            let text = format!("{start}{HTTP};Roles=West");
+            let parsed = parse_connection_url(&text).expect(&text);
+            assert_eq!(parsed.engine, DatabaseType::AnalysisServices, "{text}");
+            assert!(parsed.semantic_model.is_some(), "{text}");
+            let text = format!("{start}{HTTP};CustomData=x");
+            assert!(parse_connection_url(&text).is_err(), "{text}");
+            assert!(
+                crate::SemanticModelEndpoint::parse(&text).is_err(),
+                "{text}"
+            );
+        }
+        // Other engines keep their own `Role`.
+        let sql =
+            parse_connection_url("Server=db1;Database=d;Role=x;User Id=u;Password=p").unwrap();
+        assert_eq!(sql.engine, DatabaseType::SqlServer);
     }
 }

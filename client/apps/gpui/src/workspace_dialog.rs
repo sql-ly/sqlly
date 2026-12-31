@@ -20,9 +20,20 @@ pub enum WorkspaceDialogMode {
 pub enum WorkspaceDialogEvent {
     Save(String),
     Open(String),
-    Rename { id: String, name: String },
-    Duplicate { id: String, name: String },
+    Rename {
+        id: String,
+        name: String,
+    },
+    Duplicate {
+        id: String,
+        name: String,
+    },
     Delete(String),
+    /// Write the open tabs, their connections and the library to a file.
+    #[cfg(not(target_arch = "wasm32"))]
+    ExportFile,
+    #[cfg(not(target_arch = "wasm32"))]
+    ImportFile,
     Close,
 }
 
@@ -205,6 +216,31 @@ impl Render for WorkspaceDialog {
             .children(rows);
 
         let mut buttons: Vec<gpui::AnyElement> = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.mode == WorkspaceDialogMode::Manage {
+                buttons.push(
+                    Button::new("workspace-import-file")
+                        .label(crate::localization::text(
+                            "workspace.dialog.import_file_button",
+                        ))
+                        .on_click(cx.listener(|_this, _, _window, cx| {
+                            cx.emit(WorkspaceDialogEvent::ImportFile);
+                        }))
+                        .into_any_element(),
+                );
+            }
+            buttons.push(
+                Button::new("workspace-export-file")
+                    .label(crate::localization::text(
+                        "workspace.dialog.export_file_button",
+                    ))
+                    .on_click(cx.listener(|_this, _, _window, cx| {
+                        cx.emit(WorkspaceDialogEvent::ExportFile);
+                    }))
+                    .into_any_element(),
+            );
+        }
         match self.mode {
             WorkspaceDialogMode::SaveAs => {
                 buttons.push(

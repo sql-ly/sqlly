@@ -8,6 +8,7 @@ pub mod azure;
 pub mod azure_arc;
 pub mod azure_arc_reach;
 pub mod azure_discovery;
+pub mod entra_credential;
 pub mod error;
 pub mod permissions;
 pub mod provider;

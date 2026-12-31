@@ -11,11 +11,13 @@ use sqlly_ai::catalog::{
     SearchFilter, SourceKind, SqlGenerationOptions, SqlGenerationResult, SqlReviewReport,
     SqlValidationOptions, SqlValidationResult, SqliteVectorStore, StubEmbeddingProvider,
     StubLlmProvider, SyncCoverage, SyncReport, ask_with_purpose, ask_with_purpose_focused,
-    build_ai_cache, build_embedding_cache, find_join_paths_with_options, generate_sql, review_sql,
+    build_ai_cache, build_embedding_cache, find_join_paths_with_options, review_sql,
     search_store_objects_hybrid, summarize_query, validate_sql,
 };
 use sqlly_core::{ConnectionProfile, StudioError, StudioResult};
 use sqlly_lang::sqlmodel::{Dialect, ModelSnapshot, ObjectBody, ObjectKind, ParamMode};
+
+use crate::fabric_ai::{generate_checked, with_dialect_rules};
 
 /// Port: persistent schema catalog + AI-assisted schema Q&A + SQL generation
 /// and validation. Mirrors the `EngineRequest` catalog surface but returns
@@ -270,6 +272,16 @@ impl DefaultCatalogService {
         tenant: TenantScopePolicy,
     ) -> StudioResult<SqlValidationResult> {
         let store = self.open_store(profile)?;
+        if profile.database_type.is_kql() {
+            return Ok(crate::kql_validation::KqlChecker::new(&store, profile)?
+                .with_tenant_scope(&tenant)
+                .check(sql));
+        }
+        if profile.database_type.is_dax() {
+            return Ok(crate::dax_validation::DaxChecker::new(&store)?
+                .with_tenant_scope(&tenant)
+                .check(sql));
+        }
         let options = validation_options(dialect, profile, tenant);
         validate_sql(&store, sql, &options).map_err(|e| StudioError::Connection(e.to_string()))
     }
@@ -287,11 +299,41 @@ impl DefaultCatalogService {
         tenant: TenantScopePolicy,
     ) -> StudioResult<SqlGenerationResult> {
         let store = self.open_store(profile)?;
-        let options =
-            generation_options(dialect, profile, max_tokens, system, max_attempts, tenant);
-        generate_sql(&store, &self.llm, question, &options)
+        let options = generation_options(
+            dialect,
+            profile,
+            max_tokens,
+            system,
+            max_attempts,
+            tenant.clone(),
+        );
+        self.generate_for_profile(&store, profile, question, &options, &tenant)
             .await
-            .map_err(|e| StudioError::Connection(e.to_string()))
+    }
+
+    /// SQL, KQL on a Kusto connection or DAX on a semantic model, checked
+    /// before it is returned.
+    async fn generate_for_profile(
+        &self,
+        store: &CatalogStore,
+        profile: &ConnectionProfile,
+        question: &str,
+        options: &SqlGenerationOptions,
+        tenant: &TenantScopePolicy,
+    ) -> StudioResult<SqlGenerationResult> {
+        let result = if profile.database_type.is_kql() {
+            let checker =
+                crate::kql_validation::KqlChecker::new(store, profile)?.with_tenant_scope(tenant);
+            let check = |kql: &str| checker.check(kql);
+            sqlly_ai::catalog::generate_kql(store, &self.llm, question, options, &check).await
+        } else if profile.database_type.is_dax() {
+            let checker = crate::dax_validation::DaxChecker::new(store)?.with_tenant_scope(tenant);
+            let check = |dax: &str| checker.check(dax);
+            sqlly_ai::catalog::generate_dax(store, &self.llm, question, options, &check).await
+        } else {
+            generate_checked(store, &self.llm, profile, question, options).await
+        };
+        result.map_err(|e| StudioError::Connection(e.to_string()))
     }
 
     /// Review SQL with explicit tenant policy and token budget (engine wire).
@@ -504,7 +546,7 @@ impl CatalogService for DefaultCatalogService {
             &self.llm,
             question,
             max_tokens.unwrap_or(DEFAULT_CONTEXT_TOKENS),
-            system,
+            with_dialect_rules(profile, system),
             purpose,
         )
         .await
@@ -528,7 +570,7 @@ impl CatalogService for DefaultCatalogService {
             question,
             &focus_keys,
             max_tokens.unwrap_or(DEFAULT_CONTEXT_TOKENS),
-            system,
+            with_dialect_rules(profile, system),
             purpose,
         )
         .await
@@ -636,18 +678,18 @@ impl CatalogService for DefaultCatalogService {
         max_attempts: Option<usize>,
     ) -> StudioResult<SqlGenerationResult> {
         let store = self.open_store(profile)?;
+        let tenant = self.tenant_policy(profile);
         let mut options = generation_options(
             dialect,
             profile,
             max_tokens,
             system,
             max_attempts,
-            self.tenant_policy(profile),
+            tenant.clone(),
         );
         options.focus_object_keys = focus_keys;
-        generate_sql(&store, &self.llm, question, &options)
+        self.generate_for_profile(&store, profile, question, &options, &tenant)
             .await
-            .map_err(|e| StudioError::Connection(e.to_string()))
     }
 
     async fn validate_sql(
@@ -811,7 +853,7 @@ fn generation_options(
     SqlGenerationOptions {
         dialect,
         max_tokens,
-        system,
+        system: with_dialect_rules(profile, system),
         default_database: profile.database.clone(),
         max_attempts,
         require_tenant_filter: !tenant.disabled,
@@ -1127,6 +1169,88 @@ mod tests {
             }),
             "{result:?}"
         );
+    }
+
+    /// Answers with SQL first and then with DAX, and keeps what it was asked.
+    #[derive(Default)]
+    struct SqlThenDax(std::sync::Mutex<Vec<String>>);
+
+    impl SqlThenDax {
+        fn answer(&self, asked: String) -> &'static str {
+            let mut all = self.0.lock().unwrap();
+            all.push(asked);
+            match all.len() {
+                1 => "```sql\nSELECT order_id FROM orders\n```",
+                _ => "```dax\nEVALUATE VALUES('orders'[order_id])\n```",
+            }
+        }
+    }
+
+    #[async_trait]
+    impl sqlly_ai::catalog::LlmProvider for SqlThenDax {
+        async fn complete(
+            &self,
+            request: sqlly_ai::catalog::CompletionRequest,
+        ) -> Result<sqlly_ai::catalog::CompletionResponse, sqlly_ai::catalog::LlmError> {
+            let text = self.answer(format!("{request:?}"));
+            Ok(sqlly_ai::catalog::CompletionResponse::new(text))
+        }
+
+        async fn ask(
+            &self,
+            prompt: sqlly_ai::catalog::LlmPrompt,
+        ) -> Result<sqlly_ai::catalog::LlmResponse, sqlly_ai::catalog::LlmError> {
+            let text = self.answer(format!("{prompt:?}"));
+            Ok(sqlly_ai::catalog::LlmResponse::new(text))
+        }
+
+        fn provider_id(&self) -> &str {
+            "sql-then-dax"
+        }
+    }
+
+    #[tokio::test]
+    async fn on_a_semantic_model_a_question_is_answered_in_dax() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let model = Arc::new(SqlThenDax::default());
+        let service = DefaultCatalogService::from_parts(
+            dir.path().to_path_buf(),
+            model.clone(),
+            Arc::new(StubEmbeddingProvider::new()),
+        );
+        let mut profile = ConnectionProfile::sql_login(
+            "model",
+            "localhost",
+            "u",
+            SecretRef {
+                provider: SecretProvider::InMemory,
+                key: "k".into(),
+            },
+        );
+        profile.database_type = sqlly_core::DatabaseType::AnalysisServices;
+        profile.database = Some("Sales".into());
+        service
+            .sync_catalog(&profile, vec![orders_table()], SyncCoverage::FullSource)
+            .await
+            .expect("sync");
+        let dialect = profile.database_type.family();
+        let made = service
+            .generate_sql(&profile, "the orders", dialect, None, None, None)
+            .await
+            .expect("generate");
+        assert_eq!(made.sql, "EVALUATE VALUES('orders'[order_id])");
+        assert!(made.validation.is_valid, "{:?}", made.validation);
+        let asked = model.0.lock().unwrap().clone();
+        assert_eq!(asked.len(), 2, "SQL is sent back once");
+        assert!(asked[0].contains("Write DAX, never SQL"), "{}", asked[0]);
+        assert!(asked[1].contains("not a DAX query"), "{}", asked[1]);
+        for (text, valid) in [
+            ("EVALUATE 'orders'", true),
+            ("SELECT order_id FROM orders", false),
+        ] {
+            let result = service.validate_sql(&profile, text, dialect).await;
+            assert_eq!(result.expect("validate").is_valid, valid, "{text}");
+        }
     }
 
     struct DelegatingCatalog;

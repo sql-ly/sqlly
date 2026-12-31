@@ -380,6 +380,23 @@ impl PreferencesWindow {
                 "settings.results.json_edit_storage.hint",
             )),
             self.section_header(&crate::localization::text(
+                "settings.results.section_header.fabric",
+            )),
+            self.checkbox(
+                "check_fabric_restrictions",
+                &crate::localization::text("settings.results.checkbox.check_fabric_restrictions"),
+                rf.check_fabric_restrictions,
+                cx,
+                |this, cx| {
+                    this.set_rf_field(cx, |r| {
+                        r.check_fabric_restrictions = !r.check_fabric_restrictions;
+                    })
+                },
+            ),
+            self.hint(&crate::localization::text(
+                "settings.results.hint.check_fabric_restrictions",
+            )),
+            self.section_header(&crate::localization::text(
                 "settings.results.section_header.filtering",
             )),
             self.checkbox(

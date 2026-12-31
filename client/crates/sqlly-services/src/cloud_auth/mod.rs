@@ -5,6 +5,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 pub mod aws;
+pub mod azure;
 pub mod bigquery;
 pub mod databricks;
 pub mod gcp;

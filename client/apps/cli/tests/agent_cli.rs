@@ -708,6 +708,76 @@ fn access_review_goes_through_the_tunnel_or_not_at_all() {
     assert!(written.contains("127.0.0.1:1 via ssh 127.0.0.1:1"));
 }
 
+/// A password that would cross the network readable is said before it does,
+/// and never in the output a script reads.
+#[test]
+fn a_readable_analysis_services_password_is_warned_about() {
+    let dir = std::env::temp_dir().join(format!("sqlly-dax-plain-{}", uuid::Uuid::new_v4()));
+    let store = dir.join("connections.json");
+    let model = |name: &str, server: &str| {
+        let mut profile = ConnectionProfile::sql_login(
+            name,
+            server,
+            "ann",
+            sqlly_core::SecretRef::empty_in_memory(),
+        );
+        profile.database_type = sqlly_core::DatabaseType::AnalysisServices;
+        profile.database = Some("Sales".into());
+        profile
+    };
+    // `.invalid` never resolves, and nothing listens on port 1.
+    write_store(
+        &store,
+        &[
+            model("plain", "http://bi.invalid/olap/msmdpump.dll"),
+            model("local", "http://127.0.0.1:1/olap/msmdpump.dll"),
+        ],
+    );
+    let store_path = store.to_string_lossy().to_string();
+    let env = [("SQLLY_CONNECTIONS_FILE", store_path.as_str())];
+    let warned = |name: &str| {
+        let (_, stdout, stderr) = run(&["--json", "query", name, "--sql", "EVALUATE A"], &env);
+        assert!(!stdout.contains("not encrypted"), "{stdout}");
+        stderr.matches("not encrypted").count()
+    };
+    let counts = ["plain", "local"].map(warned);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(counts, [1, 0]);
+}
+
+/// A connection from the environment that would show more than it names is
+/// not used at all.
+#[test]
+fn a_misspelled_role_in_the_environment_is_refused() {
+    let dir = std::env::temp_dir().join(format!("sqlly-dax-role-{}", uuid::Uuid::new_v4()));
+    let store = dir.join("connections.json");
+    write_store(&store, &[]);
+    let store_path = store.to_string_lossy().to_string();
+    for (option, says) in [
+        ("Role=West", "did you mean Roles=?"),
+        ("CustomData=ann", "CustomData="),
+    ] {
+        let model = format!(
+            "Data Source=http://127.0.0.1:1/olap/msmdpump.dll;Initial Catalog=M;User ID=u;Password=hunter2;{option}"
+        );
+        let (code, stdout, stderr) = run(
+            &["query", "BI", "--sql", "EVALUATE A"],
+            &[
+                ("SQLLY_CONNECTIONS_FILE", store_path.as_str()),
+                ("SQLLY_CONNECTION_BI", model.as_str()),
+            ],
+        );
+        assert_ne!(code, 0, "{stdout}");
+        assert!(stderr.contains(says), "{stderr}");
+        assert!(
+            !stderr.contains("cannot reach"),
+            "nothing was contacted: {stderr}"
+        );
+        assert!(!stderr.contains("hunter2"), "{stderr}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A saved "always roll back", on the connection or handed down to it.
 struct RollbackStore {
     dir: tempfile::TempDir,

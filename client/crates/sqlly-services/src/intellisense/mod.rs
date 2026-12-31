@@ -167,6 +167,8 @@ impl<'a> CompletionRequest<'a> {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RankingHints<'a> {
     pub accept_history: Option<&'a AcceptHistory>,
+    /// The Fabric item the connection talks to, when it is one.
+    pub fabric: Option<sqlly_intel::fabric_tsql::FabricSurface>,
 }
 
 /// The canonical shared completion response. Carries the items, replacement
@@ -711,6 +713,20 @@ fn enriched_pipeline<S: IntellisenseService + ?Sized>(
 
     // Filter by policy (allowed kinds for the current intent).
     items = filter_by_policy(items, &decision);
+
+    if let Some(surface) = hints.fabric {
+        sqlly_intel::fabric_tsql::refine_completions(
+            &mut items,
+            surface,
+            sqlly_intel::fabric_tsql::FabricCompletionSite {
+                statement: stmt_sql,
+                cursor: rel_cursor,
+                prefix: current_prefix(stmt_sql, rel_cursor),
+                keywords_allowed: !ddl_slot && decision.allows_kind(CompletionKind::Keyword),
+                functions_allowed: !ddl_slot && decision.allows_kind(CompletionKind::Function),
+            },
+        );
+    }
 
     // A word starting with a digit is a number literal: no function, column
     // or keyword can complete it, only the value templates (feedback
@@ -1821,6 +1837,7 @@ mod tests {
                 &req,
                 RankingHints {
                     accept_history: Some(&history),
+                    ..RankingHints::default()
                 },
             );
             let items = response.items;
@@ -1828,6 +1845,29 @@ mod tests {
             assert!(!items.is_empty());
             took
         });
+    }
+
+    #[test]
+    fn fabric_functions_complete_on_warehouse_surfaces_only() {
+        use sqlly_intel::fabric_tsql::FabricSurface;
+        let cfg = parse(&default_config_text()).unwrap();
+        let catalog = CompletionCatalog::default();
+        let offered = |fabric| {
+            let sql = "SELECT AI_SUMM";
+            let req = CompletionRequest::auto(sql, sql.len(), &catalog, &[], &cfg);
+            let hints = RankingHints {
+                fabric,
+                ..RankingHints::default()
+            };
+            DefaultIntellisense
+                .complete_enriched_response_with(&req, hints)
+                .items
+                .iter()
+                .any(|i| i.label == "AI_SUMMARIZE")
+        };
+        assert!(offered(Some(FabricSurface::Warehouse)));
+        assert!(!offered(Some(FabricSurface::SqlDatabase)));
+        assert!(!offered(None));
     }
 
     // ---- Tier 2A: complete_enriched integration tests ------------------
@@ -2205,6 +2245,7 @@ mod tests {
                 &req,
                 RankingHints {
                     accept_history: Some(&history),
+                    ..RankingHints::default()
                 },
             )
             .items;

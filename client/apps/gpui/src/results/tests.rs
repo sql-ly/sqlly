@@ -2216,7 +2216,9 @@ fn bare_results_view() -> ResultsView {
         server_statistics: None,
         kusto_stats: Default::default(),
         warehouse_stats: Default::default(),
+        restrictions: Default::default(),
         result_visualizations: std::collections::BTreeMap::new(),
+        kusto_views: Default::default(),
         query_start: None,
         first_response_ms: None,
         response_finished_ms: None,
@@ -2282,6 +2284,7 @@ fn bare_results_view() -> ResultsView {
         editor: None,
         layout_mode: LayoutMode::default(),
         query_sql: None,
+        own_names: Vec::new(),
         mask_memo: Default::default(),
         query_changed_since_run: false,
         auto_refresh_secs: None,
@@ -2297,6 +2300,8 @@ fn bare_results_view() -> ResultsView {
         command_clock: None,
         collapsed_cards: vec![],
         source_db_type: None,
+        source_model: None,
+        source_fabric: None,
         several_engines: false,
         layout_scope: None,
         saved_filter_store_for_test: None,
@@ -8263,6 +8268,132 @@ fn masks_are_worked_out_once_for_a_result(cx: &mut gpui::TestAppContext) {
     view.read_with(cx, |view, _| assert_eq!(view.masked_columns(0), vec![1]));
 }
 
+/// Each thing the masks depend on is enough by itself to work them out again.
+#[gpui::test]
+fn masks_are_worked_out_again_for_other_rules_statement_or_table(cx: &mut gpui::TestAppContext) {
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    view.update(cx, |view, cx| {
+        pin_default_masking(view);
+        let rules = view.masking_rules.clone().unwrap();
+        view.masking_rules.as_mut().unwrap().patterns.clear();
+        view.set_query_sql("SELECT id, password FROM a", cx);
+        view.handle_event(password_result_set(), cx);
+        assert!(view.masked_columns(0).is_empty());
+        view.masking_rules = Some(rules);
+        assert_eq!(view.masked_columns(0), [1], "other rules");
+
+        let forget = |view: &ResultsView| {
+            let mut memo = view.mask_memo.borrow_mut();
+            let masked = memo.as_mut().unwrap().masked.values_mut();
+            masked.for_each(|masked| *masked = false);
+        };
+        forget(view);
+        assert!(view.masked_columns(0).is_empty());
+        view.set_query_sql("SELECT id, password FROM a WHERE id > 1", cx);
+        assert_eq!(view.masked_columns(0), [1], "another statement");
+
+        // The statement alone decides the table today, so only the memo's
+        // own copy can differ.
+        forget(view);
+        assert!(view.masked_columns(0).is_empty());
+        view.mask_memo.borrow_mut().as_mut().unwrap().table = Some("b".into());
+        assert_eq!(view.masked_columns(0), [1], "another table");
+    });
+}
+
+/// The grid saves "Always mask" as `Sales[Email]`; an alias that names the
+/// column counts, another table's column does not.
+#[gpui::test]
+fn a_mask_on_a_model_column_follows_it_in_the_grid(cx: &mut gpui::TestAppContext) {
+    ensure_components_initialized(cx);
+    let mut profile = crate::connection::ConnectionStore::create_sql_login(
+        "m", "s", 1, None, "u", "", true, false,
+    );
+    profile.database_type = sqlly_lang::sqlmodel::DatabaseType::AnalysisServices;
+    crate::connection::override_masking(&mut profile.masking, "Sales[Email]", true);
+    let column = |name: &str| ResultColumn {
+        name: name.into(),
+        data_type: "string".into(),
+        nullable: true,
+    };
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    view.update(cx, |view, cx| {
+        pin_default_masking(view);
+        view.set_masking_sources([&profile]);
+        for (slot, (sql, names, masked)) in [
+            (
+                "EVALUATE Sales",
+                vec!["Sales[City]", "Sales[Email]"],
+                vec![1],
+            ),
+            (
+                "EVALUATE SELECTCOLUMNS(Sales, \"City\", [City], \"Email\", [Email])",
+                vec!["[City]", "[Email]"],
+                vec![1],
+            ),
+            (
+                "EVALUATE Vendor",
+                vec!["Vendor[City]", "Vendor[Email]"],
+                vec![],
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            view.set_query_sql(sql, cx);
+            let columns = names.into_iter().map(column).collect();
+            view.handle_event(
+                QueryEvent::ResultSet {
+                    index: slot,
+                    columns,
+                },
+                cx,
+            );
+            assert_eq!(view.masked_columns(slot), masked, "{sql}");
+        }
+    });
+}
+
+/// Databricks names `secrets['city']` so; an exemption for `city` is not for
+/// it. In a model it is for the column `city` of the table `secrets`.
+#[gpui::test]
+fn an_exemption_shows_no_entry_of_a_masked_map_in_the_grid(cx: &mut gpui::TestAppContext) {
+    ensure_components_initialized(cx);
+    let mut profile = crate::connection::ConnectionStore::create_sql_login(
+        "m", "s", 1, None, "u", "", true, false,
+    );
+    crate::connection::override_masking(&mut profile.masking, "secret*", true);
+    crate::connection::override_masking(&mut profile.masking, "city", false);
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    view.update(cx, |view, cx| {
+        pin_default_masking(view);
+        view.set_masking_sources([&profile]);
+        for (slot, (sql, masked)) in [
+            ("SELECT secrets['city'] FROM t", vec![0]),
+            ("EVALUATE secrets", vec![]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            view.set_query_sql(sql, cx);
+            let columns = vec![ResultColumn {
+                name: "secrets[city]".into(),
+                data_type: "string".into(),
+                nullable: true,
+            }];
+            view.handle_event(
+                QueryEvent::ResultSet {
+                    index: slot,
+                    columns,
+                },
+                cx,
+            );
+            assert_eq!(view.masked_columns(slot), masked, "{sql}");
+        }
+    });
+}
+
 #[gpui::test]
 fn reveal_column_shows_raw_then_rerun_remasks(cx: &mut gpui::TestAppContext) {
     ensure_components_initialized(cx);
@@ -8415,6 +8546,55 @@ fn a_table_rule_masks_the_grid_copy_and_export_after_an_array(cx: &mut gpui::Tes
             assert_eq!(rows[0][0] != CellValue::String("ABCDEFGH".into()), masked);
             let csv = view.export_string(ExportFormat::Csv, cx).expect("csv");
             assert_eq!(!csv.contains("ABCDEFGH"), masked, "{csv}");
+        });
+    }
+}
+
+#[gpui::test]
+fn a_rule_that_names_the_schema_masks_the_grid_and_the_export(cx: &mut gpui::TestAppContext) {
+    ensure_components_initialized(cx);
+    for (sql, masked) in [
+        ("SELECT * FROM dbo.customers", true),
+        ("SELECT * FROM customers", true),
+        ("SELECT * FROM [dbo].[customers]", true),
+        ("SELECT * FROM \"dbo\".\"customers\"", true),
+        ("SELECT * FROM shop.dbo.customers", true),
+        ("SELECT * FROM orders o, dbo.customers c", true),
+        ("SELECT * FROM dbo.suppliers", false),
+    ] {
+        let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+        view.update(cx, |view, cx| {
+            pin_default_masking(view);
+            view.masking_rules = Some(crate::masking_rules::MaskingRules {
+                enabled: true,
+                patterns: vec![sqlly_core::MaskRule {
+                    pattern: "dbo.customers.email".into(),
+                    scope: sqlly_core::RuleScope::TableDotColumn,
+                }],
+            });
+            view.set_query_sql(sql, cx);
+            let column = |name: &str| ResultColumn {
+                name: name.into(),
+                data_type: "nvarchar(50)".into(),
+                nullable: true,
+            };
+            let columns = vec![column("email"), column("city")];
+            view.handle_event(QueryEvent::ResultSet { index: 0, columns }, cx);
+            let row = ["ann@example.com", "Trondheim"];
+            let rows = vec![row.map(|text| CellValue::String(text.into())).to_vec()];
+            view.handle_event(QueryEvent::Rows { index: 0, rows }, cx);
+            view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+        });
+        view.read_with(cx, |view, cx| {
+            let shown = grid_cell_text(view, cx, 0, 0);
+            assert_eq!(shown != "ann@example.com", masked, "{sql}: {shown}");
+            assert_eq!(grid_cell_text(view, cx, 0, 1), "Trondheim", "{sql}");
+            let columns = &view.result_sets[0].columns;
+            let flags = view.mask_flags(&view.run_source(), columns, &[]);
+            assert_eq!(flags, [masked, false], "{sql}");
+            let csv = view.export_string(ExportFormat::Csv, cx).expect("csv");
+            assert_eq!(!csv.contains("ann@example.com"), masked, "{sql}: {csv}");
+            assert!(csv.contains("Trondheim"), "{sql}: {csv}");
         });
     }
 }
@@ -12280,9 +12460,22 @@ fn pinned_cell_detail_edits_the_pinned_cell(cx: &mut gpui::TestAppContext) {
     );
 }
 
-/// The value is the same, but the row there is another one by now.
+/// The row there is another one by now, whether its value is the same or not.
 #[gpui::test]
 fn a_draft_in_the_pinned_cell_belongs_to_its_run(cx: &mut gpui::TestAppContext) {
+    for name in ["Alice", "Mia"] {
+        for now in ["whole", "cut off", "masked"] {
+            drafts_in_a_pinned_cell_before_another_run(&mut *cx, name, now);
+        }
+    }
+}
+
+/// `now` is what the new run shows in that cell.
+fn drafts_in_a_pinned_cell_before_another_run(
+    cx: &mut gpui::TestAppContext,
+    name: &str,
+    now: &str,
+) {
     let (view, panel, cx) = editable_cell_detail(cx, 0, 1);
     panel.update(cx, |p, cx| p.toggle_pin_for_test(cx));
     let seen = capture_cell_actions(&view, cx);
@@ -12290,38 +12483,856 @@ fn a_draft_in_the_pinned_cell_belongs_to_its_run(cx: &mut gpui::TestAppContext) 
     view.update(cx, |view, cx| {
         view.start_query(cx);
         view.handle_event(two_column_result_set(), cx);
-        view.handle_event(named_rows(&[(7, "Alice"), (8, "Bob")]), cx);
+        view.handle_event(named_rows(&[(7, name), (8, "Bob")]), cx);
+        if now == "cut off" {
+            let cell = sqlly_services::TruncatedCell {
+                row: 0,
+                column: 1,
+                total_len: 3 * 1024 * 1024,
+                kind: sqlly_services::TruncatedKind::Text,
+            };
+            let cells = vec![cell];
+            view.handle_event(QueryEvent::TruncatedCells { index: 0, cells }, cx);
+        }
+        view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+        if now == "masked" {
+            view.mask_column_here("name", cx);
+        }
+        view.refresh_cell_detail(cx);
+    });
+    cx.run_until_parked();
+    let editable = panel.read_with(cx, |p, _| {
+        p.edit_gate() == Some(&crate::cell_detail_model::CellEditGate::Editable)
+    });
+    assert_eq!(editable, now == "whole", "{now}");
+    // The panel says so as long as the draft is open.
+    for _ in 0..2 {
+        assert!(panel.read_with(cx, |p, _| p.is_editing() && p.draft_is_of_earlier_run()));
+        panel.update(cx, |p, cx| {
+            p.apply_edit(cx);
+            p.set_null_edit(cx);
+        });
+        cx.run_until_parked();
+        assert!(seen.borrow().is_empty(), "row 7 is not row 1");
+    }
+    let says = crate::cell_detail_panel::earlier_run_note();
+    for button in ["cancel_edit_button", "edit_button"] {
+        let label = crate::localization::text(&format!("results.cell_details.{button}"));
+        assert!(says.contains(&label), "{says}");
+    }
+    // What it says helps.
+    panel.update(cx, |p, cx| p.cancel_edit(cx));
+    if now != "whole" {
+        cx.update(|window, cx| panel.update(cx, |p, cx| p.begin_edit(window, cx)));
+        assert!(!panel.read_with(cx, |p, _| p.is_editing()), "{now}");
+        return;
+    }
+    begin_panel_edit(&panel, cx, "Pinned");
+    assert!(!panel.read_with(cx, |p, _| p.draft_is_of_earlier_run()));
+    panel.update(cx, |p, cx| p.apply_edit(cx));
+    cx.run_until_parked();
+    let text = crate::cell_actions::CellAction::SetText("Pinned".into());
+    assert_eq!(asked(&seen), [(CellValue::I64(7), 1, text)]);
+}
+
+/// What puts another row in the place of the first one.
+const MOVES: [&str; 2] = ["filter", "sort"];
+
+/// Four people, of whom number 1 comes first.
+fn four_people(
+    cx: &mut gpui::TestAppContext,
+) -> (Entity<ResultsView>, &mut gpui::VisualTestContext) {
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| ResultsView::new(cx));
+    view.update(cx, |view, cx| {
+        view.handle_event(QueryEvent::Started, cx);
+        view.query_sql = Some("SELECT id, name FROM dbo.Items".to_string());
+        view.handle_event(two_column_result_set(), cx);
+        view.handle_event(
+            named_rows(&[(1, "Ann"), (2, "Bea"), (3, "Ann"), (4, "Bea")]),
+            cx,
+        );
         view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
     });
     cx.run_until_parked();
-    panel.update(cx, |p, cx| p.apply_edit(cx));
-    cx.run_until_parked();
-    assert!(seen.borrow().is_empty(), "row 7 is not row 1");
-    let text = crate::localization::text("shell.cells.results_changed_before_staging");
-    view.read_with(cx, |view, _| assert!(view.said().contains(&text)));
+    (view, cx)
 }
 
-/// Load from File and the value viewer know the row by its position.
-#[gpui::test]
-fn a_cell_action_after_a_question_belongs_to_its_run(cx: &mut gpui::TestAppContext) {
-    let (view, _panel, cx) = editable_cell_detail(cx, 0, 1);
-    let seen = capture_cell_actions(&view, cx);
-    let null = || crate::cell_actions::CellAction::SetNull;
-    let ran = view.read_with(cx, |view, _| view.run_generation());
+/// Shows only the rows with these numbers, or all of them without any.
+fn filters_to(view: &mut ResultsView, numbers: &[&str], cx: &mut Context<ResultsView>) {
+    use crate::grid_filter_builder::{BuilderOp, ColumnTarget, Conjunction, FilterRow};
+    view.open_filter_builder(0, cx);
+    let builder = view.filter_builder.as_mut().expect("builder");
+    builder.model.root.conjunction = match numbers {
+        // The grid does this one itself.
+        [] | [_] => Conjunction::And,
+        _ => Conjunction::Or,
+    };
+    builder.model.clear_items();
+    for number in numbers {
+        builder.model.push_row(FilterRow {
+            column: ColumnTarget::Index(0),
+            op: BuilderOp::Eq,
+            a: (*number).into(),
+            b: String::new(),
+            enabled: true,
+        });
+    }
+    view.apply_filter_builder(cx);
+}
+
+fn moves_rows(view: &Entity<ResultsView>, cx: &mut gpui::VisualTestContext, way: &str) {
     view.update(cx, |view, cx| {
-        view.request_cell_action_of(ran, 0, (0, 1), null(), cx)
+        if way == "sort" {
+            // By name, then by number, the highest first.
+            view.add_to_sort(0, 1, cx);
+            view.add_to_sort(0, 0, cx);
+            view.add_to_sort(0, 0, cx);
+        } else {
+            filters_to(view, &["3", "4"], cx);
+        }
     });
     cx.run_until_parked();
-    assert_eq!(seen.borrow().len(), 1);
+    let first = view.read_with(cx, |view, cx| {
+        let state = view.grid_views[0].as_ref().unwrap().read(cx).state.read(cx);
+        let shown = state.resident_row_for_display(0).expect("a row");
+        state.data.rows[shown][0].clone()
+    });
+    assert_eq!(first, sqlly_datatable::CellValue::Integer(3), "{way}");
+}
+
+/// The number in the row of each request, and what is to be done.
+fn asked(seen: &SeenCellActions) -> Vec<(CellValue, usize, crate::cell_actions::CellAction)> {
+    let seen = seen.borrow();
+    seen.iter()
+        .map(|(row, column, action)| (row[0].clone(), *column, action.clone()))
+        .collect()
+}
+
+/// Chooses `action` in the menu of the cell at `row` and `column`.
+fn chooses(
+    view: &Entity<ResultsView>,
+    cx: &mut gpui::VisualTestContext,
+    (row, column): (usize, usize),
+    action: &str,
+) {
+    use sqlly_datatable::ContextMenuProvider as _;
+    let provider = ResultGridMenuProvider::new(view.downgrade(), None, 0);
+    let state = view.read_with(cx, |view, cx| {
+        view.grid_views[0].as_ref().unwrap().read(cx).state.clone()
+    });
+    state.update(cx, |state, cx| {
+        let columns = state.data.columns.iter().enumerate();
+        // As the grid does it: in a paged one, both count the loaded rows.
+        let first = state.window.map_or(0, |window| window.offset);
+        let request = sqlly_datatable::ContextMenuRequest::for_test(
+            sqlly_datatable::ContextMenuTarget::Cell {
+                display_row_index: row - first,
+                source_row_index: state.resident_row_for_display(row).expect("a row"),
+                column_index: column,
+            },
+            None,
+            state.data.rows.to_vec(),
+            columns
+                .map(|(index, column)| sqlly_datatable::ColumnContext {
+                    index,
+                    name: column.name.clone(),
+                    kind: column.kind,
+                })
+                .collect(),
+        );
+        provider.on_action(action, &request, state, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_draft_keeps_its_row_when_the_rows_move(cx: &mut gpui::TestAppContext) {
+    for way in MOVES {
+        for pinned in [false, true] {
+            let (view, cx) = four_people(&mut *cx);
+            let panel = attach_cell_detail_and_focus(&view, cx, 0, 1);
+            if pinned {
+                panel.update(cx, |p, cx| p.toggle_pin_for_test(cx));
+            }
+            let seen = capture_cell_actions(&view, cx);
+            begin_panel_edit(&panel, cx, "Anna");
+            moves_rows(&view, cx, way);
+            assert!(panel.read_with(cx, |p, _| p.is_editing()), "{way} {pinned}");
+            panel.update(cx, |p, cx| p.apply_edit(cx));
+            cx.run_until_parked();
+            let text = crate::cell_actions::CellAction::SetText("Anna".into());
+            assert_eq!(
+                asked(&seen),
+                [(CellValue::I64(1), 1, text)],
+                "{way} {pinned}"
+            );
+        }
+    }
+}
+
+/// The filter leaves fewer rows than the place of the edited one.
+#[gpui::test]
+fn a_draft_stays_when_no_row_is_left_in_its_place(cx: &mut gpui::TestAppContext) {
+    let filters: [(&str, &[&str]); 5] = [
+        ("its row is still shown", &["4"]),
+        ("its row and another", &["3", "4"]),
+        ("another row", &["1"]),
+        ("two other rows", &["1", "2"]),
+        ("no row", &["9"]),
+    ];
+    for (what, numbers) in filters {
+        for sorted in [false, true] {
+            for pinned in [false, true] {
+                for end in ["apply", "show all, then apply", "cancel", "run again"] {
+                    let case = format!("{what}, sorted {sorted}, pinned {pinned}, {end}");
+                    let (view, cx) = four_people(&mut *cx);
+                    // Number 4 is the last one: sorted by name, it moves up.
+                    let panel = attach_cell_detail_and_focus(&view, cx, 3, 1);
+                    if pinned {
+                        panel.update(cx, |p, cx| p.toggle_pin_for_test(cx));
+                    }
+                    let seen = capture_cell_actions(&view, cx);
+                    begin_panel_edit(&panel, cx, "Beatrix");
+                    if sorted {
+                        moves_rows(&view, cx, "sort");
+                    }
+                    view.update(cx, |view, cx| filters_to(view, numbers, cx));
+                    cx.run_until_parked();
+                    let rows = view.read_with(cx, |view, cx| {
+                        let state = view.active_grid_state(cx).expect("grid");
+                        state.read(cx).display_row_count()
+                    });
+                    let left = if numbers == ["9"] { 0 } else { numbers.len() };
+                    assert_eq!(rows, left, "{case}");
+                    assert!(panel.read_with(cx, |p, _| p.is_editing()), "{case}");
+                    match end {
+                        "cancel" => {
+                            panel.update(cx, |p, cx| p.cancel_edit(cx));
+                            cx.run_until_parked();
+                            assert!(!panel.read_with(cx, |p, _| p.is_editing()), "{case}");
+                            assert!(asked(&seen).is_empty(), "{case}");
+                            continue;
+                        }
+                        "run again" => {
+                            view.update(cx, |view, cx| view.start_query(cx));
+                            cx.run_until_parked();
+                            let kept = panel.read_with(cx, |p, _| p.draft_is_of_earlier_run());
+                            assert!(kept, "{case}");
+                            continue;
+                        }
+                        "apply" => {}
+                        _ => {
+                            view.update(cx, |view, cx| filters_to(view, &[], cx));
+                            cx.run_until_parked();
+                            assert!(panel.read_with(cx, |p, _| p.is_editing()), "{case}");
+                        }
+                    }
+                    panel.update(cx, |p, cx| p.apply_edit(cx));
+                    cx.run_until_parked();
+                    let text = crate::cell_actions::CellAction::SetText("Beatrix".into());
+                    assert_eq!(asked(&seen), [(CellValue::I64(4), 1, text)], "{case}");
+                    let request = seen.borrow_mut().pop().expect("asked");
+                    stage_like_the_host(&view, cx, request);
+                    assert!(!panel.read_with(cx, |p, _| p.is_editing()), "{case}");
+                    view.read_with(cx, |view, _| {
+                        assert_eq!(view.pending.counts(), (1, 0, 0), "{case}");
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// The new grid has no selected cell. The text stays readable all the same.
+#[gpui::test]
+fn a_draft_stays_when_the_query_runs_again(cx: &mut gpui::TestAppContext) {
+    // The new run brings the row again, or fewer rows than its place.
+    for rows in [4, 1] {
+        for pinned in [false, true] {
+            let case = format!("{rows} rows, pinned {pinned}");
+            let (view, cx) = four_people(&mut *cx);
+            let panel = attach_cell_detail_and_focus(&view, cx, 2, 1);
+            if pinned {
+                panel.update(cx, |p, cx| p.toggle_pin_for_test(cx));
+            }
+            let seen = capture_cell_actions(&view, cx);
+            begin_panel_edit(&panel, cx, "Anna");
+            let stays = |cx: &mut gpui::VisualTestContext, when: &str| {
+                panel.read_with(cx, |p, cx| {
+                    assert_eq!(p.draft(cx).as_deref(), Some("Anna"), "{case}, {when}");
+                    assert!(p.draft_is_of_earlier_run(), "{case}, {when}");
+                });
+                let note = cx.debug_bounds("cell-detail-earlier-run");
+                assert!(note.is_some(), "{case}, {when}");
+            };
+            view.update(cx, |view, cx| view.start_query(cx));
+            cx.run_until_parked();
+            panel.read_with(cx, |p, _| assert!(p.draft_is_of_earlier_run(), "{case}"));
+            let people = [(1, "Ann"), (2, "Bea"), (3, "Ann"), (4, "Bea")];
+            view.update(cx, |view, cx| {
+                view.handle_event(two_column_result_set(), cx);
+                view.handle_event(named_rows(&people[..rows]), cx);
+                view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+            });
+            cx.run_until_parked();
+            stays(cx, "completed");
+            panel.update(cx, |p, cx| {
+                p.apply_edit(cx);
+                p.set_null_edit(cx);
+            });
+            cx.run_until_parked();
+            assert!(asked(&seen).is_empty(), "{case}");
+            stays(cx, "applied");
+            if !pinned {
+                // The values of the earlier run are not shown any more.
+                assert_eq!(panel_value(&panel, cx), None, "{case}");
+            }
+            panel.update(cx, |p, cx| p.cancel_edit(cx));
+            cx.run_until_parked();
+            assert!(!panel.read_with(cx, |p, _| p.is_editing()), "{case}");
+            if !pinned {
+                assert_eq!(panel_value(&panel, cx), None, "{case}");
+                // The next cell is edited as ever.
+                focus_grid_cell(&view, cx, 0, 1);
+                begin_panel_edit(&panel, cx, "Anne");
+                panel.update(cx, |p, cx| p.apply_edit(cx));
+                cx.run_until_parked();
+                assert_eq!(asked(&seen)[0].0, CellValue::I64(1), "{case}");
+            }
+        }
+    }
+}
+
+/// As without another run: the panel goes on with the chosen cell.
+#[gpui::test]
+fn choosing_a_cell_ends_the_draft_of_an_earlier_run(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = four_people(cx);
+    let panel = attach_cell_detail_and_focus(&view, cx, 2, 1);
+    begin_panel_edit(&panel, cx, "Anna");
     view.update(cx, |view, cx| {
         view.start_query(cx);
         view.handle_event(two_column_result_set(), cx);
-        view.handle_event(named_rows(&[(7, "Alice")]), cx);
+        view.handle_event(named_rows(&[(1, "Ann"), (2, "Bea")]), cx);
         view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
-        view.request_cell_action_of(ran, 0, (0, 1), null(), cx);
     });
     cx.run_until_parked();
-    assert_eq!(seen.borrow().len(), 1, "not in the new rows");
+    assert!(panel.read_with(cx, |p, _| p.draft_is_of_earlier_run()));
+    focus_grid_cell(&view, cx, 1, 1);
+    assert!(!panel.read_with(cx, |p, _| p.is_editing()));
+    assert_eq!(
+        panel_value(&panel, cx),
+        Some(CellValue::String("Bea".into()))
+    );
+}
+
+/// The note is longer than the space between the buttons.
+#[gpui::test]
+fn the_note_about_an_earlier_run_leaves_the_header_alone(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = four_people(cx);
+    let panel = attach_cell_detail_and_focus(&view, cx, 2, 1);
+    panel.update(cx, |p, cx| p.toggle_pin_for_test(cx));
+    begin_panel_edit(&panel, cx, "Anna");
+    view.update(cx, |view, cx| {
+        view.start_query(cx);
+        view.handle_event(two_column_result_set(), cx);
+        view.handle_event(named_rows(&[(1, "Ann"), (2, "Bea"), (3, "Ann")]), cx);
+        view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+    });
+    // About as high as the results are below an editor.
+    cx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(340.0)));
+    cx.run_until_parked();
+    let actions = cx.debug_bounds("cell-detail-actions").expect("actions");
+    let note = cx.debug_bounds("cell-detail-earlier-run").expect("note");
+    assert!(note.top() >= actions.bottom(), "{note:?} vs {actions:?}");
+}
+
+/// Escape in the grid, or a click below its last row, chooses no other cell.
+#[gpui::test]
+fn a_draft_stays_when_no_cell_is_selected(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = four_people(cx);
+    let panel = attach_cell_detail_and_focus(&view, cx, 3, 1);
+    let seen = capture_cell_actions(&view, cx);
+    begin_panel_edit(&panel, cx, "Beatrix");
+    let selects_nothing = |cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |view, cx| {
+            let state = view.active_grid_state(cx).expect("grid");
+            state.update(cx, |state, cx| {
+                state.selection = sqlly_datatable::Selection::None;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+    };
+    selects_nothing(cx);
+    assert!(panel.read_with(cx, |p, _| p.is_editing()));
+    panel.update(cx, |p, cx| p.apply_edit(cx));
+    cx.run_until_parked();
+    assert_eq!(asked(&seen)[0].0, CellValue::I64(4));
+    // Another cell ends it, and without a draft the panel empties.
+    focus_grid_cell(&view, cx, 0, 1);
+    assert!(!panel.read_with(cx, |p, _| p.is_editing()));
+    selects_nothing(cx);
+    assert_eq!(panel_value(&panel, cx), None);
+}
+
+/// Without a draft the panel goes with the selection, a pinned one with its
+/// row. What it shows is what an edit changes.
+#[gpui::test]
+fn the_panel_shows_the_row_that_it_edits(cx: &mut gpui::TestAppContext) {
+    for way in MOVES {
+        for pinned in [false, true] {
+            let (view, cx) = four_people(&mut *cx);
+            let panel = attach_cell_detail_and_focus(&view, cx, 0, 1);
+            if pinned {
+                panel.update(cx, |p, cx| p.toggle_pin_for_test(cx));
+            }
+            moves_rows(&view, cx, way);
+            view.update(cx, |view, cx| view.refresh_cell_detail(cx));
+            let number = if pinned { 1 } else { 3 };
+            let shown = panel.read_with(cx, |p, _| p.field_values_for_test());
+            assert_eq!(shown[0], number.to_string(), "{way} {pinned}");
+            let seen = capture_cell_actions(&view, cx);
+            begin_panel_edit(&panel, cx, "Anna");
+            panel.update(cx, |p, cx| p.apply_edit(cx));
+            cx.run_until_parked();
+            assert_eq!(asked(&seen)[0].0, CellValue::I64(number), "{way} {pinned}");
+        }
+    }
+}
+
+#[gpui::test]
+fn two_drafts_in_one_row_are_both_staged(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = four_people(cx);
+    let panel = attach_cell_detail_and_focus(&view, cx, 0, 1);
+    let seen = capture_cell_actions(&view, cx);
+    for draft in ["Anna", "Annabel"] {
+        begin_panel_edit(&panel, cx, draft);
+        panel.update(cx, |p, cx| p.apply_edit(cx));
+        cx.run_until_parked();
+        let request = seen.borrow_mut().pop().expect(draft);
+        assert_eq!(request.0[0], CellValue::I64(1), "{draft}");
+        stage_like_the_host(&view, cx, request);
+        assert_eq!(
+            panel_value(&panel, cx),
+            Some(CellValue::String(draft.into()))
+        );
+    }
+    view.read_with(cx, |view, _| assert_eq!(view.pending.counts(), (1, 0, 0)));
+}
+
+/// A result of 3,000 rows, scrolled to `row`. The grid holds the 200 rows
+/// before and after what is visible.
+fn scrolled_to(
+    cx: &mut gpui::TestAppContext,
+    row: usize,
+) -> (Entity<ResultsView>, &mut gpui::VisualTestContext, String) {
+    let (view, cx, spill_file) = spilled_results_view(cx, 3_000);
+    view.update(cx, |view, _| {
+        view.query_sql = Some("SELECT id, name FROM dbo.Items".to_string());
+        view.perf_prefs.window_rows = 200;
+        view.perf_prefs.page_chunk_rows = 100;
+    });
+    // The grid begins with fewer rows than there are, so that it reads more.
+    let state = view.read_with(cx, |view, cx| {
+        view.grid_views[0].as_ref().unwrap().read(cx).state.clone()
+    });
+    state.update(cx, |state, cx| {
+        let first = state.data.rows[..200].to_vec();
+        state.set_row_window(3_000, 0, first).expect("window");
+        cx.notify();
+    });
+    scrolls_to(&view, cx, row);
+    (view, cx, spill_file)
+}
+
+fn scrolls_to(view: &Entity<ResultsView>, cx: &mut gpui::VisualTestContext, row: usize) {
+    let state = view.read_with(cx, |view, cx| {
+        view.grid_views[0].as_ref().unwrap().read(cx).state.clone()
+    });
+    state.update(cx, |state, cx| {
+        let y = gpui::px(row as f32 * state.row_height);
+        state
+            .scroll_handle
+            .set_offset(gpui::point(gpui::px(0.0), y));
+        cx.notify();
+    });
+    let is_there = |cx: &mut gpui::VisualTestContext, row: usize| {
+        state.read_with(cx, |state, _| state.resident_row_for_display(row).is_some())
+    };
+    for _ in 0..500 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        if is_there(cx, row) && !is_there(cx, 5) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let window = state.read_with(cx, |state, _| state.window);
+    panic!("row {row} is not loaded, or row 5 still is: {window:?}");
+}
+
+/// Of a big result the grid holds only some of the rows.
+#[gpui::test]
+fn the_panel_of_a_scrolled_result_edits_the_selected_row(cx: &mut gpui::TestAppContext) {
+    let (view, cx, spill_file) = scrolled_to(cx, 1_000);
+    let panel = attach_cell_detail_and_focus(&view, cx, 1_001, 1);
+    let details = crate::result_grid_menu::action_id::CELL_DETAILS;
+    chooses(&view, cx, (1_005, 1), details);
+    let (value, label) = panel.read_with(cx, |p, _| (p.value_for_open(), p.row_label_for_test()));
+    assert_eq!(value, Some(CellValue::String("row1005".into())));
+    let position = [("row_number", "1006"), ("total_rows", "3000")];
+    let key = "results.cell_details.row_position";
+    assert_eq!(label, Some(crate::localization::format(key, &position)));
+    let seen = capture_cell_actions(&view, cx);
+    begin_panel_edit(&panel, cx, "Anna");
+    scrolls_to(&view, cx, 2_000);
+    panel.update(cx, |p, cx| p.apply_edit(cx));
+    cx.run_until_parked();
+    let text = crate::cell_actions::CellAction::SetText("Anna".into());
+    assert_eq!(asked(&seen), [(CellValue::I64(1_005), 1, text)]);
+    remove_test_spill(&spill_file);
+}
+
+/// Staging rebuilds the grid of a big result. It shows the same rows as
+/// before, and those that it reads later have what is staged in them.
+#[gpui::test]
+fn a_scrolled_result_still_shows_its_rows_with_a_staged_edit(cx: &mut gpui::TestAppContext) {
+    let (view, cx, spill_file) = scrolled_to(cx, 1_000);
+    let panel = attach_cell_detail_and_focus(&view, cx, 1_005, 1);
+    let seen = capture_cell_actions(&view, cx);
+    begin_panel_edit(&panel, cx, "Anna");
+    panel.update(cx, |p, cx| p.apply_edit(cx));
+    cx.run_until_parked();
+    let request = seen.borrow_mut().pop().expect("asked");
+    stage_like_the_host(&view, cx, request);
+    cx.run_until_parked();
+    let shown = |cx: &mut gpui::VisualTestContext, row: usize| {
+        view.read_with(cx, |view, cx| {
+            let state = view.grid_views[0].as_ref().unwrap().read(cx).state.read(cx);
+            let resident = state.resident_row_for_display(row);
+            let cells = resident.map(|at| state.data.rows[at].clone());
+            let tinted = resident.and_then(|at| state.row_backgrounds.get(at).copied().flatten());
+            cells.map(|cells| (cells, tinted.is_some()))
+        })
+    };
+    let cells = |glyph: Option<&str>, row: i64, name: &str| {
+        use sqlly_datatable::CellValue as Cell;
+        vec![
+            glyph.map_or(Cell::None, |glyph| Cell::Text(glyph.into())),
+            Cell::Integer(row),
+            Cell::Text(name.into()),
+        ]
+    };
+    let edited = Some((cells(Some("~"), 1_005, "Anna"), true));
+    assert_eq!(shown(cx, 1_005), edited);
+    assert_eq!(
+        shown(cx, 1_006),
+        Some((cells(None, 1_006, "row1006"), false))
+    );
+    // The selection stays, and so does the panel.
+    assert_eq!(
+        panel_value(&panel, cx),
+        Some(CellValue::String("Anna".into()))
+    );
+    // Away and back again.
+    scrolls_to(&view, cx, 2_000);
+    assert_eq!(shown(cx, 1_005), None);
+    assert_eq!(
+        shown(cx, 2_000),
+        Some((cells(None, 2_000, "row2000"), false))
+    );
+    scrolls_to(&view, cx, 1_000);
+    assert_eq!(shown(cx, 1_005), edited);
+    // Without anything staged it is the plain result again.
+    let plain = Some((cells(None, 1_005, "row1005")[1..].to_vec(), false));
+    type Step = fn(&mut ResultsView, &mut gpui::Context<ResultsView>);
+    let steps: [(Step, _); 4] = [
+        (ResultsView::stage_undo, &plain),
+        (ResultsView::stage_redo, &edited),
+        (ResultsView::discard_staged, &plain),
+        (ResultsView::stage_undo, &edited),
+    ];
+    for (nth, (step, shows)) in steps.into_iter().enumerate() {
+        view.update(cx, step);
+        cx.run_until_parked();
+        assert_eq!(shown(cx, 1_005), *shows, "step {nth}");
+    }
+    remove_test_spill(&spill_file);
+}
+
+/// Staged new rows come after the last one of a big result.
+#[gpui::test]
+fn new_rows_of_a_big_result_are_shown_at_its_end(cx: &mut gpui::TestAppContext) {
+    let (view, cx, spill_file) = scrolled_to(cx, 2_800);
+    view.update(cx, |view, cx| {
+        let session = replace_test_session();
+        let name = session.columns[1].name.clone();
+        let value = crate::pending_changes::CellEdit::Value(CellValue::String("New".into()));
+        let run = view.run_generation();
+        let values = vec![(name, value)];
+        view.apply_staged_op(
+            0,
+            session,
+            run,
+            crate::row_editor::StagedRowOp::Insert { values },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        let state = view.grid_views[0].as_ref().unwrap().read(cx).state.read(cx);
+        assert_eq!(state.window.map(|w| w.total_rows), Some(3_001));
+        let last = state.data.rows.last().expect("rows");
+        assert_eq!(last[0], sqlly_datatable::CellValue::Text("+".into()));
+        assert_eq!(last[2], sqlly_datatable::CellValue::Text("New".into()));
+        assert_eq!(view.hold_grid_cell(0, 3_000, 2, cx), None);
+        assert!(view.hold_grid_cell(0, 2_999, 2, cx).is_some());
+        assert!(view.is_new_row(0, 3_000));
+        assert!(!view.is_new_row(0, 2_999));
+    });
+    remove_test_spill(&spill_file);
+}
+
+/// The file takes over from the rows in memory, and grows, while something is
+/// staged. Every value stays in its column.
+#[gpui::test]
+fn staged_rows_stay_in_a_result_that_is_still_read(cx: &mut gpui::TestAppContext) {
+    use sqlly_datatable::CellValue as Cell;
+    let spill_file = write_test_spill(2_000);
+    ensure_components_initialized(cx);
+    let (view, cx) = cx.add_window_view(|_window, cx| {
+        let mut v = ResultsView::new(cx);
+        v.perf_prefs.window_rows = 5_000;
+        v.handle_event(QueryEvent::Started, cx);
+        v.handle_event(two_column_result_set(), cx);
+        v.handle_event(rows_batch(0..100), cx);
+        v
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        let name = replace_test_session().columns[1].name.clone();
+        let value =
+            |text: &str| crate::pending_changes::CellEdit::Value(CellValue::String(text.into()));
+        let session = replace_test_session();
+        let run = view.run_generation();
+        let ops = [
+            crate::row_editor::StagedRowOp::Update {
+                key: crate::pending_changes::RowKey::new(vec![CellValue::I64(5)]),
+                original_row: vec![CellValue::I64(5), CellValue::String("row5".into())],
+                changes: [(name.clone(), value("Anna"))].into_iter().collect(),
+            },
+            crate::row_editor::StagedRowOp::Insert {
+                values: vec![(name, value("New"))],
+            },
+        ];
+        for op in ops {
+            view.apply_staged_op(0, session.clone(), run, op, cx);
+        }
+    });
+    cx.run_until_parked();
+    let shows = |cx: &mut gpui::VisualTestContext, total: usize| {
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            let state = view.grid_views[0].as_ref().unwrap().read(cx).state.read(cx);
+            assert_eq!(state.window.map(|w| w.total_rows), Some(total + 1));
+            let rows = &state.data.rows;
+            assert!(rows.len() > 100 && rows.len() <= total + 1);
+            let edited = [
+                Cell::Text("~".into()),
+                Cell::Integer(5),
+                Cell::Text("Anna".into()),
+            ];
+            assert_eq!(rows[5], edited, "{total}");
+            for (at, row) in rows.iter().enumerate().take(total) {
+                assert_eq!(row[1], Cell::Integer(at as i64), "{total}");
+            }
+            if let Some(new) = rows.get(total) {
+                assert_eq!(new[0], Cell::Text("+".into()), "{total}");
+                assert_eq!(new[2], Cell::Text("New".into()), "{total}");
+            }
+        });
+    };
+    let mut last = 100;
+    for rows_available in [1_000, 1_500] {
+        // The new row is selected, and row 5.
+        let grid = view.read_with(cx, |view, cx| view.grid_state_for_slot(0, cx).unwrap());
+        let selects = |cx: &mut gpui::VisualTestContext, row| {
+            grid.update(cx, |s, _| {
+                s.selection = sqlly_datatable::Selection::Cell(row, 2)
+            });
+        };
+        selects(cx, last);
+        let event = QueryEvent::SpillWindow {
+            index: 0,
+            spill_file: spill_file.clone(),
+            rows_available,
+        };
+        view.update(cx, |view, cx| view.handle_event(event, cx));
+        shows(cx, rows_available);
+        let selected = grid.read_with(cx, |s, _| s.selection.clone());
+        assert_eq!(selected, sqlly_datatable::Selection::None);
+        selects(cx, 5);
+        last = rows_available;
+    }
+    view.update(cx, |view, cx| {
+        let done = view.finalize_provisional_spill_backing(0, &spill_file, 2_000, cx);
+        assert!(done || view.install_spill_backing(0, &spill_file, 2_000, cx));
+        let grid = view.grid_state_for_slot(0, cx).unwrap();
+        let row_5 = sqlly_datatable::Selection::Cell(5, 2);
+        assert_eq!(grid.read(cx).selection, row_5);
+    });
+    shows(cx, 2_000);
+    remove_test_spill(&spill_file);
+}
+
+/// The file is chosen when the rows have moved, or are gone.
+#[gpui::test]
+fn load_from_file_keeps_its_row(cx: &mut gpui::TestAppContext) {
+    for way in ["filter", "sort", "run"] {
+        let (view, cx) = four_people(&mut *cx);
+        let seen = capture_cell_actions(&view, cx);
+        let load = crate::result_grid_menu::action_id::CELL_LOAD_FILE;
+        chooses(&view, cx, (0, 1), load);
+        if way == "run" {
+            runs_again(&view, cx);
+        } else {
+            moves_rows(&view, cx, way);
+        }
+        let file = std::path::PathBuf::from("photo.bin");
+        cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
+        cx.run_until_parked();
+        let loads = crate::cell_actions::CellAction::LoadFromFile(file);
+        assert_belongs_to_first_row(&view, cx, way, &seen, loads);
+    }
+}
+
+#[gpui::test]
+fn save_to_file_keeps_its_row(cx: &mut gpui::TestAppContext) {
+    for way in MOVES {
+        let (view, cx) = four_people(&mut *cx);
+        let seen = capture_cell_actions(&view, cx);
+        let save = crate::result_grid_menu::action_id::CELL_SAVE_FILE;
+        chooses(&view, cx, (0, 1), save);
+        moves_rows(&view, cx, way);
+        let file = std::path::PathBuf::from("photo.bin");
+        cx.simulate_new_path_selection(|_| Some(file.clone()));
+        cx.run_until_parked();
+        let cell = staging::CellPlace {
+            slot: 0,
+            row: 0,
+            column: 1,
+        };
+        let saves = crate::cell_actions::CellAction::SaveToFile { path: file, cell };
+        assert_belongs_to_first_row(&view, cx, way, &seen, saves);
+    }
+}
+
+/// Nothing was being changed, so the message is not about a change.
+#[gpui::test]
+fn save_to_file_after_another_run_says_what_to_do(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = four_people(cx);
+    let seen = capture_cell_actions(&view, cx);
+    let save = crate::result_grid_menu::action_id::CELL_SAVE_FILE;
+    chooses(&view, cx, (0, 1), save);
+    runs_again(&view, cx);
+    cx.simulate_new_path_selection(|_| Some("photo.bin".into()));
+    cx.run_until_parked();
+    assert_eq!(asked(&seen), []);
+    let text = crate::localization::text("shell.cells.results_changed_before_saving_file");
+    view.read_with(cx, |view, _| assert_eq!(view.said().last(), Some(&text)));
+}
+
+/// A masked value never leaves the app, so nothing is asked either.
+#[gpui::test]
+fn a_masked_cell_is_not_saved_to_a_file(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = three_rows(cx, "SELECT id, name FROM people");
+    view.update(cx, |view, cx| view.mask_column_here("name", cx));
+    let save = crate::result_grid_menu::action_id::CELL_SAVE_FILE;
+    chooses(&view, cx, (0, 1), save);
+    assert!(!cx.did_prompt_for_new_path());
+}
+
+#[gpui::test]
+fn copying_a_cell_of_a_scrolled_result_copies_that_cell(cx: &mut gpui::TestAppContext) {
+    let (view, cx, spill_file) = scrolled_to(cx, 1_000);
+    focus_grid_cell(&view, cx, 1_005, 1);
+    let copied = view.update(cx, |view, cx| view.copy_focused_cell_value(0, cx));
+    let shown = cell_copy::CellCopyOutcome::Copied("row1005".into());
+    assert_eq!(copied, shown);
+    remove_test_spill(&spill_file);
+}
+
+/// The same for a value that is changed in a window of its own.
+#[gpui::test]
+fn the_value_viewer_keeps_its_row(cx: &mut gpui::TestAppContext) {
+    for way in ["filter", "sort", "run"] {
+        let (view, cx) = four_people(&mut *cx);
+        let seen = capture_cell_actions(&view, cx);
+        let before = cx.windows();
+        let open = crate::result_grid_menu::action_id::VIEW_AS_HEX;
+        chooses(&view, cx, (0, 1), open);
+        let opened = cx.windows().into_iter().find(|w| !before.contains(w));
+        let opened = opened.expect("a window for the value");
+        if way == "run" {
+            runs_again(&view, cx);
+        } else {
+            moves_rows(&view, cx, way);
+        }
+        opened
+            .update(cx, |root, _, cx| {
+                let root = root.downcast::<gpui_component::Root>().expect("root");
+                let viewer = root.read(cx).view().clone();
+                let viewer = viewer
+                    .downcast::<crate::structured_data_viewer::StructuredDataViewer>()
+                    .expect("viewer");
+                let save = viewer.read(cx).save_bytes_for_test().expect("it can save");
+                save(b"Anna".to_vec(), cx);
+            })
+            .expect("still open");
+        cx.run_until_parked();
+        let bytes = crate::cell_actions::CellAction::SetBytes(b"Anna".to_vec());
+        assert_belongs_to_first_row(&view, cx, way, &seen, bytes);
+    }
+}
+
+fn runs_again(view: &Entity<ResultsView>, cx: &mut gpui::VisualTestContext) {
+    view.update(cx, |view, cx| {
+        view.start_query(cx);
+        view.handle_event(two_column_result_set(), cx);
+        view.handle_event(named_rows(&[(7, "Ann")]), cx);
+        view.handle_event(QueryEvent::Completed { elapsed_ms: 1 }, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn assert_belongs_to_first_row(
+    view: &Entity<ResultsView>,
+    cx: &mut gpui::VisualTestContext,
+    way: &str,
+    seen: &SeenCellActions,
+    action: crate::cell_actions::CellAction,
+) {
+    if way == "run" {
+        assert_eq!(asked(seen), [], "row 7 is not row 1");
+        let text = crate::localization::text("shell.cells.results_changed_before_staging");
+        view.read_with(cx, |view, _| assert!(view.said().contains(&text)));
+    } else {
+        assert_eq!(asked(seen), [(CellValue::I64(1), 1, action)], "{way}");
+    }
+}
+
+/// A new row that is only staged stands after those that a filter leaves.
+#[gpui::test]
+fn the_menu_of_a_new_row_changes_no_other(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = four_people(cx);
+    moves_rows(&view, cx, "filter");
+    view.read_with(cx, |view, cx| {
+        let first = view.hold_grid_cell(0, 0, 1, cx);
+        assert!(first.is_some());
+        assert_eq!(view.hold_grid_cell(0, 2, 1, cx), None);
+    });
 }
 
 /// Sequel Ace #2193: Apply to Query writes the grid's multi-column sort as

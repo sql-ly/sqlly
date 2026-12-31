@@ -263,59 +263,145 @@ async fn set(client: &mut TdsClient, sql: &str) -> Result<(), tiberius::error::E
 
 pub(crate) async fn connect(profile: &ConnectionProfile) -> StudioResult<TdsClient> {
     let dial = crate::ssh::TunnelManager::global().dial(profile).await?;
-    connect_to(&dial, profile).await
+    connect_to(&dial, profile, ColdStart::Wait).await
+}
+
+/// What a connect does when the database is not available yet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ColdStart {
+    Wait,
+    /// One attempt. A cancel must not wait: by the time the database answers,
+    /// the statement is long over.
+    GiveUp,
+}
+
+impl ColdStart {
+    /// Whether there is time for another attempt, `elapsed` into a connect.
+    fn tries_again(self, timeout: std::time::Duration, elapsed: std::time::Duration) -> bool {
+        self == Self::Wait
+            && timeout.max(COLD_START_BUDGET).saturating_sub(elapsed) > COLD_START_PAUSE
+    }
 }
 
 pub(super) async fn connect_to(
     dial: &DialPoint,
     profile: &ConnectionProfile,
+    cold_start: ColdStart,
 ) -> StudioResult<TdsClient> {
     let _open = dial.hold()?;
     let (host, port) = (dial.host.as_str(), dial.port);
     // The config names the server (TLS certificate name, LOGIN7 server
     // name, Azure gateway routing); the socket goes to `host:port`, which is
     // the local end of an SSH tunnel or proxy when the profile has one.
-    let config = config_from_profile(profile)?;
     let timeout = profile.timeout();
     // Bound the entire connect sequence (TCP connect + TLS handshake + login).
     // Without this, a stalled handshake or an unreachable/unresponsive server
     // blocks forever, which previously wedged the engine's query task with no
     // terminal frame (the client UI stuck on "Query Running" indefinitely).
-    let attempt = async {
-        let server = profile.server.trim();
-        match dial_and_login(host, port, config, profile).await? {
-            Ok(client) => Ok(client),
-            // A gateway (Azure SQL redirect policy, Fabric) may answer the
-            // login with "connect to this host instead". tiberius leaves
-            // following it to the caller; follow it once, and only on a
-            // direct connection between Microsoft SQL hosts.
-            Err(tiberius::error::Error::Routing {
-                host: target,
-                port: to_port,
-            }) if routing_allowed(profile, host, port, routing_host(&target)) => {
-                // Fabric routes to `host\instance`. Like Microsoft's own
-                // drivers, dial and check the certificate against the host
-                // and send the whole target as the login's server name, so
-                // the gateway's backend knows which instance is wanted.
-                let to_host = routing_host(&target);
-                let mut config = config_from_profile(profile)?;
-                config.host(&target);
-                config.hostname_in_certificate(to_host);
-                config.port(to_port);
-                dial_and_login(to_host, to_port, config, profile)
-                    .await?
-                    .map_err(|err| login_error(to_host, err))
+    let started = std::time::Instant::now();
+    // The answer of a database that is not available yet (error 40613), kept
+    // so that running out of time reports it rather than a bare timeout.
+    let mut unavailable: Option<StudioError> = None;
+    loop {
+        let budget = if unavailable.is_some() {
+            timeout.max(COLD_START_BUDGET)
+        } else {
+            timeout
+        };
+        let left = budget.saturating_sub(started.elapsed());
+        match tokio::time::timeout(left, connect_once(host, port, profile)).await {
+            Ok(Ok(connection)) => return Ok(TdsClient::new(connection, dial.clone())),
+            Ok(Err(failure)) if failure.database_unavailable => {
+                if !cold_start.tries_again(timeout, started.elapsed()) {
+                    return Err(failure.error);
+                }
+                tracing::info!(server = %profile.server.trim(), "database is not available yet; trying again");
+                unavailable = Some(failure.error);
+                tokio::time::sleep(COLD_START_PAUSE).await;
             }
-            Err(err) => Err(login_error(server, err)),
+            Ok(Err(failure)) => return Err(failure.error),
+            Err(_) => {
+                return Err(unavailable.unwrap_or_else(|| {
+                    StudioError::Connection(format!(
+                        "connection timed out after {}s",
+                        timeout.as_secs()
+                    ))
+                }));
+            }
         }
-    };
+    }
+}
 
-    match tokio::time::timeout(timeout, attempt).await {
-        Ok(result) => result.map(|connection| TdsClient::new(connection, dial.clone())),
-        Err(_) => Err(StudioError::Connection(format!(
-            "connection timed out after {}s",
-            timeout.as_secs()
-        ))),
+/// How long a connect keeps trying once the server has said its database is
+/// not available (error 40613). A paused SQL database starts on the first
+/// connect and answers with this error until it is up.
+const COLD_START_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
+const COLD_START_PAUSE: std::time::Duration = std::time::Duration::from_secs(5);
+
+struct ConnectFailure {
+    error: StudioError,
+    /// Error 40613 from Azure SQL or Fabric, which a later try can get past.
+    database_unavailable: bool,
+}
+
+impl From<StudioError> for ConnectFailure {
+    fn from(error: StudioError) -> Self {
+        Self {
+            error,
+            database_unavailable: false,
+        }
+    }
+}
+
+impl ConnectFailure {
+    fn login(profile: &ConnectionProfile, server: &str, err: tiberius::error::Error) -> Self {
+        Self {
+            database_unavailable: is_routable_sql_host(&profile.server)
+                && server_error_code(&err) == Some(40613),
+            error: login_error(server, err),
+        }
+    }
+}
+
+fn server_error_code(err: &tiberius::error::Error) -> Option<u32> {
+    match err {
+        tiberius::error::Error::Server(token) => Some(token.code()),
+        _ => None,
+    }
+}
+
+/// One dial and login, following at most one routing redirect.
+async fn connect_once(
+    host: &str,
+    port: u16,
+    profile: &ConnectionProfile,
+) -> Result<Wire, ConnectFailure> {
+    let config = config_from_profile(profile)?;
+    let server = profile.server.trim();
+    match dial_and_login(host, port, config, profile).await? {
+        Ok(client) => Ok(client),
+        // A gateway (Azure SQL redirect policy, Fabric) may answer the
+        // login with "connect to this host instead". tiberius leaves
+        // following it to the caller; follow it once, and only on a
+        // direct connection between Microsoft SQL hosts.
+        Err(tiberius::error::Error::Routing {
+            host: target,
+            port: to_port,
+        }) if routing_allowed(profile, host, port, routing_host(&target)) => {
+            // Fabric routes to `host\instance`. Like Microsoft's own
+            // drivers, dial and check the certificate against the host
+            // and send the whole target as the login's server name, so
+            // the gateway's backend knows which instance is wanted.
+            let to_host = routing_host(&target);
+            let mut config = config_from_profile(profile)?;
+            config.host(&target);
+            config.hostname_in_certificate(to_host);
+            config.port(to_port);
+            dial_and_login(to_host, to_port, config, profile)
+                .await?
+                .map_err(|err| ConnectFailure::login(profile, to_host, err))
+        }
+        Err(err) => Err(ConnectFailure::login(profile, server, err)),
     }
 }
 
@@ -395,6 +481,11 @@ fn dial_address(host: &str, port: u16) -> String {
 /// falls back to those versions, so the raw rustls text ("peer is
 /// incompatible") would leave the user with nothing to act on.
 fn login_error(server: &str, err: tiberius::error::Error) -> StudioError {
+    if let Some(message) = server_error_code(&err)
+        .and_then(|code| fabric_login_message(server, code, &err.to_string()))
+    {
+        return StudioError::ConnectionMessage(message);
+    }
     if !is_legacy_tls_only(&err) {
         return StudioError::Connection(err.to_string());
     }
@@ -408,6 +499,43 @@ fn login_error(server: &str, err: tiberius::error::Error) -> StudioError {
             ),
         )
         .with_arg("server", server),
+    )
+}
+
+/// What a login error means on a Fabric SQL endpoint, added after the
+/// server's own text. Only errors Microsoft documents for it are explained:
+/// <https://learn.microsoft.com/en-us/fabric/data-warehouse/connectivity>
+fn fabric_login_message(
+    server: &str,
+    code: u32,
+    detail: &str,
+) -> Option<sqlly_core::DisplayMessage> {
+    let host = server.trim().to_ascii_lowercase();
+    if !host.ends_with(".fabric.microsoft.com") && !host.ends_with(".pbidedicated.windows.net") {
+        return None;
+    }
+    let (key, hint) = match code {
+        18456 if detail.contains("the database was not found") => (
+            "services.errors.fabric_database_not_found",
+            "Sign-in worked, but the database name is wrong or this account may not open it. The server gives the same answer for both.",
+        ),
+        40613 => (
+            "services.errors.fabric_database_unavailable",
+            "The database did not become available in time. One that was paused can take a minute to start; try again shortly.",
+        ),
+        40615 => (
+            "services.errors.fabric_firewall",
+            "A firewall rule on the Fabric side blocks this computer's address. An administrator changes it in the workspace or tenant network settings.",
+        ),
+        6005 | 6008 | 24804 => (
+            "services.errors.fabric_transient",
+            "Microsoft documents this error as temporary. Try again.",
+        ),
+        _ => return None,
+    };
+    Some(
+        sqlly_core::DisplayMessage::new(key, format!("Connection error: {detail}\n{hint}"))
+            .with_arg("detail", detail),
     )
 }
 
@@ -459,6 +587,14 @@ fn connection_error_message(hostname: &str, error: &str) -> String {
     }
 }
 
+fn encryption_level(profile: &ConnectionProfile) -> EncryptionLevel {
+    match (profile.encrypt, profile.tls_direct) {
+        (true, true) => EncryptionLevel::Strict,
+        (true, false) => EncryptionLevel::Required,
+        (false, _) => EncryptionLevel::Off,
+    }
+}
+
 fn config_from_profile(profile: &ConnectionProfile) -> StudioResult<Config> {
     let mut config = Config::new();
     let server = profile.server.trim();
@@ -478,12 +614,10 @@ fn config_from_profile(profile: &ConnectionProfile) -> StudioResult<Config> {
     {
         config.database(database);
     }
-    config.encryption(if profile.encrypt {
-        EncryptionLevel::Required
-    } else {
-        EncryptionLevel::Off
-    });
-    if profile.trust_server_certificate {
+    let encryption = encryption_level(profile);
+    config.encryption(encryption);
+    // Strict encryption (TDS 8.0) always checks the certificate.
+    if profile.trust_server_certificate && encryption != EncryptionLevel::Strict {
         config.trust_cert();
     }
     // tiberius 0.13 introduced bounded defaults for both of its timeout knobs
@@ -652,6 +786,44 @@ mod tests {
     use super::*;
 
     use sqlly_core::{SecretProvider, SecretRef};
+
+    #[test]
+    fn only_a_connect_waits_for_a_paused_database() {
+        let secs = std::time::Duration::from_secs;
+        assert!(ColdStart::Wait.tries_again(secs(15), secs(1)));
+        assert!(ColdStart::Wait.tries_again(secs(120), secs(90)));
+        assert!(!ColdStart::Wait.tries_again(secs(15), secs(55)));
+        assert!(!ColdStart::GiveUp.tries_again(secs(15), secs(0)));
+        assert!(!ColdStart::GiveUp.tries_again(secs(120), secs(0)));
+    }
+
+    #[test]
+    fn strict_encryption_needs_encryption_to_be_on() {
+        let mut profile = ConnectionProfile::azure_sql_entra_browser("A", "h.example", "db");
+        profile.encrypt = true;
+        assert_eq!(encryption_level(&profile), EncryptionLevel::Required);
+        profile.tls_direct = true;
+        assert_eq!(encryption_level(&profile), EncryptionLevel::Strict);
+        profile.encrypt = false;
+        assert_eq!(encryption_level(&profile), EncryptionLevel::Off);
+    }
+
+    #[test]
+    fn fabric_login_errors_keep_the_server_text_and_say_what_is_known() {
+        let host = "abc.datawarehouse.fabric.microsoft.com";
+        let text = "Reason: Authentication was successful, but the database was not found, or you have insufficient permissions to connect to it.";
+        let message = fabric_login_message(host, 18456, text).unwrap();
+        assert_eq!(
+            message.key(),
+            Some("services.errors.fabric_database_not_found")
+        );
+        assert!(message.fallback().contains(text));
+        // A plain refused login proves nothing about the database.
+        assert!(fabric_login_message(host, 18456, "Login failed.").is_none());
+        // Other servers keep their own text only.
+        assert!(fabric_login_message("sql.example", 40613, "x").is_none());
+        assert!(fabric_login_message(host, 40613, "x").is_some());
+    }
 
     #[test]
     fn routing_is_followed_only_between_microsoft_sql_gateways() {

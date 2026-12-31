@@ -45,6 +45,8 @@ pub mod installer;
 #[cfg(not(target_arch = "wasm32"))]
 mod investigate;
 #[cfg(not(target_arch = "wasm32"))]
+mod kusto;
+#[cfg(not(target_arch = "wasm32"))]
 mod lance;
 #[cfg(not(target_arch = "wasm32"))]
 mod memory;

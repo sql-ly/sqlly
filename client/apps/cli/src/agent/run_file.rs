@@ -86,6 +86,7 @@ async fn run_inner(args: RunFileArgs) -> Result<ScriptOutcome, CliError> {
     let mut profile = resolve_connection(&store, &args.connection)?;
     profile = apply_database_override(profile, args.database.clone())?;
 
+    super::connections::refuse_unknown_group(&store, &profile)?;
     if is_production(&store, &profile) {
         return Err(CliError::policy(
             "running SQL scripts is refused on production connections from the CLI",
@@ -98,7 +99,10 @@ async fn run_inner(args: RunFileArgs) -> Result<ScriptOutcome, CliError> {
 
     // Statements that only read still run; the driver refuses the others.
     if super::connections::inherits_select_only(&store, &profile) {
-        eprintln!("note: {}", super::connections::INHERITED_SELECT_ONLY);
+        eprintln!(
+            "note: {}",
+            super::connections::select_only_reason(&store, &profile)
+        );
     }
     super::connections::carry_select_only(&store, &mut profile);
     if !profile.auto_wrap_rollback

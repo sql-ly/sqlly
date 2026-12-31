@@ -35,8 +35,6 @@ struct Desk<'a> {
     _store: TestStoreGuard,
     _session: SessionFileGuard,
     _dir: tempfile::TempDir,
-    /// The approval window looks at the change in the background.
-    _runtime: tokio::runtime::EnterGuard<'static>,
 }
 
 impl<'a> Desk<'a> {
@@ -52,13 +50,14 @@ impl<'a> Desk<'a> {
         ConnectionStore::global().change_in_memory(shop.id.0, Some(shop));
         tab.server.takes_statements.store(true, SeqCst);
         tab.with(|app, _| app.tabs[0].transaction_mode = crate::tabs::TransactionMode::Auto);
+        // The approval window looks at the change in the background.
+        enter_runtime();
         Self {
             tab,
             files,
             _store: store,
             _session: session,
             _dir: dir,
-            _runtime: Box::leak(Box::new(crate::tokio_handle())).enter(),
         }
     }
 
@@ -1085,6 +1084,8 @@ fn a_change_of_the_ai_panel_is_sent_only_where_it_was_proposed(cx: &mut TestAppC
             desk.active(&shop);
             desk.tab.with(|app, cx| {
                 let panel = app.ai_panel.clone();
+                let shop = app.active_profile.clone().unwrap();
+                panel.update(cx, |panel, cx| panel.retarget_profile(shop, cx));
                 let event = crate::ai_panel::AiPanelEvent::ProposeWrite { sql: DELETE.into() };
                 app.handle_ai_event(panel, &event, cx);
                 assert!(app.pending.mutation_review.is_some());
@@ -1285,6 +1286,8 @@ fn a_change_is_not_sent_through_an_edited_tunnel(cx: &mut TestAppContext) {
                 Some(id) => desk.approve(id, DELETE),
                 None => desk.tab.with(|app, cx| {
                     let panel = app.ai_panel.clone();
+                    let shop = app.active_profile.clone().unwrap();
+                    panel.update(cx, |panel, cx| panel.retarget_profile(shop, cx));
                     let event = crate::ai_panel::AiPanelEvent::ProposeWrite { sql: DELETE.into() };
                     app.handle_ai_event(panel, &event, cx);
                 }),

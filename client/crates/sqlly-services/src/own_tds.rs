@@ -4,7 +4,9 @@
 //! What [`commit`] reports as saved is saved, whatever the server or the
 //! profile's startup SQL set for new sessions.
 
-use sqlly_core::{CellValue, ConnectionProfile, DisplayMessage, StudioError, StudioResult};
+use sqlly_core::{
+    CellValue, ConnectionKind, ConnectionProfile, DisplayMessage, StudioError, StudioResult,
+};
 use sqlly_engines::driver::is_connection_lost;
 use sqlly_engines::tds::{TdsClient, execute_batch_on_client, open_client, query_rows_on_client};
 
@@ -55,6 +57,23 @@ pub(crate) enum Ended {
 pub(crate) async fn commit(client: &mut TdsClient) -> StudioResult<()> {
     execute_batch_on_client(client, "COMMIT TRANSACTION").await?;
     after_commit(client).await.saved()
+}
+
+/// [`commit`] for edited rows. The error says whether they may be saved.
+pub(crate) async fn commit_edit(client: &mut TdsClient) -> StudioResult<()> {
+    let Err(error) = execute_batch_on_client(client, "COMMIT TRANSACTION").await else {
+        return after_commit(client).await.saved();
+    };
+    // Only the server's own errors begin like this. One that ends the
+    // connection as well can stand in for a missing answer.
+    let refused = matches!(
+        &error,
+        StudioError::QueryExecution(text) if text.starts_with("Token error: ")
+    );
+    if refused && open_transactions(client).await.is_some() {
+        return Err(error);
+    }
+    Err(crate::query::commit_failed(error, ConnectionKind::Tds))
 }
 
 impl Ended {

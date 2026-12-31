@@ -101,7 +101,7 @@ impl QueryHistory {
     }
 
     pub fn log(&self, record: &HistoryRecord<'_>) {
-        let clean = redact_sql(record.sql.trim());
+        let clean = sqlly_core::redact_query(record.sql.trim(), record.engine);
         let _ = self.with_conn(|conn| {
             insert_dedupe(
                 conn,
@@ -127,7 +127,7 @@ impl QueryHistory {
 
     #[cfg(test)]
     pub fn insert_at(&self, record: &HistoryRecord<'_>, executed_at: &str) {
-        let clean = redact_sql(record.sql.trim());
+        let clean = sqlly_core::redact_query(record.sql.trim(), record.engine);
         let _ = self.with_conn(|conn| {
             insert_dedupe(
                 conn,
@@ -583,6 +583,7 @@ mod tests {
 
     fn record<'a>(sql: &'a str, server: &'a str, database: Option<&'a str>) -> HistoryRecord<'a> {
         HistoryRecord {
+            engine: None,
             sql,
             server,
             database,
@@ -691,6 +692,7 @@ mod tests {
         history.log(&record("SELECT 1", "srv", Some("db")));
         history.log(&record("select   1 ;", "srv", Some("db")));
         history.log(&HistoryRecord {
+            engine: None,
             sql: "SELECT 1",
             server: "srv",
             database: Some("db"),
@@ -919,6 +921,7 @@ mod tests {
         for (sql, server, database, timestamp, outcome, duration) in fixtures {
             history.insert_at(
                 &HistoryRecord {
+                    engine: None,
                     sql,
                     server,
                     database,
@@ -993,6 +996,7 @@ mod tests {
         set_store_path_override(Some(dir.path().join("h.db")));
         let history = QueryHistory::new();
         history.log(&HistoryRecord {
+            engine: None,
             sql: "UPDATE t SET x = 1",
             server: "srv",
             database: Some("db"),

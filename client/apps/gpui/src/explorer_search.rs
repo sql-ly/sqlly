@@ -291,6 +291,7 @@ pub(crate) fn is_structural_kind(kind: &NodeKind) -> bool {
             | NodeKind::IndexesFolder { .. }
             | NodeKind::VersionsFolder { .. }
             | NodeKind::LanceFolder { .. }
+            | NodeKind::KustoFolder { .. }
             | NodeKind::StatisticsFolder { .. }
             | NodeKind::ForeignKeysFolder { .. }
             | NodeKind::TypesFolder

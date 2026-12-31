@@ -83,11 +83,30 @@ pub fn build_update_sql(request: &UpdateRowRequest) -> (String, Vec<SqlParam>) {
 /// caller gets identity/computed/default values back in one round trip. With no
 /// supplied values, emits `DEFAULT VALUES`.
 pub fn build_insert_sql(request: &InsertRowRequest) -> (String, Vec<SqlParam>) {
+    build_insert_sql_as(request, InsertForm::Output("OUTPUT INSERTED.*"))
+}
+
+/// What an INSERT answers with.
+#[derive(Clone, Copy)]
+pub(crate) enum InsertForm<'a> {
+    Plain,
+    /// The whole `OUTPUT` clause.
+    Output(&'a str),
+}
+
+pub(crate) fn build_insert_sql_as(
+    request: &InsertRowRequest,
+    form: InsertForm<'_>,
+) -> (String, Vec<SqlParam>) {
+    let output = match form {
+        InsertForm::Plain => String::new(),
+        InsertForm::Output(clause) => format!("{clause} "),
+    };
     let mut params: Vec<SqlParam> = Vec::new();
     let table = request.target.quoted();
     if request.values.is_empty() && request.expressions.is_empty() {
         return (
-            format!("INSERT INTO {table} OUTPUT INSERTED.* DEFAULT VALUES"),
+            format!("INSERT INTO {table} {output}DEFAULT VALUES"),
             params,
         );
     }
@@ -109,7 +128,7 @@ pub fn build_insert_sql(request: &InsertRowRequest) -> (String, Vec<SqlParam>) {
         placeholders.push(expression_sql(DatabaseType::SqlServer, *expr).to_string());
     }
     let sql = format!(
-        "INSERT INTO {table} ({}) OUTPUT INSERTED.* VALUES ({})",
+        "INSERT INTO {table} ({}) {output}VALUES ({})",
         columns.join(", "),
         placeholders.join(", ")
     );
@@ -476,6 +495,23 @@ mod tests {
             params,
             vec![SqlParam::String("Ada".into()), SqlParam::I64(37)]
         );
+    }
+
+    #[test]
+    fn a_warehouse_insert_has_no_output() {
+        let mut request = InsertRowRequest {
+            target: TableTarget {
+                schema: "dbo".into(),
+                table: "T".into(),
+            },
+            values: vec![("A".to_string(), CellValue::I64(1))],
+            expressions: Vec::new(),
+        };
+        let (sql, _) = build_insert_sql_as(&request, InsertForm::Plain);
+        assert_eq!(sql, "INSERT INTO [dbo].[T] ([A]) VALUES (@P1)");
+        request.values.clear();
+        let (sql, _) = build_insert_sql_as(&request, InsertForm::Plain);
+        assert_eq!(sql, "INSERT INTO [dbo].[T] DEFAULT VALUES");
     }
 
     #[test]

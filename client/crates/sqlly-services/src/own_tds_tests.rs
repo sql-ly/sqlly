@@ -142,6 +142,38 @@ async fn an_edit_that_stays_open_is_rolled_back_and_not_reported_as_saved() {
     assert!(pool.checkout(&lane).is_none());
 }
 
+/// The connection ends in place of the answer to the COMMIT, or the server
+/// refuses it.
+#[tokio::test]
+async fn an_edit_whose_commit_got_no_answer_may_be_saved() {
+    use sqlly_engines::tds::test_server::OnCommit;
+    for (on_commit, may_be_saved) in [(OnCommit::Cut, true), (OnCommit::Refuse, false)] {
+        let (profile, seen) = started_with("SET NOCOUNT ON").await;
+        seen.lock().unwrap().on_commit = on_commit;
+        let pool = TdsPool::new();
+        let lane = TdsPool::pool_key(Some(ROW_EDIT_LANE), &profile);
+        let service = DefaultRowEditingService::new(pool.clone());
+        let batch = StagedBatch {
+            ops: vec![StagedOp::Delete {
+                request: delete(),
+                original_row: one("id"),
+            }],
+            ..Default::default()
+        };
+        let error = service
+            .apply_batch(&profile, BatchRequest { batch })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            crate::row_editing::may_be_saved(&error),
+            may_be_saved,
+            "{error}"
+        );
+        assert_eq!(state(&seen).0, usize::from(may_be_saved));
+        assert!(pool.checkout(&lane).is_none());
+    }
+}
+
 /// Transfers two tables with one row each from a SQLite file. Everything the
 /// target was sent, and what it saved.
 async fn transfer(mode: TransferMode) -> (Vec<String>, (usize, i32)) {

@@ -53,10 +53,12 @@ use pending_dialogs::*;
 mod completion_cache;
 mod kql_intellisense;
 mod kql_productivity;
+mod kusto_ai;
 #[cfg(not(target_arch = "wasm32"))]
 mod lance;
 mod redis_intellisense;
 mod redis_key_details;
+pub(crate) use fabric_context::FabricConnection;
 pub(crate) use redis_intellisense::RedisCompletionContext;
 mod tabs;
 use completion_cache::{CachedDataModel, format_snapshot_age};
@@ -81,6 +83,7 @@ mod connection;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "../data_change/host.rs"]
 mod data_change;
+pub(crate) use connection::model_after_edit;
 pub(crate) mod diagram_host;
 mod execute;
 mod explain;
@@ -101,11 +104,13 @@ mod notebook_host;
 #[cfg(test)]
 mod notebook_markdown_tests;
 mod own_connection;
+pub(crate) use own_connection::name_of as name_of_place;
 pub(crate) use own_connection::why_not_staged_together;
 pub(crate) use own_connection::{asks_before_saving_a_row, why_a_row_is_not_saved};
 #[cfg(not(target_arch = "wasm32"))]
 mod pg_oauth;
 mod procedure_run;
+mod production_unlock;
 mod row_key;
 #[cfg(not(target_arch = "wasm32"))]
 mod ssh_host_key;
@@ -118,14 +123,23 @@ mod command_bar_fit;
 pub(crate) mod deep_links;
 #[cfg(not(target_arch = "wasm32"))]
 mod extent_xray;
+mod fabric_context;
+pub(crate) mod fabric_restrictions;
 mod fabric_studio;
 mod general_feedback;
 #[cfg(not(target_arch = "wasm32"))]
 mod kql_debugger;
 #[cfg(not(target_arch = "wasm32"))]
+mod kusto_connect;
+#[cfg(not(target_arch = "wasm32"))]
+mod kusto_scan_cost;
+#[cfg(not(target_arch = "wasm32"))]
+mod kusto_studio;
+#[cfg(not(target_arch = "wasm32"))]
 mod mcp_files;
 #[cfg(not(target_arch = "wasm32"))]
 mod mcp_proposals;
+mod model_explorer;
 #[cfg(not(target_arch = "wasm32"))]
 mod plsql_debugger;
 #[cfg(not(target_arch = "wasm32"))]
@@ -150,6 +164,8 @@ mod manual_transaction_tests;
 #[cfg(test)]
 mod masking_tests;
 #[cfg(test)]
+mod semantic_model_tests;
+#[cfg(test)]
 mod session_restore_tests;
 pub(crate) mod tools;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -159,6 +175,8 @@ pub(crate) mod warehouse_controls;
 mod warehouse_run;
 mod window_layout;
 mod workspace;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod workspace_file;
 use workspace::restored_tab_connection_target;
 
 /// The seed query a brand-new install opens with. The welcome canvas treats
@@ -195,6 +213,7 @@ use crate::dialog::{Dialog, DialogFrame};
 use crate::editor::SqlEditor;
 use crate::entity_management::{EntityManagement, EntityManagementEvent};
 use crate::pane_divider::{CollapseDirection, PaneDivider};
+use crate::pending_changes::SaveEnd;
 use crate::project_file_picker::{ProjectFilePicker, ProjectFilePickerEvent};
 use crate::query_history::QueryHistory;
 use crate::results::{ExportFormat, LayoutMode, OutputPanelTab, ResultsView};
@@ -386,6 +405,7 @@ actions!(
         SecuritySimulator,
         FabricStudio,
         ReportServers,
+        KustoStudio,
         SqlToKqlTranslator,
         ExplainQueryAccess,
         Designers,
@@ -714,6 +734,8 @@ pub struct AppView {
     pub(crate) redis_intellisense: redis_intellisense::RedisIntelliSenseState,
     /// The connection's property graphs for the editor (`graph_context.rs`).
     pub(crate) graph_contexts: graph_context::GraphContextState,
+    /// Which Fabric item each connection talks to (`fabric_context.rs`).
+    fabric_contexts: fabric_context::FabricContextState,
     datamodel_cache: HashMap<(uuid::Uuid, String), CachedDataModel>,
     /// Insertion/touch order for `datamodel_cache` (most-recent last). Caps
     /// the map at [`DATAMODEL_CACHE_LIMIT`] with true LRU eviction.
@@ -735,6 +757,11 @@ pub struct AppView {
     /// clears it. A run summary belongs to its tab: another tab shows its
     /// own last run (from `tab_run_status`) or Ready, never this one.
     status_run_owner: Option<String>,
+    /// Counts the sign-ins started for each connection.
+    sign_ins: HashMap<uuid::Uuid, u64>,
+    /// The edited model whose sign-in has not come back yet. Nothing reads
+    /// with it; a further edit takes over from it.
+    model_signing_in: Option<ConnectionProfile>,
     /// Each tab's last run outcome by tab id, so returning to a tab brings
     /// its own summary back.
     tab_run_status: HashMap<String, (StatusLevel, String)>,
@@ -845,11 +872,16 @@ pub struct AppView {
     connections_ended: std::collections::HashMap<uuid::Uuid, u64>,
     returning_tabs: Vec<own_connection::ReturningTab>,
     connected_by_run: Option<own_connection::ConnectedByRun>,
+    /// By tab: where the SQL of the AI panel that runs there was written for.
+    ai_sql_places: std::collections::HashMap<String, own_connection::WrittenFor>,
     /// Holds sign-ins back until the test lets them end.
     #[cfg(test)]
     late_sign_ins: Option<Vec<azure::LateSignIn>>,
     #[cfg(test)]
     said_in_corner: Vec<String>,
+    /// The production connection that agents have full access to in a test.
+    #[cfg(test)]
+    mcp_full_access: Option<uuid::Uuid>,
     /// How agents' approved writes ended: whether executed, and the note.
     #[cfg(test)]
     mcp_write_ends: Option<Vec<(bool, String)>>,
@@ -888,17 +920,17 @@ pub struct AppView {
     #[cfg(not(target_arch = "wasm32"))]
     mcp_for_window: Vec<sqlly_services::mcp::proposals::Proposal>,
     /// Timed write unlock for the active production connection (in-memory only).
-    production_unlock: Option<sqlly_intel::query::safety::WriteUnlock>,
+    production_unlocks: production_unlock::ProductionUnlocks,
     /// Refresh the explorer after a database DDL run completes.
     refresh_explorer_after_run: bool,
     /// A database rename waiting for its run to succeed, so open tabs and the
     /// saved connection can follow the database to its new name.
-    pending_database_rename: Option<PendingDatabaseRename>,
+    pending_database_rename: Option<database_rename::RenameRun>,
     /// A rename refused because the database was in use, waiting for the
     /// next render to reopen the Rename dialog with the disconnecting retry.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pending_rename_retry: Option<PendingDatabaseRename>,
-    /// One-second tick while [`production_unlock`] is active so the banner countdown refreshes.
+    /// One-second tick while one of [`production_unlocks`] is active so the banner countdown refreshes.
     production_unlock_tick: Option<Task<()>>,
     /// Timed unlock of per-connection `block_all_but_select`, keyed by profile id.
     read_only_unlocks: HashMap<String, sqlly_intel::query::safety::WriteUnlock>,
@@ -1138,6 +1170,8 @@ pub struct AppView {
     validation_debounce_task: Option<Task<()>>,
     /// The BigQuery estimate and the question before a stopped warehouse.
     warehouse_runs: warehouse_run::WarehouseRuns,
+    /// Row filters and masks found on Fabric connections.
+    restriction_checks: fabric_restrictions::RestrictionChecks,
     /// Monotonic token for the pending validation request. Each new debounce
     /// cancels the prior by incrementing this; the in-flight task compares its
     /// captured token and discards stale results.
@@ -1620,6 +1654,7 @@ impl AppView {
             completion_snapshot_epoch: 0,
             redis_intellisense: redis_intellisense::RedisIntelliSenseState::default(),
             graph_contexts: graph_context::GraphContextState::default(),
+            fabric_contexts: fabric_context::FabricContextState::default(),
             datamodel_cache: HashMap::new(),
             datamodel_cache_order: Vec::new(),
             completion_rules: AppView::load_rule_config(),
@@ -1628,6 +1663,8 @@ impl AppView {
             status_message: crate::localization::text("shell.status.ready"),
             status_kind: AppStatusKind::Other,
             status_run_owner: None,
+            sign_ins: HashMap::new(),
+            model_signing_in: None,
             tab_run_status: HashMap::new(),
             status_detail: None,
             notifications: crate::notification_center::NotificationCenter::default(),
@@ -1689,6 +1726,8 @@ impl AppView {
             #[cfg(test)]
             said_in_corner: Vec::new(),
             #[cfg(test)]
+            mcp_full_access: None,
+            #[cfg(test)]
             mcp_write_ends: None,
             agent_write_grant: None,
             connections_asked: 0,
@@ -1697,6 +1736,7 @@ impl AppView {
             connections_ended: Default::default(),
             returning_tabs: Vec::new(),
             connected_by_run: None,
+            ai_sql_places: Default::default(),
             mcp_production_write: None,
             #[cfg(not(target_arch = "wasm32"))]
             mcp_pending_write: None,
@@ -1716,7 +1756,7 @@ impl AppView {
             mcp_taken: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             mcp_for_window: Vec::new(),
-            production_unlock: None,
+            production_unlocks: Default::default(),
             refresh_explorer_after_run: false,
             pending_database_rename: None,
             pending_rename_retry: None,
@@ -1847,6 +1887,7 @@ impl AppView {
             last_query_error: None,
             validation_debounce_task: None,
             warehouse_runs: Default::default(),
+            restriction_checks: Default::default(),
             validation_token: 0,
             // Real persisted settings (Preferences ▸ AI ▸ On device); an empty
             // model override falls back to the FIM default model. Refreshed on
@@ -2543,22 +2584,7 @@ impl AppView {
                     &[("path", &path.display().to_string())],
                 ));
             }
-            if let Some(error) = ConnectionStore::global().load_error() {
-                warnings.push(crate::localization::format(
-                    "shell.local_stores.connections_unreadable",
-                    &[("error", error)],
-                ));
-            }
-            // A broken provisioning entry is skipped, not fatal; say why so
-            // an administrator's missing connection is not a silent mystery.
-            let provisioning_warnings = ConnectionStore::global().provisioning_warnings();
-            if !provisioning_warnings.is_empty() {
-                let details = provisioning_warnings.join("\n");
-                warnings.push(crate::localization::format(
-                    "shell.local_stores.provisioned_skipped",
-                    &[("details", details.as_str())],
-                ));
-            }
+            warnings.extend(ConnectionStore::global().startup_warnings());
             // The toast fades after a few seconds; the bell keeps them.
             app.notifications
                 .push_startup_warnings(&warnings, chrono::Utc::now());
@@ -3791,6 +3817,13 @@ impl AppView {
                 sample_row,
                 sql,
             } => {
+                if results.read(cx).names_may_differ() {
+                    let text = crate::localization::text("shell.execute.rows_of_session_names");
+                    self.say_in_corner(text.clone(), cx);
+                    self.set_status(StatusLevel::Error, text);
+                    cx.notify();
+                    return;
+                }
                 self.copy_sql_update(
                     *result_set_index,
                     columns.clone(),
@@ -4533,10 +4566,11 @@ impl AppView {
         self.with_entra_sql_token(profile, cx, move |app, mut profile, cx| {
             let store = crate::connection::ConnectionStore::global();
             let now = Instant::now();
+            let unlock = app.production_unlock(&profile);
             crate::mutation_review::apply_inherited_execution_policy(
                 &mut profile,
                 store,
-                app.production_unlock.as_ref(),
+                unlock,
                 now,
             );
             let request = sqlly_services::row_editing::RowEditOpenRequest {
@@ -4754,10 +4788,11 @@ impl AppView {
     pub(crate) fn row_edit_connection_block(&self) -> Option<String> {
         let mut profile = self.active_profile.clone();
         if let Some(profile) = profile.as_mut() {
+            let unlock = self.production_unlock(profile);
             crate::mutation_review::apply_inherited_execution_policy(
                 profile,
                 crate::connection::ConnectionStore::global(),
-                self.production_unlock.as_ref(),
+                unlock,
                 Instant::now(),
             );
         }
@@ -4811,10 +4846,11 @@ impl AppView {
         self.with_entra_sql_token(profile, cx, move |app, mut profile, cx| {
             let store = crate::connection::ConnectionStore::global();
             let now = Instant::now();
+            let unlock = app.production_unlock(&profile);
             crate::mutation_review::apply_inherited_execution_policy(
                 &mut profile,
                 store,
-                app.production_unlock.as_ref(),
+                unlock,
                 now,
             );
             let request = sqlly_services::row_editing::RowEditOpenRequest {
@@ -4842,10 +4878,13 @@ impl AppView {
                         if this.overlays.row_editor.is_some() {
                             return;
                         }
+                        let masks = crate::row_editor::GridMasks::of(&results, &request, cx);
+                        let production = this.production_lock(&profile, cx);
                         let dialog = cx.new(|cx| {
                             crate::row_editor::RowEditor::open_with(
-                                services, profile, request, intent, mode, window, cx,
+                                services, profile, production, request, intent, mode, window, cx,
                             )
+                            .with_masks(masks)
                         });
                         cx.subscribe(&dialog, Self::handle_row_editor_event)
                             .detach();
@@ -4876,10 +4915,16 @@ impl AppView {
             cx.notify();
             return;
         }
+        if results.read(cx).run_generation() != run_generation {
+            self.say_not_staged(action.results_changed_text(), cx);
+            return;
+        }
         let Some(profile) = self.profile_for_rows(&results, None, cx) else {
             return;
         };
-        if !self.can_stage(&results, Some(run_generation), None, cx) {
+        // Saving to a file stages nothing, so other edits are not in its way.
+        let stages = !matches!(action, crate::cell_actions::CellAction::SaveToFile { .. });
+        if stages && !self.can_stage(&results, Some(run_generation), None, cx) {
             return;
         }
         // The row and column index belong to `run_generation`; a re-run during
@@ -4888,10 +4933,11 @@ impl AppView {
         self.with_entra_sql_token(profile, cx, move |app, mut profile, cx| {
             let store = crate::connection::ConnectionStore::global();
             let now = Instant::now();
+            let unlock = app.production_unlock(&profile);
             crate::mutation_review::apply_inherited_execution_policy(
                 &mut profile,
                 store,
-                app.production_unlock.as_ref(),
+                unlock,
                 now,
             );
             // Kept to stage the action again once the user picks a row key.
@@ -4944,17 +4990,14 @@ impl AppView {
                             Ok(sqlly_services::row_editing::RowEditOpenOutcome::Editable(_))
                                 if results.read(cx).run_generation() != run_generation =>
                             {
-                                this.set_status(
-                                    StatusLevel::Info,
-                                    crate::localization::text(
-                                        "shell.cells.results_changed_before_staging",
-                                    ),
-                                );
+                                this.set_status(StatusLevel::Info, action.results_changed_text());
                             }
                             Ok(sqlly_services::row_editing::RowEditOpenOutcome::Editable(
                                 session,
                             )) => {
-                                if !this.can_stage(&results, Some(run_generation), Some(&session), cx) {
+                                if stages
+                                    && !this.can_stage(&results, Some(run_generation), Some(&session), cx)
+                                {
                                     return;
                                 }
                                 this.apply_cell_action_session(
@@ -5067,7 +5110,16 @@ impl AppView {
             self.set_status(StatusLevel::Info, message);
             return;
         }
-        if let crate::cell_actions::CellAction::SaveToFile(path) = &action {
+        if let crate::cell_actions::CellAction::SaveToFile { path, cell } = &action {
+            // It can have been masked while the file was chosen.
+            let shown = results.read(cx);
+            if shown.source_cell_is_hidden(cell.slot, cell.row, cell.column) {
+                self.set_status(
+                    StatusLevel::Error,
+                    crate::localization::text("shell.cells.masked_not_saved"),
+                );
+                return;
+            }
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let Some(index) = session
@@ -5079,10 +5131,12 @@ impl AppView {
                 };
                 let wrote = match session.original_row.get(index) {
                     Some(sqlly_core::CellValue::Bytes(bytes)) => {
-                        std::fs::write(path, bytes).map_err(|err| err.to_string())
+                        crate::fs_safe::write_chosen_bytes(path, bytes)
+                            .map_err(crate::localization::message)
                     }
                     Some(sqlly_core::CellValue::String(text)) => {
-                        std::fs::write(path, text.as_bytes()).map_err(|err| err.to_string())
+                        crate::fs_safe::write_chosen_bytes(path, text.as_bytes())
+                            .map_err(crate::localization::message)
                     }
                     Some(_) => Err(crate::localization::text("shell.cells.not_binary_or_text")),
                     None => Err(crate::localization::text("shell.cells.original_unreadable")),
@@ -5174,7 +5228,7 @@ impl AppView {
                     }
                 }
             }
-            crate::cell_actions::CellAction::SaveToFile(_) => return,
+            crate::cell_actions::CellAction::SaveToFile { .. } => return,
             crate::cell_actions::CellAction::Transform(transform) => {
                 // Transform the staged value when the cell already has one,
                 // so macros chain (trim, then Title Case) before saving.
@@ -5254,7 +5308,7 @@ impl AppView {
         let slot = results
             .read(cx)
             .staging_slot
-            .or(results.read(cx).pending_slot)
+            .or(results.read(cx).slot_of_staged())
             .unwrap_or(0);
         results.update(cx, |rv, cx| {
             rv.staging_slot = None;
@@ -5292,8 +5346,8 @@ impl AppView {
                 let Some(results) = results else {
                     return;
                 };
-                if saved {
-                    self.refresh_results_after_row_edit(results, cx);
+                if saved != SaveEnd::NotSaved {
+                    self.refresh_results_after_row_edit(results, saved, cx);
                 }
                 cx.notify();
             }
@@ -5328,7 +5382,7 @@ impl AppView {
                 let slot = results
                     .read(cx)
                     .staging_slot
-                    .or(results.read(cx).pending_slot)
+                    .or(results.read(cx).slot_of_staged())
                     .unwrap_or(0);
                 results.update(cx, |rv, cx| {
                     rv.staging_slot = None;
@@ -5427,7 +5481,7 @@ impl AppView {
         let slot = results
             .read(cx)
             .staging_slot
-            .or(results.read(cx).pending_slot)
+            .or(results.read(cx).slot_of_staged())
             .unwrap_or(0);
         self.with_entra_sql_token(profile, cx, move |app, profile, cx| {
             // Kept to paste again once the user picks a row key.
@@ -5613,7 +5667,7 @@ impl AppView {
         let slot = results
             .read(cx)
             .staging_slot
-            .or(results.read(cx).pending_slot)
+            .or(results.read(cx).slot_of_staged())
             .unwrap_or(0);
         self.with_entra_sql_token(profile, cx, move |app, profile, cx| {
             let request = sqlly_services::row_editing::RowEditOpenRequest {
@@ -5731,7 +5785,6 @@ impl AppView {
                 }
                 results.update(cx, |rv, cx| {
                     rv.staging_slot = None;
-                    rv.pending_slot.get_or_insert(slot);
                     rv.apply_batch_inserts(slot, session, run, rows, cx);
                 });
             }
@@ -5990,7 +6043,7 @@ impl AppView {
                                 let slot = results_for_apply
                                     .read(cx)
                                     .staging_slot
-                                    .or(results_for_apply.read(cx).pending_slot)
+                                    .or(results_for_apply.read(cx).slot_of_staged())
                                     .unwrap_or(0);
                                 results_for_apply.update(cx, |rv, cx| {
                                     rv.staging_slot = None;
@@ -6051,6 +6104,15 @@ impl AppView {
         preview_sql: String,
         cx: &mut Context<Self>,
     ) {
+        // Before the question: what it would show is being saved already.
+        if results.read(cx).is_saving_staged() {
+            self.set_status(
+                StatusLevel::Info,
+                crate::results::staging::already_saving_text(),
+            );
+            cx.notify();
+            return;
+        }
         let Some(profile) = self.profile_for_staged(&results, cx) else {
             return;
         };
@@ -6075,12 +6137,8 @@ impl AppView {
                 return;
             }
         };
-        crate::mutation_review::apply_inherited_execution_policy(
-            &mut profile,
-            store,
-            self.production_unlock.as_ref(),
-            now,
-        );
+        let unlock = self.production_unlock(&profile);
+        crate::mutation_review::apply_inherited_execution_policy(&mut profile, store, unlock, now);
         let safety = crate::mutation_review::SafetyFeatures::effective_for_profile(&profile, store);
         if safety.require_approved_changes {
             self.set_status(
@@ -6090,8 +6148,13 @@ impl AppView {
             cx.notify();
             return;
         }
+        if let Some(reason) = crate::mutation_review::unknown_group_refusal(&profile, store) {
+            self.set_status(StatusLevel::Error, reason);
+            cx.notify();
+            return;
+        }
         let production = safety.production_guard();
-        if production.forces_select_only(self.production_unlock.as_ref(), now) {
+        if production.forces_select_only(unlock, now) {
             self.set_status(
                 StatusLevel::Error,
                 crate::localization::text("shell.staged_save.production_read_only"),
@@ -6119,7 +6182,9 @@ impl AppView {
             },
             &[("count", &n.to_string()), ("table", &table)],
         );
-        let needs_confirm = asks_before_saving_a_row(&profile)
+        let maybe_saved = results.read(cx).staged_may_be_saved();
+        let needs_confirm = maybe_saved.is_some()
+            || asks_before_saving_a_row(&profile)
             || safety.only_allow_select
             || safety.require_ai_review_for_data_changes;
         if needs_confirm {
@@ -6131,10 +6196,14 @@ impl AppView {
                 preview_sql: preview_sql.clone(),
                 results,
                 bottom_line,
+                maybe_saved,
                 ai_review_required: safety.require_ai_review_for_data_changes,
                 ai_explanation: None,
                 ai_generation: generation,
                 run_on: own_connection::AskedFor::of(&profile),
+                runs_on: safety
+                    .is_production
+                    .then(|| pending_dialogs::runs_on(&own_connection::place_on(&profile))),
             });
             if safety.require_ai_review_for_data_changes {
                 self.spawn_ai_mutation_review(preview_sql, generation, cx);
@@ -6142,6 +6211,7 @@ impl AppView {
             cx.notify();
             return;
         }
+        let results = (results, None);
         self.execute_staged_save(profile, batch, rollback_sql, preview_sql, results, cx);
     }
 
@@ -6151,7 +6221,8 @@ impl AppView {
         batch: sqlly_services::row_editing::StagedBatch,
         rollback_sql: String,
         preview_sql: String,
-        results: Entity<ResultsView>,
+        // With the save without an answer that the person was asked about.
+        (results, asked): (Entity<ResultsView>, Option<u64>),
         cx: &mut Context<Self>,
     ) {
         // The batch is saved on a connection of its own. The edits stay staged.
@@ -6181,6 +6252,15 @@ impl AppView {
                     return;
                 }
             };
+            // A second save can have been asked for while this one signed in.
+            let sent = results.update(cx, |results, cx| {
+                results.begin_staged_save(&batch, asked, cx)
+            });
+            if let Err(reason) = sent {
+                this.set_status(StatusLevel::Info, reason);
+                cx.notify();
+                return;
+            }
             let services = this.services_for_profile(&profile);
             let server = profile.server.clone();
             let database = profile.database.clone();
@@ -6200,27 +6280,27 @@ impl AppView {
                     .await
                 {
                     Ok(outcome) => outcome,
-                    Err(join_err) => Err(sqlly_core::StudioError::Other(join_err.to_string())),
+                    Err(join_err) => Err(save_without_an_answer(join_err)),
                 };
                 let _ = tx.send(outcome).await;
             })
             .detach();
             let app = cx.entity();
             cx.spawn(async move |_, cx| {
-                if let Some(outcome) = rx.recv().await {
-                    app.update(cx, |this, cx| {
-                        this.finish_staged_save(
-                            outcome,
-                            results,
-                            &server,
-                            database.as_deref(),
-                            preview_sql,
-                            rollback_sql,
-                            started,
-                            cx,
-                        );
-                    });
-                }
+                let outcome = rx.recv().await;
+                let outcome = outcome.unwrap_or_else(|| Err(save_without_an_answer("")));
+                app.update(cx, |this, cx| {
+                    this.finish_staged_save(
+                        outcome,
+                        results,
+                        &server,
+                        database.as_deref(),
+                        preview_sql,
+                        rollback_sql,
+                        started,
+                        cx,
+                    );
+                });
             })
             .detach();
         });
@@ -6251,21 +6331,22 @@ impl AppView {
                     crate::query_history::HistoryOutcome::Succeeded,
                     Some(&rollback_sql),
                 );
-                // The rows shown now can be from somewhere else.
+                // The rows shown now can be from somewhere else. A run that began
+                // during the save may have read them before it.
                 let shown = results.read(cx).why_not_together(None).is_none();
-                results.update(cx, |rv, cx| rv.discard_staged(cx));
-                if shown {
-                    self.refresh_results_after_row_edit(results, cx);
+                results.update(cx, |rv, cx| rv.end_staged_save(SaveEnd::Saved, cx));
+                if !shown || !self.refresh_results_after_row_edit(results, SaveEnd::Saved, cx) {
+                    self.set_status(
+                        StatusLevel::Success,
+                        crate::localization::text("shell.staged_save.saved_status"),
+                    );
                 }
-                self.set_status(
-                    StatusLevel::Success,
-                    crate::localization::text("shell.staged_save.saved_status"),
-                );
             }
             Ok(sqlly_services::row_editing::BatchOutcome::Conflict {
                 statement_index,
                 affected,
             }) => {
+                results.update(cx, |rv, cx| rv.end_staged_save(SaveEnd::NotSaved, cx));
                 self.set_status(
                     StatusLevel::Error,
                     crate::localization::format(
@@ -6282,6 +6363,12 @@ impl AppView {
                 );
             }
             Err(error) => {
+                let end = if sqlly_services::row_editing::may_be_saved(&error) {
+                    SaveEnd::Unknown
+                } else {
+                    SaveEnd::NotSaved
+                };
+                results.update(cx, |rv, cx| rv.end_staged_save(end, cx));
                 self.set_status(
                     StatusLevel::Error,
                     crate::localization::message(error.message()),
@@ -6318,7 +6405,7 @@ impl AppView {
             save.batch,
             save.rollback_sql,
             save.preview_sql,
-            save.results,
+            (save.results, save.maybe_saved),
             cx,
         );
     }
@@ -6332,35 +6419,42 @@ impl AppView {
         cx.notify();
     }
 
-    /// After a committed row edit, re-runs the originating query so the grid
-    /// shows current data — but never re-executes a batch containing
-    /// mutations (re-running those silently could apply changes twice).
+    /// After a row edit that ended as `saved` says, re-runs the originating query so the grid
+    /// shows current data — but only one that certainly just reads, and never
+    /// in place of a run that is still going. Otherwise the person reads that
+    /// they can run it again, and this gives `true`.
     fn refresh_results_after_row_edit(
         &mut self,
         results: Entity<ResultsView>,
+        saved: SaveEnd,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(tab_idx) = self.tabs.iter().position(|tab| tab.results == results) else {
-            return;
+            return false;
         };
         let Some(sql) = results.read(cx).current_run_sql().map(str::to_string) else {
-            return;
+            return false;
         };
-        if crate::mutation_review::contains_non_select_statement(&sql) {
-            self.set_status(
-                StatusLevel::Success,
-                crate::localization::text("shell.rows.saved_refresh_hint"),
-            );
-            return;
-        }
         let Some(profile) = self.profile_of_rows(&results, cx) else {
-            return;
+            return false;
         };
+        if self.tabs[tab_idx].has_a_run()
+            || !crate::mutation_review::certainly_only_reads(profile.database_type, &sql)
+        {
+            self.say_run_again_to_refresh(saved, cx);
+            return true;
+        }
+        let run = results.read(cx).run_generation();
         let tab_id = self.tabs[tab_idx].id.clone();
         self.with_entra_sql_token(profile, cx, move |this, profile, cx| {
             let Some(tab_idx) = this.tab_index_by_id(&tab_id) else {
                 return;
             };
+            // One can have begun during the sign-in.
+            if this.tabs[tab_idx].has_a_run() || results.read(cx).run_generation() != run {
+                this.say_run_again_to_refresh(saved, cx);
+                return;
+            }
             let run_region = crate::execution_error::RunRegion {
                 start: 0,
                 revision: this
@@ -6381,6 +6475,19 @@ impl AppView {
                 cx,
             );
         });
+        false
+    }
+
+    fn say_run_again_to_refresh(&mut self, saved: SaveEnd, cx: &mut Context<Self>) {
+        let (level, text) = if saved == SaveEnd::Unknown {
+            let text = crate::localization::text("shell.staged_save.maybe_saved");
+            (StatusLevel::Warning, text)
+        } else {
+            let text = crate::localization::text("shell.rows.saved_refresh_hint");
+            (StatusLevel::Success, text)
+        };
+        self.set_status(level, text);
+        cx.notify();
     }
 
     /// Count user-visible work that should block a deferred update download.
@@ -6650,7 +6757,7 @@ impl AppView {
                     .or_else(|| {
                         self.active_profile
                             .as_ref()
-                            .filter(|_| !tab.is_unbound_tool())
+                            .filter(|p| !tab.is_unbound_tool() && tab.may_be_on(p.id.0))
                             .map(|p| (p.name.as_str(), p.database.as_deref()))
                     })
                     .unzip();
@@ -7028,7 +7135,7 @@ impl AppView {
                             .or_else(|| {
                                 self.active_profile
                                     .as_ref()
-                                    .filter(|_| t.sql_to_kql.is_none())
+                                    .filter(|p| t.sql_to_kql.is_none() && t.may_be_on(p.id.0))
                                     .map(|p| p.name.as_str())
                             });
                         let label = all_tabs_item_label(
@@ -7456,7 +7563,7 @@ impl AppView {
         let chip = crate::status_bar::resolve_production_chip(
             Some(profile),
             store,
-            self.production_unlock.as_ref(),
+            self.production_unlock(profile),
             now,
         )?;
         let s = Theme::scaled;
@@ -8474,7 +8581,7 @@ impl AppView {
         let production_chip = crate::status_bar::resolve_production_chip(
             status_profile,
             ConnectionStore::global(),
-            self.production_unlock.as_ref(),
+            status_profile.and_then(|profile| self.production_unlock(profile)),
             now,
         );
         status_state = status_state.with_production(production_chip);
@@ -9090,7 +9197,7 @@ impl AppView {
                     .text_size(px(Theme::font_size()))
                     .text_color(Theme::text_dim())
                     .child(
-                        gpui_component::text::TextView::markdown(
+                        crate::markdown_text::markdown_text(
                             SharedString::from(format!("ai-summary-text-md-{pane_tag}")),
                             text,
                         )
@@ -9425,6 +9532,11 @@ impl AppView {
     }
 }
 
+/// The save ended by itself, before the database had answered.
+pub(crate) fn save_without_an_answer(why: impl std::fmt::Display) -> sqlly_core::StudioError {
+    sqlly_services::row_editing::save_unsure(&sqlly_core::StudioError::Other(why.to_string()))
+}
+
 /// The non-blank lines of `text`, trimmed and joined with single spaces,
 /// stopping once more than `max_chars` characters are gathered (one past
 /// the limit, so the caller's truncation still knows text was cut). This
@@ -9576,7 +9688,7 @@ impl Render for AppView {
         // Keep Tools ▸ Connect/Disconnect in step with the live connection.
         self.sync_connection_menus(cx);
         self.sync_plan_capture_gate(cx);
-        if self.production_unlock.is_some() && self.production_unlock_tick.is_none() {
+        if !self.production_unlocks.is_empty() && self.production_unlock_tick.is_none() {
             self.schedule_production_unlock_tick(cx);
         }
         if !self.read_only_unlocks.is_empty() && self.read_only_unlock_tick.is_none() {
@@ -9654,6 +9766,8 @@ impl Render for AppView {
         let batch_insert_dialog = self.overlays.batch_insert_dialog.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let tunnel_profiles_dialog = self.overlays.tunnel_profiles_dialog.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let kusto_connection_details = self.overlays.kusto_connection_details.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let deep_link_sheet = self.overlays.deep_link_sheet.clone();
         #[cfg(not(target_arch = "wasm32"))]
@@ -9795,7 +9909,10 @@ impl Render for AppView {
                 // opened in this state (connection manager, command palette,
                 // preferences). Otherwise these modals would be set but never
                 // reach the stack below due to this early return.
-                let mut empty = div().relative().size_full().bg(Theme::bg());
+                let mut empty = crate::held_key::note_releases(div())
+                    .relative()
+                    .size_full()
+                    .bg(Theme::bg());
                 // Behind the modals: the same welcome canvas, so closing
                 // every tab while disconnected never leaves a dead window.
                 let model = self.build_welcome_model(cx);
@@ -10396,7 +10513,7 @@ impl Render for AppView {
                 }),
             );
 
-        let mut stack = div()
+        let mut stack = crate::held_key::note_releases(div())
             .size_full()
             // Always keep a live focus target on the workbench root so closing
             // a dialog or drawer cannot leave the window pointed at a dropped
@@ -10548,7 +10665,9 @@ impl Render for AppView {
             .on_action(cx.listener(Self::handle_fabric_studio))
             .map(|root| {
                 #[cfg(not(target_arch = "wasm32"))]
-                let root = root.on_action(cx.listener(Self::handle_report_servers));
+                let root = root
+                    .on_action(cx.listener(Self::handle_report_servers))
+                    .on_action(cx.listener(Self::handle_kusto_studio));
                 root
             })
             .on_action(cx.listener(Self::handle_explain_query_access))
@@ -10626,6 +10745,10 @@ impl Render for AppView {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(tpd) = tunnel_profiles_dialog {
             stack = stack.child(tpd);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(details) = kusto_connection_details {
+            stack = stack.child(details);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(sheet) = deep_link_sheet {
@@ -10899,6 +11022,7 @@ impl Render for AppView {
             let has_unbounded = review.has_unbounded;
             let review_sql = review.sql.clone();
             let production_review = review.production;
+            let runs_on = review.runs_on();
             let ai_pending = review.ai_review_required && review.ai_explanation.is_none();
             let ai_explanation = review.ai_explanation.clone();
             let redis_wholesale = review.redis_wholesale;
@@ -10926,6 +11050,12 @@ impl Render for AppView {
                         .text_color(Theme::text())
                         .child(bottom_line),
                 )
+                .children_body(runs_on.map(|runs_on| {
+                    div()
+                        .text_size(px(Theme::font_size_ratio(0.87)))
+                        .text_color(Theme::warning())
+                        .child(runs_on)
+                }))
                 .child(
                     div()
                         .font_family(Theme::editor_font_family())
@@ -11015,8 +11145,12 @@ impl Render for AppView {
             // "Copy as SQL" gets the guarded copy script (row-count checks
             // where the engine allows), the same text the results pane copies.
             let copy_sql = save.results.read(cx).staged_change_script();
+            let runs_on = save.runs_on.clone();
             let ai_pending = save.ai_review_required && save.ai_explanation.is_none();
             let ai_explanation = save.ai_explanation.clone();
+            let maybe_saved = save.maybe_saved.is_some();
+            let cancel = Button::new("staged-save-cancel")
+                .label(crate::localization::text("shell.staged_save.cancel"));
             stack = stack.child(
                 Dialog::new("staged-save-confirm", |this: &mut Self| {
                     this.dialog_frames.get("staged-save-confirm", || {
@@ -11030,12 +11164,24 @@ impl Render for AppView {
                 .use_default_close(false)
                 .dismiss_on_scrim_click(true)
                 .on_close(|this, _window, cx| this.cancel_staged_save(cx))
+                .children_body(maybe_saved.then(|| {
+                    div()
+                        .text_size(px(Theme::font_size_ratio(0.87)))
+                        .text_color(Theme::warning())
+                        .child(crate::localization::text("shell.staged_save.maybe_saved"))
+                }))
                 .child(
                     div()
                         .text_size(px(Theme::font_size_ratio(0.87)))
                         .text_color(Theme::text())
                         .child(bottom_line),
                 )
+                .children_body(runs_on.map(|runs_on| {
+                    div()
+                        .text_size(px(Theme::font_size_ratio(0.87)))
+                        .text_color(Theme::warning())
+                        .child(runs_on)
+                }))
                 .child(
                     div()
                         .font_family(Theme::editor_font_family())
@@ -11079,15 +11225,22 @@ impl Render for AppView {
                         }),
                 )
                 .button(
-                    Button::new("staged-save-cancel")
-                        .label(crate::localization::text("shell.staged_save.cancel"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.cancel_staged_save(cx);
-                        })),
+                    if maybe_saved {
+                        cancel.primary()
+                    } else {
+                        cancel
+                    }
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.cancel_staged_save(cx);
+                    })),
                 )
                 .button(
                     Button::new("staged-save-confirm")
-                        .label(crate::localization::text("shell.staged_save.save"))
+                        .label(crate::localization::text(if maybe_saved {
+                            "shell.staged_save.save_again"
+                        } else {
+                            "shell.staged_save.save"
+                        }))
                         .warning()
                         .disabled(ai_pending)
                         .on_click(cx.listener(move |this, _, _, cx| {

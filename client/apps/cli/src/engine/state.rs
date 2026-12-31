@@ -65,6 +65,9 @@ pub(crate) struct EngineConnection {
     pub(crate) warehouse_auth: Option<sqlly_core::WarehouseAuth>,
     #[serde(default)]
     pub(crate) database_user: Option<String>,
+    /// The roles and user a semantic model is read as.
+    #[serde(default)]
+    pub(crate) semantic_model: Option<sqlly_core::SemanticModelSettings>,
 }
 
 impl EngineConnection {
@@ -144,6 +147,7 @@ impl EngineConnection {
         };
         profile.port = self.port;
         profile.database = self.database;
+        profile.semantic_model = self.semantic_model;
         if self.auth == "warehouse" {
             let auth = self.warehouse_auth.ok_or_else(|| {
                 EngineError::protocol("warehouse sign-in without its method".to_string())
@@ -182,6 +186,17 @@ impl EngineConnection {
         profile.confirm_data_changes = self.confirm_data_changes;
         if let Some(database_type) = self.database_type {
             profile.database_type = database_type;
+        }
+        // Without a token of its own the request would be answered with
+        // whatever this host's environment signs in as.
+        let engine = profile.database_type;
+        if (engine.is_dax() && sqlly_engines::ssas::borrows_env_token(&profile))
+            || (engine.is_kql() && sqlly_engines::kusto::borrows_env_token(&profile))
+        {
+            return Err(EngineError::protocol(
+                "this request has no Microsoft Entra token, and this computer does not lend its own. Sign in to the connection with a Microsoft Entra account, or paste a token, and connect again"
+                    .to_string(),
+            ));
         }
         profile.statement_timeout_seconds = self.statement_timeout_seconds;
         profile.warehouse = self.warehouse;
@@ -246,6 +261,65 @@ mod warehouse_payload_tests {
             payload["access_token"] = token;
             let connection: EngineConnection = serde_json::from_value(payload).unwrap();
             assert!(connection.into_profile().is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod environment_token_tests {
+    use super::*;
+
+    fn asked(payload: serde_json::Value) -> Result<ConnectionProfile, EngineError> {
+        serde_json::from_value::<EngineConnection>(payload)
+            .unwrap()
+            .into_profile()
+    }
+
+    /// Every way to ask without a token is refused, and a token is taken.
+    fn needs_its_own_token(engine: &str, server: &str) {
+        let payload = |auth: &str, password: &str, token: serde_json::Value| {
+            serde_json::json!({
+                "server": server, "port": 443, "database": "main", "auth": auth,
+                "username": "", "password": password, "access_token": token,
+                "database_type": engine,
+            })
+        };
+        for auth in ["entra-browser", "entra-device-code", "auth-token", "sql"] {
+            for token in [serde_json::Value::Null, "".into(), "  ".into()] {
+                let error = asked(payload(auth, "", token)).expect_err(auth);
+                assert!(error.to_string().contains("Microsoft Entra"), "{error}");
+            }
+        }
+        assert!(asked(payload("entra-browser", "", "minted".into())).is_ok());
+        assert!(asked(payload("auth-token", "pasted", serde_json::Value::Null)).is_ok());
+    }
+
+    /// The host's own environment token would open a model as the host's
+    /// account for whoever asked.
+    #[test]
+    fn a_power_bi_request_never_borrows_the_hosts_token() {
+        needs_its_own_token(
+            "AnalysisServices",
+            "powerbi://api.powerbi.com/v1.0/myorg/Sales",
+        );
+    }
+
+    #[test]
+    fn a_kusto_request_never_borrows_the_hosts_token() {
+        needs_its_own_token("Kusto", "https://help.kusto.windows.net");
+    }
+
+    #[test]
+    fn servers_that_take_no_token_need_none() {
+        for (engine, server) in [
+            ("AnalysisServices", "https://bi.example/olap/msmdpump.dll"),
+            ("Kusto", "http://localhost:8080"),
+        ] {
+            let anonymous = serde_json::json!({
+                "server": server, "port": 443, "database": "main", "auth": "sql",
+                "username": "", "password": "", "database_type": engine,
+            });
+            assert!(asked(anonymous).is_ok(), "{server}");
         }
     }
 }
@@ -468,21 +542,19 @@ fn any_label(
     profile: &ConnectionProfile,
     set: impl Fn(&sqlly_core::credential_import::CredentialSafety) -> bool,
 ) -> bool {
-    use sqlly_core::credential_proxy::ProxyLabel;
+    use sqlly_core::{credential_proxy::ProxyLabel, groups_named};
     let by_name = |labels: &[ProxyLabel], name: Option<&str>| -> bool {
-        name.is_some_and(|name| {
-            labels
-                .iter()
-                .filter(|label| label.name.eq_ignore_ascii_case(name))
-                .any(|label| set(&label.safety))
-        })
+        groups_named(labels, name, |label| &label.name)
+            .iter()
+            .any(|label| set(&label.safety))
     };
     by_name(&catalog.clients, profile.client.as_deref())
         || by_name(&catalog.projects, profile.project.as_deref())
         || profile
             .environment
-            .find_entity(&catalog.environments, |label| label.name.as_str())
-            .is_some_and(|label| set(&label.safety))
+            .find_entities(&catalog.environments, |label| label.name.as_str())
+            .iter()
+            .any(|label| set(&label.safety))
 }
 
 /// The `request_failed` a proxy-mode engine answers when a connection's

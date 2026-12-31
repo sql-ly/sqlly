@@ -339,7 +339,7 @@ impl AppView {
     /// executes. When the normal run gate would already review, block, or
     /// refuse this SQL (production lock, tenant scope, a pending review), the
     /// gate handles it instead — confirming here must never bypass it.
-    fn arm_custom_action_review(
+    pub(super) fn arm_custom_action_review(
         &mut self,
         tab_idx: usize,
         sql: String,
@@ -357,7 +357,9 @@ impl AppView {
             self.active_profile.as_ref(),
             None,
             ConnectionStore::global(),
-            self.production_unlock.as_ref(),
+            self.active_profile
+                .as_ref()
+                .and_then(|profile| self.production_unlock(profile)),
             sqlly_intel::query::safety::Instant::now(),
         );
         if decision != super::execute::RunGateDecision::Proceed {
@@ -365,13 +367,25 @@ impl AppView {
             return;
         }
         self.mutation_review_generation += 1;
+        let mut bottom_line =
+            crate::localization::format("shell.custom_actions.review_detail", &[("name", label)]);
+        let production = self.active_profile.as_ref().filter(|profile| {
+            crate::mutation_review::SafetyFeatures::effective_for_profile(
+                profile,
+                ConnectionStore::global(),
+            )
+            .is_production
+        });
+        // It only reads there, or the gate would have asked: no title for a
+        // change, but the place.
+        if let Some(profile) = production {
+            let place = super::own_connection::place_on(profile);
+            bottom_line = format!("{bottom_line}\n{}", super::pending_dialogs::runs_on(&place));
+        }
         self.pending.mutation_review = Some(super::pending_dialogs::PendingMutationReview {
             sql,
             tab_id,
-            bottom_line: crate::localization::format(
-                "shell.custom_actions.review_detail",
-                &[("name", label)],
-            ),
+            bottom_line,
             has_unbounded: false,
             ai_review_required: false,
             production: false,
@@ -384,6 +398,7 @@ impl AppView {
                 .active_profile
                 .as_ref()
                 .map(super::own_connection::AskedFor::of),
+            places: Vec::new(),
             debugger: false,
             multi_targets: None,
             redis_wholesale: false,

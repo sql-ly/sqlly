@@ -267,17 +267,30 @@ pub async fn run_firewall_flow_with_rule(
     let tenant_id = profile.tenant_id.clone();
     let cache_ref = profile.token_cache_ref.clone();
     // Resolve an access token, silently refreshing if possible.
-    let cache = build_token_cache(keyring, transport.clone(), &tenant_id);
-    let token = match cache.valid_access_token(&cache_ref, now).await {
-        Ok(t) => t,
-        Err(TokenCacheError::InteractiveSignInRequired) => {
-            return FirewallFlowOutcome::SignInRequired;
-        }
-        Err(e) => {
-            return FirewallFlowOutcome::Failed(crate::localization::format(
-                "connections.firewall.token_refresh_failed",
-                &[("error", &e.to_string())],
-            ));
+    let credential = crate::entra_credential_flow::token_for_account(
+        &transport,
+        &keyring,
+        &profile,
+        sqlly_services::security::authorize_url::AZURE_BROWSER_SCOPE,
+    )
+    .await;
+    let access_token = match credential {
+        Some(Ok((token, _))) => token,
+        Some(Err(message)) => return FirewallFlowOutcome::Failed(message),
+        None => {
+            let cache = build_token_cache(keyring, transport.clone(), &tenant_id);
+            match cache.valid_access_token(&cache_ref, now).await {
+                Ok(t) => t.access_token,
+                Err(TokenCacheError::InteractiveSignInRequired) => {
+                    return FirewallFlowOutcome::SignInRequired;
+                }
+                Err(e) => {
+                    return FirewallFlowOutcome::Failed(crate::localization::format(
+                        "connections.firewall.token_refresh_failed",
+                        &[("error", &e.to_string())],
+                    ));
+                }
+            }
         }
     };
     // Build the ARM client and PUT the rule.
@@ -289,7 +302,7 @@ pub async fn run_firewall_flow_with_rule(
             rule_name,
             start_ip,
             end_ip,
-            &token.access_token,
+            &access_token,
             now,
         )
         .await;

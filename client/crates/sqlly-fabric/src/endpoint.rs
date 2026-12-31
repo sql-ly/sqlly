@@ -9,6 +9,7 @@
 //! | Lakehouse | `GET /workspaces/{ws}/lakehouses/{id}` | `properties.sqlEndpointProperties` |
 //! | Mirrored database | `GET /workspaces/{ws}/mirroredDatabases/{id}` | `properties.sqlEndpointProperties` |
 //! | Warehouse | `GET /workspaces/{ws}/warehouses/{id}` | `properties.connectionString` |
+//! | Warehouse snapshot | `GET /workspaces/{ws}/warehouseSnapshots/{id}` | `properties.connectionString` |
 //! | SQL analytics endpoint | `GET /workspaces/{ws}/sqlEndpoints/{id}/connectionString` | `connectionString` |
 //! | SQL database | `GET /workspaces/{ws}/sqlDatabases/{id}` | `properties.serverFqdn`, `databaseName` |
 //! | Eventhouse | `GET /workspaces/{ws}/eventhouses/{id}` | `properties.queryServiceUri` |
@@ -19,6 +20,7 @@
 //! Entra token. A lakehouse whose endpoint is still provisioning, or whose
 //! provisioning failed, says so instead of yielding a host.
 
+use crate::discover::access::{WriteSupport, is_warehouse_snapshot, write_support};
 use crate::model::{Environment, Item, ItemType, Workspace};
 use crate::rest::{
     ApiError, FabricClient, FabricTransport, Sleeper, encode_path_segment, https_authority,
@@ -51,6 +53,7 @@ pub fn endpoint_kind(item_type: &ItemType) -> Option<EndpointKind> {
         | ItemType::SqlDatabase
         | ItemType::MirroredDatabase => Some(EndpointKind::Sql),
         ItemType::Eventhouse | ItemType::KqlDatabase => Some(EndpointKind::Kusto),
+        other if is_warehouse_snapshot(other) => Some(EndpointKind::Sql),
         _ => None,
     }
 }
@@ -103,6 +106,7 @@ pub fn endpoint_url(base: &str, item: &Item) -> Option<String> {
         ItemType::MirroredDatabase => "mirroredDatabases",
         ItemType::Eventhouse => "eventhouses",
         ItemType::KqlDatabase => "kqlDatabases",
+        ref other if is_warehouse_snapshot(other) => "warehouseSnapshots",
         _ => return None,
     };
     let mut url = format!(
@@ -162,6 +166,10 @@ pub fn parse_endpoint(item: &Item, body: &str) -> Result<EndpointLookup, ApiErro
             }
         }
         ItemType::Warehouse => sql(str_at(&v, &["properties", "connectionString"]), name, None),
+        // The host is the warehouse's; only the snapshot's name selects it.
+        ref other if is_warehouse_snapshot(other) => {
+            sql(str_at(&v, &["properties", "connectionString"]), name, None)
+        }
         ItemType::SqlEndpoint => sql(
             str_at(&v, &["connectionString"]),
             name,
@@ -283,17 +291,28 @@ pub struct EndpointConnectionSpec {
     pub database: String,
     /// The workspace's environment label, when it has one.
     pub environment: Option<Environment>,
+    /// The item refuses every change (a warehouse snapshot), so the
+    /// connection is saved as SELECT-only.
+    pub read_only: bool,
 }
 
-/// The connection spec for `endpoint`, read from `item` in `workspace`.
+/// The connection spec for `endpoint`, read from `item` in `workspace`. The
+/// name says when the item is a SQL analytics endpoint or a snapshot, since
+/// the host is the same as a warehouse's; the editor's Fabric checks read
+/// "SQL endpoint" in the name.
 pub fn connection_spec(
     item: &Item,
     workspace: Option<&Workspace>,
     endpoint: &SqlEndpoint,
 ) -> EndpointConnectionSpec {
+    let kind = match write_support(&item.item_type) {
+        Some(WriteSupport::TablesReadOnly) => "Fabric SQL endpoint",
+        Some(WriteSupport::ReadOnly) => "Fabric snapshot",
+        _ => "Fabric",
+    };
     let name = match workspace {
-        Some(ws) => format!("{} · {} (Fabric)", item.display_name, ws.display_name),
-        None => format!("{} (Fabric)", item.display_name),
+        Some(ws) => format!("{} · {} ({kind})", item.display_name, ws.display_name),
+        None => format!("{} ({kind})", item.display_name),
     };
     EndpointConnectionSpec {
         name,
@@ -301,6 +320,7 @@ pub fn connection_spec(
         port: endpoint.port,
         database: endpoint.database.clone(),
         environment: workspace.and_then(|w| w.environment).map(|l| l.environment),
+        read_only: write_support(&item.item_type) == Some(WriteSupport::ReadOnly),
     }
 }
 
@@ -322,6 +342,7 @@ pub fn kusto_connection_spec(
         port: 443,
         database: endpoint.database.clone().unwrap_or_default(),
         environment: workspace.and_then(|w| w.environment).map(|l| l.environment),
+        read_only: write_support(&item.item_type) == Some(WriteSupport::ReadOnly),
     }
 }
 

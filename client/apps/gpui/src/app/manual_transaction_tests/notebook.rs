@@ -451,6 +451,7 @@ fn a_confirmed_cell_never_shows_an_older_error(cx: &mut TestAppContext) {
             notebook_cell: Some("1".into()),
             notebook_target: None,
             run_on: None,
+            places: Vec::new(),
             debugger: false,
             multi_targets: None,
             redis_wholesale: false,

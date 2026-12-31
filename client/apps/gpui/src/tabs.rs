@@ -999,6 +999,8 @@ pub struct QueryTab {
     /// Session-only Report Servers workbench tab.
     #[cfg(not(target_arch = "wasm32"))]
     pub report_servers: Option<Entity<crate::report_servers::ReportServersView>>,
+    /// Session-only Model Explorer of an Analysis Services or Power BI model.
+    pub(crate) model_explorer: Option<Entity<crate::semantic_model::explorer::ModelExplorerView>>,
     /// Session-only SQL to KQL translator tab.
     pub sql_to_kql: Option<Entity<crate::sql_to_kql::SqlToKqlView>>,
     /// The language this tab's text is written in whatever its connection
@@ -1009,6 +1011,9 @@ pub struct QueryTab {
     /// Session-only Extent X-ray tab (one Kusto table's extents).
     #[cfg(not(target_arch = "wasm32"))]
     pub extent_xray: Option<Entity<crate::extent_xray::ExtentXrayView>>,
+    /// Session-only Kusto Studio tab (one connection and database).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub kusto_studio: Option<Entity<crate::kusto_studio::KustoStudioView>>,
     /// When `Some`, this tab is a SQL notebook: the cell list replaces the
     /// editor+results stack. `editor`/`results` stay allocated (hidden) so
     /// every existing per-tab call site keeps working.
@@ -1175,6 +1180,15 @@ impl QueryTab {
         waiting || beginning || self.active_query_id.is_some()
     }
 
+    /// Whether anything was started here that is not over yet.
+    pub(crate) fn has_a_run(&self) -> bool {
+        self.can_cancel()
+            || self.query_running()
+            || !self.starting_runs.is_empty()
+            || self.active_multi_run.is_some()
+            || self.proc_mode.running
+    }
+
     /// Whether there was one to stop.
     pub(crate) fn stop_waiting_runs(&mut self, which: impl Fn(&WaitingRun) -> bool) -> bool {
         let mut stopped = false;
@@ -1240,10 +1254,13 @@ impl QueryTab {
             access_review: None,
             #[cfg(not(target_arch = "wasm32"))]
             report_servers: None,
+            model_explorer: None,
             sql_to_kql: None,
             language_override: None,
             #[cfg(not(target_arch = "wasm32"))]
             extent_xray: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            kusto_studio: None,
             notebook: None,
             notebook_path: None,
             diagram: None,
@@ -1387,6 +1404,14 @@ impl QueryTab {
         false
     }
 
+    /// This tab is a Kusto Studio (never on the browser build).
+    pub fn is_kusto_studio(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.kusto_studio.is_some();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
     /// The Access Review tab's view; it reads local files and the keychain, so native only.
     pub fn access_review_view(&self) -> Option<gpui::AnyView> {
         #[cfg(not(target_arch = "wasm32"))]
@@ -1413,16 +1438,18 @@ impl QueryTab {
             .security_simulator
             .clone()
             .map(gpui::AnyView::from)
-            .or_else(|| self.fabric_studio.clone().map(gpui::AnyView::from));
+            .or_else(|| self.fabric_studio.clone().map(gpui::AnyView::from))
+            .or_else(|| self.model_explorer.clone().map(gpui::AnyView::from));
         #[cfg(not(target_arch = "wasm32"))]
         let view = view
             .or_else(|| self.report_servers.clone().map(gpui::AnyView::from))
+            .or_else(|| self.kusto_studio.clone().map(gpui::AnyView::from))
             .or_else(|| self.access_review_view());
         view
     }
 
     /// A tab that hosts a tool surface (the DDL view, the security
-    /// simulator, the SQL to KQL translator, Extent X-ray) instead of a
+    /// simulator, the Model Explorer, the SQL to KQL translator, Extent X-ray) instead of a
     /// query editor: it is not run, pinned to a connection, split, moved to
     /// another window or saved with the session. The one place that lists
     /// the tool kinds; add a new kind here, not at each call site.
@@ -1432,9 +1459,17 @@ impl QueryTab {
             || self.fabric_studio.is_some()
             || self.access_review_view().is_some()
             || self.is_report_servers()
+            || self.model_explorer.is_some()
             || self.sql_to_kql.is_some()
             || self.is_extent_xray()
+            || self.is_kusto_studio()
             || self.is_diagram()
+    }
+
+    /// Whether the tab can be on this connection: it is its own, or it has none.
+    pub fn may_be_on(&self, connection: uuid::Uuid) -> bool {
+        let own = self.connection_target.as_ref();
+        own.is_none_or(|own| own.profile_id == connection)
     }
 
     /// Such a tab has no connection of its own and must not be labelled with the focused one: the

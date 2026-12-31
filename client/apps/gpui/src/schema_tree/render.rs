@@ -52,6 +52,18 @@ pub(crate) struct FlatNode {
     pub(crate) tier: Option<sqlly_intel::intellisense::MatchTier>,
 }
 
+/// The glyph of a row. A measure is listed with its table's columns, and its
+/// type is what tells it apart: it is a formula, not stored data.
+pub(crate) fn row_glyph(kind: &NodeKind, detail: Option<&str>) -> Option<&'static str> {
+    let is_measure = matches!(kind, NodeKind::Column)
+        && detail.and_then(|d| d.split(", ").next())
+            == Some(sqlly_intel::semantic_model::answer::MEASURE_TYPE);
+    if is_measure {
+        return Some(crate::icon_catalog::AppIcon::Function.path());
+    }
+    kind.glyph_icon()
+}
+
 pub(crate) fn flat_from_node(
     node: &TreeNode,
     expanded: bool,
@@ -67,7 +79,7 @@ pub(crate) fn flat_from_node(
         kind: node.kind.clone(),
         expanded,
         load_state: node.load_state.clone(),
-        child_count: node.children.len(),
+        child_count: object_count(&node.children),
         align: if is_meta_row { align } else { None },
         env_color_hex: node.env_color_hex.as_deref().map(gpui::SharedString::from),
         row_group: node.row_group.clone(),
@@ -669,6 +681,19 @@ pub(crate) fn is_folder_kind(kind: &NodeKind) -> bool {
             | NodeKind::PinnedFolder { .. }
             | NodeKind::RedisKeyFolder { .. }
     )
+}
+
+/// How many objects a listing holds: those in a Kusto folder count, not the
+/// folder. Folders come first and with their content, so the long part of a
+/// listing is not walked on every redraw.
+fn object_count(nodes: &[TreeNode]) -> usize {
+    let folders = nodes
+        .iter()
+        .take_while(|node| matches!(node.kind, NodeKind::KustoFolder { .. }));
+    let (count, inside) = folders.fold((0, 0), |(count, inside), folder| {
+        (count + 1, inside + object_count(&folder.children))
+    });
+    nodes.len() - count + inside
 }
 
 /// Whether a loaded folder row paints its child count on the rail. A Redis
@@ -1476,7 +1501,7 @@ impl Render for SchemaTree {
                                         // color. Folders and schemas have
                                         // no glyph and so contribute no gutter
                                         // child, letting the label slide left.
-                                        kind.glyph_icon().map(|glyph| {
+                                        row_glyph(&kind, detail.as_deref()).map(|glyph| {
                                             div()
                                                 .flex_shrink_0()
                                                 .w(px(Theme::font_size() * 1.4))

@@ -1,5 +1,5 @@
 //! Transport-agnostic Fabric REST client. Read-only except
-//! [`crate::refresh`], the one write, sent only when the user asks.
+//! [`crate::refresh`] and [`crate::write_plan`], sent only when the user asks.
 //!
 //! The app supplies a [`FabricTransport`] (reqwest) and a [`Sleeper`]
 //! (executor timer); tests supply scripted fakes. Tokens are passed per call
@@ -17,13 +17,16 @@ pub const FABRIC_SCOPE: &str = "https://api.fabric.microsoft.com/.default";
 pub enum Method {
     Get,
     Post,
+    Put,
+    Patch,
+    Delete,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpRequest {
     pub method: Method,
     pub url: String,
-    /// JSON body for POST; `None` sends an empty body.
+    /// JSON body for a write or POST; `None` sends an empty body.
     pub body: Option<String>,
     /// The most reply-body bytes the client accepts. A transport should
     /// fail the request once the body is longer rather than hold it all in
@@ -100,8 +103,13 @@ pub enum ApiError {
     /// A Location / continuationUri pointed outside the Fabric API origin;
     /// the token is never sent there.
     UntrustedUrl(String),
-    /// A long-running operation reported Failed.
+    /// A long-running operation reported Failed. It had started, so a change
+    /// can be in place in part.
     OperationFailed {
+        message: String,
+    },
+    /// The check before a confirmed change failed, so it was not sent.
+    NotSent {
         message: String,
     },
     /// Polling budget exhausted; the operation id is kept for a later recheck.
@@ -169,6 +177,7 @@ impl std::fmt::Display for ApiError {
             Self::InvalidResponse(m) => write!(f, "Invalid response: {m}"),
             Self::UntrustedUrl(u) => write!(f, "Refused to follow untrusted URL: {u}"),
             Self::OperationFailed { message } => write!(f, "Operation failed: {message}"),
+            Self::NotSent { message } => write!(f, "Nothing was sent: {message}"),
             Self::OperationPending {
                 operation_id: Some(id),
             } => {
@@ -414,6 +423,18 @@ pub(crate) fn required_str(v: &serde_json::Value, key: &str) -> Result<String, A
         .ok_or_else(|| ApiError::InvalidResponse(format!("list entry is missing `{key}`")))
 }
 
+/// A failure reason on one line. A warehouse ends its errors with the whole
+/// script that failed, which is left out.
+pub(crate) fn short_reason(message: &str) -> String {
+    const MAX: usize = 600;
+    let reason = message.split("The executed script:").next().unwrap_or("");
+    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    match reason.char_indices().nth(MAX) {
+        Some((end, _)) => format!("{}…", &reason[..end]),
+        None => reason,
+    }
+}
+
 pub(crate) fn parse_page<U>(
     body: &str,
     entry: impl Fn(&serde_json::Value) -> Result<U, ApiError>,
@@ -524,6 +545,9 @@ pub struct ClientLimits {
     pub max_pages: usize,
     /// Status polls for one long-running operation.
     pub max_operation_polls: usize,
+    /// The same for a confirmed change, which can run far longer than a read
+    /// and must not look unfinished while it does.
+    pub max_write_polls: usize,
     /// Wait used when a 202 carries no Retry-After.
     pub default_retry_after_secs: u64,
     /// Longest wait between two status polls of a long-running operation;
@@ -549,6 +573,7 @@ impl Default for ClientLimits {
         Self {
             max_pages: 50,
             max_operation_polls: 30,
+            max_write_polls: 240,
             default_retry_after_secs: 2,
             max_retry_after_secs: 30,
             max_throttle_wait_secs: 120,
@@ -586,6 +611,25 @@ impl<'a, T: FabricTransport + ?Sized, S: Sleeper + ?Sized> FabricClient<'a, T, S
         }
     }
 
+    /// A client for another service, with a token minted for
+    /// [`Plane::scope`](crate::plane::Plane::scope).
+    pub fn for_plane(
+        plane: crate::plane::Plane,
+        transport: &'a T,
+        sleeper: &'a S,
+        token: &'a str,
+    ) -> Self {
+        Self {
+            base_url: plane.base_url(),
+            ..Self::new(transport, sleeper, token)
+        }
+    }
+
+    /// Whether `url` is on the service this client's token is for.
+    pub(crate) fn is_own_url(&self, url: &str) -> bool {
+        is_under_base(url, self.base_url)
+    }
+
     /// Follows `continuationUri` (validated with [`is_trusted_api_url`] unless
     /// it starts with `base_url`) or appends `continuationToken`
     /// (percent-encoded) until done or `max_pages`.
@@ -619,7 +663,16 @@ impl<'a, T: FabricTransport + ?Sized, S: Sleeper + ?Sized> FabricClient<'a, T, S
 
     /// Checks a service-returned URL before the token is attached to it.
     fn trusted(&self, url: &str) -> Result<(), ApiError> {
-        if is_under_base(url, self.base_url) || is_trusted_api_url(url) {
+        // Another plane's token must not follow a link to Fabric REST.
+        let on_fabric = [
+            crate::plane::Plane::PowerBi,
+            crate::plane::Plane::Arm,
+            crate::plane::Plane::OneLake,
+            crate::plane::Plane::LogAnalytics,
+        ]
+        .iter()
+        .all(|p| p.base_url() != self.base_url);
+        if self.is_own_url(url) || (on_fabric && is_trusted_api_url(url)) {
             Ok(())
         } else {
             Err(ApiError::UntrustedUrl(url.to_string()))
@@ -860,6 +913,24 @@ impl<'a, T: FabricTransport + ?Sized, S: Sleeper + ?Sized> FabricClient<'a, T, S
         reply: HttpReply,
         with_result: bool,
     ) -> Result<Option<String>, ApiError> {
+        self.follow_operation(reply, with_result, self.limits.max_operation_polls, false)
+            .await
+    }
+
+    /// [`Self::finish_operation`] for a confirmed change: it waits longer, and
+    /// a status poll that gets no answer does not end it.
+    pub(crate) async fn finish_write(&self, reply: HttpReply) -> Result<Option<String>, ApiError> {
+        self.follow_operation(reply, false, self.limits.max_write_polls, true)
+            .await
+    }
+
+    async fn follow_operation(
+        &self,
+        reply: HttpReply,
+        with_result: bool,
+        polls: usize,
+        through_network_errors: bool,
+    ) -> Result<Option<String>, ApiError> {
         classify(&reply)?;
         if reply.status != 202 {
             return Ok(Some(reply.body));
@@ -873,9 +944,12 @@ impl<'a, T: FabricTransport + ?Sized, S: Sleeper + ?Sized> FabricClient<'a, T, S
                 .map(|s| s.trim().to_string()),
         );
         let mut wait = self.retry_after(&reply);
-        for _ in 0..self.limits.max_operation_polls {
+        for _ in 0..polls {
             self.sleeper.sleep_secs(wait).await;
-            let poll = self.send(Method::Get, &location).await?;
+            let poll = match self.send(Method::Get, &location).await {
+                Err(ApiError::Transport(_)) if through_network_errors => continue,
+                poll => poll?,
+            };
             match classify(&poll) {
                 Ok(()) => {}
                 Err(ApiError::Throttled {
@@ -917,7 +991,20 @@ impl<'a, T: FabricTransport + ?Sized, S: Sleeper + ?Sized> FabricClient<'a, T, S
                                 "The operation failed without details.".into()
                             }
                         });
-                    return Err(ApiError::OperationFailed { message });
+                    let details = state
+                        .get("error")
+                        .and_then(|e| e.get("moreDetails"))
+                        .and_then(|d| d.as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|d| non_empty(json_str(d, "message")))
+                        .map(|m| short_reason(&m));
+                    return Err(ApiError::OperationFailed {
+                        message: std::iter::once(message)
+                            .chain(details)
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    });
                 }
                 Some(_) => wait = self.retry_after(&poll),
                 None => {
@@ -1732,7 +1819,7 @@ mod tests {
             reply(200, r#"{"status":"NotStarted"}"#),
             reply(
                 200,
-                r#"{"status":"Failed","error":{"errorCode":"X","message":"definition too big"}}"#,
+                r#"{"status":"Failed","error":{"errorCode":"X","message":"definition too big","moreDetails":[{"message":"Rows were\r\ndetected. The executed script:\r\nIF 1"}]}}"#,
             ),
         ]);
         let sleeper = FakeSleeper::default();
@@ -1740,7 +1827,7 @@ mod tests {
         assert_eq!(
             run(client.get_definition(&key())).unwrap_err(),
             ApiError::OperationFailed {
-                message: "definition too big".into()
+                message: "definition too big\nRows were detected.".into()
             }
         );
         assert_eq!(*sleeper.slept.borrow(), [2, 2]);

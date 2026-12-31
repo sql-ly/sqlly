@@ -462,7 +462,8 @@ impl Render for ResultsView {
                 Vec::new()
             };
 
-        div()
+        // Detached, it is the root of its own window.
+        crate::held_key::note_releases(div())
             .key_context("ResultsPane")
             .flex()
             .flex_col()
@@ -571,9 +572,11 @@ impl Render for ResultsView {
                         .children(self.multi_sort_chip(cx.entity()))
                         .children(self.mask_suggestion_chips(cx.entity()))
                         .children(self.chart_suggestion_chip(cx.entity(), cx))
+                        .children(self.kusto_chart_chip_or_none(cx))
                         .children(self.chart_count_chip(cx.entity(), cx))
                         .children(self.save_chart_chip(cx.entity(), cx))
                         .children(self.masked_toolbar_chip(cx.entity()))
+                        .children(self.restriction_chip())
                         .children(self.render_graph_control(cx))
                         .child(self.render_result_layout_control(cx))
                         .child(self.render_export_control(cx))
@@ -611,9 +614,11 @@ impl Render for ResultsView {
                         .children(self.multi_sort_chip(entity.clone()))
                         .children(self.mask_suggestion_chips(entity.clone()))
                         .children(self.chart_suggestion_chip(entity.clone(), cx))
+                        .children(self.kusto_chart_chip_or_none(cx))
                         .children(self.chart_count_chip(entity.clone(), cx))
                         .children(self.save_chart_chip(entity.clone(), cx))
                         .children(self.masked_toolbar_chip(entity.clone()))
+                        .children(self.restriction_chip())
                         .child(self.render_result_layout_control(cx))
                         .child(self.render_export_control(cx))
                         .child(self.render_pane_layout_buttons(cx))
@@ -876,6 +881,8 @@ impl Render for ResultsView {
                         self.render_warehouse_stats_pane(cx)
                     } else if self.show_result_profile && self.result_profile_grid.is_some() {
                         self.render_result_profile_view(cx)
+                    } else if let Some(chart) = self.kusto_chart_pane() {
+                        chart
                     } else if self.is_running && self.result_sets.is_empty() {
                         // Only cover the content area while nothing has
                         // arrived yet. Once the first result set lands, fall
@@ -2760,6 +2767,7 @@ impl ResultsView {
         // An older relay bridge cannot commit the batch: say so here and
         // disable Save rather than offer a save that will fail.
         let save_blocked = self.staged_save_blocked();
+        let saving = self.is_saving_staged();
         vec![
             div()
                 .flex()
@@ -2854,11 +2862,15 @@ impl ResultsView {
                         .label(crate::localization::text(
                             "results.staged_changes.save_button",
                         ))
-                        .disabled(save_blocked)
+                        .disabled(save_blocked || saving)
+                        .loading(saving)
                         .when(save_blocked, |button| {
                             button.app_tooltip_text(
                                 crate::cell_actions::localized_relay_staged_save_reason(),
                             )
+                        })
+                        .when(saving && !save_blocked, |button| {
+                            button.app_tooltip_text(super::staging::already_saving_text())
                         })
                         .on_click(cx.listener(|this, _, _, cx| this.save_staged(cx))),
                 )
@@ -3042,6 +3054,31 @@ pub(super) fn result_toolbar_chip(
 }
 
 impl ResultsView {
+    /// The Kusto chart shown in place of the active grid. Native only: the
+    /// browser build has no Kusto connections.
+    fn kusto_chart_pane(&self) -> Option<gpui::AnyElement> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.active_kusto_view().map(IntoElement::into_any_element)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
+        }
+    }
+
+    fn kusto_chart_chip_or_none(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.kusto_chart_chip(cx.entity())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = cx;
+            None
+        }
+    }
+
     /// Grouping / filter / sort controls for one stacked card's header.
     fn render_stacked_card_controls(
         &self,

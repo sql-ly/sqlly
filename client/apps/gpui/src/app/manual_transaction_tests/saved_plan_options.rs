@@ -184,9 +184,9 @@ fn an_unlock_counts_for_its_own_connection(cx: &mut TestAppContext) {
         let unlock = WriteUnlock::start(UnlockWindow::FiveMinutes, Instant::now());
         let id = unlocked.id.0.to_string();
         app.read_only_unlocks.insert(id, unlock);
-        app.apply_effective_rules(&mut other, None);
+        app.apply_effective_rules(&mut other);
         assert!(other.block_all_but_select);
-        app.apply_effective_rules(&mut unlocked, None);
+        app.apply_effective_rules(&mut unlocked);
         assert!(!unlocked.block_all_but_select);
     });
 }

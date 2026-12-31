@@ -822,11 +822,15 @@ impl ShellDoc {
 
     /// Whether the cell's SQL changes data, judged for its engine.
     pub fn writes(&self, id: &str) -> bool {
-        let Some(cell) = self.doc.cell(id) else {
-            return false;
-        };
-        let db = self.dialects().for_cell(&self.doc, cell);
-        sqlly_services::notebook::migrate::writes_data(Some(db), &cell.source)
+        self.doc.cell(id).is_some_and(|cell| {
+            sqlly_services::notebook::migrate::writes_data(self.engine_of(id), &cell.source)
+        })
+    }
+
+    /// The engine the cell runs on.
+    pub(super) fn engine_of(&self, id: &str) -> Option<sqlly_core::DatabaseType> {
+        let cell = self.doc.cell(id)?;
+        Some(self.dialects().for_cell(&self.doc, cell))
     }
 
     // ── Connections ───────────────────────────────────────────────────────

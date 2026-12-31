@@ -1670,6 +1670,7 @@ mod tests {
             for index in 0..250 {
                 history.insert_at(
                     &query_history::HistoryRecord {
+                        engine: None,
                         sql: &format!("SELECT {index}"),
                         server: "srv",
                         database: Some("db"),

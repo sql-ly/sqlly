@@ -93,9 +93,102 @@ impl AppView {
         let key = match refusal {
             GridStageRefusal::TooLong => "kql_pack.grid.value_too_long",
             GridStageRefusal::NoLiteral => "kql_pack.grid.no_literal",
+            GridStageRefusal::DatatableTooLong => "kql_editor.datatable.too_long",
+            GridStageRefusal::DatatableBytes => "kql_editor.datatable.has_bytes",
         };
         self.set_status(StatusLevel::Info, crate::localization::text(key));
         cx.notify();
+    }
+
+    /// The explorer's Insert into Query on a Kusto table or function: its
+    /// name at the caret, qualified when the tab runs somewhere else, or an
+    /// empty `datatable` with its columns. Never runs.
+    pub(super) fn insert_kql_reference(
+        &mut self,
+        context: &crate::schema_tree::ExplorerActionContext,
+        as_datatable: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = context.name.as_deref().filter(|n| !n.is_empty()) else {
+            return;
+        };
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        if tab.snapshot_only {
+            self.report_snapshot_read_only(cx);
+            return;
+        }
+        let editor = tab.editor.clone();
+        if !editor.read(cx).database_type().is_kql() {
+            self.set_status(
+                StatusLevel::Info,
+                crate::localization::text("kql_editor.insert.no_kusto_tab"),
+            );
+            cx.notify();
+            return;
+        }
+        let text = if as_datatable {
+            let columns: Vec<sqlly_intel::kql::KqlColumn> = context
+                .columns
+                .iter()
+                .map(|c| {
+                    sqlly_intel::kql::KqlColumn::new(
+                        c.name.as_str(),
+                        sqlly_intel::kql::KqlType::parse(&c.data_type),
+                    )
+                })
+                .collect();
+            crate::kql_productivity::datatable::empty_datatable(&columns)
+        } else {
+            let here = self.active_profile.as_ref();
+            let target = self.resolve_explorer_target(
+                context.server_id.as_ref(),
+                context.database.as_deref(),
+                cx,
+            );
+            let same_cluster = match (here, &target) {
+                (Some(here), Some(target)) => here.server == target.server,
+                _ => true,
+            };
+            let database = context.database.as_deref().filter(|d| {
+                !d.is_empty()
+                    && (!same_cluster || here.and_then(|p| p.database.as_deref()) != Some(*d))
+            });
+            let cluster = target
+                .as_ref()
+                .filter(|_| !same_cluster)
+                .map(|t| t.server.as_str());
+            Some(crate::kql_productivity::entity_reference(
+                name,
+                match context.kind {
+                    crate::schema_tree::NodeKind::Function { .. } => {
+                        sqlly_intel::kql::KqlEntityKind::Function
+                    }
+                    crate::schema_tree::NodeKind::ExternalTable { .. } => {
+                        sqlly_intel::kql::KqlEntityKind::ExternalTable
+                    }
+                    _ => sqlly_intel::kql::KqlEntityKind::Table,
+                },
+                cluster,
+                database,
+            ))
+        };
+        let Some(text) = text else {
+            self.set_status(
+                StatusLevel::Info,
+                crate::localization::format(
+                    "kql_editor.insert.columns_not_loaded",
+                    &[("name", name)],
+                ),
+            );
+            cx.notify();
+            return;
+        };
+        editor.update(cx, |e, cx| {
+            e.insert(&text, cx);
+            e.request_focus(cx);
+        });
     }
 
     /// The JSON explorer's "Insert at cursor". A generated stage (`| …`) on

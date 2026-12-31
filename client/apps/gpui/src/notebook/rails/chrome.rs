@@ -681,18 +681,21 @@ impl NotebookView {
         row.into_any_element()
     }
 
-    /// Whether `source` changes data, re-read only when it changed.
+    /// Whether `source` changes data on the cell's engine, re-read only when
+    /// one of them changed.
     pub(in crate::notebook) fn source_writes(&mut self, id: &str, source: &str) -> bool {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let db = self.doc.engine_of(id);
         source.hash(&mut hasher);
+        db.map(|db| std::mem::discriminant(&db)).hash(&mut hasher);
         let hash = hasher.finish();
         if let Some((seen, writes)) = self.writes_seen.get(id)
             && *seen == hash
         {
             return *writes;
         }
-        let writes = crate::mutation_review::contains_non_select_statement(source);
+        let writes = sqlly_services::notebook::migrate::writes_data(db, source);
         self.writes_seen.insert(id.to_string(), (hash, writes));
         writes
     }

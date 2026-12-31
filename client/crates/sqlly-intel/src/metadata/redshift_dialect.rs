@@ -231,7 +231,7 @@ fn object_comments(schema: Option<&str>, table: Option<&str>, search: Option<&st
 pub fn redshift_sql(query: &MetadataQuery) -> String {
     match query {
         MetadataQuery::ServerCapability => catalog(
-            "SUBSTRING(version(), GREATEST(POSITION('Redshift ' IN version()), 1)) AS product_version, 'Amazon Redshift' AS edition, CAST(NULL AS integer) AS engine_edition, CAST(NULL AS varchar) AS product_level, CAST(NULL AS varchar) AS product_update_level, CAST(NULL AS varchar) AS machine_name, 0 AS integrated_security_only",
+            "SUBSTRING(version(), GREATEST(POSITION('Redshift ' IN version()), 1)) AS product_version, 'Amazon Redshift' AS edition, CAST(NULL AS integer) AS engine_edition, CAST(NULL AS varchar) AS product_level, CAST(NULL AS varchar) AS product_update_level, CAST(NULL AS varchar) AS machine_name, CAST(NULL AS integer) AS integrated_security_only",
         ),
         MetadataQuery::ServerPermissions => catalog(
             "'SUPERUSER' AS permission_name, 'GRANT' AS state_desc, 'SERVER' AS class_desc FROM pg_catalog.pg_user WHERE usename = current_user AND usesuper UNION ALL SELECT 'CREATEDB', 'GRANT', 'SERVER' FROM pg_catalog.pg_user WHERE usename = current_user AND usecreatedb",

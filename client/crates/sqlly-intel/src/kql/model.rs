@@ -176,7 +176,7 @@ mod tests {
         let schema = schema_from_model(&logs_model(Some("25000000")), Some("Samples"));
         let d = super::super::diagnostics("AppLogs | summarize count() by Level", &schema);
         assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["KQL004"]);
-        assert!(d[0].evidence.contains("25000000"), "{}", d[0].evidence);
+        assert!(d[0].evidence.contains("25,000,000"), "{}", d[0].evidence);
         assert!(
             d[0].evidence.contains("cluster's table details"),
             "{}",

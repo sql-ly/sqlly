@@ -89,6 +89,9 @@ impl SqlEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.kql_go_to_local_definition(self.cursor, cx) {
+            return;
+        }
         cx.emit(SqlEditorEvent::DdlNavigationRequested {
             offset: self.cursor,
             sql: self.content.clone(),

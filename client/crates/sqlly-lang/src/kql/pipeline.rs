@@ -6,6 +6,8 @@
 
 use super::directives;
 use super::lexer::{Token, TokenKind, lex};
+use super::queries::{query_range_at, query_ranges};
+use super::request::is_tsql;
 use super::tokens::Depth;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +161,77 @@ fn head_is_command(tokens: &[Token]) -> bool {
     }
 }
 
+/// Statements of the one query [`query_range_at`] finds at `offset`, with
+/// offsets into `src`. Whatever reads or edits "the query under the caret"
+/// uses this: [`parse_script`] does not know that a blank line ends a query.
+pub fn script_at(src: &str, offset: usize) -> Script {
+    script_tokens_at(src, offset).0
+}
+
+/// [`script_at`] plus the tokens of that query, at `src`'s offsets.
+pub(crate) fn script_tokens_at(src: &str, offset: usize) -> (Script, Vec<Token>) {
+    match query_range_at(src, offset) {
+        Some(range) => query_script(src, range),
+        None => (
+            Script {
+                statements: Vec::new(),
+            },
+            Vec::new(),
+        ),
+    }
+}
+
+/// Statements of every query of `src`, in order: [`parse_script`], with a
+/// new statement where a new query starts as well.
+pub fn parse_queries(src: &str) -> Script {
+    Script {
+        statements: query_ranges(src)
+            .into_iter()
+            .flat_map(|range| query_script(src, range).0.statements)
+            .collect(),
+    }
+}
+
+/// A T-SQL query and a management command are one statement without stages:
+/// their text has no pipeline that could be read as KQL.
+fn query_script(src: &str, (start, end): (usize, usize)) -> (Script, Vec<Token>) {
+    let text = &src[start..end];
+    let whole = |kind| {
+        let statement = Statement {
+            kind,
+            start,
+            end,
+            stages: Vec::new(),
+        };
+        (
+            Script {
+                statements: vec![statement],
+            },
+            Vec::new(),
+        )
+    };
+    if is_management_command(text) {
+        return whole(StatementKind::Command);
+    }
+    if is_tsql(text) {
+        return whole(StatementKind::Tabular);
+    }
+    let (mut script, mut tokens) = parse_script_tokens(text);
+    for t in &mut tokens {
+        t.start += start;
+        t.end += start;
+    }
+    for statement in &mut script.statements {
+        statement.start += start;
+        statement.end += start;
+        for stage in &mut statement.stages {
+            stage.start += start;
+            stage.end += start;
+        }
+    }
+    (script, tokens)
+}
+
 /// Statements of `src`. Offsets are into `src` itself: the text is read
 /// through [`directives::normalize`], which keeps every byte position.
 pub fn parse_script(src: &str) -> Script {
@@ -205,12 +278,14 @@ fn build_statement(src: &str, tokens: &[Token]) -> Option<Statement> {
         let word = head.text(src).to_ascii_lowercase();
         // `let`/`set` etc. must be followed by a name to be a declaration;
         // a table literally called `set` is still tabular.
-        let next_is_ident = tokens[first + 1..]
-            .iter()
-            .find(|t| !t.kind.is_trivia())
-            .is_some_and(|t| t.kind == TokenKind::Ident);
+        let mut after = tokens[first + 1..].iter().filter(|t| !t.kind.is_trivia());
+        let next = after.next().map(|t| t.kind);
+        let next_is_ident = next == Some(TokenKind::Ident);
+        // `let ['max rows'] = 5`
+        let next_is_quoted_name = next == Some(TokenKind::LBracket)
+            && after.next().is_some_and(|t| t.kind == TokenKind::String);
         match word.as_str() {
-            "let" if next_is_ident => StatementKind::Let,
+            "let" if next_is_ident || next_is_quoted_name => StatementKind::Let,
             "set" if next_is_ident => StatementKind::Set,
             "declare" if next_is_ident => StatementKind::Declare,
             "alias" if next_is_ident => StatementKind::Alias,
@@ -323,6 +398,23 @@ mod tests {
     }
 
     #[test]
+    fn a_let_may_bind_a_quoted_name() {
+        let kinds = |src: &str| -> Vec<StatementKind> {
+            parse_script(src)
+                .statements
+                .iter()
+                .map(|s| s.kind)
+                .collect()
+        };
+        assert_eq!(
+            kinds("let ['max rows'] = 5; T | take ['max rows']"),
+            [StatementKind::Let, StatementKind::Tabular]
+        );
+        // A table called `let`, indexed by something else.
+        assert_eq!(kinds("let [0]"), [StatementKind::Tabular]);
+    }
+
+    #[test]
     fn lets_sets_and_batches() {
         let src = "set notruncation;\nlet threshold = 5;\nlet f = (n:int) { T | take n; };\nT | where x > threshold;\nU | count";
         let script = parse_script(src);
@@ -401,6 +493,28 @@ mod tests {
         let st = &parse_script(src).statements[0];
         assert_eq!(st.kind, StatementKind::Tabular);
         assert_eq!(st.stages.len(), 2);
+    }
+
+    #[test]
+    fn a_blank_line_ends_the_query_under_the_caret() {
+        let src = "let n = 1;\nT | take n\n\nU | take 5\n\n--\nselect a | b\n\n.show tables";
+        let at = |needle: &str| {
+            script_at(src, src.find(needle).unwrap())
+                .statements
+                .iter()
+                .map(|s| (s.kind, s.text(src), s.stages.len()))
+                .collect::<Vec<_>>()
+        };
+        use StatementKind::*;
+        assert_eq!(
+            at("take n"),
+            [(Let, "let n = 1", 0), (Tabular, "T | take n", 2)]
+        );
+        assert_eq!(at("take 5"), [(Tabular, "U | take 5", 2)]);
+        assert_eq!(at("select"), [(Tabular, "--\nselect a | b", 0)]);
+        assert_eq!(at(".show"), [(Command, ".show tables", 0)]);
+        assert_eq!(parse_queries(src).statements.len(), 5);
+        assert!(script_at("// nothing", 0).statements.is_empty());
     }
 
     #[test]

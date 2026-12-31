@@ -137,6 +137,9 @@ pub(super) struct OverlayHost {
     pub(super) tunnel_profiles_dialog:
         Option<Entity<crate::tunnel_profiles_dialog::TunnelProfilesDialog>>,
     #[cfg(not(target_arch = "wasm32"))]
+    pub(super) kusto_connection_details:
+        Option<Entity<crate::kusto_connection_details::KustoConnectionDetails>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) deep_link_sheet: Option<Entity<crate::deep_link_sheet::DeepLinkSheet>>,
     pub(super) backup_restore_dialog:
         Option<Entity<crate::backup_restore_dialog::BackupRestoreDialog>>,

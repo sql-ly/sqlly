@@ -5,7 +5,7 @@
 //! translated text. Every value here is "reported by cluster"; a column the
 //! cluster did not send stays `None` and is shown as not reported, never 0.
 
-use chrono::{DateTime, NaiveDateTime, TimeZone as _, Utc};
+use chrono::{DateTime, Datelike as _, NaiveDateTime, TimeZone as _, Utc};
 use serde::{Deserialize, Serialize};
 use sqlly_core::{CellValue, ResultColumn};
 
@@ -119,7 +119,8 @@ pub fn parse_datetime(text: &str) -> Option<DateTime<Utc>> {
 
 fn as_datetime(value: Option<&CellValue>) -> Option<DateTime<Utc>> {
     match value? {
-        CellValue::String(s) => parse_datetime(s),
+        // Year 1 is how the service writes "never", as for an empty table.
+        CellValue::String(s) => parse_datetime(s).filter(|at| at.year() > 1),
         _ => None,
     }
 }

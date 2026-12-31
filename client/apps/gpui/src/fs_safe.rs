@@ -174,6 +174,30 @@ pub fn write_chosen_file(
     Ok(())
 }
 
+/// [`write_chosen_file`] for content that is at hand.
+pub fn write_chosen_bytes(target: &Path, bytes: &[u8]) -> Result<(), sqlly_core::DisplayMessage> {
+    write_chosen_file(target, |out| out.write_all(bytes))
+}
+
+/// Quitting is final for the whole process, and other tests quit in this one.
+/// Runs the calling test alone in another one, where this gives `false`.
+#[cfg(test)]
+pub(crate) fn passed_in_a_process_of_its_own() -> bool {
+    const ALONE: &str = "SQLLY_TEST_QUITS_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return false;
+    }
+    let name = std::thread::current().name().expect("test name").to_owned();
+    let ran = std::process::Command::new(std::env::current_exe().expect("test program"))
+        .args([name.as_str(), "--exact"])
+        .env(ALONE, "1")
+        .output()
+        .expect("run alone");
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+    true
+}
+
 /// Create a new, exclusively-opened temp file under the OS temp dir (inside a
 /// `sqlly-<purpose>` subdirectory) named `<stem>-<random><suffix>`. On Unix
 /// the file is mode 0600 and the subdirectory 0700. The file is kept (not

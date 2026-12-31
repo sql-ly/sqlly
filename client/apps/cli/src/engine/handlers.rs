@@ -628,6 +628,16 @@ pub(crate) struct FetchRowPayload {
     key: Vec<(String, sqlly_core::CellValue)>,
 }
 
+/// Tells the client apart whether the changes may be saved all the same.
+fn edit_failed(op: &str, error: &sqlly_core::StudioError) -> EngineError {
+    let text = format!("row_edit {op}: {error}");
+    if sqlly_services::row_editing::may_be_saved(error) {
+        EngineError::MaybeSaved(text)
+    } else {
+        EngineError::query(text)
+    }
+}
+
 /// Execute one row-editing op engine-side through the SAME
 /// `DefaultRowEditingService` the app uses in-process — identical provenance
 /// discovery, primary-key guards, optimistic concurrency, and transactional
@@ -695,7 +705,7 @@ pub(crate) async fn run_row_edit(
                 },
                 Err(error) => EngineFrame::RequestFailed {
                     id: id.clone(),
-                    error: EngineError::query(format!("row_edit {op}: {error}")),
+                    error: edit_failed(op, &error),
                 },
             }
         }};

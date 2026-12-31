@@ -16,6 +16,8 @@ use crate::query_history::HistoryEntry;
 
 pub const LIBRARY_DIR_NAME: &str = "library";
 pub const FRONT_MATTER_PREFIX: &str = "-- sqlly:";
+/// The same line in a KQL file, whose comments start with `//`.
+pub const KQL_FRONT_MATTER_PREFIX: &str = sqlly_kusto::saved_queries::HEADER_PREFIX;
 
 /// Directory names never scanned, matching `project_file_picker_model`.
 const SKIP_DIR_NAMES: &[&str] = &[
@@ -37,7 +39,10 @@ pub struct FrontMatter {
 
 pub fn parse_front_matter(text: &str) -> FrontMatter {
     let first = text.lines().next().unwrap_or("").trim();
-    let Some(rest) = first.strip_prefix(FRONT_MATTER_PREFIX) else {
+    let Some(rest) = first
+        .strip_prefix(FRONT_MATTER_PREFIX)
+        .or_else(|| first.strip_prefix(KQL_FRONT_MATTER_PREFIX))
+    else {
         return FrontMatter::default();
     };
     parse_pairs(rest)
@@ -196,6 +201,15 @@ fn is_sql_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("sql"))
+        || is_kql_file(path)
+}
+
+pub fn is_kql_file(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        sqlly_kusto::saved_queries::KQL_EXTENSIONS
+            .iter()
+            .any(|kql| e.eq_ignore_ascii_case(kql))
+    })
 }
 
 fn read_front_matter(path: &Path) -> FrontMatter {
@@ -255,20 +269,24 @@ fn path_is_prefix(prefix: &Path, path: &Path) -> bool {
 }
 
 pub fn unique_file_name(dir: &Path, stem: &str) -> PathBuf {
+    unique_file_name_with(dir, stem, "sql")
+}
+
+pub fn unique_file_name_with(dir: &Path, stem: &str, extension: &str) -> PathBuf {
     let stem = sanitize_stem(stem);
-    let candidate = dir.join(format!("{stem}.sql"));
+    let candidate = dir.join(format!("{stem}.{extension}"));
     if !candidate.exists() {
         return candidate;
     }
     let mut n = 2u32;
     loop {
-        let candidate = dir.join(format!("{stem} ({n}).sql"));
+        let candidate = dir.join(format!("{stem} ({n}).{extension}"));
         if !candidate.exists() {
             return candidate;
         }
         n = n.saturating_add(1);
         if n == u32::MAX {
-            return dir.join(format!("{stem} ({n}).sql"));
+            return dir.join(format!("{stem} ({n}).{extension}"));
         }
     }
 }
@@ -522,5 +540,25 @@ mod tests {
         assert_eq!(fm.connection.as_deref(), Some("Prod"));
         assert_eq!(fm.database.as_deref(), Some("sales"));
         assert!(contents.contains("SELECT 1"));
+    }
+
+    #[test]
+    fn kql_files_are_listed_and_their_header_is_read() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        fs::write(
+            dir.path().join("Errors.kql"),
+            "// sqlly: connection=\"Logs\" database=\"Ops\"\nT | count\n",
+        )
+        .expect("write");
+        fs::write(dir.path().join("notes.txt"), "T").expect("write");
+        let tree = scan_library(dir.path()).expect("scan");
+        assert_eq!(tree.entries.len(), 1);
+        assert_eq!(tree.entries[0].name, "Errors");
+        assert_eq!(
+            tree.entries[0].front_matter.connection.as_deref(),
+            Some("Logs")
+        );
+        let next = unique_file_name_with(dir.path(), "Errors", "kql");
+        assert_eq!(next, dir.path().join("Errors (2).kql"));
     }
 }

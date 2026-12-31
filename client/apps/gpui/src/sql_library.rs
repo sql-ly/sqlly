@@ -88,7 +88,8 @@ pub fn renamed_path(path: &Path, new_stem: &str) -> Option<PathBuf> {
         .trim()
         .trim_end_matches(".sql")
         .trim_end_matches(".SQL")
-        .trim_end_matches(".Sql");
+        .trim_end_matches(".Sql")
+        .trim_end_matches(".kql");
     let stem = sanitize_stem(trimmed);
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
     let ext = path

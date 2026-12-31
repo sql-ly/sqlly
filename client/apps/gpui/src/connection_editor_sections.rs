@@ -78,6 +78,7 @@ pub(super) struct SectionSignals {
     pub redis_cluster: bool,
     pub redis_node_map: bool,
     pub redis_delimiter: bool,
+    pub semantic_model: bool,
     pub clickhouse_native_port: bool,
 
     pub client: String,
@@ -124,6 +125,7 @@ impl SectionSignals {
                     || self.redis_cluster
                     || self.redis_node_map
                     || self.redis_delimiter
+                    || self.semantic_model
                     || self.clickhouse_native_port
             }
             EditorSection::Organization => {

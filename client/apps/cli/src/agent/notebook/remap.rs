@@ -407,6 +407,7 @@ mod tests {
         StoreFile {
             tunnel_profiles: Vec::new(),
             version: 1,
+            groups_checked: false,
             profiles,
             environments: vec![],
             clients: Vec::new(),

@@ -48,7 +48,7 @@ pub fn kusto_type_for_clr(data_type: &str) -> String {
         "Int32" => "int",
         "Int64" => "long",
         "Double" | "Single" => "real",
-        "Decimal" | "Data.SqlTypes.SqlDecimal" => "decimal",
+        "Decimal" | "SqlDecimal" | "Data.SqlTypes.SqlDecimal" => "decimal",
         "DateTime" => "datetime",
         "TimeSpan" => "timespan",
         "Guid" => "guid",

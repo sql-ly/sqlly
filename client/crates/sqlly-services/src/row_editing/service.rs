@@ -2,7 +2,6 @@
 //! Server (TDS) implementation of every operation, and the per-engine
 //! dispatch. This whole module is compiled out on wasm (see `mod.rs`).
 
-use crate::query::commit_failed;
 use async_trait::async_trait;
 use sqlly_core::{
     CellValue, ConnectionProfile, DisplayMessage, MaterializedResultSet, SqlParam, StudioError,
@@ -11,18 +10,24 @@ use sqlly_core::{
 use sqlly_engines::tds::{
     TdsClient, execute_batch_on_client, execute_params_on_client, query_rows_on_client,
 };
+use sqlly_lang::sqlmodel::Dialect;
 
 use super::introspect::{
     FkColumnRow, IncomingFkColumnRow, LoadedTable, Provenance, analyze_provenance,
     declared_char_length, fill_enum_values_from_tsql_checks, group_foreign_keys,
     group_incoming_foreign_keys, parse_describe_result,
 };
+use super::one_row::{Behind, Trace};
+use super::other_database::{Session, is_another_database, refuse_other_databases};
 use super::sql::{
-    build_delete_sql, build_fk_labels_sql, build_fk_search_sql, build_insert_sql,
+    InsertForm, build_delete_sql, build_fk_labels_sql, build_fk_search_sql, build_insert_sql_as,
     build_related_open_sql, build_related_rows_sql, build_select_row_sql, build_update_sql,
     parse_fk_candidates, parse_fk_labels, push_predicate, quote_ident, render_cell,
 };
-use super::staged::build_batch_statements;
+use super::staged::{StagedOp, build_batch_statements, ordered_ops};
+use super::triggers::{
+    RowCounts, batch_columns, change_on, insert_on, row_counts, trigger_columns,
+};
 use super::types::{
     BatchOutcome, BatchRequest, CheckConstraintSpec, DeleteRowOutcome, DeleteRowRequest,
     FkLabelRequest, FkLabelResult, FkSearchRequest, FkSearchResult, ForeignKeySpec,
@@ -270,21 +275,23 @@ impl EngineLane {
 // ---------------------------------------------------------------------------
 
 /// Runs `sp_describe_first_result_set` for the request's statement and decides
-/// whether the projection maps onto exactly one editable base table.
+/// whether the projection maps onto exactly one editable base table of the
+/// session's own database: the target names no database, so a row of another
+/// one would be looked up, and saved, in a table of the same name here.
 /// `Err(reason)` carries the user-facing "not editable" explanation — expected
 /// for dynamic SQL, temp tables, procedures, joins, and shape mismatches —
 /// never a transport error to bubble up.
-async fn resolve_provenance(
-    client: &mut TdsClient,
+pub(super) async fn resolve_provenance(
+    client: &mut impl Session,
     request: &RowEditOpenRequest,
 ) -> Result<Provenance, DisplayMessage> {
-    let describe = query_rows_on_client(
-        client,
-        "EXEC sp_describe_first_result_set @tsql = @P1, @params = NULL, \
-         @browse_information_mode = 1",
-        &[SqlParam::String(request.sql.clone())],
-    )
-    .await;
+    let describe = client
+        .rows(
+            "EXEC sp_describe_first_result_set @tsql = @P1, @params = NULL, \
+             @browse_information_mode = 1",
+            &[SqlParam::String(request.sql.clone())],
+        )
+        .await;
     let described = match describe {
         Ok(sets) => match sets.first() {
             Some(set) => parse_describe_result(set),
@@ -294,7 +301,67 @@ async fn resolve_provenance(
             return Err(crate::row_editing::not_editable::provenance_failed(err));
         }
     };
-    analyze_provenance(&described, &request.columns)
+    refuse_other_databases(client, &described, &request.sql).await?;
+    let provenance = analyze_provenance(&described, &request.columns)?;
+    let mut trace = Trace::new(&request.sql, Dialect::SqlServer, &provenance.target);
+    while let Some(name) = trace.next() {
+        match behind(client, &name).await {
+            Ok(behind) => trace.answer(behind),
+            Err(_) => trace.no_answer(),
+        }
+    }
+    trace.finish(&provenance.target.quoted())?;
+    Ok(provenance)
+}
+
+const OBJECT_TEXT_SQL: &str = "SELECT RTRIM(o.type), m.definition FROM sys.objects o \
+     LEFT JOIN sys.sql_modules m ON m.object_id = o.object_id \
+     WHERE o.object_id = OBJECT_ID(@P1) AND o.name = @P2";
+
+const SYNONYM_BASE_SQL: &str =
+    "SELECT base_object_name FROM sys.synonyms WHERE object_id = OBJECT_ID(@P1)";
+
+/// The text of a view or inline function, or the object of a synonym: the
+/// server names the tables behind them.
+async fn behind(client: &mut impl Session, name: &[String]) -> StudioResult<Behind> {
+    if let [database, _, _] = name
+        && !database.is_empty()
+        && is_another_database(client, database).await?
+    {
+        // Nothing of the table that is edited.
+        return Ok(Behind::Text(String::new()));
+    }
+    let quoted: Vec<String> = name
+        .iter()
+        .map(|part| match part.as_str() {
+            "" => String::new(),
+            part => quote_ident(part),
+        })
+        .collect();
+    let full = SqlParam::String(quoted.join("."));
+    let last = SqlParam::String(name.last().cloned().unwrap_or_default());
+    let first = |sets: Vec<MaterializedResultSet>| {
+        let set = sets.into_iter().next()?;
+        set.rows.into_iter().next()
+    };
+    let text = |cell: Option<&CellValue>| match cell {
+        Some(CellValue::String(text)) => Some(text.clone()),
+        _ => None,
+    };
+    let found = first(client.rows(OBJECT_TEXT_SQL, &[full.clone(), last]).await?);
+    let Some(row) = found else {
+        return Ok(Behind::Rows);
+    };
+    let definition = match text(row.first()).as_deref() {
+        Some("V" | "IF") => text(row.get(1)),
+        Some("SN") => {
+            let base = first(client.rows(SYNONYM_BASE_SQL, &[full]).await?);
+            let base = base.and_then(|row| text(row.first()));
+            base.map(|base| format!("SELECT * FROM {base}"))
+        }
+        _ => return Ok(Behind::Rows),
+    };
+    Ok(definition.map_or(Behind::Hidden, Behind::Text))
 }
 
 /// Stamps each catalog column with its ordinal in the projected result, when
@@ -553,11 +620,29 @@ impl DefaultRowEditingService {
         }
         let client = lane.client();
 
+        let counts = row_counts(client).await?;
+        let ops = ordered_ops(&request.batch);
+        let columns = match batch_columns(client, counts, &ops).await {
+            Ok(columns) => columns,
+            Err(err) => {
+                lane.mark_healthy();
+                return Err(err);
+            }
+        };
         execute_batch_on_client(client, "SET XACT_ABORT ON; BEGIN TRANSACTION;").await?;
-        for (index, statement) in statements.iter().enumerate() {
-            let affected = match execute_params_on_client(client, &statement.sql, &statement.params)
-                .await
-            {
+        let steps = statements.iter().zip(ops.iter().zip(&columns));
+        for (index, (statement, (op, columns))) in steps.enumerate() {
+            let new_row = match op {
+                StagedOp::Insert(new_row) => Some(new_row),
+                _ => None,
+            };
+            let changed = match new_row {
+                Some(new_row) if !columns.is_empty() => insert_on(client, new_row, columns)
+                    .await
+                    .map(|set| set.rows.len() as u64),
+                _ => change_on(client, counts, &statement.sql, &statement.params).await,
+            };
+            let affected = match changed {
                 Ok(affected) => affected,
                 Err(err) => {
                     let _ =
@@ -566,20 +651,27 @@ impl DefaultRowEditingService {
                     return Err(err);
                 }
             };
+            // Not every server says how many rows an insert added. A Fabric
+            // warehouse does.
+            let told = new_row.is_none()
+                || counts == RowCounts::OfStatement
+                || crate::fabric_host::is_warehouse(profile);
             if let Some(expected) = statement.expect_affected
+                && told
                 && affected != expected
             {
                 execute_batch_on_client(client, "ROLLBACK TRANSACTION;").await?;
                 lane.mark_healthy();
+                if new_row.is_some() {
+                    return Err(crate::row_editing::errors::insert_affected_rows(affected));
+                }
                 return Ok(BatchOutcome::Conflict {
                     statement_index: index,
                     affected,
                 });
             }
         }
-        crate::own_tds::commit(client)
-            .await
-            .map_err(commit_failed)?;
+        crate::own_tds::commit_edit(client).await?;
         lane.mark_healthy();
         Ok(BatchOutcome::Committed {
             statements: statements.len(),
@@ -1182,7 +1274,8 @@ impl DefaultRowEditingService {
         execute_batch_on_client(client, "SET XACT_ABORT ON; BEGIN TRANSACTION;").await?;
 
         let (update_sql, params) = build_update_sql(&request);
-        let affected = match execute_params_on_client(client, &update_sql, &params).await {
+        let counts = row_counts(client).await?;
+        let affected = match change_on(client, counts, &update_sql, &params).await {
             Ok(affected) => affected,
             Err(err) => {
                 // Best-effort rollback; XACT_ABORT has usually already done it.
@@ -1197,9 +1290,7 @@ impl DefaultRowEditingService {
                 let (names, mut rows) = self
                     .fetch_row_on_client(client, &request.target, &request.key)
                     .await?;
-                crate::own_tds::commit(client)
-                    .await
-                    .map_err(commit_failed)?;
+                crate::own_tds::commit_edit(client).await?;
                 // COMMIT succeeded — the session is transactionally clean.
                 lane.mark_healthy();
                 let row = if rows.len() == 1 {
@@ -1324,16 +1415,41 @@ impl DefaultRowEditingService {
         let client = lane.client();
         execute_batch_on_client(client, "SET XACT_ABORT ON; BEGIN TRANSACTION;").await?;
 
-        let (sql, params) = build_insert_sql(&request);
-        let sets = match query_rows_on_client(client, &sql, &params).await {
-            Ok(sets) => sets,
+        if crate::fabric_host::is_warehouse(profile) {
+            // No OUTPUT there, so the row count stands in for the row, and
+            // the answer holds the values as sent.
+            let (sql, params) = build_insert_sql_as(&request, InsertForm::Plain);
+            let affected = match execute_params_on_client(client, &sql, &params).await {
+                Ok(affected) => affected,
+                Err(err) => {
+                    let _ =
+                        execute_batch_on_client(client, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;")
+                            .await;
+                    return Err(err);
+                }
+            };
+            if affected != 1 {
+                execute_batch_on_client(client, "ROLLBACK TRANSACTION;").await?;
+                return Err(crate::row_editing::errors::insert_affected_rows(affected));
+            }
+            crate::own_tds::commit_edit(client).await?;
+            lane.mark_healthy();
+            let (columns, row) = request.values.into_iter().unzip();
+            return Ok(InsertRowOutcome::Inserted { columns, row });
+        }
+        let counts = row_counts(client).await?;
+        let inserted = match trigger_columns(client, counts, &request.target).await {
+            Ok(columns) => insert_on(client, &request, &columns).await,
+            Err(err) => Err(err),
+        };
+        let set = match inserted {
+            Ok(set) => set,
             Err(err) => {
                 let _ = execute_batch_on_client(client, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;")
                     .await;
                 return Err(err);
             }
         };
-        let set = sets.into_iter().next().unwrap_or_default();
         if set.rows.len() != 1 {
             let _ =
                 execute_batch_on_client(client, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;").await;
@@ -1341,9 +1457,7 @@ impl DefaultRowEditingService {
                 set.rows.len(),
             ));
         }
-        crate::own_tds::commit(client)
-            .await
-            .map_err(commit_failed)?;
+        crate::own_tds::commit_edit(client).await?;
         // COMMIT succeeded — the session is transactionally clean.
         lane.mark_healthy();
         let columns = set.columns.iter().map(|c| c.name.clone()).collect();
@@ -1372,7 +1486,8 @@ impl DefaultRowEditingService {
         execute_batch_on_client(client, "SET XACT_ABORT ON; BEGIN TRANSACTION;").await?;
 
         let (delete_sql, params) = build_delete_sql(&request);
-        let affected = match execute_params_on_client(client, &delete_sql, &params).await {
+        let counts = row_counts(client).await?;
+        let affected = match change_on(client, counts, &delete_sql, &params).await {
             Ok(affected) => affected,
             Err(err) => {
                 let _ = execute_batch_on_client(client, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;")
@@ -1382,9 +1497,7 @@ impl DefaultRowEditingService {
         };
         match affected {
             1 => {
-                crate::own_tds::commit(client)
-                    .await
-                    .map_err(commit_failed)?;
+                crate::own_tds::commit_edit(client).await?;
                 // COMMIT succeeded — the session is transactionally clean.
                 lane.mark_healthy();
                 Ok(DeleteRowOutcome::Deleted)

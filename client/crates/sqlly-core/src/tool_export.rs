@@ -318,7 +318,11 @@ fn azure_data_studio(profiles: &[&ExportedProfile]) -> String {
         let mut options = Map::new();
         options.insert("connectionName".into(), json!(p.name));
         if provider == "MSSQL" {
-            let encrypt = if p.encrypt { "Mandatory" } else { "Optional" };
+            let encrypt = match (p.encrypt, p.tls_direct) {
+                (true, true) => "Strict",
+                (true, false) => "Mandatory",
+                (false, _) => "Optional",
+            };
             options.insert("server".into(), json!(mssql_server(p)));
             options.insert(
                 "database".into(),
@@ -565,7 +569,11 @@ fn jdbc_url(p: &ExportedProfile) -> String {
                 url.push_str(";integratedSecurity=true");
             }
             if p.encrypt {
-                url.push_str(";encrypt=true");
+                url.push_str(if p.tls_direct {
+                    ";encrypt=strict"
+                } else {
+                    ";encrypt=true"
+                });
             }
             if p.trust_server_certificate {
                 url.push_str(";trustServerCertificate=true");
@@ -897,6 +905,18 @@ mod tests {
         profile.port = port;
         profile.database = database.map(str::to_string);
         export_profile(&profile)
+    }
+
+    #[test]
+    fn strict_encryption_is_not_exported_as_ordinary_encryption() {
+        let mut p = sample_exported("S", DatabaseType::SqlServer, "sql.example", 1433, None);
+        p.encrypt = true;
+        p.tls_direct = true;
+        assert!(jdbc_url(&p).contains(";encrypt=strict"));
+        assert!(azure_data_studio(&[&p]).contains("\"Strict\""));
+        p.tls_direct = false;
+        assert!(jdbc_url(&p).contains(";encrypt=true"));
+        assert!(!azure_data_studio(&[&p]).contains("\"Strict\""));
     }
 
     #[test]

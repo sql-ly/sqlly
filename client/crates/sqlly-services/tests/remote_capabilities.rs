@@ -22,9 +22,9 @@ use async_trait::async_trait;
 use sqlly_core::{CellValue, ConnectionProfile, SecretProvider, SecretRef, StudioError};
 use sqlly_remote::engine_protocol::{
     BinaryWriter, CAPABILITY_ROW_EDIT_APPLY_BATCH, CAPABILITY_ROW_EDIT_FK_LABELS,
-    CAPABILITY_ROW_EDIT_SERVER_EXPRESSIONS, FRAME_TAG_READY, FRAME_TAG_REQUEST_FAILED,
-    FramedTransport, PROTOCOL_VERSION, ProtocolError, REQUEST_TAG_ROW_EDIT, RawFrame,
-    encode_ready_body,
+    CAPABILITY_ROW_EDIT_SERVER_EXPRESSIONS, CAPABILITY_ROW_EDIT_UNSURE_SAVES, FRAME_TAG_READY,
+    FRAME_TAG_REQUEST_FAILED, FramedTransport, PROTOCOL_VERSION, ProtocolError,
+    REQUEST_TAG_ROW_EDIT, RawFrame, encode_ready_body,
 };
 use sqlly_services::remote::{RemoteEngine, RemoteServices};
 use sqlly_services::row_editing::{
@@ -33,9 +33,20 @@ use sqlly_services::row_editing::{
 };
 use tokio::sync::mpsc;
 
+/// What the stub does with a request.
+#[derive(Clone, Copy, Debug)]
+enum Answer {
+    /// It fails, with this text and code.
+    Fails(&'static str, Option<&'static str>),
+    /// The session ends.
+    Closes,
+}
+
 struct EngineStub {
+    answer: Answer,
     queue: VecDeque<RawFrame>,
     sent: Arc<Mutex<Vec<RawFrame>>>,
+    closed: bool,
     wake_tx: mpsc::UnboundedSender<()>,
     wake_rx: mpsc::UnboundedReceiver<()>,
 }
@@ -48,8 +59,10 @@ impl EngineStub {
         let sent = Arc::new(Mutex::new(Vec::new()));
         (
             Self {
+                answer: Answer::Fails("stub engine: request reached the wire", None),
                 queue: ready.into_iter().collect(),
                 sent: Arc::clone(&sent),
+                closed: false,
                 wake_tx,
                 wake_rx,
             },
@@ -72,6 +85,9 @@ impl FramedTransport for EngineStub {
             if let Some(frame) = self.queue.pop_front() {
                 return Ok(Some(frame));
             }
+            if self.closed {
+                return Ok(None);
+            }
             if self.wake_rx.recv().await.is_none() {
                 return Ok(None);
             }
@@ -81,12 +97,17 @@ impl FramedTransport for EngineStub {
     async fn send(&mut self, frame: &RawFrame) -> Result<(), ProtocolError> {
         self.sent.lock().unwrap().push(frame.clone());
         let id = request_id_of(frame);
-        let body = BinaryWriter::new()
-            .string(&id)
-            .string("stub engine: request reached the wire")
-            .done();
+        let Answer::Fails(text, code) = self.answer else {
+            self.closed = true;
+            let _ = self.wake_tx.send(());
+            return Ok(());
+        };
+        let mut body = BinaryWriter::new().string(&id).string(text);
+        if let Some(code) = code {
+            body = body.string(code);
+        }
         self.queue
-            .push_back(RawFrame::new(FRAME_TAG_REQUEST_FAILED, body));
+            .push_back(RawFrame::new(FRAME_TAG_REQUEST_FAILED, body.done()));
         let _ = self.wake_tx.send(());
         Ok(())
     }
@@ -105,6 +126,7 @@ fn current_ready() -> RawFrame {
                 CAPABILITY_ROW_EDIT_SERVER_EXPRESSIONS,
                 CAPABILITY_ROW_EDIT_FK_LABELS,
                 CAPABILITY_ROW_EDIT_APPLY_BATCH,
+                CAPABILITY_ROW_EDIT_UNSURE_SAVES,
             ],
         )
         .unwrap(),
@@ -281,6 +303,70 @@ async fn before_ready_nothing_is_supported() {
     assert!(caps.is_none(), "the wait times out without a Ready");
     assert!(remote.engine().capabilities().is_none());
     assert!(!remote.services().row_editing.server_expressions_supported());
+}
+
+/// The bridge has the batch, and is gone or does not know how it ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_staged_save_without_an_answer_may_be_saved() {
+    let lost = "row_edit apply_batch: Query execution error: connection closed";
+    let refused = "row_edit apply_batch: Query execution error: Token error: 'Duplicate' on server s executing  on line 1 (code: 2627, state: 1, class: 14)";
+    let ended = "row_edit apply_batch: Query execution error: Token error: 'Shutdown' on server s executing  on line 1 (code: 6005, state: 1, class: 20)";
+    let several = "row_edit apply_batch: Query execution error: the update would have changed 2 rows, so it was rolled back";
+    // What the bridges of 1.75.0 say, which name both outcomes alike.
+    let older = || {
+        let names = [
+            CAPABILITY_ROW_EDIT_SERVER_EXPRESSIONS,
+            CAPABILITY_ROW_EDIT_FK_LABELS,
+            CAPABILITY_ROW_EDIT_APPLY_BATCH,
+        ];
+        RawFrame::new(
+            FRAME_TAG_READY,
+            encode_ready_body(PROTOCOL_VERSION, &names).unwrap(),
+        )
+    };
+    for (ready, answer, may_be_saved) in [
+        (current_ready(), Answer::Closes, true),
+        (
+            current_ready(),
+            Answer::Fails("lost", Some("maybe_saved")),
+            true,
+        ),
+        (
+            current_ready(),
+            Answer::Fails("too slow", Some("timeout")),
+            true,
+        ),
+        (current_ready(), Answer::Fails(lost, Some("query")), false),
+        (
+            current_ready(),
+            Answer::Fails(refused, Some("query")),
+            false,
+        ),
+        (older(), Answer::Closes, true),
+        (older(), Answer::Fails(lost, Some("query")), true),
+        (older(), Answer::Fails(ended, Some("query")), true),
+        (older(), Answer::Fails(refused, Some("query")), false),
+        (older(), Answer::Fails(several, Some("query")), false),
+    ] {
+        let (mut stub, _sent) = EngineStub::new(Some(ready));
+        stub.answer = answer;
+        let remote = RemoteServices::from_engine(RemoteEngine::new(stub));
+        let ready = remote
+            .engine()
+            .wait_for_capabilities(Duration::from_secs(5));
+        ready.await.expect("ready");
+        let insert = StagedOp::Insert(insert_with(ColumnExpression::CurrentUser));
+        let row_editing = &remote.services().row_editing;
+        let error = row_editing
+            .apply_batch(&profile(), batch_of(vec![insert]))
+            .await
+            .expect_err("no batch was confirmed");
+        let says = sqlly_services::row_editing::may_be_saved(&error);
+        assert_eq!(says, may_be_saved, "{answer:?}: {error}");
+        if let Answer::Fails(text, _) = answer {
+            assert!(error.to_string().contains(text), "{error}");
+        }
+    }
 }
 
 /// Staged grid saves (`apply_batch`) follow the same rule: an old bridge is

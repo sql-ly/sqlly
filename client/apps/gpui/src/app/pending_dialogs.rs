@@ -30,10 +30,13 @@ pub(crate) struct PendingMutationReview {
     /// The connection and database the review was shown for: a confirmed run
     /// goes there or nowhere. `None` where they are named another way.
     pub(crate) run_on: Option<super::own_connection::AskedFor>,
+    /// The connections and databases it changes, as the person reads them.
+    pub(crate) places: Vec<String>,
     /// Confirming starts this tab's PL/SQL debugger instead of a run.
     pub(crate) debugger: bool,
-    /// When set, confirming runs on these connection ids instead of the active profile.
-    pub(crate) multi_targets: Option<Vec<uuid::Uuid>>,
+    /// When set, confirming runs on these instead of the active profile, in
+    /// the order of `places`, and only while each is what was asked for.
+    pub(crate) multi_targets: Option<Vec<super::own_connection::AskedFor>>,
     /// The reviewed Redis script discards every key of a database, so the
     /// dialog offers to stop asking for that on the connection.
     pub(crate) redis_wholesale: bool,
@@ -41,6 +44,17 @@ pub(crate) struct PendingMutationReview {
     pub(crate) skip_flush: bool,
     /// The connection whose setting that box changes.
     pub(crate) profile_id: Option<uuid::Uuid>,
+}
+
+impl PendingMutationReview {
+    /// Which connection and database a change of production goes to.
+    pub(crate) fn runs_on(&self) -> Option<String> {
+        (self.production && !self.places.is_empty()).then(|| runs_on(&self.places.join(", ")))
+    }
+}
+
+pub(crate) fn runs_on(place: &str) -> String {
+    crate::localization::format("shell.mutation_review.runs_on", &[("place", place)])
 }
 
 /// Pending resume-connection confirmation, mirroring the Swift
@@ -99,11 +113,15 @@ pub(crate) struct PendingStagedSave {
     pub(crate) preview_sql: String,
     pub(crate) results: Entity<crate::results::ResultsView>,
     pub(crate) bottom_line: String,
+    /// The save of these changes that may have worked; the question says so.
+    pub(crate) maybe_saved: Option<u64>,
     pub(crate) ai_review_required: bool,
     pub(crate) ai_explanation: Option<String>,
     pub(crate) ai_generation: u64,
     /// The connection and database the edited rows came from.
     pub(crate) run_on: super::own_connection::AskedFor,
+    /// The line that names them, for production.
+    pub(crate) runs_on: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

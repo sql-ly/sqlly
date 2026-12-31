@@ -236,6 +236,11 @@ mod tests {
     fn joins_derived_tables_and_non_selects_are_not_editable() {
         for sql in [
             "SELECT * FROM a JOIN b ON a.id = b.a_id",
+            "SELECT * FROM a x, b y WHERE x.id = y.a_id",
+            "SELECT * FROM a x STRAIGHT_JOIN b y ON x.id = y.a_id",
+            "SELECT * FROM a x CROSS APPLY dbo.b y",
+            "SELECT * FROM a x OUTER APPLY dbo.b y",
+            "SELECT * FROM a FOR SYSTEM_TIME AS OF '2026-01-01' AS x, b y",
             "SELECT x FROM (SELECT 1 AS x) d",
             "UPDATE dbo.Customers SET name = 'x'",
         ] {

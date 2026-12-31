@@ -18,6 +18,7 @@ pub mod agent;
 pub mod agent_cli;
 pub mod ask;
 pub mod card;
+pub mod dax_generation;
 pub mod decision;
 pub mod documents;
 pub mod embed;
@@ -28,6 +29,8 @@ pub mod hybrid;
 pub mod infer;
 pub mod infer_joins;
 pub mod intent;
+pub mod kql_generation;
+pub mod language;
 pub mod llm;
 pub mod prompt;
 pub mod review;
@@ -63,6 +66,7 @@ pub use card::{
     SchemaPurpose, assemble_context, assemble_context_for_purpose, assemble_context_from_store,
     compact_card, estimate_tokens, generate_metadata_cards,
 };
+pub use dax_generation::{DAX_EXAMPLES, DAX_RULES, extract_dax, generate_dax};
 pub use decision::{
     Answer, DecisionError, DecisionProvider, DecisionRequest, DecisionResponse,
     DynDecisionProvider, LLM_FALLBACK_PROVIDER_ID, LlmDecisionProvider, Question,
@@ -88,6 +92,8 @@ pub use infer_joins::{
     candidate_pairs, infer_joins,
 };
 pub use intent::{SqlIntent, detect_intent, detect_sql_intent};
+pub use kql_generation::{KQL_EXAMPLES, KQL_RULES, extract_kql, generate_kql};
+pub use language::WrittenLanguage;
 pub use llm::{
     ChatMessage, ChatRole, CompletionRequest, CompletionResponse, DynLlmProvider, LlmError,
     LlmPrompt, LlmProvider, LlmResponse, ModelCapability, ModelSpec, STUB_LLM_PROVIDER_ID,

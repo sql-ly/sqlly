@@ -466,21 +466,31 @@ pub async fn run_search(
         profile,
         database,
         options,
-        &|_, _| true,
+        &SearchScope {
+            may_read: &|_, _| true,
+            may_search: &|_| true,
+        },
         progress,
         cancel,
     )
     .await
 }
 
-/// [`run_search`] in the tables that `may_read` accepts by schema and name.
-/// The others are not read, counted or named.
+/// Where a search may look.
+pub struct SearchScope<'a> {
+    /// By schema and name. Other tables are not read, counted or named.
+    pub may_read: &'a (dyn Fn(Option<&str>, &str) -> bool + Sync),
+    /// Other columns are not compared with the value and not counted.
+    pub may_search: &'a (dyn Fn(&BulkColumnRow) -> bool + Sync),
+}
+
+/// [`run_search`] within `scope`.
 pub async fn run_search_in(
     services: &Services,
     profile: &ConnectionProfile,
     database: &str,
     options: &SearchOptions,
-    may_read: &(dyn Fn(Option<&str>, &str) -> bool + Sync),
+    scope: &SearchScope<'_>,
     progress: mpsc::Sender<SearchProgress>,
     cancel: ScriptCancel,
 ) -> StudioResult<SearchSummary> {
@@ -490,11 +500,11 @@ pub async fn run_search_in(
         .list_tables(&profile_db, database, options.schema_filter.as_deref())
         .await?
         .into_iter()
-        .filter(|node| may_read(node.schema.as_deref(), &node.name))
+        .filter(|node| (scope.may_read)(node.schema.as_deref(), &node.name))
         .map(|node| (node.schema.unwrap_or_else(|| "dbo".to_string()), node.name))
         .collect::<Vec<_>>();
 
-    let columns = match services
+    let mut columns = match services
         .metadata
         .list_all_columns(&profile_db, database)
         .await
@@ -505,6 +515,7 @@ pub async fn run_search_in(
         }
         Err(err) => return Err(err),
     };
+    columns.retain(|column| (scope.may_search)(column));
 
     let all_targets = build_targets(
         options.kind,

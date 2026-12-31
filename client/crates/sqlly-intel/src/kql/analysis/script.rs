@@ -10,11 +10,14 @@ pub struct PipelineScopes {
     pub scopes: Vec<Scope>,
 }
 
-/// [`all_pipelines`]' result: every pipeline, plus every name the script
-/// binds (what `bind_lets` up to the end of the text gives).
+/// [`all_pipelines`]' result: every pipeline, plus the names the script
+/// binds. A name lasts until its query ends.
 pub struct ScriptAnalysis {
     pub pipelines: Vec<PipelineScopes>,
+    /// The names of all queries together, for messages about names.
     pub lets: HashMap<String, LetBinding>,
+    /// The names of each query ([`StatementSpan::query`] is the index).
+    pub query_lets: Vec<HashMap<String, LetBinding>>,
 }
 
 /// Text hash, text length and schema stamp an analysis was made for, with it.
@@ -46,17 +49,33 @@ pub(super) fn analyse_script(text: &str, schema: &KqlSchema) -> ScriptAnalysis {
     let parsed = parsed(text);
     let mut env = Env::new(text, &parsed, schema);
     let mut out = Vec::new();
-    // Each statement sees the names bound by the statements before it, so
-    // every statement is bound once, right after it is analysed.
+    let queries = parsed.statements.last().map_or(0, |st| st.query + 1);
+    let mut query_lets = vec![HashMap::new(); queries];
+    let mut query = 0;
+    // Each statement sees the names bound by the statements before it in its
+    // query, so every statement is bound once, right after it is analysed.
     for st in parsed.statements.iter() {
+        if st.query != query {
+            query_lets[query] = std::mem::take(&mut env.lets);
+            query = st.query;
+        }
         if let Some(pipeline) = statement_pipeline(&env, st) {
             out.push(pipeline);
         }
         bind_statement(&mut env, st);
     }
+    if let Some(last) = query_lets.last_mut() {
+        *last = env.lets;
+    }
+    let lets = query_lets
+        .iter()
+        .flatten()
+        .map(|(name, binding)| (name.clone(), binding.clone()))
+        .collect();
     ScriptAnalysis {
         pipelines: out,
-        lets: env.lets,
+        lets,
+        query_lets,
     }
 }
 

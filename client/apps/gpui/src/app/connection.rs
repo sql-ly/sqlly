@@ -1,6 +1,26 @@
 use super::own_connection::AskedFor;
 use super::*;
 
+/// The model something showed as `database` is on after an edit: the one the
+/// connection names now if it followed the connection, else its own pick.
+pub(crate) fn model_after_edit(
+    database: Option<&String>,
+    saved: &ConnectionProfile,
+) -> Option<String> {
+    let named = |database: Option<&String>| database.filter(|d| !d.is_empty()).cloned();
+    let was = named(
+        ConnectionStore::global()
+            .database_before_edit(saved.id.0)
+            .as_ref(),
+    );
+    let database = named(database);
+    if database.is_none() || database == was {
+        named(saved.database.as_ref())
+    } else {
+        database
+    }
+}
+
 /// Which tab a new connection or database is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -230,12 +250,13 @@ impl AppView {
         };
         profile.database = database;
         if tab == ConnectionFor::NextTab {
-            self.keep_tabs_on_their_connection(cx);
+            self.keep_tabs_on_their_connection();
         }
         if matches!(tab, ConnectionFor::ThisTab | ConnectionFor::TabInFront) {
             self.connection_changed(self.active_tab, cx);
         }
-        self.active_profile = Some(profile.clone());
+        let before = self.active_profile.replace(profile.clone());
+        self.ai_panel_follows(before.as_ref(), cx);
         // Per-tab pin follows the database picker too.
         if tab != ConnectionFor::NextTab {
             self.stamp_active_tab_connection();
@@ -246,12 +267,15 @@ impl AppView {
         let asked = AskedFor::of(&profile);
         self.with_entra_sql_token(profile, cx, move |app, profile, cx| {
             let active = app.active_profile.as_ref();
-            if active.is_some_and(|p| p.id == profile.id && AskedFor::of(p) != asked) {
+            let here = active.filter(|p| p.id == profile.id);
+            if here.map_or(profile.database_type.is_dax(), |p| AskedFor::of(p) != asked) {
                 // Another database or server was chosen during the sign-in.
                 return;
             }
-            if active.map(|p| p.id) == Some(profile.id) {
+            if here.is_some() {
                 app.active_profile = Some(profile.clone());
+                // With the renewed sign-in.
+                app.ai_panel_follows(Some(&profile), cx);
             }
             app.sidebar
                 .update(cx, |s, cx| s.load_databases(profile.clone(), cx));
@@ -300,8 +324,18 @@ impl AppView {
         for view in self.tabs.iter().filter_map(|tab| tab.lance_view.clone()) {
             view.update(cx, |view, cx| view.adopt_saved_profile(&saved, cx));
         }
+        // Another sign-in may see other table plans, or none.
+        sqlly_kusto::cost_warnings::forget(saved.id.0);
         self.settings_changed(&saved, cx);
-        let Some(active) = self.active_profile.as_ref() else {
+        let active = self.active_profile.clone();
+        let tab_is_elsewhere = self.other_connection(self.active_tab, cx).is_some();
+        self.release_edited_model(&saved, cx);
+        // A model whose earlier edit is still signing in is not active, but
+        // it is what this window is about to show.
+        let waiting = self
+            .model_signing_in
+            .take_if(|waiting| waiting.id == saved.id);
+        let Some(active) = active.or(waiting) else {
             return;
         };
         if active.id != saved.id {
@@ -313,7 +347,7 @@ impl AppView {
         // edit changed the database, account binding, or TLS flags. Open
         // transactions stay: this window asked about its own before the save,
         // and those of other windows are still theirs to end.
-        self.services.queries.evict_idle_connections(active);
+        self.services.queries.evict_idle_connections(&active);
         self.services.queries.evict_idle_connections(&saved);
         // The edit may have moved the server, credentials, or TLS out from
         // under every database snapshot we cached for this connection, so drop
@@ -326,22 +360,45 @@ impl AppView {
         self.settings_adopted += 1;
         let number = self.settings_adopted;
         let as_saved = settings_now(saved.id.0);
+        let released = self.active_profile.is_none();
         let mut next = saved;
-        // "All databases" (no database on the profile) leaves the query bar's
-        // choice as the only statement of context there is; keep it.
-        if next.database.as_deref().unwrap_or("").is_empty() {
+        if next.database_type.is_dax() {
+            next.database = model_after_edit(active.database.as_ref(), &next);
+            #[cfg(not(target_arch = "wasm32"))]
+            if matches!(
+                next.route,
+                sqlly_core::connection::ConnectionRoute::ViaRelay { .. }
+            ) {
+                let tab = if tab_is_elsewhere {
+                    ConnectionFor::NextTab
+                } else {
+                    ConnectionFor::Return
+                };
+                self.connect_profile_for(tab, next, cx, |_, _| {});
+                return;
+            }
+        } else if next.database.as_deref().unwrap_or("").is_empty() {
+            // "All databases" (no database on the profile) leaves the query
+            // bar's choice as the only statement of context there is; keep it.
             next.database = active.database.clone();
         }
         // So that a later change of a saved tunnel shows. One that is gone
         // is named when a statement runs.
         let _ = ConnectionStore::resolve_tunnel_profile(&mut next);
-        let slot = self
-            .other_connection(self.active_tab, cx)
-            .is_none()
+        if released {
+            self.model_signing_in = Some(next.clone());
+        }
+        let asking = self.tabs.get(self.active_tab).map(|tab| tab.id.clone());
+        let asked = asking.map(|id| (id, self.connection_choice(self.active_tab)));
+        let slot = (!tab_is_elsewhere)
             .then(|| self.begin_return_of_tab(crate::tabs::TabConnectionTarget::of(&next)));
         self.with_entra_sql_token(next, cx, move |app, profile, cx| {
-            let counts = app.settings_adopted == number
-                && app.settings_signed_in(profile, as_saved.as_ref(), &before, cx);
+            let latest = app.settings_adopted == number;
+            let counts = if released {
+                latest && app.model_signed_in(profile, asked, cx)
+            } else {
+                latest && app.settings_signed_in(profile, as_saved.as_ref(), &before, cx)
+            };
             if let Some(slot) = slot {
                 app.end_return_of_tab(slot, counts, cx);
             }
@@ -370,6 +427,36 @@ impl AppView {
             profile.database = active.database.clone();
         }
         super::own_connection::keep_later_picks(&mut profile, before, active);
+        self.use_new_settings(profile, cx);
+        true
+    }
+
+    /// The sign-in of an edited model is over. The window left it for that
+    /// time, see [`Self::release_edited_model`], and comes back unless the
+    /// person went on to something else or disconnected.
+    fn model_signed_in(
+        &mut self,
+        profile: ConnectionProfile,
+        asked: Option<(String, Option<(u64, u64)>)>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let waits = self
+            .model_signing_in
+            .take_if(|waiting| waiting.id == profile.id)
+            .is_some();
+        let latest = asked.is_none_or(|(tab_id, choice)| {
+            let asking = self.tab_index_by_id(&tab_id);
+            asking.is_none_or(|index| self.connection_choice(index) == choice)
+        });
+        if !waits || !latest || self.active_profile.is_some() {
+            return false;
+        }
+        self.load_data_model(profile.clone(), false, cx);
+        self.use_new_settings(profile, cx);
+        true
+    }
+
+    fn use_new_settings(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
         self.active_profile = Some(profile.clone());
         // The edit may name another database: the tab in front follows.
         if self.tabs.get(self.active_tab).is_some_and(|tab| {
@@ -382,7 +469,104 @@ impl AppView {
             p.set_profile(Some(profile), cx);
         });
         cx.notify();
-        true
+    }
+
+    /// A semantic model connection was edited. Its roles decide which rows
+    /// come back, and the sign-in that follows can fail or take a while, so
+    /// until it is done nothing may run, or stay on show, as the profile
+    /// from before the edit.
+    fn release_edited_model(&mut self, saved: &ConnectionProfile, cx: &mut Context<Self>) {
+        let active = self.active_profile.as_ref().filter(|p| p.id == saved.id);
+        if !saved.database_type.is_dax() && !active.is_some_and(|p| p.database_type.is_dax()) {
+            return;
+        }
+        if active.is_some() {
+            self.active_profile = None;
+            self.ai_panel.update(cx, |p, cx| p.set_profile(None, cx));
+            self.clear_completion_catalogs(cx);
+        }
+        self.datamodel_cache
+            .retain(|(pid, _), _| *pid != saved.id.0);
+        self.datamodel_cache_order
+            .retain(|(pid, _)| *pid != saved.id.0);
+        // A relay session was opened for the connection as it was, and the
+        // explorer lists what the old identity could see.
+        self.clear_remote_services(&saved.id);
+        self.sidebar.update(cx, |s, cx| {
+            s.refresh_schema_node(&format!("srv:{}", saved.id.0), cx);
+        });
+        // Tabs on the model the connection named go to the one it names now.
+        for target in self
+            .tabs
+            .iter_mut()
+            .filter_map(|tab| tab.connection_target.as_mut())
+            .filter(|target| target.profile_id == saved.id.0)
+        {
+            target.database = model_after_edit(target.database.as_ref(), saved);
+        }
+        self.refresh_model_explorers(saved, cx);
+    }
+
+    /// Tell every other window that `saved` was edited in this one. Their
+    /// explorers list it anew, and a model is read as the new identity.
+    /// Their connections of other engines stay as they are until the next
+    /// connect.
+    fn tell_other_windows(&self, saved: &ConnectionProfile, cx: &mut Context<Self>) {
+        let me = cx.entity_id();
+        let saved = saved.clone();
+        // Once this window's own update is over: it cannot be read inside.
+        cx.defer(move |cx| {
+            for handle in cx.windows() {
+                let Some(root) = handle.downcast::<gpui_component::Root>() else {
+                    continue;
+                };
+                let Ok(view) = root.read(cx).map(|root| root.view().clone()) else {
+                    continue;
+                };
+                let Ok(app) = view.downcast::<AppView>() else {
+                    continue;
+                };
+                if app.entity_id() != me {
+                    app.update(cx, |app, cx| app.edited_in_another_window(&saved, cx));
+                }
+            }
+        });
+    }
+
+    fn edited_in_another_window(&mut self, saved: &ConnectionProfile, cx: &mut Context<Self>) {
+        self.sidebar.update(cx, |s, cx| s.refresh_connections(cx));
+        let was_model = self
+            .active_profile
+            .as_ref()
+            .is_some_and(|p| p.id == saved.id && p.database_type.is_dax());
+        if was_model || saved.database_type.is_dax() {
+            self.adopt_saved_profile(saved.clone(), cx);
+        }
+        cx.notify();
+    }
+
+    /// The saved connections changed without a form, such as by iCloud sync:
+    /// models open here that no longer match are read again.
+    pub(super) fn follow_saved_models(&mut self, cx: &mut Context<Self>) {
+        let store = ConnectionStore::global();
+        let shown = self.active_profile.iter().chain(&self.model_signing_in);
+        let mut open: Vec<ConnectionProfile> = shown.cloned().collect();
+        open.extend(
+            self.tabs
+                .iter()
+                .filter_map(|tab| tab.model_explorer.as_ref())
+                .map(|view| view.read(cx).profile().clone()),
+        );
+        let mut done = std::collections::HashSet::new();
+        for held in open.into_iter().filter(|p| p.database_type.is_dax()) {
+            if let Some(saved) = store.get(held.id.0)
+                && (!crate::semantic_model::explorer::same_identity(&held, &saved)
+                    || model_after_edit(held.database.as_ref(), &saved) != held.database)
+                && done.insert(held.id)
+            {
+                self.adopt_saved_profile(saved, cx);
+            }
+        }
     }
 
     pub(super) fn handle_editor_modal_event(
@@ -412,11 +596,13 @@ impl AppView {
                         s.reveal_node_id(&node_id, cx);
                     }
                 });
-                self.adopt_saved_profile(profile.as_ref().clone(), cx);
+                // Before the sign-in below, whose failure must stay in sight.
                 self.set_status(
                     StatusLevel::Success,
                     crate::localization::text("shell.connections.saved"),
                 );
+                self.tell_other_windows(profile, cx);
+                self.adopt_saved_profile(profile.as_ref().clone(), cx);
                 cx.notify();
             }
             ConnectionEditorEvent::ReconnectNeeded(profile_id) => {
@@ -496,7 +682,7 @@ impl AppView {
         match event {
             ConnectionManagementEvent::Saved(profile) => {
                 self.sidebar.update(cx, |s, cx| s.refresh_connections(cx));
-                self.adopt_saved_profile(profile.clone(), cx);
+                // Before the sign-in below, whose failure must stay in sight.
                 self.set_status(
                     StatusLevel::Success,
                     crate::localization::format(
@@ -504,12 +690,23 @@ impl AppView {
                         &[("name", &profile.name)],
                     ),
                 );
+                self.tell_other_windows(profile, cx);
+                self.adopt_saved_profile(profile.clone(), cx);
                 cx.notify();
             }
             ConnectionManagementEvent::ConnectRequested(profile) => {
                 self.restore_editor_focus(cx);
                 self.overlays.connection_management = None;
-                self.connect_profile(self.with_tabs_own_database(profile.clone()), cx);
+                self.sidebar.update(cx, |s, cx| s.refresh_connections(cx));
+                self.tell_other_windows(profile, cx);
+                let active = self.active_profile.as_ref();
+                let connected = active.is_some_and(|p| p.id == profile.id);
+                self.release_edited_model(profile, cx);
+                let mut profile = profile.clone();
+                if !connected {
+                    profile = self.with_tabs_own_database(profile);
+                }
+                self.connect_profile(profile, cx);
             }
             ConnectionManagementEvent::Deleted(id) => {
                 self.sidebar.update(cx, |s, cx| s.refresh_connections(cx));
@@ -517,8 +714,10 @@ impl AppView {
                 // it cached would keep routing (and holding the bridge open)
                 // for a connection that no longer exists.
                 self.connection_ended(*id, cx);
+                self.model_signing_in.take_if(|waiting| waiting.id.0 == *id);
                 self.clear_remote_services(&sqlly_core::ConnectionId(*id));
                 self.redis_intellisense.forget_profile(*id);
+                sqlly_kusto::cost_warnings::forget(*id);
                 if self.active_profile.as_ref().map(|p| p.id.0) == Some(*id) {
                     if let Some(profile) = self.active_profile.take() {
                         // Drop warm clients for the deleted connection now —
@@ -778,8 +977,8 @@ impl AppView {
         self.open_connection_management(false, window, cx);
     }
 
-    /// Measure baseline round-trip latency by running `SELECT 1` against the
-    /// server. Called once on connect. Stores the result in the results view's
+    /// Measure baseline round-trip latency by running a trivial query against
+    /// the server. Called once on connect. Stores the result in the results view's
     /// `estimated_latency_ms` so it can be subtracted from observed timings.
     pub(super) fn measure_latency(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
         let results_entity = match self.tabs.get(self.active_tab) {
@@ -798,7 +997,7 @@ impl AppView {
                 .spawn(async move {
                     services
                         .queries
-                        .execute(&profile, "SELECT 1", row_buffer)
+                        .execute(&profile, profile.database_type.trivial_query(), row_buffer)
                         .await
                 })
                 .await
@@ -1072,7 +1271,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<bool> {
         if request.tab == ConnectionFor::NextTab {
-            self.keep_tabs_on_their_connection(cx);
+            self.keep_tabs_on_their_connection();
             return Some(false);
         }
         let Some((tab_id, asked)) = request.asked_by else {
@@ -1091,7 +1290,7 @@ impl AppView {
         }
         if request.tab == ConnectionFor::TabInFront {
             // What opens next needs it; the tab in front keeps its own.
-            self.keep_tabs_on_their_connection(cx);
+            self.keep_tabs_on_their_connection();
             return Some(false);
         }
         if let Some(index) = asking
@@ -1157,26 +1356,31 @@ impl AppView {
             self.stamp_active_tab_connection();
         }
         self.distribute_services(&profile, cx);
-        self.sidebar.update(cx, |s, cx| {
+        let listed = self.sidebar.update(cx, |s, cx| {
             s.set_bound_server(Some(profile.id.0), cx);
             s.load_databases(profile.clone(), cx);
+            s.server_loaded(profile.id.0, cx)
         });
+        // Keeps the conversation when the panel is on this connection already:
+        // running its SQL can connect here, and must not clear the answer the
+        // SQL came from.
         self.ai_panel.update(cx, |p, cx| {
-            p.set_profile(Some(profile.clone()), cx);
+            p.retarget_profile(profile.clone(), cx);
         });
         self.load_data_model(profile.clone(), false, cx);
         self.detect_engine_flavor(&profile, cx);
         self.measure_latency(profile, cx);
         // A live session is not a browsable one — the databases still have to
         // enumerate. Say "Connecting…"; DatabasesLoaded/LoadFailed settle it, so
-        // a server that connects but can't enumerate never reads green.
-        self.set_status(
-            StatusLevel::Busy,
-            crate::localization::format(
-                "shell.connections.active_connection_connecting",
-                &[("name", &name)],
-            ),
-        );
+        // a server that connects but can't enumerate never reads green. A server
+        // whose databases are listed already loads nothing that could settle it.
+        if listed {
+            self.say_connected(&name);
+        } else {
+            let key = "shell.connections.active_connection_connecting";
+            let text = crate::localization::format(key, &[("name", &name)]);
+            self.set_status(StatusLevel::Busy, text);
+        }
         if for_tab_in_front {
             self.clear_pending_resume_on_manual_connect();
         }
@@ -1201,8 +1405,12 @@ impl AppView {
             return;
         }
         self.connection_ended(profile_id, cx);
+        // An edited model whose sign-in is under way does not come back.
+        self.model_signing_in
+            .take_if(|waiting| waiting.id.0 == profile_id);
         self.rollback_all_for_profile(profile_id, cx);
         self.redis_intellisense.disconnected(profile_id);
+        sqlly_kusto::cost_warnings::forget(profile_id);
         let is_active = self
             .active_profile
             .as_ref()
@@ -1312,10 +1520,16 @@ impl AppView {
     pub(super) fn connect_via_relay_then(
         &mut self,
         request: ConnectionRequest,
-        profile: ConnectionProfile,
+        mut profile: ConnectionProfile,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
     ) {
+        if let Err(message) = super::azure::use_saved_model(&mut profile) {
+            self.set_status(StatusLevel::Error, message);
+            cx.notify();
+            return;
+        }
+        let ticket = self.begin_sign_in(&profile);
         // A relay session already established for this profile: just finish.
         if self.service_router.has_session(&profile) {
             let counts = self.mark_connected(request, profile, cx);
@@ -1384,6 +1598,11 @@ impl AppView {
             };
             weak_self
                 .update(&mut async_cx, |app, cx| {
+                    if app.sign_in_is_outdated(&ticket, cx) {
+                        // Dropping the session closes it.
+                        then(app, false, cx);
+                        return;
+                    }
                     app.relay_opened(request, profile, result, cx, then);
                 })
                 .ok();
@@ -1619,6 +1838,7 @@ impl AppView {
         // profile's relay session must not stay cached.
         self.clear_remote_services(&sqlly_core::ConnectionId(pending.id));
         self.redis_intellisense.forget_profile(pending.id);
+        sqlly_kusto::cost_warnings::forget(pending.id);
         self.sidebar.update(cx, |s, cx| s.refresh_connections(cx));
         if self.active_profile.as_ref().map(|p| p.id.0) == Some(pending.id) {
             self.active_profile = None;

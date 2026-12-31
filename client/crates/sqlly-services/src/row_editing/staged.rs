@@ -64,10 +64,12 @@ pub fn build_batch_statements(db: DatabaseType, batch: &StagedBatch) -> Vec<Stag
             }
             StagedOp::Insert(request) => {
                 let (sql, params) = build_insert(db, request);
+                // SQL Server can skip a row without an error.
+                let counted = db.connection_kind() == ConnectionKind::Tds;
                 out.push(StagedStatement {
                     sql,
                     params,
-                    expect_affected: None,
+                    expect_affected: counted.then_some(1),
                 });
             }
         }
@@ -265,7 +267,9 @@ fn build_delete(db: DatabaseType, request: &DeleteRowRequest) -> (String, Vec<Sq
 
 fn build_insert(db: DatabaseType, request: &InsertRowRequest) -> (String, Vec<SqlParam>) {
     if db.connection_kind() == ConnectionKind::Tds {
-        sql::build_insert_sql(request)
+        // Nobody reads the new row here, and a table with triggers takes no
+        // plain `OUTPUT`.
+        sql::build_insert_sql_as(request, sql::InsertForm::Plain)
     } else if db.connection_kind() == ConnectionKind::OracleNet {
         oracle_sql::build_insert_sql(db, request, &[], false)
     } else {
@@ -614,6 +618,7 @@ mod tests {
         assert!(stmts[0].sql.starts_with("DELETE FROM"));
         assert!(stmts[1].sql.starts_with("UPDATE"));
         assert!(stmts[2].sql.starts_with("INSERT INTO"));
+        assert!(!stmts[2].sql.contains("OUTPUT"));
     }
 
     #[test]
@@ -734,7 +739,7 @@ mod tests {
     }
 
     #[test]
-    fn expect_affected_is_one_for_update_and_delete_none_for_insert() {
+    fn one_row_is_expected_except_for_inserts_outside_sql_server() {
         let batch = StagedBatch {
             target: Some(sample_target()),
             key_columns: vec!["id".to_string()],
@@ -748,6 +753,8 @@ mod tests {
         assert_eq!(stmts[0].expect_affected, Some(1));
         assert_eq!(stmts[1].expect_affected, Some(1));
         assert_eq!(stmts[2].expect_affected, None);
+        let stmts = build_batch_statements(DatabaseType::SqlServer, &batch);
+        assert!(stmts.iter().all(|s| s.expect_affected == Some(1)));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use sqlly_intel::query::safety::classify_select_only_for;
 use sqlly_lang::sqlmodel::DatabaseType;
 
 use crate::masking::{
-    MASKED, MaskingRules, columns_for_ai_from, mask_error_values_on, table_column_is_masked,
+    MASKED, MaskingRules, columns_for_ai_on, mask_error_values_on, table_column_is_masked,
     why_all_is_masked,
 };
 use crate::mcp::table_access::TableAccess;
@@ -156,8 +156,8 @@ impl ServicesToolHost {
 
     /// The columns of `sql`'s result whose values must not reach the model.
     async fn hidden_columns(&self, sql: &str, columns: &[String]) -> Vec<bool> {
-        let traced = columns_for_ai_from(
-            Some(self.profile.database_type),
+        let traced = columns_for_ai_on(
+            self.profile.database_type,
             &self.masking,
             &self.profile.masking,
             sql,
@@ -297,6 +297,20 @@ pub fn pipe_cell(text: &str) -> String {
         .replace('\n', "\\n")
 }
 
+/// The name of a table of a semantic model, which may hold dots, without the
+/// schema that all of them are listed under.
+pub(crate) fn model_table(table: &str) -> &str {
+    let table = table.trim();
+    let schema = sqlly_intel::semantic_model::MODEL_SCHEMA;
+    let own = table.strip_prefix(schema);
+    own.and_then(|own| own.strip_prefix('.')).unwrap_or(table)
+}
+
+/// The first rows of a table of a semantic model.
+pub(crate) fn sample_dax(table: &str, limit: usize) -> String {
+    sqlly_intel::semantic_model::answer::preview_query(model_table(table), limit)
+}
+
 #[async_trait]
 impl AgentToolHost for ServicesToolHost {
     async fn list_tables(&self, schema: Option<&str>) -> Result<String, String> {
@@ -350,11 +364,26 @@ impl AgentToolHost for ServicesToolHost {
         self.check_table(table).await?;
         let (schema, name) = Self::split_table(table);
         let schema = schema.unwrap_or_else(|| self.default_schema());
-        let sql = self.sample_sql(&schema, &name, limit);
+        let sql = if self.profile.database_type.is_kql() {
+            // A Kusto name may hold dots, so it is taken whole.
+            let table = sqlly_intel::metadata::kusto_dialect::kql_name(table.trim());
+            format!("{table} | take {limit}")
+        } else if self.profile.database_type.is_dax() {
+            sample_dax(table, limit)
+        } else {
+            self.sample_sql(&schema, &name, limit)
+        };
         self.run_readonly_query(&sql, limit).await
     }
 
     async fn run_readonly_query(&self, sql: &str, limit: usize) -> Result<String, String> {
+        if self.profile.database_type.is_kql() {
+            crate::kusto_agent::check(
+                sql,
+                self.profile.database.as_deref(),
+                crate::kusto_agent::Commands::Refuse,
+            )?;
+        }
         // Read the SQL the way this connection's engine reads it (every
         // statement it would run, under every lexical reading).
         let classification = classify_select_only_for(self.profile.database_type, sql);
@@ -721,6 +750,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_kusto_query_that_is_not_a_plain_read_never_reaches_the_cluster() {
+        let (host, queries) = capture_host(DatabaseType::Kusto, None);
+        for kql in [
+            ".show tables",
+            ".drop table T",
+            "T | evaluate http_request('https://example.com')",
+            "externaldata(a:string)['https://example.com/a.csv']",
+            "cluster('other').database('db').T | take 1",
+        ] {
+            assert!(host.run_readonly_query(kql, 10).await.is_err(), "{kql}");
+        }
+        assert!(queries.executed.lock().unwrap().is_empty());
+        host.run_readonly_query("T | take 1", 10).await.unwrap();
+        assert_eq!(queries.executed.lock().unwrap()[0], "T | take 1");
+    }
+
+    #[tokio::test]
+    async fn a_semantic_model_gets_dax_and_nothing_else() {
+        let (host, queries) = capture_host(DatabaseType::AnalysisServices, None);
+        for text in [
+            "DROP TABLE Sales",
+            "<Execute/>",
+            "SELECT * FROM OPENQUERY(x, 'y')",
+        ] {
+            assert!(host.run_readonly_query(text, 10).await.is_err(), "{text}");
+        }
+        assert!(queries.executed.lock().unwrap().is_empty());
+        for table in ["Model.Sales 2.0", "Sales 2.0"] {
+            host.get_sample_rows(table, 3).await.unwrap();
+            let sent = queries.executed.lock().unwrap().pop().unwrap();
+            assert_eq!(sent, "EVALUATE\nTOPN(3, 'Sales 2.0')\n", "{table}");
+        }
+    }
+
+    #[tokio::test]
     async fn database_read_only_refusal_is_explained_not_raw() {
         let (host, _) = capture_host(
             DatabaseType::Postgres,
@@ -952,6 +1016,17 @@ mod tests {
         let one = host(vec!["city"], vec![text("Oslo")]);
         let out = one.run_readonly_query("SELECT city FROM users", 5).await;
         assert!(out.unwrap().contains("Oslo"));
+        // To MySQL, the rest is not a comment, but its parser does not know it.
+        let sql = "SELECT city AS x FROM t WHERE 1=5--1 UNION SELECT email FROM users WHERE email SOUNDS LIKE 'x'";
+        for (engine, shown) in [
+            (DatabaseType::SqlServer, true),
+            (DatabaseType::MySql, false),
+        ] {
+            let mut one = host(vec!["x"], vec![text("ann@x.org")]);
+            one.profile.database_type = engine;
+            let out = one.run_readonly_query(sql, 5).await.unwrap();
+            assert_eq!(out.contains("ann@x.org"), shown, "{engine:?}: {out}");
+        }
     }
 
     /// What a model gets for each query when its one column, `c`, holds a
@@ -1103,6 +1178,74 @@ mod tests {
             one.hidden_columns(sql, &names(&["m", "j"])).await,
             [false, false]
         );
+    }
+
+    /// SQLite's `rowid` is the value of `id INTEGER PRIMARY KEY`.
+    #[tokio::test]
+    async fn a_model_does_not_get_a_masked_key_by_its_second_name() {
+        for (engine, sql, masked) in [
+            (DatabaseType::Sqlite, "SELECT rowid AS x FROM users", true),
+            (DatabaseType::Sqlite, "SELECT rowid AS x FROM t", false),
+            (DatabaseType::MySql, "SELECT _rowid AS x FROM users", true),
+            (
+                DatabaseType::SqlServer,
+                "SELECT IDENTITYCOL AS x FROM users",
+                true,
+            ),
+            (
+                DatabaseType::SqlServer,
+                "SELECT IDENTITYCOL AS x FROM t",
+                false,
+            ),
+            (DatabaseType::Postgres, "SELECT ctid AS x FROM users", false),
+        ] {
+            let queries = Fixed {
+                columns: vec!["x"],
+                row: vec![CellValue::String("ann@x.org".into())],
+                error: None,
+            };
+            let mut one = masking_host(queries, vec!["city", "users.email"]);
+            one.profile.database_type = engine;
+            let names = ["x".to_string()];
+            assert_eq!(one.hidden_columns(sql, &names).await, [masked], "{sql}");
+        }
+    }
+
+    /// The mask is saved under the name that the grid shows.
+    #[tokio::test]
+    async fn a_model_does_not_get_a_masked_column_of_a_semantic_model() {
+        for (sql, column, masked) in [
+            ("EVALUATE Sales", "Sales[Email]", true),
+            (
+                "EVALUATE SELECTCOLUMNS(Sales, \"x\", Sales[Email])",
+                "[x]",
+                true,
+            ),
+            ("EVALUATE ROW(\"x\", TOCSV(Sales))", "[x]", true),
+            ("SELECT * FROM $SYSTEM.DISCOVER_SESSIONS", "x", true),
+            ("EVALUATE Vendor", "Vendor[Email]", false),
+            (
+                "EVALUATE SELECTCOLUMNS(Sales, \"x\", Sales[City])",
+                "[x]",
+                false,
+            ),
+        ] {
+            let queries = Fixed {
+                columns: vec![column],
+                row: vec![CellValue::String("ann@x.org".into())],
+                error: None,
+            };
+            let mut one = masking_host(queries, vec![]);
+            one.profile.database_type = DatabaseType::AnalysisServices;
+            one.profile.masking = Default::default();
+            one.profile.masking.include.push(sqlly_core::MaskRule {
+                pattern: "Sales[Email]".into(),
+                scope: sqlly_core::RuleScope::ColumnName,
+            });
+            let out = one.run_readonly_query(sql, 5).await.unwrap();
+            assert_eq!(out.contains("[masked]"), masked, "{sql}: {out}");
+            assert_eq!(out.contains("ann@x.org"), !masked, "{sql}: {out}");
+        }
     }
 
     #[tokio::test]

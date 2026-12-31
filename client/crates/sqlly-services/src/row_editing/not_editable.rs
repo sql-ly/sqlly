@@ -64,6 +64,18 @@ pub(crate) fn multiple_tables(first: &str, second: &str) -> DisplayMessage {
     .with_arg("second_table", second)
 }
 
+/// `source` is the database the result reads from, with its server in front
+/// when that is another one too.
+pub(crate) fn other_database(source: &str) -> DisplayMessage {
+    keyed(
+        "services.row_editing.not_editable.other_database",
+        format!(
+            "this result reads from another database, {source}; open that database to edit its rows"
+        ),
+    )
+    .with_arg("database_name", source)
+}
+
 pub(crate) fn no_source_column() -> DisplayMessage {
     keyed(
         "services.row_editing.not_editable.no_source_column",
@@ -223,6 +235,17 @@ pub(crate) fn synonym_not_base_table(synonym: &str) -> DisplayMessage {
         ),
     )
     .with_arg("synonym_name", synonym)
+}
+
+pub(crate) fn not_one_row(table: &str) -> DisplayMessage {
+    keyed(
+        "services.row_editing.not_editable.not_one_row",
+        format!(
+            "this row can't be tied to one row of {table} for certain, for example because the \
+             query reads the table more than once or combines several results"
+        ),
+    )
+    .with_arg("table_name", table)
 }
 
 pub(crate) fn joined_tables() -> DisplayMessage {

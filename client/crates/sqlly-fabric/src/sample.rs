@@ -189,13 +189,13 @@ fn gold_load_pipeline(yesterday: bool) -> String {
     // Yesterday: no WHERE filter, and source/sink keys in the other order.
     let (query, copy_props) = if yesterday {
         (
-            "SELECT OrderId, CustomerId, Total, Region, Tags, OrderTs FROM silver.orders",
-            "\"sink\": { \"type\": \"LakehouseTableSink\", \"tableActionOption\": \"Append\" },\n          \"source\": { \"type\": \"LakehouseTableSource\", \"sqlReaderQuery\": \"__QUERY__\" }",
+            "SELECT OrderId, CustomerId, Total, Region, Tags, OrderTs FROM dbo.orders",
+            "\"sink\": { \"type\": \"LakehouseTableSink\", \"table\": \"orders\", \"tableActionOption\": \"Append\" },\n          \"source\": { \"type\": \"LakehouseTableSource\", \"sqlReaderQuery\": \"__QUERY__\" }",
         )
     } else {
         (
-            "SELECT OrderId, CustomerId, Total, Region, Tags, OrderTs FROM silver.orders WHERE OrderTs >= DATEADD(day, -2, SYSUTCDATETIME())",
-            "\"source\": { \"type\": \"LakehouseTableSource\", \"sqlReaderQuery\": \"__QUERY__\" },\n          \"sink\": { \"type\": \"LakehouseTableSink\", \"tableActionOption\": \"Append\" }",
+            "SELECT OrderId, CustomerId, Total, Region, Tags, OrderTs FROM dbo.orders WHERE OrderTs >= DATEADD(day, -2, SYSUTCDATETIME())",
+            "\"source\": { \"type\": \"LakehouseTableSource\", \"sqlReaderQuery\": \"__QUERY__\" },\n          \"sink\": { \"type\": \"LakehouseTableSink\", \"table\": \"orders\", \"tableActionOption\": \"Append\" }",
         )
     };
     let copy_props = copy_props.replace("__QUERY__", query);
@@ -328,7 +328,7 @@ fn report(name: &str) -> RawDefinition {
         part("definition.pbir", pbir.as_bytes()),
         part(
             "report.json",
-            b"{\n  \"config\": \"{}\",\n  \"sections\": [ { \"displayName\": \"Revenue by day\" } ]\n}\n",
+            b"{\n  \"config\": \"{}\",\n  \"sections\": [ { \"displayName\": \"Revenue by day\", \"visualContainers\": [\n    { \"config\": \"{\\\"name\\\":\\\"revenue_by_region\\\",\\\"singleVisual\\\":{\\\"visualType\\\":\\\"clusteredBarChart\\\",\\\"prototypeQuery\\\":{\\\"From\\\":[{\\\"Name\\\":\\\"s\\\",\\\"Entity\\\":\\\"Sales\\\"}],\\\"Select\\\":[{\\\"Column\\\":{\\\"Expression\\\":{\\\"SourceRef\\\":{\\\"Source\\\":\\\"s\\\"}},\\\"Property\\\":\\\"Region\\\"}},{\\\"Measure\\\":{\\\"Expression\\\":{\\\"SourceRef\\\":{\\\"Source\\\":\\\"s\\\"}},\\\"Property\\\":\\\"Total Revenue\\\"}}]}}}\" }\n  ] } ]\n}\n",
         ),
         part("StaticResources/RegisteredResources/logo.png", png),
         // Deliberately hostile path; must be rejected on decode/export.

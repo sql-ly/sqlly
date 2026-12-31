@@ -12,12 +12,25 @@
 //! | KQL005 | `join` without an explicit `kind` (defaults to `innerunique`) |
 //! | KQL006 | `contains` on a whole term where the indexed `has` would do |
 //! | KQL007 | `col == "v"` where sampled values match `v` only ignoring case ([`case_hints`]) |
-//! | KQL008 | a query block that starts with `\|` (a blank line above split the pipeline) |
+//! | KQL008 | a line that starts with `\|` after a blank line, where other tools end the query |
 //! | KQL009 | a stage operator (`where`, `project`, …) written as an operand, with no `\|` before it |
+//! | KQL010 | an operator, function, statement, plugin or command the connected service does not run |
+//! | KQL011 | a `let` nothing uses |
+//! | KQL012 | `sort` then `take`, which is `top` |
+//! | KQL013 | `== long(null)`, which finds no nulls |
+//! | KQL014 | `tolower(col) == "x"` where `=~` would do |
+//! | KQL015 | a `let` with no `;` after it |
+//! | KQL016 | a deprecated function name |
+//! | KQL017 | a ratio of two whole numbers, which drops the fraction |
+//! | KQL018 | a `let` name used by a later query of the script |
+//! | KQL019 | `search` or `union *` over every table |
+//! | KQL020 | `take` then `sort`, which sorts arbitrary rows |
 
 use sqlly_lang::kql::lexer::TokenKind;
 
-use super::analysis::{Env, Parsed, PipelineScopes, Scope, StageSpan, all_pipelines, parsed};
+use super::analysis::{
+    Env, Parsed, PipelineScopes, Scope, StageSpan, all_pipelines, parsed, tuple_names,
+};
 use super::schema::{KqlSchema, KqlType};
 use super::vocabulary::{
     BAG_EXPANSION_KINDS, JOIN_KINDS, PARSE_KINDS, PLUGINS, RENDER_CHARTS, RENDER_KINDS,
@@ -65,7 +78,7 @@ pub struct KqlDiagnostic {
 
 /// Diagnostics for the whole script, in text order.
 pub fn diagnostics(text: &str, schema: &KqlSchema) -> Vec<KqlDiagnostic> {
-    let text = &*super::mask_sqlly_directives(text);
+    let text = &*super::kql_text(text);
     let p = parsed(text);
     // One analysis serves the whole pass (and `case_hints`, hover and the
     // error fixes after it): the pipelines and every name the script binds.
@@ -76,53 +89,77 @@ pub fn diagnostics(text: &str, schema: &KqlSchema) -> Vec<KqlDiagnostic> {
     for pipeline in &analysis.pipelines {
         lint_pipeline(&env, &p, pipeline, &mut out);
     }
-    orphaned_pipes(text, &mut out);
+    super::rules::lint(&env, &p, &analysis, &mut out);
+    orphaned_pipes(text, &p, &mut out);
     out.sort_by_key(|d| (d.start, d.end));
     out.dedup_by(|a, b| a.start == b.start && a.code == b.code);
     out
 }
 
-/// KQL008: a query block whose first token is `|`. Kusto tools split a
-/// script into queries at blank lines, so a blank line inside a pipeline
-/// leaves the rest of it as a query of its own that cannot run.
-fn orphaned_pipes(text: &str, out: &mut Vec<KqlDiagnostic>) {
+/// KQL008: a line that starts with `|` after a blank line. SQLLY runs the
+/// pipeline as one query, but other Kusto tools end the query at the blank
+/// line. With nothing before the `|` there is no query at all.
+fn orphaned_pipes(text: &str, p: &Parsed, out: &mut Vec<KqlDiagnostic>) {
     let blocks = super::query_blocks(text);
-    for (n, &(start, end)) in blocks.iter().enumerate() {
-        let Some(first) = sqlly_lang::kql::lexer::lex(&text[start..end])
-            .into_iter()
-            .find(|t| !t.kind.is_trivia())
-        else {
-            continue;
-        };
-        if first.kind != TokenKind::Pipe {
+    let mut depth = 0i32;
+    for (i, t) in p.toks.iter().enumerate() {
+        match t.kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                depth = (depth - 1).max(0);
+            }
+            _ => {}
+        }
+        if t.kind != TokenKind::Pipe || depth > 0 {
             continue;
         }
-        let at = start + first.start;
-        let previous = n.checked_sub(1).map(|p| blocks[p].1);
+        // The pipe has to be the first token of its block.
+        let block = blocks.partition_point(|b| b.0 <= t.start).checked_sub(1);
+        let Some(block) = block.filter(|&n| {
+            i.checked_sub(1)
+                .is_none_or(|before| p.toks[before].start < blocks[n].0)
+        }) else {
+            continue;
+        };
+        let start = blocks[block].0;
+        let continues = i
+            .checked_sub(1)
+            .is_some_and(|before| p.toks[before].kind != TokenKind::Semicolon);
+        if !continues {
+            out.push(KqlDiagnostic {
+                start: t.start,
+                end: t.end,
+                severity: KqlSeverity::Error,
+                code: "KQL008",
+                message: "A query cannot start with |; put a table or expression before it.".into(),
+                evidence: "nothing comes before the | in this query".into(),
+                fix: None,
+            });
+            continue;
+        }
         out.push(KqlDiagnostic {
-            start: at,
-            end: at + 1,
-            severity: KqlSeverity::Error,
+            start: t.start,
+            end: t.end,
+            severity: KqlSeverity::Info,
             code: "KQL008",
-            message: match previous {
-                Some(_) => "This line continues a pipeline, but the blank line above ends the previous query. Remove the blank line.".into(),
-                None => "A query cannot start with |; put a table or expression before it.".into(),
-            },
-            evidence: "blank lines separate queries in a Kusto script".into(),
+            message: "SQLLY still runs this pipeline as one query, but other Kusto tools end the query at the blank line above.".into(),
+            evidence: "blank lines separate queries in other Kusto tools".into(),
             // Comment-only blocks are not in `blocks`, so the gap can hold
             // one; the fix is offered only when the gap is blank, so it
             // never deletes a comment.
-            fix: previous
-                .filter(|&prev_end| text[prev_end..start].trim().is_empty())
-                .map(|prev_end| KqlQuickFix {
-                title: "Remove the blank line".into(),
-                edits: vec![KqlEdit {
-                    start: prev_end,
-                    end: start,
-                    text: "\n".into(),
-                }],
-                changes_semantics: false,
-            }),
+            fix: block
+                .checked_sub(1)
+                .map(|previous| blocks[previous].1)
+                .filter(|&end| text[end..start].trim().is_empty())
+                .map(|end| KqlQuickFix {
+                    title: "Remove the blank line".into(),
+                    edits: vec![KqlEdit {
+                        start: end,
+                        end: start,
+                        text: "\n".into(),
+                    }],
+                    changes_semantics: false,
+                }),
         });
     }
 }
@@ -187,6 +224,12 @@ fn unknown_source(env: &Env<'_>, stage: &StageSpan, out: &mut Vec<KqlDiagnostic>
             | "cluster"
             | "database"
             | "evaluate"
+            | "macro-expand"
+            | "entity_group"
+            // `let on = true;`
+            | "true"
+            | "false"
+            | "null"
     );
     if keyword || env.lets.contains_key(name) {
         return;
@@ -211,7 +254,7 @@ fn unknown_source(env: &Env<'_>, stage: &StageSpan, out: &mut Vec<KqlDiagnostic>
                 edits: vec![KqlEdit {
                     start: t.start,
                     end: t.end,
-                    text: found.name.clone(),
+                    text: super::complete::quote_name(&found.name),
                 }],
                 changes_semantics: false,
             }),
@@ -233,9 +276,15 @@ fn unknown_source(env: &Env<'_>, stage: &StageSpan, out: &mut Vec<KqlDiagnostic>
 }
 
 fn join_kind(env: &Env<'_>, stage: &StageSpan, out: &mut Vec<KqlDiagnostic>) {
-    let has_kind = (stage.first + 1..stage.end.min(stage.first + 8)).any(|i| {
-        env.toks[i].kind == TokenKind::Ident && env.tok_text(i).eq_ignore_ascii_case("kind")
-    });
+    // Among the parameters only, however many hints there are: the right side
+    // may have a column called `kind`.
+    let has_kind = (stage.first + 1..stage.end)
+        .take_while(|&i| {
+            env.toks[i].kind != TokenKind::LParen && !env.tok_text(i).eq_ignore_ascii_case("on")
+        })
+        .any(|i| {
+            env.toks[i].kind == TokenKind::Ident && env.tok_text(i).eq_ignore_ascii_case("kind")
+        });
     if has_kind {
         return;
     }
@@ -407,7 +456,7 @@ pub fn case_hints(
     if values.is_empty() {
         return Vec::new();
     }
-    let text = &*super::mask_sqlly_directives(text);
+    let text = &*super::kql_text(text);
     let p = parsed(text);
     let analysis = all_pipelines(text, schema);
     let env = Env::new(text, &p, schema);
@@ -492,6 +541,10 @@ fn case_hints_in_stage(
 /// Aggregation calls are valid only where rows are grouped.
 fn aggregates_outside_summarize(env: &Env<'_>, stage: &StageSpan, out: &mut Vec<KqlDiagnostic>) {
     let op = stage.operator.as_str();
+    // In a graph pattern `any()` and `all()` ask about the edges of a path.
+    if op.starts_with("graph") {
+        return;
+    }
     if matches!(
         op,
         "summarize"
@@ -537,6 +590,10 @@ fn aggregates_outside_summarize(env: &Env<'_>, stage: &StageSpan, out: &mut Vec<
         }
         let name = t.text(env.text);
         if name == "count" && matches!(op, "count") {
+            continue;
+        }
+        // These two also merge the sketches of one row.
+        if matches!(name, "hll_merge" | "tdigest_merge") {
             continue;
         }
         if vocab.is_aggregate(name) && vocab.function(name).is_some_and(|f| f.name == name) {
@@ -595,7 +652,7 @@ fn missing_time_filter(env: &Env<'_>, pipeline: &PipelineScopes, out: &mut Vec<K
                         if matches!(stage.operator.as_str(), "join" | "lookup") { "joined" } else { "aggregated" },
                         time.name
                     ),
-                    evidence: format!("about {rows} rows (TotalRowCount from the cluster's table details); no where on a datetime column before {}", stage.operator),
+                    evidence: format!("about {} rows (TotalRowCount from the cluster's table details); no where on a datetime column before {}", super::values::group_digits(rows), stage.operator),
                     fix: None,
                 });
                 return;
@@ -634,8 +691,13 @@ fn is_known_word(env: &Env<'_>, word: &str) -> bool {
                 | "datetime"
                 | "timespan"
                 | "time"
+                | "date"
                 | "guid"
+                | "uuid"
+                | "uniqueid"
                 | "bool"
+                | "boolean"
+                | "double"
                 | "int"
                 | "long"
                 | "real"
@@ -736,12 +798,33 @@ fn unknown_columns(
                 let close = env.matching_close(i, stage.end);
                 // `guid(74be27de-…)`, `datetime(2024-01-15T10:30:00Z)`: the
                 // text inside is a literal, whatever the lexer makes of it.
+                // `(a, b) = f(x)` makes the columns a and b.
+                if let Some((names, next)) = tuple_names(env, i, stage.end) {
+                    defined.extend(names);
+                    skip_until = next;
+                    continue;
+                }
                 let literal = t.kind == TokenKind::LParen
                     && i > 0
                     && env.toks[i - 1].kind == TokenKind::Ident
                     && matches!(
                         env.tok_text(i - 1).to_ascii_lowercase().as_str(),
-                        "guid" | "datetime" | "date" | "time" | "timespan"
+                        "guid"
+                            | "uuid"
+                            | "uniqueid"
+                            | "datetime"
+                            | "date"
+                            | "time"
+                            | "timespan"
+                            | "real"
+                            | "double"
+                            | "decimal"
+                            | "int"
+                            | "long"
+                            | "bool"
+                            | "boolean"
+                            | "dynamic"
+                            | "typeof"
                     );
                 if literal || (i + 1..close).any(|k| env.toks[k].kind == TokenKind::Pipe) {
                     skip_until = close + 1;

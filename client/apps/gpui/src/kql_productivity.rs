@@ -12,11 +12,13 @@
 //! `sqlly_intel::kql`; this module only adapts it to buffers, result cells
 //! and the schema the editor holds.
 
+pub mod datatable;
+
 use sqlly_core::CellValue;
 use sqlly_intel::kql::{ErrorFix, KqlEdit, KqlSchema, KqlType, MappedKustoError};
-use sqlly_lang::kql::format::{TimeRange, detect_time_range};
+use sqlly_lang::kql::format::{TimeRange, statement_time_range};
 use sqlly_lang::kql::json_path::{Literal, quote_identifier, string_literal};
-use sqlly_lang::kql::pipeline::{Statement, StatementKind, parse_script};
+use sqlly_lang::kql::pipeline::{Statement, StatementKind, script_at};
 
 // ---------------------------------------------------------------------------
 // Grid → query
@@ -65,6 +67,10 @@ pub enum GridStageRefusal {
     /// The value has no literal of the column's type (bytes, text in a
     /// number column).
     NoLiteral,
+    /// The rows make a longer `datatable` than a query should carry.
+    DatatableTooLong,
+    /// A column of the rows holds bytes, which KQL has no literal for.
+    DatatableBytes,
 }
 
 fn plain(text: &str, allowed: impl Fn(char) -> bool) -> bool {
@@ -86,7 +92,7 @@ pub fn cell_literal(kusto_type: &str, value: &CellValue) -> Option<String> {
     let literal = match KqlType::parse(kusto_type) {
         KqlType::String | KqlType::Dynamic => string_literal(&text),
         KqlType::Long | KqlType::Int => match value {
-            CellValue::I64(n) => n.to_string(),
+            CellValue::I64(n) => Literal::Long(*n).to_kql(),
             CellValue::Bool(b) => i64::from(*b).to_string(),
             CellValue::F64(f) => whole_i64(*f)?.to_string(),
             _ => text.trim().parse::<i64>().ok()?.to_string(),
@@ -157,8 +163,22 @@ pub fn grid_stage(
     let col = quote_identifier(column);
     let ty = KqlType::parse(kusto_type);
     match action {
+        // The service groups by no dynamic column, and calls the count
+        // `count_1` next to a column that is itself called `count_`.
         GridStage::GroupBy => {
-            return Some(format!("summarize count() by {col} | sort by count_ desc"));
+            let count = if column == "count_" {
+                "count_1"
+            } else {
+                "count_"
+            };
+            let key = match ty {
+                KqlType::Dynamic => format!("{col} = tostring({col})"),
+                _ => col.to_string(),
+            };
+            return Some(format!("summarize count() by {key} | sort by {count} desc"));
+        }
+        GridStage::Distinct if ty == KqlType::Dynamic => {
+            return Some(format!("distinct {col} = tostring({col})"));
         }
         GridStage::Distinct => return Some(format!("distinct {col}")),
         GridStage::FilterTo | GridStage::Exclude => {}
@@ -177,6 +197,16 @@ pub fn grid_stage(
     if matches!(value, CellValue::Null) {
         let f = if keep { "isnull" } else { "isnotnull" };
         return Some(format!("where {f}({col})"));
+    }
+    // Nothing equals `real(nan)`, not even itself.
+    if ty == KqlType::Real
+        && cell_text(value).is_some_and(|t| t.trim().parse().is_ok_and(f64::is_nan))
+    {
+        return Some(if keep {
+            format!("where isnan({col})")
+        } else {
+            format!("where not(isnan({col}))")
+        });
     }
     let op = if keep { "==" } else { "!=" };
     if ty == KqlType::Dynamic {
@@ -302,12 +332,44 @@ fn limits_rows(operator: &str) -> bool {
     matches!(operator, "take" | "limit" | "top" | "sample")
 }
 
+/// How a query names a stored entity from another database or cluster:
+/// `cluster('host').database('Db').Name`. `database` and `cluster` are given
+/// only when they differ from where the query runs.
+pub fn entity_reference(
+    name: &str,
+    kind: sqlly_intel::kql::KqlEntityKind,
+    cluster: Option<&str>,
+    database: Option<&str>,
+) -> String {
+    use sqlly_intel::kql::KqlEntityKind;
+    let mut out = String::new();
+    if let Some(database) = database {
+        if let Some(cluster) = cluster {
+            out.push_str(&format!(
+                "cluster({}).",
+                string_literal(cluster.trim_end_matches('/'))
+            ));
+        }
+        out.push_str(&format!("database({}).", string_literal(database)));
+    }
+    match kind {
+        KqlEntityKind::ExternalTable => {
+            out.push_str(&format!("external_table({})", string_literal(name)));
+        }
+        KqlEntityKind::Function => out.push_str(&format!("{}()", quote_identifier(name))),
+        KqlEntityKind::Table | KqlEntityKind::MaterializedView => {
+            out.push_str(&quote_identifier(name));
+        }
+    }
+    out
+}
+
 /// Appends `| stage` to the tabular statement containing `anchor` (else the
 /// nearest one before it), on its own line when the statement spans lines.
-/// `None` when the script has no tabular statement.
+/// Only the query around `anchor` counts, as Run takes it. `None` when that
+/// has no tabular statement, or is T-SQL, which takes no stage.
 pub fn append_stage(text: &str, anchor: usize, stage: &str) -> Option<AppendedStage> {
-    let script = parse_script(text);
-    let (_, st) = script.tabular_at(anchor.min(text.len()))?;
+    let st = statement_at(text, anchor)?;
     // Go in front of a trailing run of `take` / `top` / … stages.
     let first_limit = st
         .stages
@@ -431,6 +493,8 @@ pub fn map_run_error(
     message: &str,
     schema: &KqlSchema,
 ) -> Option<BufferKustoError> {
+    // The parameter values ahead of the query are SQLLY's, not the buffer's.
+    let (_, run_text) = sqlly_lang::kql::request::detach_parameters(run_text);
     let sent = run_text.trim();
     let lead = run_text.len() - run_text.trim_start().len();
     let base = region_start + lead;
@@ -497,17 +561,19 @@ pub fn apply_edits(text: &str, edits: &[KqlEdit]) -> Option<(String, usize)> {
 // Time range chip
 // ---------------------------------------------------------------------------
 
-/// The tabular statement under `offset`: its index in the parsed script
-/// (what `detect_time_range` / `apply_time_range` take) and the statement.
-pub fn statement_at(text: &str, offset: usize) -> Option<(usize, Statement)> {
-    let script = parse_script(text);
-    let (index, st) = script.tabular_at(offset.min(text.len()))?;
-    (st.kind == StatementKind::Tabular && !st.stages.is_empty()).then(|| (index, st.clone()))
+/// The tabular statement under `offset`, in the query Run would take there.
+pub fn statement_at(text: &str, offset: usize) -> Option<Statement> {
+    let offset = offset.min(text.len());
+    let script = script_at(text, offset);
+    let (_, st) = script.tabular_at(offset)?;
+    (st.kind == StatementKind::Tabular && !st.stages.is_empty()).then(|| st.clone())
 }
 
 /// What the chip shows for the statement under the caret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChipState {
+    /// Where the statement starts, which is what `detect_time_range` and
+    /// `apply_time_range` find it by.
     pub statement: usize,
     /// The recognized filter: its column and range.
     pub filter: Option<(String, TimeRange)>,
@@ -523,12 +589,12 @@ pub fn chip_state(text: &str, caret: usize) -> Option<ChipState> {
 /// [`chip_state`] plus the statement it read, so a caller that also needs
 /// the stages does not parse the script again.
 pub fn chip_state_with(text: &str, caret: usize) -> Option<(ChipState, Statement)> {
-    let (statement, st) = statement_at(text, caret)?;
+    let st = statement_at(text, caret)?;
     let source = st.stages[0].text(text).trim();
     let table = source_table(source);
     let state = ChipState {
-        statement,
-        filter: detect_time_range(text, statement),
+        statement: st.start,
+        filter: statement_time_range(text, &st),
         table,
     };
     Some((state, st))
@@ -664,11 +730,11 @@ pub fn default_time_column(schema: &KqlSchema, state: &ChipState, picked: Option
         .unwrap_or_else(|| "Timestamp".to_string())
 }
 
-/// `text` without the recognized time filter of statement `statement`;
+/// `text` without the recognized time filter of the statement at `offset`;
 /// `None` when it has none (an unrecognized filter is never removed).
-pub fn remove_time_range(text: &str, statement: usize) -> Option<String> {
-    detect_time_range(text, statement)?;
-    let st = parse_script(text).statements.into_iter().nth(statement)?;
+pub fn remove_time_range(text: &str, offset: usize) -> Option<String> {
+    let st = statement_at(text, offset)?;
+    statement_time_range(text, &st)?;
     let source = st.stages.first()?;
     let filter = st.stages.get(1)?;
     let mut out = String::with_capacity(text.len());
@@ -767,6 +833,28 @@ mod tests {
     }
 
     #[test]
+    fn a_reference_quotes_names_and_says_where_the_entity_lives() {
+        use sqlly_intel::kql::KqlEntityKind;
+        assert_eq!(
+            entity_reference("T'] | x", KqlEntityKind::Table, None, None),
+            "['T\\'] | x']"
+        );
+        assert_eq!(
+            entity_reference(
+                "F",
+                KqlEntityKind::Function,
+                Some("https://help.kusto.windows.net/"),
+                Some("Samples"),
+            ),
+            "cluster('https://help.kusto.windows.net').database('Samples').F()"
+        );
+        assert_eq!(
+            entity_reference("Ext", KqlEntityKind::ExternalTable, None, Some("Db")),
+            "database('Db').external_table('Ext')"
+        );
+    }
+
+    #[test]
     fn the_custom_range_preview_shows_the_stage_it_will_write() {
         assert_eq!(
             custom_range_preview("StartTime", "2007-01-01", "2007-02-01").as_deref(),
@@ -860,6 +948,38 @@ mod tests {
         assert_eq!(
             grid_stage(GridStage::GroupBy, "my col", "string", &v).unwrap(),
             "summarize count() by ['my col'] | sort by count_ desc"
+        );
+        for (action, column, kind, stage) in [
+            (
+                GridStage::GroupBy,
+                "Props",
+                "dynamic",
+                "summarize count() by Props = tostring(Props) | sort by count_ desc",
+            ),
+            (
+                GridStage::GroupBy,
+                "count_",
+                "long",
+                "summarize count() by count_ | sort by count_1 desc",
+            ),
+            (
+                GridStage::Distinct,
+                "Props",
+                "dynamic",
+                "distinct Props = tostring(Props)",
+            ),
+        ] {
+            assert_eq!(grid_stage(action, column, kind, &v).unwrap(), stage);
+        }
+        // How the driver hands over a cell that is not a number.
+        let nan = s("NaN");
+        assert_eq!(
+            grid_stage(GridStage::FilterTo, "r", "real", &nan).unwrap(),
+            "where isnan(r)"
+        );
+        assert_eq!(
+            grid_stage(GridStage::Exclude, "r", "real", &nan).unwrap(),
+            "where not(isnan(r))"
         );
         assert_eq!(
             grid_stage(GridStage::Distinct, "where", "string", &v).unwrap(),
@@ -1036,11 +1156,35 @@ mod tests {
             Some(("StartTime".to_string(), TimeRange::Last24Hours))
         );
         let other = chip_state(text, text.len()).unwrap();
-        assert_eq!(other.statement, 1);
+        assert_eq!(other.statement, text.find("Other").unwrap());
         assert_eq!(other.filter, None);
         assert_eq!(
             datetime_columns(&storm(), st.table.as_deref()),
             vec!["StartTime", "Ingested"]
+        );
+    }
+
+    #[test]
+    fn a_blank_line_ends_the_query_that_is_edited() {
+        let text = "A | where ts > ago(1h)\n\nB\n| take 5\n\n--\nselect a from C";
+        let b = text.find("B").unwrap();
+        assert_eq!(
+            append_stage(text, 0, "distinct x").unwrap().text,
+            text.replace("ago(1h)", "ago(1h) | distinct x")
+        );
+        assert_eq!(
+            append_stage(text, b, "distinct x").unwrap().text,
+            text.replace("B\n|", "B\n| distinct x\n|")
+        );
+        // A KQL stage has no place in T-SQL.
+        assert_eq!(append_stage(text, text.len(), "distinct x"), None);
+        assert_eq!(chip_state(text, text.len()), None);
+        let chip = chip_state(text, b).unwrap();
+        assert_eq!(chip.table.as_deref(), Some("B"));
+        assert_eq!(chip.filter, None);
+        assert_eq!(
+            remove_time_range(text, 0).unwrap(),
+            text.replace(" | where ts > ago(1h)", "")
         );
     }
 
@@ -1126,7 +1270,7 @@ mod tests {
     #[test]
     fn only_a_lone_time_comparison_is_another_time_filter() {
         let other = |text: &str, columns: &[&str]| {
-            let (_, st) = statement_at(text, 0).unwrap();
+            let st = statement_at(text, 0).unwrap();
             let columns: Vec<String> = columns.iter().map(|c| c.to_string()).collect();
             other_time_filter(text, &st, &columns)
                 .map(|(column, range)| (column, text[range].to_string()))

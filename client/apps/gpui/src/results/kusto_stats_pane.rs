@@ -155,6 +155,13 @@ impl ResultsView {
             .or(self.response_finished_ms)
     }
 
+    /// What the cluster reported about the run shown here.
+    pub(crate) fn kusto_run_statistics(&self) -> Option<&sqlly_core::ServerStatistics> {
+        self.has_kusto_results()
+            .then_some(self.server_statistics.as_ref())
+            .flatten()
+    }
+
     /// Statistics that arrive after the run was recorded replace the
     /// recorded ones.
     pub(super) fn update_recorded_kusto_statistics(&mut self) {

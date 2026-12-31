@@ -142,7 +142,7 @@ impl WarehouseSettings {
     }
 }
 
-/// Sign-ins only the warehouses have. Databricks and Snowflake access tokens
+/// Sign-ins only the warehouses and Azure Data Explorer have. Databricks and Snowflake access tokens
 /// use `AuthenticationType::AuthToken`; a Redshift password uses `SqlLogin`.
 /// Whatever bearer token these produce rides in
 /// `ConnectionProfile::runtime_cloud_iam_token` and is never persisted.
@@ -197,6 +197,35 @@ pub enum WarehouseAuth {
         #[serde(default)]
         db_user: String,
     },
+    /// Azure Data Explorer with the account `az login` signed in. An empty
+    /// `tenant` uses the CLI's current one.
+    AzureCli {
+        #[serde(default)]
+        tenant: String,
+    },
+    /// Azure Data Explorer with the managed identity of the Azure machine
+    /// SQLLY runs on. An empty `client_id` is the system-assigned identity.
+    AzureManagedIdentity {
+        #[serde(default)]
+        client_id: String,
+    },
+    /// Azure Data Explorer with an Entra application and its client secret.
+    AzureServicePrincipal {
+        tenant: String,
+        client_id: String,
+        #[serde(default = "SecretRef::empty_in_memory")]
+        secret_ref: SecretRef,
+    },
+    /// Azure Data Explorer with an Entra application and a certificate. The
+    /// PEM file at `path` holds the certificate and its private key;
+    /// `passphrase_ref` is empty for an unencrypted key.
+    AzureServicePrincipalCertificate {
+        tenant: String,
+        client_id: String,
+        path: PathBuf,
+        #[serde(default = "SecretRef::empty_in_memory")]
+        passphrase_ref: SecretRef,
+    },
 }
 
 impl WarehouseAuth {
@@ -224,6 +253,10 @@ impl WarehouseAuth {
             Self::GoogleDefault { .. } => "google-default",
             Self::GoogleServiceAccountFile { .. } => "google-service-account-file",
             Self::RedshiftIam { .. } => "redshift-iam",
+            Self::AzureCli { .. } => "azure-cli",
+            Self::AzureManagedIdentity { .. } => "azure-managed-identity",
+            Self::AzureServicePrincipal { .. } => "azure-service-principal",
+            Self::AzureServicePrincipalCertificate { .. } => "azure-service-principal-certificate",
         }
     }
 
@@ -239,13 +272,45 @@ impl WarehouseAuth {
                 engine == DatabaseType::BigQuery
             }
             Self::RedshiftIam { .. } => engine == DatabaseType::Redshift,
+            Self::AzureCli { .. }
+            | Self::AzureManagedIdentity { .. }
+            | Self::AzureServicePrincipal { .. }
+            | Self::AzureServicePrincipalCertificate { .. } => engine == DatabaseType::Kusto,
         }
+    }
+
+    /// Which Azure identity this names, for telling two sign-ins to one
+    /// cluster apart. `None` for the other engines' sign-ins. Holds no secret.
+    pub fn azure_identity(&self) -> Option<String> {
+        let part = |text: &str| {
+            let text = text.trim().to_ascii_lowercase();
+            format!("{}:{text}", text.len())
+        };
+        let identity = match self {
+            Self::AzureCli { tenant } => part(tenant),
+            Self::AzureManagedIdentity { client_id } => part(client_id),
+            Self::AzureServicePrincipal {
+                tenant, client_id, ..
+            }
+            | Self::AzureServicePrincipalCertificate {
+                tenant, client_id, ..
+            } => format!("{}|{}", part(tenant), part(client_id)),
+            _ => return None,
+        };
+        Some(format!("{}:{identity}", self.method()))
     }
 
     pub fn username(&self) -> Option<&str> {
         match self {
             Self::SnowflakeKeyPair { username, .. } => Some(username),
             Self::RedshiftIam { db_user, .. } if !db_user.is_empty() => Some(db_user),
+            Self::AzureManagedIdentity { client_id }
+            | Self::AzureServicePrincipal { client_id, .. }
+            | Self::AzureServicePrincipalCertificate { client_id, .. }
+                if !client_id.is_empty() =>
+            {
+                Some(client_id)
+            }
             _ => None,
         }
     }
@@ -257,10 +322,14 @@ impl WarehouseAuth {
             Self::BrowserOAuth {
                 client_secret_ref, ..
             } => Some(client_secret_ref),
-            Self::ClientCredentials { secret_ref, .. } => Some(secret_ref),
+            Self::ClientCredentials { secret_ref, .. }
+            | Self::AzureServicePrincipal { secret_ref, .. } => Some(secret_ref),
+            Self::AzureServicePrincipalCertificate { passphrase_ref, .. } => Some(passphrase_ref),
             Self::GoogleDefault { .. }
             | Self::GoogleServiceAccountFile { .. }
-            | Self::RedshiftIam { .. } => None,
+            | Self::RedshiftIam { .. }
+            | Self::AzureCli { .. }
+            | Self::AzureManagedIdentity { .. } => None,
         }
     }
 
@@ -270,10 +339,14 @@ impl WarehouseAuth {
             Self::BrowserOAuth {
                 client_secret_ref, ..
             } => Some(client_secret_ref),
-            Self::ClientCredentials { secret_ref, .. } => Some(secret_ref),
+            Self::ClientCredentials { secret_ref, .. }
+            | Self::AzureServicePrincipal { secret_ref, .. } => Some(secret_ref),
+            Self::AzureServicePrincipalCertificate { passphrase_ref, .. } => Some(passphrase_ref),
             Self::GoogleDefault { .. }
             | Self::GoogleServiceAccountFile { .. }
-            | Self::RedshiftIam { .. } => None,
+            | Self::RedshiftIam { .. }
+            | Self::AzureCli { .. }
+            | Self::AzureManagedIdentity { .. } => None,
         }
     }
 

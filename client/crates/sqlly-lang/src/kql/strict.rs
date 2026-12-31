@@ -163,7 +163,8 @@ fn parts(text: &str) -> Result<Vec<Part>, usize> {
             if let Some(end) = own.find(['\r', '\u{2028}', '\u{2029}']) {
                 return Err(start + end);
             }
-            i += line.len();
+            // As in the lexer, the `\r` of a `\r\n` is not part of the comment.
+            i += own.len();
             skipped.push((start, i));
             continue;
         }
@@ -172,8 +173,8 @@ fn parts(text: &str) -> Result<Vec<Part>, usize> {
             let before = start.checked_sub(1).and_then(at);
             let length = rest[3..].find(fence).ok_or(start)? + 6;
             i += length;
-            if before.is_some_and(|b| b"=!~`hH@".contains(&b)) || at(i) == Some(fence.as_bytes()[0])
-            {
+            let unclear: &[u8] = if fence == "```" { b"~`hH@" } else { b"=!~`hH@" };
+            if before.is_some_and(|b| unclear.contains(&b)) || at(i) == Some(fence.as_bytes()[0]) {
                 return Err(start);
             }
             skipped.push((start, i));

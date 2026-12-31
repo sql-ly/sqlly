@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use sqlly_core::ResultColumn;
-use sqlly_services::masking::identifiers;
+use sqlly_services::masking::identifiers_on;
 use sqlly_services::notebook::cells::assertion::AssertionCellSpec;
 use sqlly_services::notebook::cells::entity_detail::{EntityDetailSpec, EntitySource};
 use sqlly_services::notebook::origin::{MAX_BYTES, MAX_CELLS, MAX_DEPTH, Origin};
@@ -89,16 +89,16 @@ impl NotebookView {
         }
         let mut names = wanted.to_vec();
         if cell.kind == CellKind::Sql {
-            for name in identifiers(&cell.source) {
-                if !names.contains(&name) {
-                    names.push(name);
-                }
-            }
             origin.engine = Some(if self.doc.targets_local(id) {
                 sqlly_core::DatabaseType::DuckDb
             } else {
                 self.doc.database_type_for(id)
             });
+            for name in identifiers_on(origin.engine, &cell.source) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
             let choice = self.cell_connection(id).0;
             origin.connection_id = choice.and_then(|c| uuid::Uuid::parse_str(&c.profile_id).ok());
             origin.identity = self.doc.identity_for_cell(id);

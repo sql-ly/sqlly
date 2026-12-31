@@ -25,7 +25,7 @@ use uuid::Uuid;
 use crate::theme::Theme;
 
 use crate::connection::{
-    ClientEntity, ConnectionStore, EnvironmentEntity, ProjectEntity, SafetyFeatures,
+    ClientEntity, ConnectionStore, EnvironmentEntity, GroupRefusal, ProjectEntity, SafetyFeatures,
 };
 use crate::dialog::{Dialog, DialogFrame};
 use crate::entity_editing::{
@@ -451,7 +451,7 @@ impl EntityManagement {
             image_path: None,
             safety: SafetyFeatures::default(),
         };
-        self.upsert_entity(entity, cx);
+        self.upsert_entity(entity);
         self.load_rows();
         if let Some(idx) = self.rows.iter().position(|r| r.id == id) {
             self.select(idx, window, cx);
@@ -477,7 +477,10 @@ impl EntityManagement {
             return;
         };
         let saved_name = entity.name.clone();
-        self.upsert_entity(entity, cx);
+        if let Some(refusal) = self.upsert_entity(entity) {
+            self.refuse(&refusal, cx);
+            return;
+        }
         self.load_rows();
         if let Some(idx) = self
             .rows
@@ -499,16 +502,37 @@ impl EntityManagement {
             return;
         };
         let store = ConnectionStore::global();
-        match self.kind {
+        let refusal = match self.kind {
             EntityKind::Client => store.remove_client(id),
             EntityKind::Project => store.remove_project(id),
             EntityKind::Environment => store.remove_environment(id),
+        };
+        if let Some(refusal) = refusal {
+            self.refuse(&refusal, cx);
+            return;
         }
         self.load_rows();
         self.select_first();
         self.load_selected_into_form(window, cx);
         self.status_message = crate::localization::text("connections.entities.removed");
         cx.emit(EntityManagementEvent::Changed);
+        cx.notify();
+    }
+
+    fn refuse(&mut self, refusal: &GroupRefusal, cx: &mut Context<Self>) {
+        let saved = self.rows.iter().find(|r| Some(r.id) == self.editing_id);
+        let name = saved.map_or("", |row| row.name.as_str());
+        let connections = refusal.connections();
+        let args = [("entity_name", name), ("connections", &connections)];
+        self.status_message = match refusal {
+            GroupRefusal::InUse(_) => {
+                crate::localization::format("connections.entities.in_use", &args)
+            }
+            GroupRefusal::NameFixed(_) => {
+                crate::localization::format("connections.entities.name_fixed", &args)
+            }
+            GroupRefusal::NameTaken => crate::localization::text("connections.entities.name_taken"),
+        };
         cx.notify();
     }
 
@@ -575,7 +599,7 @@ impl EntityManagement {
     }
 
     /// Dispatches an upsert to the active collection.
-    fn upsert_entity(&self, entity: FormEntity, _cx: &mut Context<Self>) {
+    fn upsert_entity(&self, entity: FormEntity) -> Option<GroupRefusal> {
         let FormEntity {
             id,
             name,

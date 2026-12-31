@@ -1,5 +1,6 @@
 //! Pure prompt builders for handing query-history context to the AI Ask lane.
 
+use sqlly_ai::catalog::WrittenLanguage;
 use sqlly_core::{DatabaseType, MaskingOverrides, statement_outline};
 
 /// A prompt the app wrote for the AI drawer. Only this module makes one, so a
@@ -73,6 +74,43 @@ impl MaskedText {
             None => sqlly_services::masking::mask_error_values(&rules, masking, sql, message),
         })
     }
+
+    /// [`Self::new`] for a run on `engine`. A KQL query reads every column of
+    /// its tables without the `*` that says so in SQL.
+    pub fn on(
+        engine: Option<DatabaseType>,
+        masking: &MaskingOverrides,
+        sql: &str,
+        message: &str,
+    ) -> Self {
+        let is_kql = engine.map_or_else(|| !starts_like_sql(sql), DatabaseType::is_kql);
+        if !is_kql {
+            return Self::new(masking, engine, sql, message);
+        }
+        let engine = engine.unwrap_or(DatabaseType::Kusto);
+        let rules =
+            <crate::masking_rules::MaskingRules as crate::preferences::MaskingRulesFile>::load();
+        Self(sqlly_services::masking::mask_error_values_on(
+            engine, &rules, masking, sql, message,
+        ))
+    }
+}
+
+/// Without its engine, a text counts as SQL only if it opens like it: a name
+/// alone is a whole KQL query.
+fn starts_like_sql(text: &str) -> bool {
+    const OPENS: [&str; 9] = [
+        "select", "with", "insert", "update", "delete", "merge", "create", "alter", "exec",
+    ];
+    let text = text.trim_start();
+    let word = text
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .next();
+    let behind = word.map_or("", |word| &text[word.len()..]);
+    // `update | take 5` reads a table of that name.
+    word.is_some_and(|word| OPENS.iter().any(|own| own.eq_ignore_ascii_case(word)))
+        && !behind.trim_start().is_empty()
+        && !behind.trim_start().starts_with(['|', '(', ';'])
 }
 
 impl std::ops::Deref for MaskedText {
@@ -104,8 +142,15 @@ pub fn build_history_analysis_prompt(input: &HistoryAnalysisInput<'_>) -> AiProm
         "-- Not included: its values could not be removed with certainty.".to_string()
     });
     let (sql_body, truncated) = truncate_sql(&redacted);
+    let language = input
+        .engine
+        .map_or_else(Default::default, WrittenLanguage::of);
     let mut lines = vec![
-        "Analyze this query run and suggest improvements. Explain likely causes of slowness or failure and propose a rewrite or index if warranted.".to_string(),
+        match language {
+            WrittenLanguage::Sql => "Analyze this query run and suggest improvements. Explain likely causes of slowness or failure and propose a rewrite or index if warranted.".to_string(),
+            WrittenLanguage::Kql => "Analyze this query run and suggest improvements. Explain likely causes of slowness or failure and propose a rewrite in KQL if warranted, never in SQL.".to_string(),
+            WrittenLanguage::Dax => "Analyze this DAX query run on a semantic model and suggest improvements. Explain likely causes of slowness or failure and propose a rewrite in DAX if warranted, never in SQL. A model has no indexes.".to_string(),
+        },
         String::new(),
         format!("Server: {}", input.server),
     ];
@@ -130,7 +175,7 @@ pub fn build_history_analysis_prompt(input: &HistoryAnalysisInput<'_>) -> AiProm
         lines.push(digest.to_string());
     }
     lines.push(String::new());
-    lines.push("```sql".to_string());
+    lines.push(format!("```{}", language.fence()));
     lines.push(sql_body);
     if truncated {
         lines.push("(truncated)".to_string());
@@ -303,6 +348,27 @@ mod tests {
     }
 
     #[test]
+    fn an_error_of_a_kql_query_hides_what_the_query_does_not_say() {
+        let masking = MaskingOverrides {
+            include: vec![sqlly_core::MaskRule {
+                pattern: "email".into(),
+                scope: sqlly_core::RuleScope::ColumnName,
+            }],
+            exclude: Vec::new(),
+        };
+        let (kql, error) = ("users | where id > 1", "Cannot read 'ann@x.example'");
+        for engine in [Some(DatabaseType::Kusto), None] {
+            for kql in [kql, "OwnFunction(1)", "users", "update | take 5"] {
+                let text = MaskedText::on(engine, &masking, kql, error);
+                assert!(!text.contains("ann@"), "{engine:?} {kql}: {}", &*text);
+            }
+        }
+        let sql = "SELECT id FROM users";
+        let text = MaskedText::on(Some(DatabaseType::Postgres), &masking, sql, error);
+        assert_eq!(&*text, error);
+    }
+
+    #[test]
     fn prompt_redacts_literals_and_bounds_sql() {
         let prompt =
             build_history_analysis_prompt(&sample_input("SELECT * FROM t WHERE x = 'secret'"));
@@ -341,6 +407,20 @@ mod tests {
         input.engine = None;
         let prompt = build_history_analysis_prompt(&input);
         assert!(!prompt.contains("orders"), "{prompt}");
+    }
+
+    #[test]
+    fn a_run_on_a_semantic_model_is_described_as_dax() {
+        let mut input = sample_input("EVALUATE FILTER('Sales', 'Sales'[City] = \"Oslo\")");
+        input.engine = Some(DatabaseType::AnalysisServices);
+        let prompt = build_history_analysis_prompt(&input);
+        assert!(prompt.contains("```dax") && !prompt.contains("```sql"));
+        assert!(prompt.contains("rewrite in DAX"), "{prompt}");
+        // A string in DAX looks like a name in SQL, so nothing of it goes out.
+        assert!(!prompt.contains("Oslo"), "{prompt}");
+        input.sql = "T | where a == 'x'";
+        input.engine = Some(DatabaseType::Kusto);
+        assert!(build_history_analysis_prompt(&input).contains("```kql"));
     }
 
     #[test]

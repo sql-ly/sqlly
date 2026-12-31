@@ -14,6 +14,7 @@
 //! `enable_for_new_queries` is `false`. When disabled, no timers, hardware
 //! probes, or network calls occur.
 
+use sqlly_ai::catalog::WrittenLanguage;
 use std::collections::{HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
@@ -982,6 +983,7 @@ struct OllamaGenerateResponse {
 pub struct FimCompletionService {
     target: FimTarget,
     prefs: FimPreferences,
+    language: WrittenLanguage,
 }
 
 impl FimCompletionService {
@@ -997,6 +999,7 @@ impl FimCompletionService {
                 model_name,
             },
             prefs,
+            language: WrittenLanguage::default(),
         }
     }
 
@@ -1016,6 +1019,7 @@ impl FimCompletionService {
                         model_name,
                     },
                     prefs,
+                    language: WrittenLanguage::default(),
                 })
             }
             FimBackend::CloudProfile => {
@@ -1063,7 +1067,29 @@ impl FimCompletionService {
                         api_key,
                     },
                     prefs,
+                    language: WrittenLanguage::default(),
                 })
+            }
+        }
+    }
+
+    /// The same for text in the language of `engine`.
+    pub fn for_engine(mut self, engine: sqlly_core::DatabaseType) -> Self {
+        self.language = WrittenLanguage::of(engine);
+        self
+    }
+
+    /// The system prompt, with the language when that is not SQL: the default
+    /// prompt and most of the user's own speak of SQL.
+    fn system_prompt(&self) -> String {
+        let own = &self.prefs.system_prompt;
+        let name = self.language.name();
+        match self.language {
+            WrittenLanguage::Sql => own.clone(),
+            WrittenLanguage::Kql | WrittenLanguage::Dax => {
+                format!("{own}\nThe text is {name}, not SQL. Complete it in {name}.")
+                    .trim()
+                    .to_string()
             }
         }
     }
@@ -1076,7 +1102,11 @@ impl FimCompletionService {
     }
 
     pub fn cache_id(&self) -> String {
-        self.target.cache_id()
+        let target = self.target.cache_id();
+        match self.language {
+            WrittenLanguage::Sql => target,
+            other => format!("{target}:{}", other.fence()),
+        }
     }
 
     pub fn target_is_remote_cloud(&self) -> bool {
@@ -1112,11 +1142,7 @@ impl FimCompletionService {
                     stop: self.prefs.effective_stop_sequences(),
                     num_predict: self.prefs.max_new_tokens as u32,
                 },
-                system: if self.prefs.system_prompt.is_empty() {
-                    None
-                } else {
-                    Some(self.prefs.system_prompt.clone())
-                },
+                system: Some(self.system_prompt()).filter(|own| !own.is_empty()),
             }
         } else {
             let prompt = self
@@ -1151,8 +1177,9 @@ impl FimCompletionService {
         let (clamped_prefix, clamped_suffix) =
             self.prefs
                 .prepare_prefix_suffix(prefix, suffix, schema_context);
+        let name = self.language.name();
         format!(
-            "Fill in the SQL at <CURSOR>. Return ONLY the exact SQL text to insert at <CURSOR>, with no markdown fences, no commentary, and do not repeat text already in the prefix or suffix.\n\n<PREFIX>\n{clamped_prefix}</PREFIX>\n<CURSOR>\n<SUFFIX>\n{clamped_suffix}</SUFFIX>"
+            "Fill in the {name} at <CURSOR>. Return ONLY the exact {name} text to insert at <CURSOR>, with no markdown fences, no commentary, and do not repeat text already in the prefix or suffix.\n\n<PREFIX>\n{clamped_prefix}</PREFIX>\n<CURSOR>\n<SUFFIX>\n{clamped_suffix}</SUFFIX>"
         )
     }
 
@@ -1285,7 +1312,7 @@ impl FimCompletionService {
                     "model": model_name,
                     "max_tokens": self.prefs.max_new_tokens.clamp(16, 2048),
                     "temperature": self.prefs.temperature,
-                    "system": self.prefs.system_prompt,
+                    "system": self.system_prompt(),
                     "stop_sequences": self.prefs.stop_sequences,
                     "messages": [
                         { "role": "user", "content": user_prompt }
@@ -1327,7 +1354,7 @@ impl FimCompletionService {
                 let user_prompt = self.build_cloud_chat_user_prompt(prefix, suffix, schema_context);
                 let payload = serde_json::json!({
                     "systemInstruction": {
-                        "parts": [{ "text": self.prefs.system_prompt }]
+                        "parts": [{ "text": self.system_prompt() }]
                     },
                     "contents": [{
                         "role": "user",
@@ -1436,7 +1463,7 @@ impl FimCompletionService {
                         "temperature": self.prefs.temperature,
                         "stream": false,
                         "messages": [
-                            { "role": "system", "content": self.prefs.system_prompt },
+                            { "role": "system", "content": self.system_prompt() },
                             { "role": "user", "content": user_prompt }
                         ]
                     });
@@ -2265,6 +2292,31 @@ mod tests {
         assert!(json["raw"].is_null());
         assert_eq!(json["prompt"].as_str().unwrap(), "SELECT ");
         assert_eq!(json["suffix"].as_str().unwrap(), " FROM t");
+    }
+
+    #[test]
+    fn a_completion_says_when_the_text_is_not_sql() {
+        use sqlly_core::DatabaseType::{AnalysisServices, Kusto, Postgres};
+        let prefs = FimPreferences {
+            use_native_ollama_suffix: true,
+            ..FimPreferences::default()
+        };
+        let own = |engine| {
+            FimCompletionService::new("http://127.0.0.1:11434", prefs.model, prefs.clone())
+                .for_engine(engine)
+        };
+        let sent = |engine| {
+            own(engine)
+                .build_ollama_request_body("m", "EVALUATE ", "", None)
+                .unwrap()
+        };
+        assert!(sent(AnalysisServices).contains("The text is DAX, not SQL"));
+        assert!(sent(Kusto).contains("The text is KQL, not SQL"));
+        assert!(!sent(Postgres).contains("not SQL"));
+        let asked = own(AnalysisServices).build_cloud_chat_user_prompt("EVALUATE ", "", None);
+        assert!(asked.contains("Fill in the DAX") && !asked.contains("SQL"));
+        // The same text in another language has a completion of its own.
+        assert_ne!(own(AnalysisServices).cache_id(), own(Postgres).cache_id());
     }
 
     #[test]

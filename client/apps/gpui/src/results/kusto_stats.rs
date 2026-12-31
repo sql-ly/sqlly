@@ -21,7 +21,7 @@ use std::time::SystemTime;
 use web_time::SystemTime;
 
 use sqlly_core::ServerStatistics;
-use sqlly_lang::kql::pipeline::{StageKind, Statement, StatementKind, parse_script};
+use sqlly_lang::kql::pipeline::{StageKind, Statement, StatementKind, parse_queries};
 
 use crate::number_format::{group_digits, millis as format_millis};
 
@@ -1142,17 +1142,19 @@ fn result_size_rule(stats: &ServerStatistics) -> Option<Recommendation> {
     })
 }
 
-/// Evaluate every rule. Management commands get no suggestions. Parses the
+/// Evaluate every rule. Management commands and T-SQL get no suggestions. Parses the
 /// query, so it runs when a run is recorded ([`ProfiledRun`] keeps the
 /// result), not on the paint path.
 pub(crate) fn recommendations(
     stats: Option<&ServerStatistics>,
     query: &str,
 ) -> Vec<Recommendation> {
-    if sqlly_lang::kql::pipeline::is_management_command(query) {
+    if sqlly_lang::kql::pipeline::is_management_command(query)
+        || sqlly_lang::kql::request::is_tsql(query)
+    {
         return Vec::new();
     }
-    let script = parse_script(query);
+    let script = parse_queries(query);
     let parsed = ParsedQuery {
         statements: tabular_statements(&script),
         lower: query.to_ascii_lowercase(),

@@ -597,6 +597,89 @@ async fn cancel_asks_the_cluster_and_says_whether_it_confirmed() {
     );
 }
 
+/// `.cancel query` does not reach a command that changes data, so finding no
+/// query says nothing about whether the command stopped.
+#[tokio::test]
+async fn a_cancelled_change_is_not_reported_as_stopped() {
+    let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&sent);
+    let (url, _) = serve(Arc::new(move |_, body: &Value| {
+        if body["csl"].as_str().is_some_and(|csl| csl.starts_with(".set")) {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return (200, HANG.to_string());
+        }
+        (
+            200,
+            r#"{"Tables":[{"TableName":"Table_0","Columns":[{"ColumnName":"RunningQueryCanceled","DataType":"Boolean","ColumnType":"bool"}],"Rows":[[false]]}]}"#.to_string(),
+        )
+    }))
+    .await;
+    let profile = kusto::profile_for("t", &url, Some("Samples"), None);
+    let client = kusto::open_client(&profile).await.unwrap();
+    let handle = kusto::cancel_handle(&client);
+    let bus = EventBus::new(64);
+    let _sub = bus.subscribe();
+    let run = kusto::execute_on_client(&client, &profile, ".set-or-append T <| U", &bus, None);
+    let cancel = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        handle.cancel().await
+    };
+    let (_, outcome) = tokio::join!(run, cancel);
+    assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(
+        matches!(outcome, kusto::CancelOutcome::ClientOnly { .. }),
+        "{outcome:?}"
+    );
+    assert!(outcome.message().unwrap().contains("may still finish"));
+}
+
+/// Closing the connection stops a query before the cancel command arrives, so
+/// the command finds none. The service lists a new query a moment late, so
+/// one such answer is not believed.
+#[tokio::test]
+async fn a_cancel_that_finds_no_query_asks_again() {
+    for found_later in [true, false] {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&asked);
+        let (url, _) = serve(Arc::new(move |path, _| {
+            if path == "/v2/rest/query" {
+                return (200, HANG.to_string());
+            }
+            let first = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            let flag = !first && found_later;
+            (
+                200,
+                format!(
+                    r#"{{"Tables":[{{"TableName":"Table_0","Columns":[{{"ColumnName":"RunningQueryCanceled","DataType":"Boolean","ColumnType":"bool"}}],"Rows":[[{flag}]]}}]}}"#
+                ),
+            )
+        }))
+        .await;
+        let profile = kusto::profile_for("t", &url, Some("Samples"), None);
+        let client = kusto::open_client(&profile).await.unwrap();
+        let handle = kusto::cancel_handle(&client);
+        let bus = EventBus::new(64);
+        let _sub = bus.subscribe();
+        let run = kusto::execute_on_client(&client, &profile, "T | take 1", &bus, None);
+        let cancel = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            handle.cancel().await
+        };
+        let (_, outcome) = tokio::join!(run, cancel);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(
+            matches!(outcome, kusto::CancelOutcome::ServerConfirmed { .. }),
+            found_later,
+            "{outcome:?}"
+        );
+        assert_eq!(
+            matches!(outcome, kusto::CancelOutcome::NotRunning { .. }),
+            !found_later,
+            "{outcome:?}"
+        );
+    }
+}
+
 // Regression: a materialized read ignored the cancel token, so a cluster
 // that accepted the request and then went quiet held catalog reads and the
 // capability probe until the process ended.
@@ -641,7 +724,7 @@ async fn a_command_under_a_directive_line_goes_to_the_management_endpoint() {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].path, "/v1/rest/mgmt");
-        assert_eq!(seen[0].body["csl"], "// sqlly grid: lock\n.show tables");
+        assert_eq!(seen[0].body["csl"], "\n.show tables");
     }
     // On a read-only connection a mutating command under a directive line is
     // refused before anything is sent.

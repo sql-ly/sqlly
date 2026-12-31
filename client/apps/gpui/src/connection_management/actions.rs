@@ -46,6 +46,21 @@ impl ConnectionManagement {
         self.save_profile(cx);
     }
 
+    /// Whether the connection was edited elsewhere since this form was
+    /// filled. Says so once; doing it again goes ahead.
+    fn edited_elsewhere(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.editing_id else {
+            return false;
+        };
+        let edit = ConnectionStore::global().edit_count(id);
+        if std::mem::replace(&mut self.editing_edit, edit) == edit {
+            return false;
+        }
+        self.status_message = crate::localization::text("connections.management.edited_elsewhere");
+        cx.notify();
+        true
+    }
+
     /// Commit the form to the connection store. Returns `false` (leaving the
     /// form untouched) when validation fails, so callers that want to close
     /// afterwards can keep the dialog open instead.
@@ -92,6 +107,9 @@ impl ConnectionManagement {
                 return false;
             }
         };
+        if self.edited_elsewhere(cx) {
+            return false;
+        }
         let written_secret_id = match self.persist_auth_secret(&mut profile) {
             Ok(id) => id,
             Err(error) => {
@@ -177,9 +195,17 @@ impl ConnectionManagement {
         written_secret_id: Option<Uuid>,
     ) -> Option<String> {
         let store = ConnectionStore::global();
+        let mut profile = profile.clone();
+        let source = self.duplicate_of.as_ref().map(|pending| pending.source);
+        if let Some(id) = self.editing_id.or(source) {
+            let (client, project) = &self.opened_groups;
+            store.keep_groups(&mut profile, (Some(client), Some(project)), id);
+        }
+        let profile = &profile;
         if let Some(id) = self.editing_id {
             let previous = store.get(id);
             store.update(id, profile.clone());
+            self.editing_edit = store.edit_count(id);
             if let Some(previous) = previous {
                 store.cleanup_orphaned_secrets(&previous, Some(profile));
             }
@@ -218,6 +244,7 @@ impl ConnectionManagement {
             }
         };
         self.editing_id = Some(profile.id.0);
+        self.editing_edit = store.edit_count(profile.id.0);
         warning
     }
 
@@ -265,6 +292,11 @@ impl ConnectionManagement {
         if crate::engine_form::is_warehouse(copy.profile.database_type) {
             self.warehouse_form
                 .update(cx, |form, cx| form.mark_duplicate(window, cx));
+            self.connection_sql_account = None;
+        }
+        self.kusto_form
+            .update(cx, |form, cx| form.mark_duplicate(cx));
+        if self.auth_mode == AuthMode::AzureIdentity {
             self.connection_sql_account = None;
         }
         self.editing_id = None;
@@ -329,6 +361,9 @@ impl ConnectionManagement {
                 return;
             }
         };
+        if self.edited_elsewhere(cx) {
+            return;
+        }
         let read_only = crate::connection::connections_are_proxied()
             || self
                 .editing_id
@@ -497,6 +532,7 @@ impl ConnectionManagement {
             .and_then(|id| ConnectionStore::global().get(id))
             .and_then(|saved| saved.lance_remote);
         self.warehouse_form.read(cx).persist_secret()?;
+        self.kusto_form.read(cx).persist_secrets(self.auth_mode)?;
         if !profile.is_lance_remote() {
             return Ok(previous);
         }
@@ -519,6 +555,9 @@ impl ConnectionManagement {
     ) {
         self.warehouse_form
             .update(cx, |form, cx| form.finish_save(cx));
+        let auth_mode = self.auth_mode;
+        self.kusto_form
+            .update(cx, |form, cx| form.finish_save(auth_mode, cx));
         if previous.is_some() || profile.lance_remote.is_some() {
             self.lance_cloud.update(cx, |form, cx| {
                 form.finish_save(previous.as_ref(), profile.lance_remote.as_ref(), cx)
@@ -613,6 +652,11 @@ impl ConnectionManagement {
             self.warehouse_form
                 .read(cx)
                 .apply(&mut profile, super::lance_cloud_model::SecretMode::Test)?;
+            self.kusto_form.read(cx).apply(
+                &mut profile,
+                self.auth_mode,
+                super::lance_cloud_model::SecretMode::Test,
+            )?;
             Ok(profile)
         });
         let profile = match built {

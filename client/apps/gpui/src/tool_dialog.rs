@@ -573,6 +573,53 @@ pub struct QueryCancel {
 }
 
 impl QueryCancel {
+    pub(crate) fn new(services: Services) -> Self {
+        Self {
+            task_id: Default::default(),
+            stop: Default::default(),
+            services,
+        }
+    }
+
+    /// Asks a run to stop at its next event, where there is no context to
+    /// cancel the engine's side from.
+    pub(crate) fn halt(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// [`execute_collect_with_cap`] under this handle. Several can run one
+    /// after another; a stop ends the one running and those to come. The flag
+    /// says whether the run reported its end; without it the rows may not be
+    /// all of them.
+    pub(crate) async fn collect(
+        &self,
+        profile: &ConnectionProfile,
+        sql: &str,
+        row_cap: usize,
+    ) -> (ToolQueryOutcome, bool) {
+        execute_collect_cancellable(
+            &self.services,
+            profile,
+            sql,
+            row_cap,
+            self.task_id.clone(),
+            self.stop.clone(),
+        )
+        .await
+    }
+
+    /// [`Self::cancel`] for a tool that is closing and has no context left.
+    pub(crate) fn stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let task_id = self.task_id.lock().ok().and_then(|slot| slot.clone());
+        if let Some(task_id) = task_id {
+            let services = self.services.clone();
+            crate::tokio_handle().spawn(async move {
+                let _ = services.queries.cancel(&task_id).await;
+            });
+        }
+    }
+
     pub fn cancel<V: 'static>(&self, cx: &mut Context<V>) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let task_id = self.task_id.lock().ok().and_then(|slot| slot.clone());
@@ -628,13 +675,14 @@ async fn execute_collect_cancellable(
     row_cap: usize,
     task_slot: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> ToolQueryOutcome {
+) -> (ToolQueryOutcome, bool) {
     let mut outcome = ToolQueryOutcome::default();
+    let mut completed = false;
     let mut handle = match services.queries.execute(profile, sql, 256).await {
         Ok(handle) => handle,
         Err(e) => {
             outcome.error = Some(e.to_string());
-            return outcome;
+            return (outcome, false);
         }
     };
     if let Ok(mut slot) = task_slot.lock() {
@@ -645,7 +693,7 @@ async fn execute_collect_cancellable(
     if stopped(&stop) {
         let _ = services.queries.cancel(&handle.task_id).await;
         outcome.error = Some(CANCELLED_MESSAGE.to_string());
-        return outcome;
+        return (outcome, false);
     }
     while let Some(event) = handle.events.recv().await {
         if stopped(&stop) {
@@ -679,11 +727,14 @@ async fn execute_collect_cancellable(
                 outcome.error = Some(CANCELLED_MESSAGE.to_string());
                 break;
             }
-            QueryEvent::Completed { .. } => break,
+            QueryEvent::Completed { .. } => {
+                completed = true;
+                break;
+            }
             _ => {}
         }
     }
-    outcome
+    (outcome, completed)
 }
 
 async fn collect_cancellable_on_background(
@@ -696,9 +747,8 @@ async fn collect_cancellable_on_background(
 ) -> Option<ToolQueryOutcome> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        Some(crate::tokio_handle().block_on(execute_collect_cancellable(
-            &services, &profile, &sql, row_cap, task_slot, stop,
-        )))
+        let run = execute_collect_cancellable(&services, &profile, &sql, row_cap, task_slot, stop);
+        Some(crate::tokio_handle().block_on(run).0)
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -706,6 +756,7 @@ async fn collect_cancellable_on_background(
             .spawn(async move {
                 execute_collect_cancellable(&services, &profile, &sql, row_cap, task_slot, stop)
                     .await
+                    .0
             })
             .await
             .ok()
@@ -861,6 +912,95 @@ pub fn build_result_grid_from_slices(
     )
 }
 
+/// Most decimals [`build_figures_grid`] shows.
+#[cfg(not(target_arch = "wasm32"))]
+const FIGURE_DECIMALS: usize = 3;
+
+/// Like [`build_result_grid_from_slices`], for figures the app worked out
+/// itself: a column shows no more decimals than its values have, so "2 cores"
+/// does not read as 2.000000, and every number is right-aligned.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn build_figures_grid(
+    columns: &[ResultColumn],
+    rows: &[Vec<CellValue>],
+    cx: &mut gpui::App,
+) -> Option<Entity<SqllyDataTable>> {
+    figures_grid(columns, rows, FIGURE_DECIMALS, cx)
+}
+
+/// [`build_figures_grid`] with up to `max_decimals`, for values that are
+/// already rounded, such as a price per query.
+pub fn figures_grid(
+    columns: &[ResultColumn],
+    rows: &[Vec<CellValue>],
+    max_decimals: usize,
+    cx: &mut gpui::App,
+) -> Option<Entity<SqllyDataTable>> {
+    let columns = figure_columns(columns);
+    let config = figures_config(
+        crate::preferences::ResultFormattingPreferences::load(),
+        &columns,
+        rows,
+        max_decimals,
+    );
+    build_grid_with(
+        &columns,
+        rows,
+        None::<NoMenu>,
+        config,
+        TOOL_GRID_MAX_CHARS,
+        cx,
+    )
+}
+
+/// Kusto's `long` under a name the grid reads as a whole number. It reads
+/// `long` itself as text, because that is what it is in Oracle.
+pub(crate) fn figure_columns(columns: &[ResultColumn]) -> Vec<ResultColumn> {
+    columns
+        .iter()
+        .cloned()
+        .map(|mut column| {
+            if column.data_type.eq_ignore_ascii_case("long") {
+                column.data_type = "bigint".to_string();
+            }
+            column
+        })
+        .collect()
+}
+
+fn figures_config(
+    prefs: crate::preferences::ResultFormattingPreferences,
+    columns: &[ResultColumn],
+    rows: &[Vec<CellValue>],
+    max_decimals: usize,
+) -> sqlly_datatable::GridConfig {
+    let mut config = grid_config_from(prefs, columns, false);
+    for (index, column) in config.column_overrides.iter_mut().enumerate() {
+        if let Some(number) = &mut column.number {
+            number.alignment = sqlly_datatable::TextAlignment::Right;
+            if let Some(needed) = figure_decimals(rows, index, max_decimals) {
+                number.decimals = number.decimals.min(needed);
+            }
+        }
+    }
+    config
+}
+
+/// The decimals the numbers of a column need, `None` without any number.
+fn figure_decimals(rows: &[Vec<CellValue>], column: usize, max_decimals: usize) -> Option<usize> {
+    rows.iter()
+        .filter_map(|row| match row.get(column) {
+            Some(CellValue::F64(value)) if value.is_finite() => {
+                let text = format!("{value:.max_decimals$}");
+                let fraction = text.split_once('.').map_or("", |(_, fraction)| fraction);
+                Some(fraction.trim_end_matches('0').len())
+            }
+            Some(CellValue::I64(_)) => Some(0),
+            _ => None,
+        })
+        .max()
+}
+
 pub(crate) fn build_result_grid_with_column_limit(
     set: &ToolQuerySet,
     max_chars: u32,
@@ -966,6 +1106,22 @@ fn build_grid<P: sqlly_datatable::ContextMenuProvider>(
     max_chars: u32,
     cx: &mut gpui::App,
 ) -> Option<Entity<SqllyDataTable>> {
+    let config = grid_config_from(
+        crate::preferences::ResultFormattingPreferences::load(),
+        columns,
+        keep_column_overrides,
+    );
+    build_grid_with(columns, rows, provider, config, max_chars, cx)
+}
+
+fn build_grid_with<P: sqlly_datatable::ContextMenuProvider>(
+    columns: &[ResultColumn],
+    rows: &[Vec<CellValue>],
+    provider: Option<P>,
+    config: sqlly_datatable::GridConfig,
+    max_chars: u32,
+    cx: &mut gpui::App,
+) -> Option<Entity<SqllyDataTable>> {
     if columns.is_empty() {
         return None;
     }
@@ -980,11 +1136,6 @@ fn build_grid<P: sqlly_datatable::ContextMenuProvider>(
         .map(|row| row.iter().map(single_line_cell).collect())
         .collect();
     let mut data = crate::grid_bridge::build_grid_data(None, columns, &display_rows).ok()?;
-    let config = grid_config_from(
-        crate::preferences::ResultFormattingPreferences::load(),
-        columns,
-        keep_column_overrides,
-    );
     crate::grid_bridge::size_preview_columns(&mut data, &config, max_chars);
     // Builder-supplied theme keeps the grid host-themed; a post-build
     // `state.theme` write is overwritten by the widget's own palette on the
@@ -1382,6 +1533,64 @@ mod tests {
     /// integer columns with two decimals: Redis Memory Analyzer ranks read
     /// "1.00" and key counts "76.00". They follow the Results type defaults
     /// now, without the per-column-name overrides meant for query results.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_column_shows_only_the_decimals_its_figures_have() {
+        let column = |values: &[CellValue]| {
+            let rows: Vec<Vec<CellValue>> = values.iter().map(|v| vec![v.clone()]).collect();
+            super::figure_decimals(&rows, 0, 3)
+        };
+        assert_eq!(column(&[CellValue::F64(2.0), CellValue::Null]), Some(0));
+        assert_eq!(
+            column(&[CellValue::F64(6733.7), CellValue::F64(5.0)]),
+            Some(1)
+        );
+        assert_eq!(column(&[CellValue::F64(1.0 / 3.0)]), Some(3));
+        let price = vec![vec![CellValue::F64(0.000_42)]];
+        assert_eq!(super::figure_decimals(&price, 0, 6), Some(5));
+        // Whole numbers in a column that could hold fractions.
+        assert_eq!(
+            column(&[CellValue::I64(7), CellValue::F64(f64::NAN)]),
+            Some(0)
+        );
+        // Without a number the user's own number format stays.
+        assert_eq!(column(&[CellValue::Null, CellValue::F64(f64::NAN)]), None);
+    }
+
+    /// Kusto's `long` was read as text, so whole numbers stood on the left
+    /// and fractions on the right.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn whole_numbers_and_fractions_are_both_right_aligned() {
+        let columns: Vec<ResultColumn> = ["long", "int", "real"]
+            .into_iter()
+            .map(|data_type| ResultColumn {
+                name: data_type.to_string(),
+                data_type: data_type.to_string(),
+                nullable: true,
+            })
+            .collect();
+        let columns = super::figure_columns(&columns);
+        let rows = vec![vec![
+            CellValue::I64(1_200),
+            CellValue::I64(3),
+            CellValue::F64(2.5),
+        ]];
+        let mut prefs = crate::preferences::ResultFormattingPreferences::default();
+        prefs.defaults.integer_format.alignment = crate::preferences::ResultTextAlignment::Left;
+        let config = super::figures_config(prefs, &columns, &rows, 3);
+        let numbers: Vec<_> = config
+            .column_overrides
+            .iter()
+            .map(|column| column.number.as_ref().map(|n| (n.alignment, n.decimals)))
+            .collect();
+        let right = sqlly_datatable::TextAlignment::Right;
+        assert_eq!(
+            numbers,
+            [Some((right, 0)), Some((right, 0)), Some((right, 1))]
+        );
+    }
+
     #[test]
     fn tool_grids_format_integer_columns_without_decimals() {
         let columns = vec![sqlly_core::ResultColumn {

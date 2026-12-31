@@ -70,6 +70,11 @@ pub struct MaintenanceDialog {
 impl EventEmitter<ToolDialogEvent> for MaintenanceDialog {}
 
 impl MaintenanceDialog {
+    #[cfg(test)]
+    pub(crate) fn run_block(&self) -> Option<&RunBlock> {
+        self.request.run_block.as_ref()
+    }
+
     pub fn new(
         context: ToolDialogContext,
         request: MaintenanceRequest,

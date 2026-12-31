@@ -269,3 +269,33 @@ fn an_unknown_is_not_a_match_until_it_is_accepted() {
     std::fs::write(&store, value.to_string()).unwrap();
     assert_eq!(run(&[]).0, 5);
 }
+
+/// Refused before anything is read, so nothing of a model gets into a file.
+#[test]
+fn a_semantic_model_is_refused_as_either_end() {
+    for end in [0, 1] {
+        let setup = Setup::new(ORDERS, ORDERS);
+        setup.plan();
+        let store = setup.path("connections.json");
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&store).unwrap()).unwrap();
+        let profile = &mut value["profiles"][end];
+        profile["database_type"] = serde_json::json!(DatabaseType::AnalysisServices);
+        profile["server"] = "http://127.0.0.1:1/olap/msmdpump.dll".into();
+        profile["database"] = "Sales".into();
+        std::fs::write(&store, value.to_string()).unwrap();
+        for args in [
+            &["plan", "Old", "New", "--output", "new.json"][..],
+            &["run", "plan.json", "--html", "r.html"],
+            &["run", "plan.json", "--resume", "--report-json", "r.json"],
+        ] {
+            let (code, _, stderr) = setup.run(args);
+            assert_eq!(code, 2, "{stderr}");
+            let refused = "not supported by migration-check";
+            assert!(stderr.contains(refused), "{stderr}");
+        }
+        for file in ["new.json", "r.html", "r.json", "plan.json.progress"] {
+            assert!(!setup.path(file).exists(), "{file}");
+        }
+    }
+}

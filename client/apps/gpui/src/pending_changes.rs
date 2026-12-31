@@ -86,11 +86,44 @@ pub struct PendingChanges {
     pub place: Option<Arc<ConnectionProfile>>,
     /// The run whose rows `session` was opened for.
     pub run: u64,
+    /// How many of the first `new_rows` are being saved right now.
+    pub(crate) being_saved: usize,
+    /// A save of this ended without an answer. Saving it again could add the
+    /// new rows twice.
+    pub(crate) unclear: Option<UnclearSave>,
+}
+
+/// What may be saved already.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct UnclearSave {
+    /// Which save it was, counted from the first one without an answer.
+    number: u64,
+    /// The cells that were sent. They may have the new values in the table.
+    cells: BTreeMap<RowKey, BTreeSet<String>>,
+}
+
+/// How a save ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveEnd {
+    Saved,
+    NotSaved,
+    /// Nobody knows whether it was saved.
+    Unknown,
 }
 
 #[derive(Default)]
 pub struct PendingHistory {
     current: PendingChanges,
+    undo: VecDeque<PendingChanges>,
+    redo: Vec<PendingChanges>,
+    saving: Option<Saving>,
+    unclear_saves: u64,
+}
+
+/// A save that has no answer yet. Undo goes back no further than to what was
+/// sent, so what is staged is always that and the edits made since.
+struct Saving {
+    sent: PendingChanges,
     undo: VecDeque<PendingChanges>,
     redo: Vec<PendingChanges>,
 }
@@ -128,13 +161,91 @@ impl PendingHistory {
 
     /// A database was renamed, also for what Undo and Redo bring back.
     pub fn rename_database(&mut self, new_name: impl Fn(&ConnectionProfile) -> Option<String>) {
+        let earlier = self.saving.iter_mut();
+        let earlier = earlier.flat_map(|saving| saving.undo.iter_mut().chain(&mut saving.redo));
         let steps = self.undo.iter_mut().chain(&mut self.redo);
         for place in steps
+            .chain(earlier)
             .chain([&mut self.current])
             .filter_map(|changes| changes.place.as_mut())
         {
             if let Some(name) = new_name(place) {
                 Arc::make_mut(place).database = Some(name);
+            }
+        }
+    }
+
+    pub fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// What is staged is sent now. `false` if a save is running already, or
+    /// nothing is staged.
+    pub fn begin_save(&mut self) -> bool {
+        if self.is_saving() || self.is_empty() {
+            return false;
+        }
+        self.saving = Some(Saving {
+            sent: self.current.clone(),
+            undo: std::mem::take(&mut self.undo),
+            redo: std::mem::take(&mut self.redo),
+        });
+        self.current.being_saved = self.current.new_rows.len();
+        true
+    }
+
+    /// The number of the last save without an answer, if what is staged may be
+    /// saved already: until it is discarded or a save of it is confirmed.
+    pub fn may_be_saved(&self) -> Option<u64> {
+        let unclear = self.current.unclear.as_ref();
+        unclear.filter(|_| !self.is_empty()).map(|it| it.number)
+    }
+
+    /// The save is over. What was saved is not staged any more, and neither
+    /// Undo nor Redo brings it back; edits made since stay.
+    pub fn end_save(&mut self, end: SaveEnd) {
+        let saved = end == SaveEnd::Saved;
+        let Some(saving) = self.saving.take() else {
+            return;
+        };
+        let steps = self.undo.iter_mut().chain(&mut self.redo);
+        for changes in steps.chain([&mut self.current]) {
+            if saved {
+                changes.forget_saved(&saving.sent);
+            } else {
+                changes.being_saved = 0;
+            }
+            if end == SaveEnd::NotSaved {
+                changes.forget_unchanged(&saving.sent);
+            }
+            if saved {
+                changes.unclear = None;
+            }
+        }
+        if saved {
+            return;
+        }
+        if self.undo.is_empty() && self.redo.is_empty() {
+            self.redo = saving.redo;
+        }
+        let since = std::mem::replace(&mut self.undo, saving.undo);
+        self.undo.extend(since);
+        while self.undo.len() > MAX_UNDO {
+            self.undo.pop_front();
+        }
+        if end == SaveEnd::Unknown {
+            self.unclear_saves += 1;
+            let steps = self.undo.iter_mut().chain(&mut self.redo);
+            for changes in steps.chain([&mut self.current]) {
+                if changes.is_empty() {
+                    continue;
+                }
+                let unclear = changes.unclear.get_or_insert_default();
+                unclear.number = self.unclear_saves;
+                for (key, edits) in &saving.sent.dirty {
+                    let cells = unclear.cells.entry(key.clone()).or_default();
+                    cells.extend(edits.keys().cloned());
+                }
             }
         }
     }
@@ -174,7 +285,8 @@ impl PendingHistory {
     ) {
         self.snapshot();
         self.current.take(staging.into());
-        self.current.apply_update(key, original_row, changes);
+        let sent = self.saving.as_ref().map(|saving| &saving.sent);
+        self.current.apply_update(sent, key, original_row, changes);
     }
 
     /// Stage several row updates as ONE undo step (grid find & replace).
@@ -189,9 +301,10 @@ impl PendingHistory {
         }
         self.snapshot();
         self.current.take(staging.into());
+        let sent = self.saving.as_ref().map(|saving| &saving.sent);
         let mut staged = 0;
         for (key, original_row, changes) in updates {
-            staged += self.current.apply_update(key, original_row, changes);
+            staged += self.current.apply_update(sent, key, original_row, changes);
         }
         staged
     }
@@ -225,7 +338,8 @@ impl PendingHistory {
                 }
             }
         }
-        for row in &mut next.new_rows {
+        // Those being saved have the values that were sent.
+        for row in next.new_rows.iter_mut().skip(next.being_saved) {
             for (column, edit) in row.iter_mut() {
                 if transformable(column) {
                     changed += usize::from(transform_edit_value(transform, edit));
@@ -298,6 +412,9 @@ impl PendingHistory {
         }
         self.snapshot();
         self.current.new_rows.remove(index);
+        if index < self.current.being_saved {
+            self.current.being_saved -= 1;
+        }
         if self.current.is_empty() {
             self.current.session = None;
         }
@@ -323,6 +440,93 @@ impl PendingHistory {
 }
 
 impl PendingChanges {
+    /// Drops the values that are as they were read, where the save of `sent`,
+    /// which has failed, had another one. A cell that an earlier save may have
+    /// changed keeps them.
+    fn forget_unchanged(&mut self, sent: &PendingChanges) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let (originals, unclear) = (&self.originals, &self.unclear);
+        self.dirty.retain(|key, edits| {
+            let original = originals.get(key);
+            let sent = sent.dirty.get(key);
+            let may_differ = unclear.as_ref().and_then(|unclear| unclear.cells.get(key));
+            edits.retain(|column, edit| {
+                let sent = sent.and_then(|sent| sent.get(column));
+                let sent_other = sent.is_some_and(|sent| sent != edit);
+                if !sent_other || may_differ.is_some_and(|cells| cells.contains(column)) {
+                    return true;
+                }
+                let at = session.columns.iter().position(|c| &c.name == column);
+                let before = original.zip(at).and_then(|(row, at)| row.get(at));
+                !matches!((&*edit, before), (CellEdit::Value(now), Some(before)) if now == before)
+            });
+            !edits.is_empty()
+        });
+    }
+
+    /// Leaves only what was staged after `sent`, which is saved now.
+    fn forget_saved(&mut self, sent: &PendingChanges) {
+        let saved_rows = self.being_saved.min(self.new_rows.len());
+        self.new_rows.drain(..saved_rows);
+        self.being_saved = 0;
+        self.deleted.retain(|key| !sent.deleted.contains(key));
+        for (key, edits) in &sent.dirty {
+            if let Some(mine) = self.dirty.get_mut(key) {
+                // As text, because NaN is not equal to itself.
+                let saved = |edit: &CellEdit, column: &String| {
+                    let sent = edits.get(column);
+                    sent.is_some_and(|sent| format!("{sent:?}") == format!("{edit:?}"))
+                };
+                mine.retain(|column, edit| !saved(edit, column));
+                if mine.is_empty() {
+                    self.dirty.remove(key);
+                }
+            }
+            self.row_was_saved(key, edits);
+        }
+        let (dirty, deleted) = (&self.dirty, &self.deleted);
+        self.originals
+            .retain(|key, _| dirty.contains_key(key) || deleted.contains(key));
+        if self.is_empty() {
+            self.clear();
+        }
+    }
+
+    /// What is still staged for the row `key` is compared with the values it
+    /// has since `edits` were saved, and finds it by its new key.
+    fn row_was_saved(&mut self, key: &RowKey, edits: &BTreeMap<String, CellEdit>) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let saved = |column: &str| match edits.get(column) {
+            Some(CellEdit::Value(value)) => Some(value.clone()),
+            _ => None,
+        };
+        let Some(mut original) = self.originals.remove(key) else {
+            return;
+        };
+        for (column, value) in session.columns.iter().zip(&mut original) {
+            if column.is_rowversion {
+                // The server gave it a new one, which nobody has read yet.
+                *value = CellValue::Null;
+            } else if let Some(saved) = saved(&column.name) {
+                *value = saved;
+            }
+        }
+        let names = session.key_columns.iter().zip(key.values());
+        let key_now = names.map(|(name, value)| saved(name).unwrap_or_else(|| value.clone()));
+        let key_now = RowKey::new(key_now.collect());
+        if let Some(edits) = self.dirty.remove(key) {
+            self.dirty.insert(key_now.clone(), edits);
+        }
+        if self.deleted.remove(key) {
+            self.deleted.insert(key_now.clone());
+        }
+        self.originals.insert(key_now, original);
+    }
+
     fn take(&mut self, staging: Staging) {
         self.session = Some(staging.session);
         self.run = staging.run;
@@ -330,9 +534,11 @@ impl PendingChanges {
 
     /// Merge one row's column edits into the staged set. Returns the number
     /// of cell values written (an edit equal to the original un-stages the
-    /// column instead). Caller owns session/undo bookkeeping.
-    pub fn apply_update(
+    /// column instead, unless `sent`, which is being saved, or a save without an
+    /// answer changes that column). Caller owns session/undo bookkeeping.
+    fn apply_update(
         &mut self,
+        sent: Option<&PendingChanges>,
         key: RowKey,
         original_row: Vec<CellValue>,
         changes: BTreeMap<String, CellEdit>,
@@ -345,6 +551,11 @@ impl PendingChanges {
             .entry(key.clone())
             .or_insert(original_row)
             .clone();
+        let sent = sent.and_then(|sent| sent.dirty.get(&key));
+        let may_differ = self.unclear.as_ref();
+        let may_differ = may_differ
+            .and_then(|unclear| unclear.cells.get(&key))
+            .cloned();
         let mut written = 0;
         let entry = self.dirty.entry(key.clone()).or_default();
         for (column, edit) in changes {
@@ -361,7 +572,11 @@ impl PendingChanges {
                                 .and_then(|index| row_original.get(index).cloned())
                         })
                         .unwrap_or(CellValue::Null);
-                    if value == &original {
+                    let is_sent = sent.is_some_and(|sent| sent.contains_key(&column))
+                        || may_differ
+                            .as_ref()
+                            .is_some_and(|cells| cells.contains(&column));
+                    if value == &original && !is_sent {
                         entry.remove(&column);
                     } else {
                         entry.insert(column, edit);
@@ -742,6 +957,228 @@ mod tests {
         history.stage_delete(session, key(), vec![CellValue::I64(1), CellValue::Null]);
         assert!(!history.current().dirty.contains_key(&key()));
         assert!(history.current().deleted.contains(&key()));
+    }
+
+    fn text(value: &str) -> CellValue {
+        CellValue::String(value.into())
+    }
+
+    fn stages_name(history: &mut PendingHistory, value: &str) {
+        let session = sample_session();
+        let row = session.original_row.clone();
+        history.stage_update(session, key(), row, name_change(text(value)));
+    }
+
+    fn new_row(value: &str) -> Vec<(String, CellEdit)> {
+        vec![("name".to_string(), CellEdit::Value(text(value)))]
+    }
+
+    fn undoes_all(history: &mut PendingHistory) {
+        while history.undo() {}
+    }
+
+    #[test]
+    fn saved_edits_are_not_brought_back() {
+        let upper = crate::cell_transform::CellTransform::Upper;
+        let mut history = PendingHistory::default();
+        stages_name(&mut history, "a");
+        history.stage_insert(sample_session(), new_row("new"));
+        assert_eq!(history.transform_staged_strings(upper), 2);
+        assert!(history.begin_save());
+        assert!(!history.begin_save(), "one at a time");
+        history.end_save(SaveEnd::Saved);
+        assert!(history.is_empty());
+        while history.undo() {
+            assert!(history.is_empty(), "{:?}", history.current());
+        }
+        while history.redo() {
+            assert!(history.is_empty(), "{:?}", history.current());
+        }
+    }
+
+    #[test]
+    fn edits_staged_during_a_save_stay() {
+        let upper = crate::cell_transform::CellTransform::Upper;
+        let mut history = PendingHistory::default();
+        history.stage_insert(sample_session(), new_row("first"));
+        assert!(history.begin_save());
+        history.undo();
+        assert_eq!(history.counts(), (0, 1, 0), "that one is sent");
+        history.stage_insert(sample_session(), new_row("second"));
+        assert_eq!(history.transform_staged_strings(upper), 1);
+        history.end_save(SaveEnd::Saved);
+        assert_eq!(history.current().new_rows, [new_row("SECOND")]);
+        history.undo();
+        assert_eq!(history.current().new_rows, [new_row("second")]);
+        undoes_all(&mut history);
+        assert!(history.is_empty());
+    }
+
+    #[test]
+    fn a_save_that_failed_changes_nothing() {
+        let mut history = PendingHistory::default();
+        stages_name(&mut history, "a");
+        stages_name(&mut history, "b");
+        let staged = history.current().clone();
+        assert!(history.begin_save());
+        history.end_save(SaveEnd::NotSaved);
+        assert_eq!(*history.current(), staged);
+        history.undo();
+        assert_eq!(history.current().dirty[&key()], name_change(text("a")));
+        assert!(history.begin_save(), "it can be tried again");
+        history.end_save(SaveEnd::Saved);
+        assert!(history.is_empty());
+    }
+
+    #[test]
+    fn what_may_be_saved_is_marked_until_it_is_discarded_or_saved() {
+        let mut history = PendingHistory::default();
+        stages_name(&mut history, "a");
+        assert!(history.begin_save());
+        history.stage_insert(sample_session(), new_row("new"));
+        history.end_save(SaveEnd::Unknown);
+        assert_eq!(history.counts(), (1, 1, 0));
+        assert!(history.may_be_saved().is_some());
+        // A refusal tells nothing about the save before it.
+        assert!(history.begin_save());
+        history.end_save(SaveEnd::NotSaved);
+        assert!(history.may_be_saved().is_some());
+        history.undo();
+        assert!(history.may_be_saved().is_some());
+        history.clear();
+        assert_eq!(history.may_be_saved(), None);
+        history.stage_insert(sample_session(), new_row("other"));
+        assert_eq!(history.may_be_saved(), None, "nobody sent that");
+        history.undo();
+        history.undo();
+        assert!(history.may_be_saved().is_some(), "it is staged again");
+        assert!(history.begin_save());
+        stages_name(&mut history, "b");
+        history.end_save(SaveEnd::Saved);
+        assert_eq!(history.counts(), (1, 0, 0));
+        assert_eq!(history.may_be_saved(), None);
+    }
+
+    #[test]
+    fn edits_discarded_during_a_save_stay_discarded() {
+        let mut history = PendingHistory::default();
+        history.stage_insert(sample_session(), new_row("first"));
+        assert!(history.begin_save());
+        history.clear();
+        history.stage_insert(sample_session(), new_row("second"));
+        history.end_save(SaveEnd::Saved);
+        assert_eq!(history.current().new_rows, [new_row("second")]);
+        undoes_all(&mut history);
+        assert!(history.is_empty(), "{:?}", history.current());
+    }
+
+    /// The next save compares with the row as the first one left it.
+    #[test]
+    fn a_cell_changed_again_during_a_save() {
+        let mut session = sample_session();
+        session.columns[0].is_identity = false;
+        let mut history = PendingHistory::default();
+        let mut changes = name_change(text("a"));
+        changes.insert("id".into(), CellEdit::Value(CellValue::I64(5)));
+        let row = session.original_row.clone();
+        history.stage_update(session, key(), row, changes);
+        assert!(history.begin_save());
+        stages_name(&mut history, "b");
+        history.end_save(SaveEnd::Saved);
+        let batch = history.to_batch(DatabaseType::SqlServer);
+        let [StagedOp::Update(update)] = &batch.ops[..] else {
+            panic!("{batch:?}");
+        };
+        assert_eq!(update.key, [("id".to_string(), CellValue::I64(5))]);
+        assert_eq!(update.changes, [("name".to_string(), text("b"))]);
+        assert_eq!(update.original_values, [("name".to_string(), text("a"))]);
+    }
+
+    /// Nothing is staged for it when the save has failed.
+    #[test]
+    fn a_value_set_back_during_a_save_is_saved_next() {
+        for end in [SaveEnd::Saved, SaveEnd::NotSaved, SaveEnd::Unknown] {
+            let session = sample_session();
+            let before = session.original_row[1].clone();
+            let mut history = PendingHistory::default();
+            stages_name(&mut history, "a");
+            assert!(history.begin_save());
+            let row = session.original_row.clone();
+            history.stage_update(session, key(), row, name_change(before.clone()));
+            history.end_save(end);
+            if end == SaveEnd::NotSaved {
+                assert!(history.is_empty(), "{:?}", history.current());
+                continue;
+            }
+            let batch = history.to_batch(DatabaseType::SqlServer);
+            let [StagedOp::Update(update)] = &batch.ops[..] else {
+                panic!("{end:?}: {batch:?}");
+            };
+            assert_eq!(update.changes, [("name".to_string(), before.clone())]);
+            if end == SaveEnd::Saved {
+                assert_eq!(update.original_values, [("name".to_string(), text("a"))]);
+            }
+        }
+    }
+
+    fn sets_back(history: &mut PendingHistory) {
+        let session = sample_session();
+        let (row, before) = (
+            session.original_row.clone(),
+            session.original_row[1].clone(),
+        );
+        history.stage_update(session, key(), row, name_change(before));
+    }
+
+    fn is_set_back(history: &PendingHistory) -> bool {
+        let before = sample_session().original_row[1].clone();
+        let edits = history.current().dirty.get(&key());
+        edits == Some(&name_change(before))
+    }
+
+    /// The table may have the value of the save without an answer.
+    #[test]
+    fn a_value_set_back_stays_after_a_save_without_an_answer() {
+        for during in [true, false] {
+            let mut history = PendingHistory::default();
+            stages_name(&mut history, "a");
+            assert!(history.begin_save());
+            if during {
+                sets_back(&mut history);
+            }
+            history.end_save(SaveEnd::Unknown);
+            if !during {
+                sets_back(&mut history);
+            }
+            assert!(is_set_back(&history), "during: {during}");
+            // Saved again, which ends in a conflict.
+            assert!(history.begin_save());
+            history.end_save(SaveEnd::NotSaved);
+            assert!(is_set_back(&history), "during: {during}");
+            // Discarded and staged anew, it is an edit like any other.
+            history.clear();
+            stages_name(&mut history, "b");
+            sets_back(&mut history);
+            assert!(history.is_empty(), "during: {during}");
+        }
+    }
+
+    /// The server chose the value, so nobody here knows it.
+    #[test]
+    fn a_value_set_back_after_an_expression_was_sent_stays() {
+        let session = sample_session();
+        let row = session.original_row.clone();
+        let mut history = PendingHistory::default();
+        let now = CellEdit::Expression(ColumnExpression::ServerDate);
+        let now = [("name".to_string(), now)].into_iter().collect();
+        history.stage_update(session, key(), row, now);
+        assert!(history.begin_save());
+        sets_back(&mut history);
+        history.end_save(SaveEnd::Saved);
+        assert!(is_set_back(&history));
+        assert!(history.begin_save());
+        history.end_save(SaveEnd::NotSaved);
+        assert!(is_set_back(&history));
     }
 
     #[test]

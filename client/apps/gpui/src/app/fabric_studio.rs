@@ -121,11 +121,77 @@ impl AppView {
                     cx,
                 );
             }
+            FabricStudioEvent::RunPanelQuery {
+                section,
+                request,
+                generation,
+                conn,
+                sql,
+                row_cap,
+            } => self.run_fabric_panel_query(
+                _view.clone(),
+                (*section, *request, *generation),
+                conn,
+                sql.clone(),
+                *row_cap,
+                cx,
+            ),
+            FabricStudioEvent::ReadEndpointSql {
+                store,
+                request,
+                conn,
+            } => {
+                self.read_fabric_endpoint_sql(_view.clone(), store.clone(), *request, conn, cx);
+            }
             FabricStudioEvent::ManageAccounts => {
                 #[cfg(not(target_arch = "wasm32"))]
                 self.handle_show_entra_account_dialog(&ShowEntraAccountDialog, window, cx);
             }
         }
+    }
+
+    /// Runs a section's read on an item's SQL endpoint and hands the first
+    /// result set, or the error, back with the `(section, request,
+    /// generation)` it was asked with. The connection is not saved.
+    fn run_fabric_panel_query(
+        &mut self,
+        view: Entity<FabricStudioView>,
+        (section, request, generation): (crate::fabric_studio::state::Section, u64, u64),
+        conn: &crate::fabric_studio::endpoint::EndpointConnection,
+        sql: String,
+        row_cap: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let profile = crate::fabric_studio::endpoint::panel_query_profile(
+            &ConnectionStore::global().list(),
+            conn,
+        );
+        let services = self.services_for_profile(&profile);
+        let read = async move {
+            let outcome =
+                crate::tool_dialog::execute_collect_with_cap(&services, &profile, &sql, row_cap)
+                    .await;
+            match outcome.error {
+                Some(error) => Err(error),
+                None => Ok(outcome.sets.into_iter().next().unwrap_or_default()),
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let task = cx.background_spawn(async move { crate::tokio_handle().block_on(read) });
+        #[cfg(target_arch = "wasm32")]
+        let task = cx.background_spawn(async move {
+            crate::tokio_handle()
+                .spawn(read)
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        });
+        cx.spawn(async move |_this, cx| {
+            let result = task.await;
+            view.update(cx, |v, cx| {
+                v.apply_panel_query(section, request, generation, result, cx)
+            });
+        })
+        .detach();
     }
 
     /// Live Schema drift: reads the columns of `tables` from the lakehouse's
@@ -215,6 +281,90 @@ impl AppView {
             let result = task.await;
             view.update(cx, |v, cx| {
                 v.apply_endpoint_columns(lakehouse, generation, result, identity, cx)
+            });
+        })
+        .detach();
+    }
+
+    /// Lineage by column: reads the views, procedures, functions and table
+    /// columns of `store` from its SQL catalog with three fixed queries, and
+    /// hands them (or the first error) back with the `request` number. Closing
+    /// the studio stops it. The connection is chosen as for Schema drift.
+    fn read_fabric_endpoint_sql(
+        &mut self,
+        view: Entity<FabricStudioView>,
+        store: sqlly_fabric::ResourceKey,
+        request: u64,
+        conn: &crate::fabric_studio::endpoint::EndpointConnection,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::fabric_studio::endpoint::{matching_profile, new_endpoint_profile};
+        use sqlly_core::CellValue;
+        use sqlly_fabric::column_lineage::load::{
+            CATALOG_ROWS, CatalogRow, MODULES_SQL, SYNONYMS_SQL, TABLES_SQL, store_sql,
+        };
+        let profile = matching_profile(
+            &ConnectionStore::global().list(),
+            &conn.spec,
+            &conn.account.account_id,
+        )
+        .unwrap_or_else(|| new_endpoint_profile(&conn.spec, &conn.account));
+        let cancel = crate::tool_dialog::QueryCancel::new(self.services_for_profile(&profile));
+        view.update(cx, |v, _| v.hold_endpoint_sql(request, cancel.clone()));
+        let key = store.clone();
+        let too_many = crate::localization::format(
+            "fabric_studio.columns.read_sql_cut",
+            &[("limit", &CATALOG_ROWS.to_string())],
+        );
+        let no_answer = crate::localization::text("fabric_studio.columns.read_sql_no_answer");
+        let read = async move {
+            let mut sets: Vec<Vec<CatalogRow>> = Vec::with_capacity(3);
+            for sql in [MODULES_SQL, TABLES_SQL, SYNONYMS_SQL] {
+                let (outcome, completed) = cancel.collect(&profile, sql, CATALOG_ROWS).await;
+                if let Some(error) = outcome.error {
+                    // A store without synonyms may refuse the question. The
+                    // rest still counts, and the answer lists the refusal.
+                    if sql == SYNONYMS_SQL {
+                        break;
+                    }
+                    return Err(error);
+                }
+                // A connection that closed early must not pass for a catalog
+                // with fewer views.
+                if !completed {
+                    return Err(no_answer);
+                }
+                let text = |row: &Vec<CellValue>, i: usize| match row.get(i) {
+                    Some(CellValue::String(s)) => Some(s.clone()),
+                    _ => None,
+                };
+                let rows = outcome.sets.first().map(|set| {
+                    set.rows
+                        .iter()
+                        .map(|r| [text(r, 0), text(r, 1), text(r, 2)])
+                        .collect()
+                });
+                sets.push(rows.ok_or_else(|| no_answer.clone())?);
+            }
+            let mut sets = sets.into_iter();
+            let modules = sets.next().unwrap_or_default();
+            let columns = sets.next().unwrap_or_default();
+            store_sql(&key, modules, columns, sets.next()).ok_or(too_many)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let task = cx.background_spawn(async move { crate::tokio_handle().block_on(read) });
+        #[cfg(target_arch = "wasm32")]
+        let task = cx.background_spawn(async move {
+            crate::tokio_handle()
+                .spawn(read)
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        });
+        let view = view.downgrade();
+        cx.spawn(async move |_this, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |v, cx| {
+                v.apply_endpoint_sql(store, request, result, cx);
             });
         })
         .detach();

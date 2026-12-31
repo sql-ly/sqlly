@@ -487,6 +487,109 @@ fn labels_with_colors_and_snippets_sync() {
     assert_eq!(synced.snippets, snippets.snippets);
 }
 
+/// Mac B edited the connection while Mac A renamed its client or project. B
+/// keeps its newer edit, takes the new name and has to send it on.
+#[test]
+fn a_connection_that_followed_a_rename_is_sent_on() {
+    use crate::connection::{ClientEntity, ProjectEntity};
+    let cloud = tempfile::tempdir().unwrap();
+    let (mac_a, mac_b) = (Mac::new(), Mac::new());
+    let (client, project) = (Uuid::new_v4(), Uuid::new_v4());
+    let rename = |client_name: &str, project_name: &str| {
+        let safety = crate::connection::SafetyFeatures {
+            only_allow_select: true,
+            ..Default::default()
+        };
+        mac_a.store.upsert_client(ClientEntity {
+            id: client,
+            name: client_name.into(),
+            color_hex: None,
+            image_path: None,
+            safety: safety.clone(),
+        });
+        mac_a.store.upsert_project(ProjectEntity {
+            id: project,
+            name: project_name.into(),
+            color_hex: None,
+            image_path: None,
+            safety,
+        });
+    };
+    rename("Billing", "Orders");
+    let mut profile = secret_laden_profile("shared", keychain_ref());
+    profile.client = Some("Billing".into());
+    profile.project = Some("Orders".into());
+    let id = profile.id.0;
+    mac_a.store.add(profile);
+    mac_a.sync(cloud.path(), 1_000);
+    mac_b.sync(cloud.path(), 2_000);
+
+    let mut edited = mac_b.store.get(id).unwrap();
+    edited.notes = Some("edited on B".into());
+    mac_b.store.update(id, edited);
+    rename("Invoices", "Shipping");
+    mac_a.sync(cloud.path(), 3_000);
+    mac_b.sync(cloud.path(), 4_000);
+    let names = |mac: &Mac| {
+        let own = mac.store.get(id).unwrap();
+        (own.client.unwrap(), own.project.unwrap(), own.notes)
+    };
+    let settled = (
+        "Invoices".to_string(),
+        "Shipping".to_string(),
+        Some("edited on B".to_string()),
+    );
+    assert_eq!(names(&mac_b), settled);
+
+    mac_a.sync(cloud.path(), 5_000);
+    mac_b.sync(cloud.path(), 6_000);
+    mac_a.sync(cloud.path(), 7_000);
+    assert_eq!(names(&mac_a), settled);
+    assert_eq!(names(&mac_b), settled);
+    // Both write their own file once more at most, then nothing moves.
+    mac_b.sync(cloud.path(), 8_000);
+    for now in [9_000, 10_000] {
+        for mac in [&mac_a, &mac_b] {
+            let report = mac.sync(cloud.path(), now);
+            assert_eq!(report.apply.applied, 0, "{now}");
+            assert!(!report.wrote_device_file, "{now}");
+        }
+    }
+    assert_eq!(names(&mac_a), settled);
+}
+
+#[test]
+fn a_label_comes_in_without_an_icon_that_cannot_be_written() {
+    let cloud = tempfile::tempdir().unwrap();
+    let (mac_a, mac_b) = (Mac::new(), Mac::new());
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend_from_slice(&[0, 0, 0, 13, b'I', b'H', b'D', b'R', 1, 2, 3, 4]);
+    let icon = mac_a.root.join("acme.png");
+    std::fs::write(&icon, &png).unwrap();
+    let id = Uuid::new_v4();
+    mac_a.store.upsert_client(crate::connection::ClientEntity {
+        id,
+        name: "Acme".into(),
+        color_hex: None,
+        image_path: Some(icon.to_string_lossy().into_owned()),
+        safety: crate::connection::SafetyFeatures {
+            only_allow_select: true,
+            ..Default::default()
+        },
+    });
+    // A file where the folder for icons should be.
+    let images = mac_b.store.entity_images_dir();
+    std::fs::create_dir_all(images.parent().unwrap()).unwrap();
+    std::fs::write(&images, "").unwrap();
+
+    mac_a.sync(cloud.path(), 1_000);
+    mac_b.sync(cloud.path(), 2_000);
+    let clients = mac_b.store.clients();
+    let client = clients.iter().find(|c| c.id == id).expect("came in");
+    assert!(client.safety.only_allow_select);
+    assert_eq!(client.image_path, None);
+}
+
 // Regression: https://github.com/TableProApp/TablePro/issues/3351
 #[test]
 fn a_label_with_a_custom_icon_syncs_with_its_icon() {

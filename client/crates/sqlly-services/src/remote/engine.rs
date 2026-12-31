@@ -351,9 +351,32 @@ impl<T: FramedTransport + 'static> RemoteEngine<T> {
     where
         F: FnOnce(&str) -> Vec<u8>,
     {
+        let report = self.report_or_failure(req_tag, expected_tag, build_body);
+        report.await.map_err(|failure| failure.error)
+    }
+
+    /// [`Self::report_request`] for a write: a failure tells whether the write
+    /// may have been carried out.
+    pub(crate) async fn report_or_failure<F>(
+        &self,
+        req_tag: u8,
+        expected_tag: u8,
+        build_body: F,
+    ) -> Result<Vec<u8>, RequestFailure>
+    where
+        F: FnOnce(&str) -> Vec<u8>,
+    {
         let id = self.next_request_id();
         let body = build_body(&id);
-        let mut rx = self.open(req_tag, &id, body)?;
+        let opened = self.open(req_tag, &id, body);
+        let mut rx = opened.map_err(|error| RequestFailure {
+            error,
+            maybe_done: false,
+        })?;
+        let unanswered = |error| RequestFailure {
+            error,
+            maybe_done: true,
+        };
         let result = loop {
             // Idle deadline, not total: each arriving frame (request_started,
             // interim progress) re-arms it, so only a truly silent engine
@@ -361,28 +384,40 @@ impl<T: FramedTransport + 'static> RemoteEngine<T> {
             let received = match crate::remote::rt::timeout(REPORT_IDLE_DEADLINE, rx.recv()).await {
                 Ok(received) => received,
                 Err(_) => {
-                    break Err(StudioError::Connection(format!(
+                    break Err(unanswered(StudioError::Connection(format!(
                         "engine went silent for {}s before returning a report",
                         REPORT_IDLE_DEADLINE.as_secs()
-                    )));
+                    ))));
                 }
             };
             match received {
                 Some(frame) if frame.tag == expected_tag => break Ok(frame.body),
                 Some(frame) if frame.tag == FRAME_TAG_REQUEST_FAILED => {
-                    break Err(decode_failed_studio_error(&frame.body));
+                    break Err(RequestFailure {
+                        error: decode_failed_studio_error(&frame.body),
+                        maybe_done: failed_without_an_answer(&frame.body),
+                    });
                 }
                 // request_started and any other non-matching, non-terminal frame
                 // for this id: keep waiting for the report.
                 Some(_) => continue,
                 None => {
-                    break Err(self.closed_error("engine closed before returning a report"));
+                    let closed = self.closed_error("engine closed before returning a report");
+                    break Err(unanswered(closed));
                 }
             }
         };
         self.unregister(&id);
         result
     }
+}
+
+/// Why a request has no report.
+#[derive(Debug)]
+pub(crate) struct RequestFailure {
+    pub(crate) error: StudioError,
+    /// It was sent, and the engine did not say how it ended.
+    pub(crate) maybe_done: bool,
 }
 
 /// One decided event from the demux `select!`. Reducing the select to a value
@@ -540,6 +575,16 @@ pub(crate) fn decode_failed_error(body: &[u8]) -> String {
         .unwrap_or_else(|_| "engine reported an unspecified failure".to_string())
 }
 
+/// Whether the engine says that it does not know how the request ended.
+fn failed_without_an_answer(body: &[u8]) -> bool {
+    let mut r = BinaryReader::new(body);
+    let _ = (r.read_string("id"), r.read_string("error"));
+    matches!(
+        r.read_string("code").ok().as_deref(),
+        Some("maybe_saved" | "timeout" | "internal")
+    )
+}
+
 /// Decode a `request_failed` body into a typed [`StudioError`], using the
 /// machine-readable code newer engines append after the message. Older
 /// engines send no code; their failures stay generic connection errors.
@@ -639,6 +684,16 @@ pub(crate) fn engine_connection_json(profile: &ConnectionProfile) -> StudioResul
             "confirm_data_changes": profile.confirm_data_changes,
         });
         return Ok(value.to_string());
+    }
+    // The payload has no field for strict encryption: the far side would
+    // connect with the weaker kind without saying so.
+    if profile.uses_strict_tds() {
+        return Err(StudioError::CapabilityNotSupportedMessage(
+            sqlly_core::DisplayMessage::new(
+                "services.remote.strict_encryption_unsupported",
+                "Strict encryption (TDS 8.0) is not available through a relay yet. Connect directly.",
+            ),
+        ));
     }
     let (auth, username, password, access_token) = match &profile.authentication {
         AuthenticationType::SqlLogin {
@@ -742,6 +797,9 @@ pub(crate) fn engine_connection_json(profile: &ConnectionProfile) -> StudioResul
         "warehouse": profile.warehouse,
         "warehouse_auth": warehouse_auth,
         "database_user": profile.runtime_database_user,
+        // Whose view of a semantic model this is. An engine too old to know
+        // the field does not know the engine family either, and refuses.
+        "semantic_model": profile.semantic_model,
     });
     Ok(value.to_string())
 }
@@ -787,6 +845,30 @@ mod tests {
         body
     }
 
+    /// Losing the roles on the way would show rows they hide.
+    #[test]
+    fn engine_connection_json_carries_the_view_of_a_semantic_model() {
+        let mut profile = ConnectionProfile::sql_login(
+            "m",
+            "https://bi/olap/msmdpump.dll",
+            "u",
+            sqlly_core::SecretRef::empty_in_memory(),
+        );
+        profile.database_type = sqlly_core::DatabaseType::AnalysisServices;
+        profile.semantic_model =
+            sqlly_core::SemanticModelSettings::from_text("Reader", "ann@example.com");
+        let json: serde_json::Value =
+            serde_json::from_str(&engine_connection_json(&profile).unwrap()).unwrap();
+        assert_eq!(
+            json["semantic_model"]["roles"],
+            serde_json::json!(["Reader"])
+        );
+        assert_eq!(
+            json["semantic_model"]["effective_user_name"],
+            "ann@example.com"
+        );
+    }
+
     /// The engine payload cannot carry Sentinel settings, so a Sentinel
     /// profile is refused instead of being dialed at its first sentinel.
     #[test]
@@ -811,6 +893,31 @@ mod tests {
             matches!(&error, StudioError::CapabilityNotSupported(t) if t.contains("Sentinel")),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn engine_connection_json_refuses_strict_sql_server_encryption() {
+        let mut profile = ConnectionProfile::sql_login(
+            "sales",
+            "sql.example",
+            "sa",
+            SecretRef {
+                provider: SecretProvider::InMemory,
+                key: "pw".into(),
+            },
+        );
+        profile.encrypt = true;
+        assert!(engine_connection_json(&profile).is_ok());
+        profile.tls_direct = true;
+        let error = engine_connection_json(&profile).unwrap_err();
+        assert!(
+            matches!(&error, StudioError::CapabilityNotSupportedMessage(m)
+                if m.key() == Some("services.remote.strict_encryption_unsupported")),
+            "{error:?}"
+        );
+        // Direct TLS on PostgreSQL is no stronger, so it still goes through.
+        profile.database_type = sqlly_core::DatabaseType::Postgres;
+        assert!(engine_connection_json(&profile).is_ok());
     }
 
     /// A relay-proxied profile names its catalog entry and sends no secret —
@@ -961,12 +1068,27 @@ mod tests {
             "{legacy:?}"
         );
         // Known-but-unmapped and unknown codes both stay generic.
-        for code in ["query", "catalog", "something-future"] {
+        for code in ["query", "catalog", "maybe_saved", "something-future"] {
             let error = decode_failed_studio_error(&failed_body("boom", Some(code)));
             assert!(
                 matches!(error, StudioError::Connection(ref m) if m == "boom"),
                 "{code}: {error:?}"
             );
+        }
+    }
+
+    #[test]
+    fn some_codes_leave_open_whether_the_request_was_carried_out() {
+        for (code, open) in [
+            (Some("maybe_saved"), true),
+            (Some("timeout"), true),
+            (Some("internal"), true),
+            (Some("query"), false),
+            (Some("protocol"), false),
+            (None, false),
+        ] {
+            let body = failed_body("boom", code);
+            assert_eq!(failed_without_an_answer(&body), open, "{code:?}");
         }
     }
 

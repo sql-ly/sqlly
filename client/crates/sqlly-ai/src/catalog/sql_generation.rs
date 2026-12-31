@@ -173,6 +173,51 @@ pub async fn generate_sql(
     question: &str,
     options: &SqlGenerationOptions,
 ) -> Result<SqlGenerationResult, LlmError> {
+    let validation = SqlValidationOptions {
+        dialect: options.dialect,
+        engine: None,
+        default_database: options.default_database.clone(),
+        default_schema: None,
+        allow_multiple_statements: false,
+        require_tenant_filter: options.require_tenant_filter,
+        fail_closed_tenant_filter: options.fail_closed_tenant_filter,
+        tenant_column_folds: options.tenant_column_folds.clone(),
+        // Model-written mutations always stay behind the human
+        // confirmation gate, whatever the editor's warning default is.
+        flag_unconstrained_mutations: true,
+    };
+    let check = |sql: &str| {
+        validate_sql(store, sql, &validation).map_err(|e| LlmError::Other(e.to_string()))
+    };
+    let target = GenerationTarget {
+        instruction: SQL_OUTPUT_INSTRUCTION,
+        extract: extract_sql,
+        correct: compose_correction_question,
+        check: &check,
+    };
+    generate_for(store, provider, question, options, &target).await
+}
+
+/// What sets one query language apart in the generation loop.
+pub(super) struct GenerationTarget<'a> {
+    /// Added to the system prompt after the caller's own text.
+    pub instruction: &'a str,
+    /// Takes the query out of a model's answer.
+    pub extract: fn(&str) -> String,
+    /// Writes the next question from the request, the failed query, its
+    /// findings and the attempt number.
+    pub correct: fn(&str, &str, &SqlValidationResult, usize) -> String,
+    pub check: &'a (dyn Fn(&str) -> Result<SqlValidationResult, LlmError> + Send + Sync),
+}
+
+/// The bounded validation-retry loop, for any [`GenerationTarget`].
+pub(super) async fn generate_for(
+    store: &CatalogStore,
+    provider: &DynLlmProvider,
+    question: &str,
+    options: &SqlGenerationOptions,
+    target: &GenerationTarget<'_>,
+) -> Result<SqlGenerationResult, LlmError> {
     // Intent detected from the original request is the fallback used for every
     // attempt whose SQL cannot be classified — never re-derived from a
     // correction prompt (which contains prior SQL and would bias detection).
@@ -188,7 +233,7 @@ pub async fn generate_sql(
     let mut last_provider_meta = serde_json::Value::Null;
 
     for attempt_no in 1..=max_attempts {
-        let pass = generate_sql_once(store, provider, &current_question, options).await?;
+        let pass = generate_once(store, provider, &current_question, options, target).await?;
 
         last_grounded_in = pass.grounded_in;
         last_provider_meta = pass.provider_meta;
@@ -220,7 +265,7 @@ pub async fn generate_sql(
         // Compose the next correction prompt before moving the validation into
         // the attempt record (only needed when we will actually retry).
         let next_question = if completion == AttemptCompletion::Invalid {
-            Some(compose_correction_question(
+            Some((target.correct)(
                 question,
                 &pass.sql,
                 &pass.validation,
@@ -270,14 +315,15 @@ struct GenerationPass {
 }
 
 /// Run exactly one generation pass: ask the provider with the SQL-generation
-/// purpose, extract the SQL, and validate it against the catalog.
-async fn generate_sql_once(
+/// purpose, extract the query, and check it.
+async fn generate_once(
     store: &CatalogStore,
     provider: &DynLlmProvider,
     question: &str,
     options: &SqlGenerationOptions,
+    target: &GenerationTarget<'_>,
 ) -> Result<GenerationPass, LlmError> {
-    let system = compose_system(options.system.as_deref());
+    let system = compose_system(options.system.as_deref(), target.instruction);
     let max_tokens = options.max_tokens.unwrap_or(DEFAULT_CONTEXT_TOKENS);
 
     let response = ask_with_purpose_focused(
@@ -291,27 +337,8 @@ async fn generate_sql_once(
     )
     .await?;
 
-    let sql = extract_sql(&response.text);
-
-    let validation = validate_sql(
-        store,
-        &sql,
-        &SqlValidationOptions {
-            dialect: options.dialect,
-            engine: None,
-            default_database: options.default_database.clone(),
-            default_schema: None,
-            allow_multiple_statements: false,
-            require_tenant_filter: options.require_tenant_filter,
-            fail_closed_tenant_filter: options.fail_closed_tenant_filter,
-            tenant_column_folds: options.tenant_column_folds.clone(),
-            // Model-written mutations always stay behind the human
-            // confirmation gate, whatever the editor's warning default is.
-            flag_unconstrained_mutations: true,
-        },
-    )
-    .map_err(|e| LlmError::Other(e.to_string()))?;
-
+    let sql = (target.extract)(&response.text);
+    let validation = (target.check)(&sql)?;
     let grounded_in = extract_grounding(&response.meta);
 
     Ok(GenerationPass {
@@ -326,7 +353,7 @@ async fn generate_sql_once(
 /// model-readable feedback block. Issues are ordered Error → Warning →
 /// RequireConfirmation → Info, then by code, then by message, so the same
 /// validation result always renders identical text (snapshot-friendly).
-fn render_validation_feedback(validation: &SqlValidationResult) -> String {
+pub(super) fn render_validation_feedback(validation: &SqlValidationResult) -> String {
     let mut issues: Vec<&crate::catalog::validation::SqlValidationIssue> =
         validation.issues.iter().collect();
     issues.sort_by(|a, b| {
@@ -381,13 +408,13 @@ preserving the original request's intent. Do not introduce unrelated changes."
     )
 }
 
-/// Layer the SQL-output instruction on top of any caller-supplied system text.
-fn compose_system(caller: Option<&str>) -> String {
+/// Layer the output instruction on top of any caller-supplied system text.
+fn compose_system(caller: Option<&str>, instruction: &str) -> String {
     match caller {
         Some(extra) if !extra.trim().is_empty() => {
-            format!("{}\n\n{SQL_OUTPUT_INSTRUCTION}", extra.trim())
+            format!("{}\n\n{instruction}", extra.trim())
         }
-        _ => SQL_OUTPUT_INSTRUCTION.to_string(),
+        _ => instruction.to_string(),
     }
 }
 
@@ -408,7 +435,7 @@ pub fn extract_sql(text: &str) -> String {
 
 /// Find the first fenced code block. When `lang` is `Some`, only a block whose
 /// info string starts with that language is matched.
-fn fenced_block(text: &str, lang: Option<&str>) -> Option<String> {
+pub(super) fn fenced_block(text: &str, lang: Option<&str>) -> Option<String> {
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
         let trimmed = line.trim_start();

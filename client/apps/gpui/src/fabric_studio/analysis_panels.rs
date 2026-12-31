@@ -26,27 +26,23 @@ use sqlly_fabric::maintenance_planner::{
 use sqlly_fabric::pipeline_dag::{
     PipelineDag, parse_pipeline_dag_from_definition, pipeline_dag_to_mermaid,
 };
-use sqlly_fabric::storage_breakdown::{
-    DEFAULT_ONELAKE_PRICE_PER_GB_MONTH, LakehouseStorageInput, TableStorageInput,
-    TenantStorageBreakdown, analyze_storage_breakdown,
-};
 use sqlly_fabric::table_health::LakehouseHealth;
 use sqlly_fabric::tmdl_explorer::{SemanticModelGraph, parse_semantic_model};
 
 use super::*;
 
 const MAX_EFFECTIVE_ACCESS_ROWS: usize = 8;
+/// Roles with missing members named on the simulator card.
+const MAX_UNMATCHED_ROLES: usize = 5;
 const MAX_BPA_FINDINGS_SHOWN: usize = 24;
 
-/// Pure summary of Delta maintenance & OneLake storage cost for one lakehouse.
+/// Pure summary of Delta maintenance for one lakehouse.
 pub(super) struct HealthAnalysisSummary {
     pub plan: MaintenancePlan,
-    pub storage: TenantStorageBreakdown,
     pub priority_table_count: usize,
 }
 
-/// Computes the maintenance plan and storage cost breakdown for a loaded
-/// [`LakehouseHealth`] report.
+/// Computes the maintenance plan for a loaded [`LakehouseHealth`] report.
 pub(super) fn summarize_lakehouse_health(
     workspace_name: &str,
     lakehouse_name: &str,
@@ -70,32 +66,8 @@ pub(super) fn summarize_lakehouse_health(
         })
         .count();
 
-    let table_storage: Vec<TableStorageInput> = health
-        .tables
-        .iter()
-        .filter_map(|th| {
-            let files = th.files()?;
-            Some(TableStorageInput {
-                table_name: th.table.display(),
-                active_bytes: files.total_bytes,
-                time_travel_bytes: 0,
-                orphan_bytes: 0,
-            })
-        })
-        .collect();
-    let lh_input = LakehouseStorageInput {
-        workspace_id: health.lakehouse.workspace_id.clone(),
-        workspace_name: workspace_name.to_string(),
-        lakehouse_id: health.lakehouse.item_id.clone(),
-        lakehouse_name: lakehouse_name.to_string(),
-        files_bytes: 0,
-        tables: table_storage,
-    };
-    let storage = analyze_storage_breakdown(&[lh_input], DEFAULT_ONELAKE_PRICE_PER_GB_MONTH);
-
     HealthAnalysisSummary {
         plan,
-        storage,
         priority_table_count,
     }
 }
@@ -406,7 +378,7 @@ impl FabricStudioView {
 
     /// 3. Delta Maintenance & Storage Cost summary card + Copy Spark notebook +
     ///    Query `Files/` with DuckDB (0 CU) quick action (used in `table_health.rs`).
-    pub(super) fn render_maintenance_storage_panel(
+    pub(super) fn render_maintenance_panel(
         &self,
         h: &LakehouseHealth,
         cx: &mut Context<Self>,
@@ -435,10 +407,6 @@ impl FabricStudioView {
                 (
                     "priority_count",
                     summary.priority_table_count.to_string().as_str(),
-                ),
-                (
-                    "monthly_cost",
-                    format!("{:.2}", summary.storage.estimated_monthly_cost_usd).as_str(),
                 ),
             ],
         );
@@ -533,6 +501,35 @@ impl FabricStudioView {
                 )
                 .child(div().text_color(Theme::text_dim()).child(summary_line)),
         );
+        card = card.child(
+            div()
+                .whitespace_normal()
+                .text_color(Theme::text_dim())
+                .child(t("fabric_studio.governance.simulator_limits")),
+        );
+        if !matrix.unmatched_roles.is_empty() {
+            let mut names: Vec<String> = matrix
+                .unmatched_roles
+                .iter()
+                .take(MAX_UNMATCHED_ROLES)
+                .map(|r| r.label())
+                .collect();
+            if matrix.unmatched_roles.len() > MAX_UNMATCHED_ROLES {
+                names.push("…".into());
+            }
+            card = card.child(
+                div()
+                    .whitespace_normal()
+                    .text_color(Theme::warning())
+                    .child(tf(
+                        "fabric_studio.governance.simulator_unmatched_roles",
+                        &[
+                            ("count", matrix.unmatched_roles.len().to_string().as_str()),
+                            ("roles", names.join("; ").as_str()),
+                        ],
+                    )),
+            );
+        }
 
         if matrix.principals.is_empty() {
             return div().px(s(16.0)).pt(s(10.0)).child(

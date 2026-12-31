@@ -524,7 +524,7 @@ pub enum FailureReason {
         expected: String,
         actual: String,
     },
-    /// The value is null, and null fails every comparison and Boolean test.
+    /// The value is null, and null fails every test that is not a negated one.
     NullFailsComparison { column: String },
     /// The literal's type differs from the value's.
     TypeMismatch {
@@ -704,6 +704,33 @@ fn same_value(a: &Literal, b: &Literal) -> Option<bool> {
     }
 }
 
+/// What the service's `==` says about two values of different types, or
+/// `None` where that is not settled. It does not refuse them: `'5' == 5`,
+/// `5 == '05'` and `true == 1` are true, `'05' == 5` is false.
+fn mixed_equal(value: &Literal, literal: &Literal) -> Option<bool> {
+    let as_bit = |b: &bool| if *b { 1.0 } else { 0.0 };
+    match (value, literal) {
+        (Literal::String(text), Literal::Long(n)) => Some(*text == n.to_string()),
+        (Literal::String(text), Literal::Real(_)) if text.trim().parse::<f64>().is_err() => {
+            Some(false)
+        }
+        (Literal::Long(_) | Literal::Real(_), Literal::String(text)) => {
+            let number = text.trim().parse::<f64>().ok();
+            Some(number.is_some() && number == as_number(value))
+        }
+        (Literal::Bool(b), Literal::Long(_) | Literal::Real(_)) => {
+            Some(Some(as_bit(b)) == as_number(literal))
+        }
+        (Literal::Long(_) | Literal::Real(_), Literal::Bool(b)) => {
+            Some(Some(as_bit(b)) == as_number(value))
+        }
+        (Literal::DateTime(at), Literal::String(text)) => {
+            Some(datetime_instant(at)? == datetime_instant(text)?)
+        }
+        _ => None,
+    }
+}
+
 /// Whether `haystack` holds `term` as a whole term, as `has` / `has_cs`
 /// test it. Only decided for a purely alphanumeric term: how the service
 /// tokenizes a term with separators in it is not modelled, so that is `None`.
@@ -827,7 +854,18 @@ fn eval_conjunct(src: &str, toks: &[Token], row: &[(&str, Option<&Literal>)]) ->
         }
     }
     let Some(value) = value else {
-        return Eval::Fail(FailureReason::NullFailsComparison { column: col });
+        // Null is unequal to every value, so it passes a negated test.
+        return match op {
+            PredicateOp::NotEqual
+            | PredicateOp::NotEqualCi
+            | PredicateOp::NotIn
+            | PredicateOp::NotInCi
+            | PredicateOp::NotHas
+            | PredicateOp::NotContains
+            | PredicateOp::NotStartsWith
+            | PredicateOp::NotEndsWith => Eval::Pass,
+            _ => Eval::Fail(FailureReason::NullFailsComparison { column: col }),
+        };
     };
     compare(col, op, value, &literals)
 }
@@ -857,16 +895,35 @@ fn compare(column: String, op: PredicateOp, value: &Literal, lits: &[Literal]) -
             | P::InCi
             | P::NotInCi
     );
-    if !string_op {
-        for l in lits {
-            if kind_of(l) != kind_of(value) {
-                return Eval::Fail(FailureReason::TypeMismatch {
-                    column,
-                    expected: kind_of(l),
-                    actual: kind_of(value),
-                });
-            }
+    if !string_op && let Some(other) = lits.iter().find(|l| kind_of(l) != kind_of(value)) {
+        let mismatch = FailureReason::TypeMismatch {
+            column: column.clone(),
+            expected: kind_of(other),
+            actual: kind_of(value),
+        };
+        let negated = matches!(op, P::NotEqual | P::NotIn);
+        if !negated && !matches!(op, P::Equal | P::In) {
+            return Eval::Fail(mismatch);
         }
+        let matches: Vec<Option<bool>> = lits
+            .iter()
+            .map(|l| {
+                if kind_of(l) == kind_of(value) {
+                    same_value(value, l)
+                } else {
+                    mixed_equal(value, l)
+                }
+            })
+            .collect();
+        let hit = matches.contains(&Some(true));
+        if !hit && matches.contains(&None) {
+            return Eval::Unknown;
+        }
+        return match (hit, negated) {
+            (true, false) | (false, true) => Eval::Pass,
+            (false, false) => Eval::Fail(mismatch),
+            (true, true) => Eval::Fail(FailureReason::ExcludedValue { column, op, actual }),
+        };
     }
     let differs = |column: String| {
         Eval::Fail(FailureReason::ValueDiffers {
@@ -1405,6 +1462,14 @@ mod tests {
                 ..
             }
         ));
+        // On a live cluster a null is kept by `!=`, `!in` and `!has`.
+        for kept in ["n != 5", "n !in (5, 6)", "Flag != true", "n !has 'x'"] {
+            assert_eq!(
+                explain_filter_failure(kept, &r),
+                FilterVerdict::Passes,
+                "{kept}"
+            );
+        }
         let r = row(&[("e", s(""))]);
         assert!(matches!(
             explain_filter_failure("isnotempty(e)", &r),
@@ -1433,8 +1498,33 @@ mod tests {
             matches!(v, FilterVerdict::Fails { conjunct: (11, 16), reason: FailureReason::ValueDiffers { ref column, op: PredicateOp::Greater, ref expected, ref actual } } if column == "r" && expected == "3" && actual == "2.5"),
             "{v:?}"
         );
+        // A live cluster keeps `3 == '3'` and `3 == '03'`.
+        for kept in [
+            "n == '3'",
+            "n == '03'",
+            "n in ('3', 'x')",
+            "n != 'x'",
+            "ok == 0",
+        ] {
+            assert_eq!(
+                explain_filter_failure(kept, &r),
+                FilterVerdict::Passes,
+                "{kept}"
+            );
+        }
         assert!(matches!(
-            explain_filter_failure("n == '3'", &r),
+            explain_filter_failure("n != '3'", &r),
+            FilterVerdict::Fails {
+                reason: FailureReason::ExcludedValue { .. },
+                ..
+            }
+        ));
+        assert_eq!(
+            explain_filter_failure("ts == '2026-01-02'", &r),
+            FilterVerdict::Passes
+        );
+        assert!(matches!(
+            explain_filter_failure("n == 'x'", &r),
             FilterVerdict::Fails {
                 reason: FailureReason::TypeMismatch {
                     expected: ValueKind::String,

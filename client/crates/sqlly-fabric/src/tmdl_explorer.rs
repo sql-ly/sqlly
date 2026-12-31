@@ -288,9 +288,7 @@ pub fn parse_semantic_model(def: &DecodedDefinition) -> SemanticModelGraph {
                     .relationships
                     .extend(parse_relationships_tmdl(&part.path, text));
             } else if lower.contains("/roles/") || lower.starts_with("roles/") {
-                if let Some(role) = parse_role_tmdl(&part.path, text) {
-                    graph.roles.push(role);
-                }
+                graph.roles.extend(parse_roles_tmdl(&part.path, text));
             } else if lower.contains("/tables/") || lower.starts_with("tables/") {
                 if let Some(table) = parse_table_tmdl(&part.path, text) {
                     graph.tables.push(table);
@@ -311,9 +309,7 @@ pub fn parse_semantic_model(def: &DecodedDefinition) -> SemanticModelGraph {
                             .relationships
                             .extend(parse_relationships_tmdl(&part.path, text));
                     } else if line.starts_with("role ") {
-                        if let Some(role) = parse_role_tmdl(&part.path, text) {
-                            graph.roles.push(role);
-                        }
+                        graph.roles.extend(parse_roles_tmdl(&part.path, text));
                     } else if line.starts_with("model ") {
                         parse_model_tmdl(&part.path, text, &mut graph);
                     }
@@ -685,12 +681,17 @@ fn parse_relationships_tmdl(path: &str, text: &str) -> Vec<TmdlRelationship> {
     out
 }
 
-fn parse_role_tmdl(path: &str, text: &str) -> Option<TmdlRole> {
-    let mut role: Option<TmdlRole> = None;
+/// Every role of a file. A filter may follow its `=` on the same line, on
+/// deeper lines below it, or between triple backticks.
+fn parse_roles_tmdl(path: &str, text: &str) -> Vec<TmdlRole> {
+    let mut roles: Vec<TmdlRole> = Vec::new();
     let mut current_table: Option<String> = None;
+    let lines: Vec<&str> = text.lines().collect();
+    let mut next = 0;
 
-    for (idx, raw) in text.lines().enumerate() {
-        let line_no = idx + 1;
+    while let Some(raw) = lines.get(next).copied() {
+        next += 1;
+        let line_no = next;
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with("///") {
             continue;
@@ -698,7 +699,8 @@ fn parse_role_tmdl(path: &str, text: &str) -> Option<TmdlRole> {
         if indent_level(raw) == 0
             && let Some(rest) = trimmed.strip_prefix("role ")
         {
-            role = Some(TmdlRole {
+            current_table = None;
+            roles.push(TmdlRole {
                 name: unquote_tmdl_ident(rest),
                 model_permission: "read".into(),
                 table_permissions: Vec::new(),
@@ -708,7 +710,7 @@ fn parse_role_tmdl(path: &str, text: &str) -> Option<TmdlRole> {
             });
             continue;
         }
-        let Some(r) = &mut role else {
+        let Some(r) = roles.last_mut() else {
             continue;
         };
         if let Some(v) = strip_kv(trimmed, "modelPermission") {
@@ -716,6 +718,27 @@ fn parse_role_tmdl(path: &str, text: &str) -> Option<TmdlRole> {
         } else if let Some(rest) = trimmed.strip_prefix("tablePermission ") {
             let (raw_tbl, expr) = match rest.split_once('=') {
                 Some((t, e)) => {
+                    let mut e = e.trim().to_string();
+                    if e == "```" {
+                        e.clear();
+                        while let Some(l) = lines.get(next).filter(|l| l.trim() != "```") {
+                            e.push_str(l.trim());
+                            e.push('\n');
+                            next += 1;
+                        }
+                        next += 1;
+                    } else if e.is_empty() {
+                        // The value sits two levels in; properties sit one in.
+                        let deep = indent_level(raw) + 8;
+                        while let Some(l) = lines
+                            .get(next)
+                            .filter(|l| l.trim().is_empty() || indent_level(l) >= deep)
+                        {
+                            e.push_str(l.trim());
+                            e.push('\n');
+                            next += 1;
+                        }
+                    }
                     let e = e.trim();
                     (t, (!e.is_empty()).then(|| e.to_string()))
                 }
@@ -753,7 +776,7 @@ fn parse_role_tmdl(path: &str, text: &str) -> Option<TmdlRole> {
         }
     }
 
-    role
+    roles
 }
 
 fn find_json_line(text: &str, needle: &str) -> usize {
@@ -1741,6 +1764,30 @@ mod tests {
             bytes: text.as_bytes().to_vec(),
             sha256: String::new(),
             text: Some(text.into()),
+        }
+    }
+
+    #[test]
+    fn a_role_file_may_hold_several_roles_and_long_filters() {
+        let text = "role A\n\tmodelPermission: read\n\n\ttablePermission Orders =\n\t\t\tVAR u = USERNAME()\n\n\t\t\tRETURN [Region] = u\n\t\tcolumnPermission Cost = none\n\nrole 'B b'\n\ttablePermission Orders = ```\n\t\t\t[Region] = \"x\"\n\t\t\t```\n\n\ttablePermission Shops = [id] = 1\n";
+        for text in [text.to_string(), text.replace('\n', "\r\n")] {
+            let roles = parse_roles_tmdl("definition/roles/r.tmdl", &text);
+            let names: Vec<&str> = roles.iter().map(|r| r.name.as_str()).collect();
+            assert_eq!(names, ["A", "B b"]);
+            let filter = |r: usize, t: usize| {
+                let p = &roles[r].table_permissions[t];
+                (p.line, p.filter_expression.clone().unwrap_or_default())
+            };
+            assert_eq!(
+                filter(0, 0),
+                (4, "VAR u = USERNAME()\n\nRETURN [Region] = u".to_string())
+            );
+            assert_eq!(filter(1, 0), (11, "[Region] = \"x\"".to_string()));
+            assert_eq!(filter(1, 1), (15, "[id] = 1".to_string()));
+            assert_eq!(
+                roles[0].object_level_security[0].column.as_deref(),
+                Some("Cost")
+            );
         }
     }
 

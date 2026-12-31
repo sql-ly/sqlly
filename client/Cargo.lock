@@ -910,6 +910,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "asn1-rs"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f43a50ac4fdca5df8e885c21b835997f0a1cdee65494a6847694a98652d9d8"
+dependencies = [
+ "asn1-rs-derive",
+ "asn1-rs-impl",
+ "displaydoc",
+ "nom 7.1.3",
+ "num-traits",
+ "rusticata-macros",
+ "thiserror 2.0.21",
+ "time",
+]
+
+[[package]]
+name = "asn1-rs-derive"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3109e49b1e4909e9db6515a30c633684d68cdeaa252f215214cb4fa1a5bfee2c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "synstructure 0.13.2",
+]
+
+[[package]]
+name = "asn1-rs-impl"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b18050c2cd6fe86c3a76584ef5e0baf286d038cda203eb6223df2cc413565f7"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1235,7 +1274,7 @@ dependencies = [
  "anyhow",
  "arrayvec",
  "log",
- "nom",
+ "nom 8.0.0",
  "num-rational",
  "v_frame",
 ]
@@ -1897,6 +1936,9 @@ name = "bit-vec"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "bit-vec"
@@ -4004,6 +4046,20 @@ dependencies = [
  "const-oid 0.10.3",
  "pem-rfc7468 1.0.0",
  "zeroize",
+]
+
+[[package]]
+name = "der-parser"
+version = "10.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07da5016415d5a3c4dd39b11ed26f915f52fc4e0dc197d87908bc916e51bc1a6"
+dependencies = [
+ "asn1-rs",
+ "displaydoc",
+ "nom 7.1.3",
+ "num-bigint 0.4.8",
+ "num-traits",
+ "rusticata-macros",
 ]
 
 [[package]]
@@ -7597,7 +7653,7 @@ dependencies = [
  "fast-float2",
  "itoa",
  "jiff 0.2.46",
- "nom",
+ "nom 8.0.0",
  "num-traits",
  "ordered-float 5.5.1",
  "serde",
@@ -8243,7 +8299,7 @@ dependencies = [
  "itoa",
  "log",
  "md-5 0.11.0",
- "nom",
+ "nom 8.0.0",
  "rand 0.10.4",
  "rangemap",
  "sha2 0.11.2",
@@ -8531,6 +8587,12 @@ dependencies = [
  "mime",
  "unicase",
 ]
+
+[[package]]
+name = "minimal-lexical"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
 name = "miniz_oxide"
@@ -8858,6 +8920,16 @@ name = "nohash-hasher"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
+
+[[package]]
+name = "nom"
+version = "7.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
+dependencies = [
+ "memchr",
+ "minimal-lexical",
+]
 
 [[package]]
 name = "nom"
@@ -9617,6 +9689,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "920b5474a5128a9f0232df5a0ffc50aaa5b077b29b8b06ab0131985ac82793ed"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "oid-registry"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12f40cff3dde1b6087cc5d5f5d4d65712f34016a03ed60e9c08dcc392736b5b7"
+dependencies = [
+ "asn1-rs",
 ]
 
 [[package]]
@@ -11154,6 +11235,7 @@ dependencies = [
  "encoding_rs",
  "memchr",
  "serde",
+ "tokio",
 ]
 
 [[package]]
@@ -11487,6 +11569,20 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
+]
+
+[[package]]
+name = "rcgen"
+version = "0.14.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8774e05a7d0de114588e6a28fe7e71694b82614ed569d86d8b389dfbc98b8ad8"
+dependencies = [
+ "pem",
+ "ring",
+ "rustls-pki-types",
+ "time",
+ "x509-parser",
+ "yasna",
 ]
 
 [[package]]
@@ -12437,6 +12533,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
+]
+
+[[package]]
+name = "rusticata-macros"
+version = "4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "faf0c4a6ece9950b9abdb62b1cfcf2a68b3b67a10ba445b3bb85be2a293d0632"
+dependencies = [
+ "nom 7.1.3",
 ]
 
 [[package]]
@@ -13454,7 +13559,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-ai"
-version = "1.21.0"
+version = "1.22.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -13480,7 +13585,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-browser"
-version = "1.75.3"
+version = "1.76.2"
 dependencies = [
  "chrono",
  "console_error_panic_hook",
@@ -13507,7 +13612,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-cli"
-version = "1.56.0"
+version = "1.57.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -13536,6 +13641,7 @@ dependencies = [
  "sqlly-fabric",
  "sqlly-intel",
  "sqlly-keyring",
+ "sqlly-kusto",
  "sqlly-lance",
  "sqlly-lang",
  "sqlly-remote",
@@ -13555,7 +13661,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-core"
-version = "1.47.0"
+version = "1.48.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -13822,7 +13928,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-engines"
-version = "1.59.0"
+version = "1.60.0"
 dependencies = [
  "arrow 59.3.3",
  "async-http-proxy",
@@ -13838,7 +13944,9 @@ dependencies = [
  "mysql_async",
  "oracle",
  "parking_lot 0.13.0",
+ "quick-xml 0.42.0",
  "rand 0.10.4",
+ "rcgen",
  "redis",
  "reqwest 0.13.5",
  "rsa 0.10.0",
@@ -13863,6 +13971,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-postgres-rustls",
+ "tokio-rustls",
  "tokio-socks",
  "tokio-util",
  "tracing",
@@ -13874,7 +13983,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-fabric"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -13887,12 +13996,14 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.2",
+ "sqlparser 0.64.0",
  "tokio",
+ "unicode-normalization",
 ]
 
 [[package]]
 name = "sqlly-gpui"
-version = "1.75.3"
+version = "1.76.2"
 dependencies = [
  "ab_glyph",
  "async-trait",
@@ -13964,6 +14075,7 @@ dependencies = [
  "sqlly-i18n",
  "sqlly-intel",
  "sqlly-keyring",
+ "sqlly-kusto",
  "sqlly-lance",
  "sqlly-lang",
  "sqlly-lsp",
@@ -13994,7 +14106,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-i18n"
-version = "1.66.0"
+version = "1.67.0"
 dependencies = [
  "criterion",
  "serde",
@@ -14003,7 +14115,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-intel"
-version = "1.58.0"
+version = "1.59.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -14035,6 +14147,23 @@ dependencies = [
  "dbus-secret-service-keyring-store",
  "keyring-core",
  "windows-native-keyring-store",
+]
+
+[[package]]
+name = "sqlly-kusto"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "sqlly-core",
+ "sqlly-lang",
+ "thiserror 2.0.21",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -14076,7 +14205,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-lang"
-version = "1.42.0"
+version = "1.43.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -14087,7 +14216,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-lsp"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -14114,7 +14243,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-remote"
-version = "1.15.0"
+version = "1.16.0"
 dependencies = [
  "async-trait",
  "blake2 0.11.0",
@@ -14153,7 +14282,7 @@ dependencies = [
 
 [[package]]
 name = "sqlly-services"
-version = "1.84.0"
+version = "1.85.0"
 dependencies = [
  "arrow-array 59.3.3",
  "arrow-schema 59.3.3",
@@ -14227,6 +14356,7 @@ dependencies = [
  "tokio-util",
  "toml_edit 0.25.21+spec-1.1.0",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
  "wasm-bindgen",
@@ -14646,6 +14776,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
 dependencies = [
  "futures-core",
+]
+
+[[package]]
+name = "synstructure"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "728a70f3dbaf5bab7f0c4b1ac8d7ae5ea60a4b5549c8a5914361c99147a709d2"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -17321,6 +17462,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "x509-parser"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202"
+dependencies = [
+ "asn1-rs",
+ "data-encoding",
+ "der-parser",
+ "lazy_static",
+ "nom 7.1.3",
+ "oid-registry",
+ "ring",
+ "rusticata-macros",
+ "thiserror 2.0.21",
+ "time",
+]
+
+[[package]]
 name = "xattr"
 version = "1.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -17436,6 +17595,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "yasna"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
+dependencies = [
+ "bit-vec 0.9.1",
+ "time",
+]
+
+[[package]]
 name = "yazi"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -17472,7 +17641,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
- "synstructure",
+ "synstructure 0.14.0",
 ]
 
 [[package]]
@@ -17737,7 +17906,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
- "synstructure",
+ "synstructure 0.14.0",
 ]
 
 [[package]]

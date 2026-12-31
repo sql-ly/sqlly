@@ -505,6 +505,7 @@ pub fn default_port(engine: DatabaseType) -> u16 {
         DatabaseType::Oracle => 1521,
         DatabaseType::LibSql => 8080,
         DatabaseType::Kusto
+        | DatabaseType::AnalysisServices
         | DatabaseType::Snowflake
         | DatabaseType::BigQuery
         | DatabaseType::Databricks => 443,

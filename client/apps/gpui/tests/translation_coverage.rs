@@ -16,6 +16,14 @@ const EXTERNAL_KEY_PREFIX_ALLOWLIST: &[(&str, &str)] = &[
         "sqlly-ssrs builds these with say!; its tests/messages.rs checks both directions against en.json",
     ),
     (
+        "connections.entra_other.kind_",
+        "sqlly-services returns each key from CredentialKind::label_key in security/entra_credential.rs",
+    ),
+    (
+        "fabric_studio.monitor.logs.query.",
+        "sqlly-fabric owns the query ids; the Monitor section builds each key from LogQuery::id",
+    ),
+    (
         "oracle_studio.tabs.",
         "sqlly-services owns the tab list and returns each key from OracleStudioTab::i18n_key; oracle_enterprise_studio's tests check every one against the catalog",
     ),
@@ -158,6 +166,7 @@ const TECHNICAL_LITERALS: &[&str] = &[
     "#rrggbb",
     "(SPDX:)",
     "Aa",
+    "CapacityEvents",
     "DDL",
     "DISTINCT",
     "ErDiagramView",
@@ -1933,6 +1942,7 @@ fn is_internal_argument_name(
     // element-id parts or format codes, never shown text.
     let id_helper = enclosing_call_name(tokens, at).is_some_and(|name| {
         [
+            "capacity_grid",
             "column_choice",
             "currency",
             "drop_fields",
@@ -1942,6 +1952,12 @@ fn is_internal_argument_name(
             "toggles",
         ]
         .contains(&name)
+            // Kusto Studio's ids and portal pages: never a phrase.
+            || matches!(&tokens[at].kind, TokenKind::String(value) if is_id_part(value))
+                && ["filter_check", "free_variable", "grid", "key", "portal_button", "rule_check"]
+                    .contains(&name)
+            // `table.text(row, &["ColumnName"])` names a column of a reply.
+            || name == "text" && in_name_list(tokens, at)
     });
     let format_argument = at >= 1
         && tokens[at - 1].symbol('(')
@@ -1958,6 +1974,21 @@ fn is_internal_argument_name(
         || tokens.get(at + 1).is_some_and(|token| token.symbol('!'))
             && tokens.get(at + 2).is_some_and(|token| token.symbol('='));
     named_helper || id_helper || format_argument || match_sentinel
+}
+
+/// Whether `value` could only be part of an id: lowercase words and joiners.
+fn is_id_part(value: &str) -> bool {
+    value
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || matches!(c, '_' | '-' | '/'))
+}
+
+/// Whether the string at `at` stands in a `&["A", "B"]` list.
+fn in_name_list(tokens: &[Token], at: usize) -> bool {
+    let open = (0..at)
+        .rev()
+        .find(|i| !tokens[*i].symbol(',') && !matches!(tokens[*i].kind, TokenKind::String(_)));
+    open.is_some_and(|i| i > 0 && tokens[i].symbol('[') && tokens[i - 1].symbol('&'))
 }
 
 /// The function or method named right before the innermost call around `at`.

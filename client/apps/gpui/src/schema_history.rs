@@ -16,7 +16,9 @@ use sqlly_core::{CellValue, ConnectionProfile, ResultColumn};
 use sqlly_datatable::SqllyDataTable;
 
 use crate::dialog::{Dialog, DialogFrame};
-use crate::schema_compare::{collect_objects_sql, collection_limit_reached, objects_from_outcome};
+use crate::schema_compare::{
+    collect_objects_sql_for, collection_limit_reached, objects_from_outcome,
+};
 use crate::schema_snapshots::{
     CompareSource, SchemaSnapshotMeta, SchemaSnapshotStore, TimelinePoint, compare_pair,
     format_taken_at, toggle_pick,
@@ -88,7 +90,7 @@ impl SaveSchemaSnapshotDialog {
         }
         let profile = self.context.profile.clone();
         let database = self.database.clone();
-        let sql = match collect_objects_sql(profile.database_type, &database) {
+        let sql = match collect_objects_sql_for(&profile, &database) {
             Ok(sql) => sql,
             Err(error) => {
                 self.error = Some(error);

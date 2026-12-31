@@ -406,6 +406,7 @@ fn bench_enriched_completion(c: &mut Criterion) {
     let svc = DefaultIntellisense;
     let hints = RankingHints {
         accept_history: Some(&accept_history),
+        ..RankingHints::default()
     };
 
     // 1. Large script ending with FROM table prefix (5,000 tables w/ FKs + 500 procs).

@@ -3171,7 +3171,7 @@ mod tests {
             CellValue::Null,
             CellValue::Null,
             CellValue::Null,
-            CellValue::I64(0),
+            CellValue::Null,
         ]];
         let PageData::Properties(props) =
             parse_page_data(&server_target(), EditorPage::General, &rows)
@@ -3180,6 +3180,7 @@ mod tests {
         };
         assert_eq!(props[0], property("Machine name", "pg-primary"));
         assert_eq!(props[3], property("Engine edition", "not reported"));
+        assert_eq!(props[6], property("Authentication", "not reported"));
     }
 
     #[test]

@@ -455,14 +455,13 @@ impl ResultsView {
         let page = backing.pager.borrow_mut().page(0, end);
         // The browser's pager only has cached rows; read the rest.
         let short = page.len() < end;
-        let mut rows = crate::grid_bridge::convert_rows_owned_with_formats(
+        let rows = crate::grid_bridge::convert_rows_owned_with_formats(
             self.classification_db(),
             page,
             &columns,
             &self.format_hints,
             Some(&self.effective_formatting_for_slot(slot)),
         );
-        self.apply_truncation_markers(slot, 0, &mut rows);
         let Some(Some(view)) = self.grid_views.get(slot) else {
             return;
         };
@@ -470,11 +469,9 @@ impl ResultsView {
         state.update(cx, |s, cx| {
             s.scroll_handle.set_offset(gpui::Point::default());
             s.selection = sqlly_datatable::Selection::None;
-            if let Err(e) = s.set_row_window(total, 0, rows) {
-                tracing::warn!("drill window rejected: {e}");
-            }
             cx.notify();
         });
+        self.fill_spill_window(slot, 0, total, rows, cx);
         if short {
             self.schedule_spill_page(slot, 0, end, cx);
         }

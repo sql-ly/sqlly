@@ -8,6 +8,40 @@ fn message(key: &'static str, english: String) -> DisplayMessage {
     DisplayMessage::new(key, english)
 }
 
+/// Saving the changes ended with `error`, which does not tell whether they
+/// were saved.
+pub fn save_unsure(error: &StudioError) -> StudioError {
+    let detail = error.to_string();
+    StudioError::QueryExecutionMessage(
+        message(
+            SAVE_UNSURE,
+            format!("Saving ended with an error, so it is not known whether the changes were saved. Check the data before you save them again. {detail}"),
+        )
+        .with_arg("detail", detail),
+    )
+}
+
+const SAVE_UNSURE: &str = "services.row_editing.errors.save_unsure";
+const UPDATE_NOT_REFETCHED: &str = "services.row_editing.errors.update_not_refetched";
+const COMMIT_NOT_CONFIRMED: &str = "services.query.errors.commit_not_confirmed";
+
+/// Whether the changes may be saved although saving them failed with `error`.
+/// Saving them once more could then add new rows twice.
+#[must_use]
+pub fn may_be_saved(error: &StudioError) -> bool {
+    let unsure = [
+        SAVE_UNSURE,
+        COMMIT_NOT_CONFIRMED,
+        "services.query.errors.commit_unknown",
+        // It is saved: only its new key, or a trigger, hides the row.
+        UPDATE_NOT_REFETCHED,
+    ];
+    error
+        .message()
+        .key()
+        .is_some_and(|key| unsure.contains(&key))
+}
+
 /// The connection policy refuses data changes (SELECT-only or auto-rollback).
 pub(crate) fn policy_blocked(profile: &ConnectionProfile) -> Option<StudioError> {
     if profile.block_all_but_select {
@@ -81,7 +115,7 @@ pub(crate) fn key_matched_rows(count: impl std::fmt::Display) -> StudioError {
 
 pub(crate) fn update_not_refetched() -> StudioError {
     StudioError::QueryExecutionMessage(DisplayMessage::new(
-        "services.row_editing.errors.update_not_refetched",
+        UPDATE_NOT_REFETCHED,
         "Query execution error: the update succeeded but the row could not be read back",
     ))
 }
@@ -203,6 +237,24 @@ pub(crate) fn insert_returned_rows(count: impl std::fmt::Display) -> StudioError
         )
         .with_arg("count", count.to_string()),
     )
+}
+
+/// An INSERT that ran without an error and added no row, or one that cannot
+/// be found again.
+pub(crate) fn insert_not_saved() -> StudioError {
+    StudioError::QueryExecutionMessage(DisplayMessage::new(
+        "services.row_editing.errors.insert_not_saved",
+        "The row was not saved: a trigger of the table changed its key or did not add it, or the table skips rows whose key it already has",
+    ))
+}
+
+/// A table whose trigger may run in place of the INSERT, and nothing that
+/// tells whether it added the row.
+pub(crate) fn insert_replaced() -> StudioError {
+    StudioError::QueryExecutionMessage(DisplayMessage::new(
+        "services.row_editing.errors.insert_replaced",
+        "The row was not saved: a trigger may run in place of the insert, and without a value for every key column SQLLY cannot check that the row was added. Enter the key, or insert the row with a query",
+    ))
 }
 
 /// An INSERT whose affected-row count was not exactly one.

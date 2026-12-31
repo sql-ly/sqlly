@@ -1337,6 +1337,9 @@ fn connection_profile(
 ) -> Result<(crate::agent::connections::StoreFile, ConnectionProfile), CliError> {
     let store = load_store(&store_path())?;
     let profile = resolve_connection(&store, name)?;
+    if writes {
+        super::connections::refuse_unknown_group(&store, &profile)?;
+    }
     if writes && is_production(&store, &profile) {
         return Err(CliError::policy(
             "changing a database is refused on production connections from the CLI",

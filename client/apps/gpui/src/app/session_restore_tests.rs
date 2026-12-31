@@ -1105,6 +1105,7 @@ fn canceling_a_notebook_tab_cancels_its_cell_queries_and_closes_its_review(
                 notebook_cell: Some("cell_1".into()),
                 notebook_target: None,
                 run_on: None,
+                places: Vec::new(),
                 debugger: false,
                 multi_targets: None,
                 redis_wholesale: false,
@@ -1659,17 +1660,7 @@ fn quitting_deletes_a_masked_copy_script_that_is_not_finished(cx: &mut TestAppCo
         ColumnRule, CopyCancel, CopyEvent, CopyRequest, CopyTarget, MaskKey, MaskKind, RowMode,
         inspect, run_copy, suggest,
     };
-    // Quitting is final for the whole process, and other tests here quit too.
-    const ALONE: &str = "SQLLY_TEST_QUITS_ALONE";
-    if std::env::var_os(ALONE).is_none() {
-        let name = std::thread::current().name().expect("test name").to_owned();
-        let ran = std::process::Command::new(std::env::current_exe().expect("test program"))
-            .args([name.as_str(), "--exact"])
-            .env(ALONE, "1")
-            .output()
-            .expect("run alone");
-        let said = String::from_utf8_lossy(&ran.stdout);
-        assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+    if crate::fs_safe::passed_in_a_process_of_its_own() {
         return;
     }
     let _file = SessionFileGuard::with(&session_of_one_tab());

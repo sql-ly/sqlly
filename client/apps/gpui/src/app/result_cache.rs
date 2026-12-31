@@ -157,7 +157,7 @@ impl AppView {
                             // The engine the cached results ran on, as the
                             // cache recorded it (the tab may be connected
                             // elsewhere now); unknown when unrecorded.
-                            let db = crate::result_cache::engine_from_name(&meta.engine);
+                            let db = crate::result_snapshots::engine_from_name(&meta.engine);
                             let origin = crate::results::ResultOrigin {
                                 connections: meta.connections,
                                 sql: meta.query_known.then_some(meta.query),

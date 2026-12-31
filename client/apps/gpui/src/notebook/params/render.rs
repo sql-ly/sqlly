@@ -2,8 +2,8 @@
 //! and the parameter cell body.
 
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -198,6 +198,11 @@ impl NotebookView {
         } else {
             t("notebook.params.apply.goes_stale")
         };
+        let asks = self.asks_about_changes();
+        let changing = cells
+            .iter()
+            .filter(|id| self.applying_changes_data(id))
+            .count();
         let chips: Vec<AnyElement> = cells
             .iter()
             .enumerate()
@@ -239,6 +244,13 @@ impl NotebookView {
                             )),
                     )
                     .when(choice.is_some(), |d| d.child(environment_badge(env)))
+                    .when(self.applying_changes_data(id), |d| {
+                        d.border_color(Theme::warning()).child(
+                            div()
+                                .text_color(Theme::warning())
+                                .child(t("notebook.params.apply.changes_data")),
+                        )
+                    })
                     .into_any_element()
             })
             .collect();
@@ -271,16 +283,65 @@ impl NotebookView {
                                 .ghost()
                                 .xsmall()
                                 .label(t("notebook.params.apply.discard"))
-                                .on_click(cx.listener(|this, _, _, cx| this.discard_params(cx))),
+                                // When Apply asks, this button moves to
+                                // where Apply was: the second click of a
+                                // double click must not throw the change away.
+                                .on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                                    if click.click_count() < 2 {
+                                        this.discard_params(cx);
+                                    }
+                                })),
                         )
-                        .child(
-                            Button::new("nbp-apply")
-                                .primary()
-                                .xsmall()
-                                .label(t("notebook.params.apply.apply"))
-                                .on_click(cx.listener(|this, _, _, cx| this.apply_params(cx))),
-                        ),
+                        .when(!asks, |d| {
+                            d.child(
+                                Button::new("nbp-apply")
+                                    .debug_selector(|| "nbp-apply".to_string())
+                                    .primary()
+                                    .xsmall()
+                                    .label(t("notebook.params.apply.apply"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.apply_params(cx))),
+                            )
+                        }),
                 )
+                .when(asks, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(s(8.0)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(Theme::font_size_ratio(0.9)))
+                                    .text_color(Theme::warning())
+                                    .child(crate::localization::format(
+                                        "notebook.params.apply.confirm_changes",
+                                        &[("count", changing)],
+                                    )),
+                            )
+                            .child(
+                                Button::new("nbp-apply-cancel")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(t("notebook.params.apply.cancel"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_apply(cx))),
+                            )
+                            .child(
+                                Button::new("nbp-apply-run-changes")
+                                    .danger()
+                                    .xsmall()
+                                    .label(t("notebook.params.apply.run_changes"))
+                                    // The second click of a double click on
+                                    // Apply is not an answer.
+                                    .on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                                        if click.click_count() < 2 {
+                                            this.apply_params(cx);
+                                        }
+                                    })),
+                            ),
+                    )
+                })
                 .when(!chips.is_empty(), |d| {
                     d.child(note(detail)).child(
                         div()

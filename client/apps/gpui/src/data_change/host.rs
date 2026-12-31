@@ -177,12 +177,8 @@ impl AppView {
         let now = Instant::now();
         let id = profile.id.0.to_string();
         apply_read_only_unlock(&mut profile, self.read_only_unlocks.get(&id), now);
-        apply_inherited_execution_policy(
-            &mut profile,
-            ConnectionStore::global(),
-            self.production_unlock.as_ref(),
-            now,
-        );
+        let unlock = self.production_unlock(&profile);
+        apply_inherited_execution_policy(&mut profile, ConnectionStore::global(), unlock, now);
         profile
     }
 
@@ -221,7 +217,7 @@ impl AppView {
             Some(&profile),
             tenant_block,
             ConnectionStore::global(),
-            self.production_unlock.as_ref(),
+            self.production_unlock(&profile),
             Instant::now(),
         );
         match decision {
@@ -233,6 +229,7 @@ impl AppView {
                 production,
                 redis_wholesale: _,
             } => {
+                let place = own_connection::place_on(&profile);
                 if let Err(error) = check_write_policy(&self.data_change_policy(profile)) {
                     return Gate::Refuse(error.0);
                 }
@@ -240,6 +237,7 @@ impl AppView {
                     bottom_line,
                     unbounded: has_unbounded,
                     production,
+                    place,
                     ai_required: ai_review_required,
                 });
             }

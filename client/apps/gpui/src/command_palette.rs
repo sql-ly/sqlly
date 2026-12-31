@@ -246,6 +246,30 @@ impl CommandRegistry {
         self.commands.retain(|command| keep(command));
     }
 
+    /// Commands whose handler is left out of the browser build. There they
+    /// are not listed, because choosing one could only fail.
+    const DESKTOP_ONLY: &[&str] = &[
+        "ai.invalidateData",
+        "history.nextVersion",
+        "history.previousVersion",
+        "kusto.connectionDetails",
+        "kusto.copyLink",
+        "kusto.extentXray",
+        "kusto.openInDataExplorer",
+        "kusto.openLink",
+        "kusto.studio",
+        "tools.accessReview",
+        "tools.dacpac",
+        "tools.dataChange",
+        "tools.dataTransfer",
+        "tools.maskedCopy",
+        "tools.migrationCheck",
+        "tools.redisClusterTopology",
+        "tools.redisKeyView",
+        "tools.reportServers",
+        "view.togglePlsqlDebugger",
+    ];
+
     pub fn default_registry() -> Self {
         let mut reg = Self::new();
         reg.register(ShellCommand {
@@ -632,6 +656,22 @@ impl CommandRegistry {
             ],
         });
         reg.register(ShellCommand {
+            id: "tools.modelExplorer".to_string(),
+            title: "Model Explorer".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "dax",
+                "semantic",
+                "model",
+                "power bi",
+                "analysis services",
+                "measures",
+                "relationships",
+                "vertipaq",
+                "storage",
+            ],
+        });
+        reg.register(ShellCommand {
             id: "kusto.extentXray".to_string(),
             title: "Extent X-ray".to_string(),
             category: CommandCategory::Tools,
@@ -648,6 +688,51 @@ impl CommandRegistry {
                 "merge",
                 "retention",
             ],
+        });
+        reg.register(ShellCommand {
+            id: "kusto.studio".to_string(),
+            title: "Kusto Studio".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "kusto",
+                "kql",
+                "adx",
+                "azure",
+                "data",
+                "explorer",
+                "eventhouse",
+                "health",
+                "policy",
+                "ingest",
+                "dashboard",
+                "cost",
+            ],
+        });
+        reg.register(ShellCommand {
+            id: "kusto.connectionDetails".to_string(),
+            title: "Kusto Connection Details".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec![
+                "kusto", "kql", "adx", "identity", "account", "sign-in", "who", "free", "follower",
+            ],
+        });
+        reg.register(ShellCommand {
+            id: "kusto.openLink".to_string(),
+            title: "Open Kusto Link from Clipboard".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["kusto", "kql", "adx", "deep", "link", "url", "paste"],
+        });
+        reg.register(ShellCommand {
+            id: "kusto.copyLink".to_string(),
+            title: "Copy Kusto Link to Query".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["kusto", "kql", "adx", "deep", "link", "url", "share"],
+        });
+        reg.register(ShellCommand {
+            id: "kusto.openInDataExplorer".to_string(),
+            title: "Open in Azure Data Explorer".to_string(),
+            category: CommandCategory::Tools,
+            keywords: vec!["kusto", "kql", "adx", "web", "browser", "link", "portal"],
         });
         reg.register(ShellCommand {
             id: "tools.sqlToKql".to_string(),
@@ -1896,6 +1981,18 @@ impl CommandRegistry {
                 &["analyze", "ai", "slow", "explain"],
             ),
             (
+                "kusto.explainQuery",
+                "Explain This KQL Query (AI)",
+                CommandCategory::Query,
+                &["kql", "kusto", "ai", "explain", "adx"],
+            ),
+            (
+                "kusto.makeCheaper",
+                "Make This KQL Query Cheaper (AI)",
+                CommandCategory::Query,
+                &["kql", "kusto", "ai", "slow", "cost", "optimize", "adx"],
+            ),
+            (
                 "ai.buildCatalog",
                 "Build AI Cache and Embeddings",
                 CommandCategory::Query,
@@ -2555,6 +2652,9 @@ impl CommandRegistry {
                 category: CommandCategory::QuickActions,
                 keywords: vec!["quick", "action", "snippet", "sql"],
             });
+        }
+        if cfg!(target_arch = "wasm32") {
+            reg.retain(|command| !Self::DESKTOP_ONLY.contains(&command.id.as_str()));
         }
         reg
     }
@@ -3318,6 +3418,41 @@ fn palette_row(i: usize, is_selected: bool, row: PaletteRow) -> gpui::Stateful<g
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn escape_closes_the_palette_with_the_cursor_in_its_search_field(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let closed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = closed.clone();
+        let mut palette = None;
+        let (_root, cx) = cx.add_window_view(|window, cx| {
+            let registry = CommandRegistry::default_registry();
+            let view = cx.new(|cx| CommandPalette::new(registry, HashMap::new(), window, cx));
+            cx.subscribe(&view, move |_, _, event: &CommandPaletteEvent, _| {
+                if matches!(event, CommandPaletteEvent::Cancelled) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+            .detach();
+            palette = Some(view.clone());
+            gpui_component::Root::new(view, window, cx)
+        });
+        let palette = palette.expect("palette");
+        palette.update_in(cx, |palette, window, cx| palette.focus_search(window, cx));
+        cx.run_until_parked();
+        for (typed, times) in [("", 1), ("kusto", 2)] {
+            cx.simulate_input(typed);
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert_eq!(closed.get(), times, "after typing {typed:?}");
+        }
+    }
+
     #[test]
     fn empty_query_returns_all() {
         let reg = CommandRegistry::default_registry();
@@ -3410,6 +3545,39 @@ mod tests {
                     || lance_tab_jump(&cmd.id),
                 "palette command {} has no execute_command dispatch arm",
                 cmd.id
+            );
+        }
+    }
+
+    /// The command ids whose arm in `execute_command` directly follows `cfg`.
+    fn arms_behind(cfg: &str) -> Vec<String> {
+        let source = include_str!("app/commands.rs");
+        source
+            .split(cfg)
+            .skip(1)
+            .map(str::trim_start)
+            .filter(|rest| rest.starts_with('"'))
+            .filter_map(|rest| rest.split_once("=>"))
+            .flat_map(|(ids, _)| ids.split('"').skip(1).step_by(2).map(str::to_string))
+            .collect()
+    }
+
+    #[test]
+    fn the_browser_lists_no_command_that_only_the_desktop_has() {
+        let desktop = arms_behind("#[cfg(not(target_arch = \"wasm32\"))]");
+        let browser = arms_behind("#[cfg(target_arch = \"wasm32\")]");
+        assert!(desktop.contains(&"kusto.studio".to_string()), "{desktop:?}");
+        let reg = CommandRegistry::default_registry();
+        for command in reg.all() {
+            let id = &command.id;
+            // Lance commands are registered in the desktop build only.
+            if id.starts_with("lance.") || browser.contains(id) {
+                continue;
+            }
+            assert_eq!(
+                desktop.contains(id),
+                CommandRegistry::DESKTOP_ONLY.contains(&id.as_str()),
+                "{id}: CommandRegistry::DESKTOP_ONLY and the cfg of its handler disagree"
             );
         }
     }

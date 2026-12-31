@@ -1,6 +1,7 @@
 //! Fabric Studio workbench tab: inventory, item definitions, endpoint schema
 //! drift, workspace snapshots, job runs and evidence-labeled lineage for
-//! Microsoft Fabric. Read-only: nothing here writes to Fabric.
+//! Microsoft Fabric, and the sections under `panels/`. A change is sent to
+//! Fabric only after the user confirmed it.
 //!
 //! Layout follows the shape brief in `docs/features/fabric-studio-design-brief.md`:
 //! one canvas, a section rail, hairline splits, amber only for each
@@ -9,6 +10,9 @@
 mod access;
 pub mod access_state;
 mod analysis_panels;
+mod banners;
+pub mod columns;
+mod columns_ui;
 mod definition_ui;
 pub mod drift_endpoint;
 mod drift_ui;
@@ -19,6 +23,7 @@ pub(crate) mod grid_cache;
 mod inventory_ui;
 mod lineage_ui;
 mod live;
+mod panels;
 mod pickers;
 #[cfg(not(target_arch = "wasm32"))]
 mod run_store;
@@ -148,6 +153,8 @@ enum RetryTarget {
     Runs,
     Schedules,
     Capture,
+    /// Loads a section under `panels/` again.
+    Panel(Section),
     /// No retry for this surface.
     Nothing,
 }
@@ -183,6 +190,27 @@ pub enum FabricStudioEvent {
         conn: endpoint::EndpointConnection,
         tables: Vec<drift_endpoint::EndpointTable>,
     },
+    /// Run a read-only query on an item's SQL endpoint for a section under
+    /// `panels/`; the app answers through
+    /// [`FabricStudioView::apply_panel_query`].
+    RunPanelQuery {
+        section: Section,
+        /// Which of the section's queries this is; handed back.
+        request: u64,
+        generation: u64,
+        conn: endpoint::EndpointConnection,
+        sql: String,
+        row_cap: usize,
+    },
+    /// Read the views, procedures and table columns of a store's SQL catalog
+    /// (live Lineage by column); the app answers through
+    /// [`FabricStudioView::apply_endpoint_sql`].
+    ReadEndpointSql {
+        store: ResourceKey,
+        /// Handed back with the answer.
+        request: u64,
+        conn: endpoint::EndpointConnection,
+    },
     /// Open the Microsoft Entra Users dialog to add or refresh an account.
     ManageAccounts,
 }
@@ -213,6 +241,12 @@ pub struct FabricStudioView {
     /// request.
     finished_tasks: Vec<u64>,
     next_task: u64,
+    /// Confirmed changes on their way, by request ID. A new load or account
+    /// leaves them running, and their outcome is shown in `banners`.
+    #[cfg(not(target_arch = "wasm32"))]
+    write_tasks: std::collections::HashMap<u64, banners::WriteTask>,
+    /// Lines above every section.
+    banners: banners::Banners,
     /// The lineage build running in the background; a newer one replaces it.
     lineage_task: Option<gpui::Task<()>>,
     /// The snapshot comparison running in the background, with the pair
@@ -303,8 +337,13 @@ pub struct FabricStudioView {
     /// Lineage list scroll (the list of the current direction), kept on the
     /// keyboard cursor.
     lineage_scroll: ScrollHandle,
+    /// Scroll of the section rail, and the section it was last scrolled to.
+    rail_scroll: ScrollHandle,
+    rail_shown: Cell<Option<Section>>,
     /// The note on how lineage is found, opened from the coverage line.
     lineage_note_open: bool,
+    /// Lineage by column.
+    columns: columns::ColumnsUi,
     /// The Scheduled view's grid and a signature of the rows it shows.
     schedule_grid: grid_cache::GridCache<u64, Entity<sqlly_datatable::SqllyDataTable>>,
     /// Whether the tab itself (not a field inside it) had keyboard focus at
@@ -312,6 +351,8 @@ pub struct FabricStudioView {
     list_focused: bool,
     /// Access and connections widgets (filter input, grids).
     access_ui: access::AccessUi,
+    /// State of the sections under `panels/`.
+    panels: panels::Panels,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -400,7 +441,36 @@ impl FabricStudioView {
             )
             .searchable(true)
         });
+        let columns = columns::ColumnsUi::new(window, cx);
         let subs = vec![
+            cx.subscribe_in(
+                &columns.table_picker,
+                window,
+                |this: &mut Self,
+                 _,
+                 ev: &SelectEvent<
+                    SearchableVec<PickerOption<sqlly_fabric::column_lineage::graph::DatasetId>>,
+                >,
+                 _w,
+                 cx| {
+                    if let SelectEvent::Confirm(Some(id)) = ev {
+                        this.pick_lineage_table(*id, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &columns.column_picker,
+                window,
+                |this: &mut Self,
+                 _,
+                 ev: &SelectEvent<SearchableVec<PickerOption<String>>>,
+                 _w,
+                 cx| {
+                    if let SelectEvent::Confirm(Some(name)) = ev {
+                        this.pick_lineage_column(name.clone(), cx);
+                    }
+                },
+            ),
             cx.subscribe_in(
                 &drift_picker,
                 window,
@@ -509,6 +579,11 @@ impl FabricStudioView {
             live_tasks: Default::default(),
             finished_tasks: Vec::new(),
             next_task: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            write_tasks: Default::default(),
+            banners: Default::default(),
+            rail_scroll: ScrollHandle::new(),
+            rail_shown: Cell::new(None),
             lineage_task: None,
             diff_task: None,
             accounts_dirty: false,
@@ -551,9 +626,11 @@ impl FabricStudioView {
             highlighted_part_line: None,
             lineage_scroll: ScrollHandle::new(),
             lineage_note_open: false,
+            columns,
             schedule_grid: Default::default(),
             list_focused: false,
             access_ui: access::AccessUi::default(),
+            panels: panels::Panels::new(window, cx),
             focus_handle: cx.focus_handle(),
             _subscriptions: subs,
         }
@@ -586,6 +663,10 @@ impl FabricStudioView {
         self.state.section = section;
         self.state.back_to = None;
         self.notice = None;
+        if section == Section::DevOps {
+            // It shows the newest alert itself.
+            self.banners.drop_alerts();
+        }
         cx.notify();
     }
 
@@ -669,6 +750,7 @@ impl FabricStudioView {
                 }
                 moved
             }
+            Section::Lineage if self.columns.on => self.move_column_cursor(delta),
             Section::Lineage => {
                 let moved = self.state.move_lineage(delta);
                 if moved {
@@ -735,6 +817,7 @@ impl FabricStudioView {
                 }
                 changed
             }
+            Section::Lineage if self.columns.on => self.toggle_column_row(None),
             Section::Lineage => {
                 let changed = self.state.activate_lineage();
                 if changed {
@@ -831,6 +914,12 @@ impl FabricStudioView {
                 }
                 moved
             }
+            Section::Lineage if self.columns.on => {
+                let upstream = delta < 0;
+                let changed = self.columns.upstream != upstream;
+                self.columns.upstream = upstream;
+                changed
+            }
             Section::Lineage => self.state.set_lineage_direction(if delta < 0 {
                 Direction::Upstream
             } else {
@@ -910,13 +999,9 @@ impl FabricStudioView {
                 .focus_handle(cx)
                 .is_focused(window)
             && !self.access_ui.is_filter_focused(window, cx)
-            && let Some(n) = ks
-                .key
-                .parse::<usize>()
-                .ok()
-                .filter(|n| (1..=Section::ALL.len()).contains(n))
+            && let Some(section) = ks.key.parse::<usize>().ok().and_then(Section::for_digit)
         {
-            self.select_section(Section::ALL[n - 1], cx);
+            self.select_section(section, cx);
             cx.stop_propagation();
         }
     }
@@ -1012,7 +1097,11 @@ impl FabricStudioView {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(FabricStudioEvent::ManageAccounts)))
     }
 
-    fn render_nav_rail(&self, cx: &mut Context<Self>) -> Div {
+    fn render_nav_rail(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let section = self.state.section;
+        if self.rail_shown.replace(Some(section)) != Some(section) {
+            self.rail_scroll.scroll_to_item(section.rail_row());
+        }
         // Wide enough for "Access and connections" and its Alt+8 hint.
         let mut rail = div()
             .w(s(256.0))
@@ -1022,9 +1111,34 @@ impl FabricStudioView {
             .gap(s(2.0))
             .p(s(8.0))
             .border_r_1()
-            .border_color(Theme::border());
-        for (idx, sec) in Section::ALL.into_iter().enumerate() {
-            let active = self.state.section == sec;
+            .border_color(Theme::border())
+            .id("fabric-nav-rail")
+            .track_scroll(&self.rail_scroll)
+            .overflow_y_scroll();
+        // Every row is a direct child that never shrinks: a short window
+        // scrolls the rail, and `Section::rail_row` counts the children.
+        let rows = Section::GROUPS.into_iter().enumerate().flat_map(|(ix, g)| {
+            std::iter::once(Err((ix, g.label_key))).chain(g.sections.iter().copied().map(Ok))
+        });
+        for (idx, row) in rows.enumerate() {
+            let sec = match row {
+                Ok(sec) => sec,
+                Err((ix, label_key)) => {
+                    rail = rail.child(
+                        div()
+                            .flex_none()
+                            .when(ix > 0, |d| d.pt(s(10.0)))
+                            .pb(s(2.0))
+                            .px(s(10.0))
+                            .text_size(px(Theme::font_size_ratio(0.85)))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::text_dim())
+                            .child(t(label_key)),
+                    );
+                    continue;
+                }
+            };
+            let active = section == sec;
             let glyph = match sec {
                 Section::Inventory => AppIcon::Organization,
                 Section::Definition => AppIcon::Inspect,
@@ -1035,11 +1149,13 @@ impl FabricStudioView {
                 Section::Health => AppIcon::Diagnostics,
                 Section::Access => AppIcon::Lock,
                 Section::Environments => AppIcon::TrackDifference,
+                other => panels::icon(other),
             };
             let ink = Theme::selection_fg(active, Theme::text_dim());
             rail = rail.child(
                 div()
                     .id(("fabric-nav", idx))
+                    .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1076,7 +1192,7 @@ impl FabricStudioView {
                             .flex_none()
                             .text_size(px(Theme::font_size_ratio(0.85)))
                             .text_color(Theme::selection_fg(active, Theme::text_dim()))
-                            .child(section_shortcut(idx)),
+                            .children(sec.digit().map(section_shortcut)),
                     ),
             );
         }
@@ -1360,6 +1476,7 @@ impl FabricStudioView {
                 self.state.capture = Load::NotLoaded;
                 self.capture_snapshot(cx);
             }
+            RetryTarget::Panel(section) => self.reload_panel(*section, cx),
             RetryTarget::Nothing => {}
         }
         cx.notify();
@@ -1547,6 +1664,7 @@ impl Render for FabricStudioView {
         self.sync_account_select(window, cx);
         self.compute_pending_diff(cx);
         self.sync_pickers(window, cx);
+        self.sync_columns(window, cx);
         self.sync_access(window, cx);
         self.list_focused = self.focus_handle.is_focused(window);
         let main: AnyElement = match (&self.state.inventory, self.state.section) {
@@ -1569,10 +1687,12 @@ impl Render for FabricStudioView {
             (_, Section::Drift) => self.render_drift(cx),
             (_, Section::Snapshots) => self.render_snapshots(cx),
             (_, Section::Runs) => self.render_runs(cx),
+            (Load::Ready(_), Section::Lineage) if self.columns.on => self.render_columns(cx),
             (_, Section::Lineage) => self.render_lineage(cx),
             (_, Section::Health) => self.render_health(cx),
             (_, Section::Access) => self.render_access(window, cx),
             (_, Section::Environments) => self.render_environments(cx),
+            (_, section) => self.render_panel(section, window, cx),
         };
         div()
             .id("fabric-studio-workbench")
@@ -1637,7 +1757,8 @@ impl Render for FabricStudioView {
                                 .left_0()
                                 .size_full()
                             })
-                            .child(main),
+                            .children(self.render_banners(cx))
+                            .child(div().flex_1().min_h_0().flex().flex_col().child(main)),
                     ),
             )
     }
@@ -1648,11 +1769,11 @@ impl Render for FabricStudioView {
 /// Display text for the rail's section shortcut (Alt+1…Alt+9; Option+1…
 /// on macOS), in the app's plain-text hint style.
 /// Formatted once: the keystroke formatter interns its key names.
-fn section_shortcut(idx: usize) -> &'static str {
+fn section_shortcut(digit: usize) -> &'static str {
     static HINTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     HINTS
         .get_or_init(|| {
-            (1..=Section::ALL.len() as u32)
+            (1..=9)
                 .filter_map(|n| char::from_digit(n, 10))
                 .map(|digit| {
                     crate::keybindings::KeyStroke {
@@ -1666,7 +1787,7 @@ fn section_shortcut(idx: usize) -> &'static str {
                 })
                 .collect()
         })
-        .get(idx)
+        .get(digit - 1)
         .map_or("", String::as_str)
 }
 
@@ -1712,6 +1833,16 @@ fn primary_button(button: Button, disabled: bool) -> Button {
         button.outline().disabled(true)
     } else {
         button.primary()
+    }
+}
+
+/// One of several choices, or a filter: filled while chosen. A selected
+/// outline button has dark text on a dark fill in the light themes.
+fn chosen_button(button: Button, chosen: bool) -> Button {
+    if chosen {
+        button.primary()
+    } else {
+        button.outline()
     }
 }
 
@@ -1975,6 +2106,10 @@ fn api_error_line(e: &ApiError) -> String {
             "fabric_studio.errors.inline_operation_failed",
             &[("message", message.as_str())],
         ),
+        ApiError::NotSent { message } => tf(
+            "fabric_studio.errors.inline_not_sent",
+            &[("message", message.as_str())],
+        ),
         // The error state's body is a whole sentence for these.
         ApiError::Unauthorized { .. }
         | ApiError::Forbidden { .. }
@@ -2087,6 +2222,13 @@ fn failure_text(f: &Failure) -> (String, String) {
             ),
             ApiError::OperationFailed { message } => (
                 t("fabric_studio.errors.operation_failed_title"),
+                tf(
+                    "fabric_studio.errors.service_message",
+                    &[("message", message.as_str())],
+                ),
+            ),
+            ApiError::NotSent { message } => (
+                t("fabric_studio.errors.not_sent_title"),
                 tf(
                     "fabric_studio.errors.service_message",
                     &[("message", message.as_str())],

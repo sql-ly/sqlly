@@ -1006,6 +1006,8 @@ mod tests {
                 // The log of an engine that the bridge starts on Linux. Not ours to remove.
                 "apps/cli/src/engine/log.rs",
                 "apps/gpui/src/app_data_reset.rs",
+                // Kusto.Explorer's own folder, which is only read.
+                "apps/gpui/src/kusto_studio/saved_queries/files.rs",
                 "crates/sqlly-services/src/access_review/store.rs",
                 "crates/sqlly-services/src/dacpac/components/settings.rs",
                 "crates/sqlly-services/src/security_simulator/store.rs",

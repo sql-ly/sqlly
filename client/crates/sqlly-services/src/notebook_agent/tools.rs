@@ -155,10 +155,10 @@ fn spec_for(name: &str) -> ToolSpec {
             }, "required": ["table"]}),
         ),
         RUN_READONLY_QUERY => (
-            "Run one read-only SELECT on a notebook connection (counts against the query, row and time budget). Returns a query id to cite as evidence.",
+            "Run one read-only query on a notebook connection, in its language (a SELECT in SQL) (counts against the query, row and time budget). Returns a query id to cite as evidence.",
             json!({"type": "object", "properties": {
                 "connection": connection_property(),
-                "sql": {"type": "string", "description": "SELECT statement only"},
+                "sql": {"type": "string", "description": "The query. In SQL, a SELECT statement only"},
                 "limit": {"type": "integer"}
             }, "required": ["sql"]}),
         ),

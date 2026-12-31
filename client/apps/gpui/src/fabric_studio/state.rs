@@ -102,10 +102,63 @@ pub enum Section {
     /// Workspace access, OneLake data access roles, connections and gateways.
     Access,
     Environments,
+    // Sections with their own file under `panels/`.
+    Discover,
+    Schema,
+    Monitor,
+    Capacity,
+    OneLake,
+    DevOps,
+    Governance,
+    Agents,
+    Models,
+}
+
+/// A heading of the section rail and the sections under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SectionGroup {
+    pub label_key: &'static str,
+    pub sections: &'static [Section],
 }
 
 impl Section {
-    pub const ALL: [Section; 9] = [
+    /// The rail from top to bottom. The first nine of [`Section::ALL`] keep
+    /// their relative order, so their shortcut numbers rise down the rail.
+    pub const GROUPS: [SectionGroup; 6] = [
+        SectionGroup {
+            label_key: "fabric_studio.nav_group.catalog",
+            sections: &[Section::Inventory, Section::Discover, Section::Definition],
+        },
+        SectionGroup {
+            label_key: "fabric_studio.nav_group.changes",
+            sections: &[Section::Drift, Section::Snapshots, Section::Schema],
+        },
+        SectionGroup {
+            label_key: "fabric_studio.nav_group.operations",
+            sections: &[Section::Runs, Section::Monitor, Section::Capacity],
+        },
+        SectionGroup {
+            label_key: "fabric_studio.nav_group.data",
+            sections: &[
+                Section::Lineage,
+                Section::Health,
+                Section::OneLake,
+                Section::Models,
+                Section::Agents,
+            ],
+        },
+        SectionGroup {
+            label_key: "fabric_studio.nav_group.security",
+            sections: &[Section::Access, Section::Governance],
+        },
+        SectionGroup {
+            label_key: "fabric_studio.nav_group.delivery",
+            sections: &[Section::Environments, Section::DevOps],
+        },
+    ];
+
+    /// Shortcut order: Alt+1 to Alt+9 open the first nine.
+    pub const ALL: [Section; 18] = [
         Section::Inventory,
         Section::Definition,
         Section::Drift,
@@ -115,6 +168,15 @@ impl Section {
         Section::Health,
         Section::Access,
         Section::Environments,
+        Section::Discover,
+        Section::Schema,
+        Section::Monitor,
+        Section::Capacity,
+        Section::OneLake,
+        Section::DevOps,
+        Section::Governance,
+        Section::Agents,
+        Section::Models,
     ];
 
     pub fn label_key(self) -> &'static str {
@@ -128,17 +190,59 @@ impl Section {
             Section::Health => "fabric_studio.nav.health",
             Section::Access => "fabric_studio.nav.access",
             Section::Environments => "fabric_studio.environments.nav",
+            Section::Discover => "fabric_studio.discover.nav",
+            Section::Schema => "fabric_studio.schema.nav",
+            Section::Monitor => "fabric_studio.monitor.nav",
+            Section::Capacity => "fabric_studio.capacity.nav",
+            Section::OneLake => "fabric_studio.onelake_ops.nav",
+            Section::DevOps => "fabric_studio.devops.nav",
+            Section::Governance => "fabric_studio.governance.nav",
+            Section::Agents => "fabric_studio.agents.nav",
+            Section::Models => "fabric_studio.models.nav",
         }
     }
 
+    /// The section Alt+`digit` opens.
+    pub fn for_digit(digit: usize) -> Option<Self> {
+        (1..=9)
+            .contains(&digit)
+            .then(|| Self::ALL.get(digit - 1).copied())
+            .flatten()
+    }
+
+    /// The digit of the section's shortcut, for the first nine.
+    pub fn digit(self) -> Option<usize> {
+        (1..=9).find(|digit| Self::for_digit(*digit) == Some(self))
+    }
+
+    /// Where the section is among the rail's rows, headings counted.
+    pub fn rail_row(self) -> usize {
+        let mut row = 0;
+        for group in Self::GROUPS {
+            if let Some(at) = group.sections.iter().position(|s| *s == self) {
+                return row + 1 + at;
+            }
+            row += 1 + group.sections.len();
+        }
+        0
+    }
+
+    fn step(self, by: usize) -> Self {
+        let order: Vec<Self> = Self::GROUPS
+            .iter()
+            .flat_map(|g| g.sections.iter().copied())
+            .collect();
+        let i = order.iter().position(|s| *s == self).unwrap_or(0);
+        order[(i + by) % order.len()]
+    }
+
+    /// The section below in the rail, then the first again.
     pub fn next(self) -> Self {
-        let i = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
+        self.step(1)
     }
 
     pub fn prev(self) -> Self {
-        let i = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
-        Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+        self.step(Self::ALL.len() - 1)
     }
 }
 
@@ -2120,7 +2224,28 @@ mod tests {
             s = s.next();
         }
         assert_eq!(s, Section::Inventory);
-        assert_eq!(Section::Inventory.prev(), Section::Environments);
+        assert_eq!(Section::Inventory.prev(), Section::DevOps);
+        assert_eq!(Section::Inventory.next(), Section::Discover);
+    }
+
+    #[test]
+    fn the_rail_lists_every_section_once_with_rising_shortcuts() {
+        let rail: Vec<Section> = Section::GROUPS
+            .iter()
+            .flat_map(|g| g.sections.iter().copied())
+            .collect();
+        assert_eq!(rail.len(), Section::ALL.len());
+        for section in Section::ALL {
+            assert_eq!(rail.iter().filter(|s| **s == section).count(), 1);
+        }
+        let digits: Vec<usize> = rail.iter().filter_map(|s| s.digit()).collect();
+        assert_eq!(digits, (1..=9).collect::<Vec<_>>());
+        assert_eq!(Section::for_digit(9), Some(Section::Environments));
+        assert_eq!(Section::for_digit(0), None);
+        assert_eq!(Section::for_digit(10), None);
+        assert_eq!(Section::Inventory.rail_row(), 1);
+        // Two headings and the three sections of the first group before it.
+        assert_eq!(Section::Drift.rail_row(), 5);
     }
 
     #[test]

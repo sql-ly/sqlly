@@ -25,6 +25,8 @@ pub enum ConnectionManagementNodeKind {
     /// Top-level section for connections that open a file or folder instead
     /// of a server: SQLite, DuckDB, Lance and LanceDB.
     FileDatabasesRoot,
+    /// Top-level section for Power BI / Analysis Services semantic models.
+    SemanticModelRoot,
     Client,
     Project,
     Environment,
@@ -202,6 +204,7 @@ impl ConnectionManagementTree {
         });
         let mut kusto_root: Option<ConnectionManagementNodeId> = None;
         let mut files_root: Option<ConnectionManagementNodeId> = None;
+        let mut model_root: Option<ConnectionManagementNodeId> = None;
 
         for registered in servers {
             let profile = &registered.profile;
@@ -213,7 +216,9 @@ impl ConnectionManagementTree {
                     | DatabaseType::Lance
                     | DatabaseType::LanceDb
             );
-            // Kusto and file connections get their own sections, created on first use;
+            let is_model = profile.database_type.is_dax();
+            // Kusto, file and model connections get their own sections, created
+            // on first use;
             // their group keys carry a prefix so an "Unassigned Client" under
             // Kusto never merges with the one under SQL Servers.
             let (parent_root, key_prefix) = if is_kusto {
@@ -242,6 +247,19 @@ impl ConnectionManagementTree {
                     })
                     .clone();
                 (id, "files-")
+            } else if is_model {
+                let id = model_root
+                    .get_or_insert_with(|| {
+                        let id = ConnectionManagementNodeId("semantic-model-root".to_string());
+                        tree.nodes.push(ConnectionManagementNode::section(
+                            id.clone(),
+                            "Semantic Models",
+                            ConnectionManagementNodeKind::SemanticModelRoot,
+                        ));
+                        id
+                    })
+                    .clone();
+                (id, "semantic-model-")
             } else {
                 (root_id.clone(), "")
             };
@@ -295,7 +313,7 @@ impl ConnectionManagementTree {
             // connection files under its file or folder name.
             let default_database = if is_file {
                 last_path_segment(&profile.server)
-            } else if is_kusto || profile.database_type.is_cloud_warehouse() {
+            } else if is_kusto || is_model || profile.database_type.is_cloud_warehouse() {
                 profile.server.as_str()
             } else {
                 "master"

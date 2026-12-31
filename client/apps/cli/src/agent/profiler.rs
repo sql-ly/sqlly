@@ -496,6 +496,10 @@ fn profile(
             "the profiler reads SQL Server Extended Events; this connection is another engine",
         ));
     }
+    if let Err(refusal) = super::connections::refuse_unknown_group(&store, &profile) {
+        // Watching a session that runs is still possible.
+        eprintln!("note: {}", refusal.body.message);
+    }
     let (production, select_only) = inherited_safety(&store, &profile);
     Ok((production, select_only, profile))
 }

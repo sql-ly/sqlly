@@ -3,7 +3,7 @@ use sqlly_core::{AuthenticationType, DatabaseType};
 /// Engines the desktop app can connect to with its bundled native drivers. The
 /// first thirteen are first-party; the rest are wire-compatible labels grouped
 /// by family (see `DatabaseType::compatible_with`).
-pub const SELECTABLE_ENGINES: [DatabaseType; 38] = [
+pub const SELECTABLE_ENGINES: [DatabaseType; 39] = [
     DatabaseType::SqlServer,
     DatabaseType::AzureSqlDatabase,
     DatabaseType::Postgres,
@@ -17,6 +17,7 @@ pub const SELECTABLE_ENGINES: [DatabaseType; 38] = [
     DatabaseType::ClickHouse,
     DatabaseType::Oracle,
     DatabaseType::Kusto,
+    DatabaseType::AnalysisServices,
     DatabaseType::Redis,
     DatabaseType::Snowflake,
     DatabaseType::BigQuery,
@@ -179,6 +180,7 @@ pub fn default_port(engine: DatabaseType) -> u16 {
         | DatabaseType::LanceDb => 0,
         // The cluster URI carries the address; HTTPS is implied.
         DatabaseType::Kusto
+        | DatabaseType::AnalysisServices
         | DatabaseType::Snowflake
         | DatabaseType::BigQuery
         | DatabaseType::Databricks => 443,
@@ -273,10 +275,10 @@ pub fn lance_location_hint() -> String {
     crate::localization::text("lance.cloud_form.location_hint")
 }
 
-/// Engines addressed by a cluster URI (Azure Data Explorer): the Server
-/// field holds `https://<cluster>` and there is no separate port.
+/// Engines addressed by a whole web address, with no separate port: an Azure
+/// Data Explorer cluster URI, or a semantic model's workspace or endpoint.
 pub fn uses_cluster_uri(engine: DatabaseType) -> bool {
-    engine.is_kql()
+    engine.is_kql() || engine.is_dax()
 }
 
 /// The shape of an Azure Data Explorer cluster URI, quoted in the invalid
@@ -290,6 +292,8 @@ pub fn server_placeholder(engine: DatabaseType) -> &'static str {
         "/path/to/dataset.lance"
     } else if engine == DatabaseType::LanceDb {
         "/path/to/lancedb"
+    } else if engine.is_dax() {
+        "powerbi://api.powerbi.com/v1.0/myorg/My%20Workspace"
     } else if uses_cluster_uri(engine) {
         "https://mycluster.westeurope.kusto.windows.net"
     } else if engine == DatabaseType::ClickHouse {
@@ -339,7 +343,10 @@ pub fn offers_all_databases(engine: DatabaseType) -> bool {
 /// without a password) and ClickHouse (a blank user signs in as `default`).
 /// The SQL Server, PostgreSQL, MySQL and Oracle protocols all need a user.
 pub fn user_name_optional(engine: DatabaseType) -> bool {
-    is_file_engine(engine) || engine.is_command_engine() || engine == DatabaseType::ClickHouse
+    is_file_engine(engine)
+        || engine.is_command_engine()
+        || engine.is_dax()
+        || engine == DatabaseType::ClickHouse
 }
 
 /// Placeholder for the SQL Login user field: says the field may be left
@@ -369,6 +376,7 @@ pub fn database_placeholder(engine: DatabaseType) -> String {
     crate::localization::text(match engine {
         DatabaseType::Oracle => "connections.editor.oracle_database_placeholder",
         DatabaseType::Kusto => "connections.editor.kusto_database_placeholder",
+        DatabaseType::AnalysisServices => "semantic_model.form.model_placeholder",
         DatabaseType::BigQuery => "warehouse.form.project_placeholder",
         DatabaseType::Databricks => "warehouse.form.catalog_placeholder",
         _ => "connections.editor.optional_database_placeholder",
@@ -379,7 +387,7 @@ pub fn database_placeholder(engine: DatabaseType) -> String {
 /// engine that field only ever holds an access token, so it does not say
 /// "password"; elsewhere it is the calling form's own `generic` wording.
 pub fn secret_placeholder_key(engine: DatabaseType, generic: &'static str) -> &'static str {
-    if uses_cluster_uri(engine) {
+    if engine.is_kql() {
         "connections.editor.kusto_token_placeholder"
     } else {
         generic
@@ -394,9 +402,14 @@ pub const KUSTO_PASTE_PLACEHOLDER: &str = "https://dataexplorer.azure.com/cluste
 /// [`GENERIC_PASTE_PLACEHOLDER`] for ClickHouse Cloud and self-hosted HTTP endpoints.
 pub const CLICKHOUSE_PASTE_PLACEHOLDER: &str = "https://default:password@service.region.clickhouse.cloud:8443/default  ·  clickhouse://host:8123/default";
 
+/// [`GENERIC_PASTE_PLACEHOLDER`] for a semantic model.
+pub const SEMANTIC_MODEL_PASTE_PLACEHOLDER: &str = "Data Source=powerbi://api.powerbi.com/v1.0/myorg/Workspace;Initial Catalog=Model  ·  https://app.powerbi.com/groups/…/datasets/…";
+
 /// Example text in the Paste field for `engine`.
 pub fn paste_placeholder(engine: DatabaseType) -> &'static str {
-    if uses_cluster_uri(engine) {
+    if engine.is_dax() {
+        SEMANTIC_MODEL_PASTE_PLACEHOLDER
+    } else if uses_cluster_uri(engine) {
         KUSTO_PASTE_PLACEHOLDER
     } else if engine == DatabaseType::ClickHouse {
         CLICKHOUSE_PASTE_PLACEHOLDER
@@ -516,6 +529,7 @@ pub fn authentication_supported(engine: DatabaseType, auth: &AuthenticationType)
                 | DatabaseType::AzureSqlDatabase
                 | DatabaseType::Redis
                 | DatabaseType::Kusto
+                | DatabaseType::AnalysisServices
         ),
         // AWS IAM: RDS/Aurora (PostgreSQL, MySQL) and ElastiCache / MemoryDB
         // (Redis). Google IAM: Cloud SQL only.
@@ -558,77 +572,27 @@ pub fn port_after_engine_change(
     }
 }
 
-/// An Azure Data Explorer web UI link
-/// (`https://dataexplorer.azure.com/clusters/help/databases/Samples`) turned
-/// into the cluster URI it points at, with the database as its path
-/// (`https://help.kusto.windows.net/Samples`), so the paste parser fills
-/// Cluster URI and Database. `None` for anything else.
+/// A Kusto link (`https://dataexplorer.azure.com/clusters/help/databases/Samples`,
+/// or a cluster address with a query) turned into the cluster URI it points
+/// at, with the database as its path (`https://help.kusto.windows.net/Samples`),
+/// so the paste parser fills Cluster URI and Database. `None` for anything
+/// else; the link's query is not part of a connection.
 pub fn adx_web_url_to_cluster_uri(raw: &str) -> Option<String> {
-    let text = raw.trim();
-    let lower = text.to_ascii_lowercase();
-    let prefix = [
-        "https://dataexplorer.azure.com/",
-        "http://dataexplorer.azure.com/",
-    ]
-    .into_iter()
-    .find(|p| lower.starts_with(p))?;
-    let rest = &text[prefix.len()..];
-    let rest = rest.split(['?', '#']).next().unwrap_or_default();
-    let mut parts = rest.split('/').filter(|p| !p.is_empty());
-    if !parts.next()?.eq_ignore_ascii_case("clusters") {
+    // Without its query, which may be damaged and is not needed here.
+    let address = raw.split(['?', '#']).next()?;
+    let link = sqlly_services::kusto_link::parse(address)?.ok()?;
+    if address == raw && sqlly_core::KustoEndpoint::parse(raw).is_ok() {
         return None;
     }
-    let cluster = percent_decode_uri_part(parts.next()?);
-    let database = match (parts.next(), parts.next()) {
-        (Some(word), Some(db)) if word.eq_ignore_ascii_case("databases") => {
-            Some(percent_decode_uri_part(db))
-        }
-        _ => None,
-    };
-    let host = cluster
-        .split_once("://")
-        .map_or(cluster.as_str(), |(_, after)| after)
-        .split('/')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    if host.is_empty() {
-        return None;
+    let mut uri = url::Url::parse(&link.cluster_uri).ok()?;
+    // The path of an Azure Monitor address names a resource, so a database
+    // cannot follow it.
+    let monitor = sqlly_core::KustoEndpoint::parse(&link.cluster_uri)
+        .is_ok_and(|endpoint| endpoint.monitor.is_some());
+    if let Some(database) = link.database.as_ref().filter(|_| !monitor) {
+        uri.path_segments_mut().ok()?.push(database);
     }
-    // The web UI's short names (`help`, `mycluster.westeurope`) live under
-    // the public cloud's domain.
-    let host = if sqlly_core::is_kusto_host(&host) {
-        host
-    } else {
-        format!("{host}.kusto.windows.net")
-    };
-    Some(match database.filter(|d| !d.is_empty()) {
-        Some(database) => format!("https://{host}/{database}"),
-        None => format!("https://{host}"),
-    })
-}
-
-/// The `%XX` escapes the web UI writes into a cluster segment (`https%3A%2F%2F…`).
-fn percent_decode_uri_part(part: &str) -> String {
-    let bytes = part.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Some(byte) = std::str::from_utf8(&bytes[i + 1..i + 3])
-                .ok()
-                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-        {
-            out.push(byte);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).unwrap_or_else(|_| part.to_string())
+    Some(uri.as_str().trim_end_matches('/').to_string())
 }
 
 /// The name a new connection gets when Name is left blank, shown as the Name
@@ -649,7 +613,9 @@ pub fn suggested_connection_name(
         let file = server.rsplit(['/', '\\']).next().unwrap_or(server);
         return (!file.is_empty()).then(|| file.to_string());
     }
-    let host = if uses_cluster_uri(engine) {
+    let host = if engine.is_dax() {
+        crate::semantic_model::form::place(server)?
+    } else if uses_cluster_uri(engine) {
         // `https://help.kusto.windows.net/Samples` → `help`.
         let after_scheme = server.split_once("://").map_or(server, |(_, h)| h);
         let host = after_scheme
@@ -723,6 +689,13 @@ mod tests {
         assert_eq!(
             adx_web_url_to_cluster_uri("https://help.kusto.windows.net"),
             None
+        );
+        assert_eq!(
+            adx_web_url_to_cluster_uri(
+                "https://help.kusto.windows.net/Samples?web=0&query=StormEvents"
+            )
+            .as_deref(),
+            Some("https://help.kusto.windows.net/Samples")
         );
         assert_eq!(
             adx_web_url_to_cluster_uri("https://dataexplorer.azure.com/"),

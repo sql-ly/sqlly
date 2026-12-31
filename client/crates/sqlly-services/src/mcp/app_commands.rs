@@ -33,8 +33,14 @@ pub const APP_COMMANDS: &[(&str, &str)] = &[
     ("tools.extendedEvents", "Open Extended Events"),
     ("tools.fabricStudio", "Open Fabric Studio"),
     ("tools.reportServers", "Open Report Servers"),
+    ("tools.modelExplorer", "Open the Model Explorer"),
     ("tools.sqlToKql", "Open the SQL to KQL translator"),
     ("kusto.extentXray", "Open Extent X-ray"),
+    ("kusto.studio", "Open Kusto Studio"),
+    (
+        "kusto.connectionDetails",
+        "Show which cluster and account the Kusto connection uses",
+    ),
     ("tools.redisProfiler", "Open the Redis profiler"),
     (
         "tools.redisMemoryAnalyzer",

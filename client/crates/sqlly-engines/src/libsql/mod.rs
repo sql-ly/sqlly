@@ -237,8 +237,15 @@ fn transport_error(client: &LibSqlClient, error: reqwest::Error) -> StudioError 
             client.pipeline_url
         ));
     }
-    if error.is_connect() || error.is_request() {
+    // Only this one proves that nothing was sent.
+    if error.is_connect() {
         return StudioError::Connection(format!("cannot reach {}: {error}", client.pipeline_url));
+    }
+    if error.is_request() {
+        return StudioError::Connection(format!(
+            "lost the connection to {}: {error}",
+            client.pipeline_url
+        ));
     }
     StudioError::QueryExecution(format!("libSQL response ended early: {error}"))
 }

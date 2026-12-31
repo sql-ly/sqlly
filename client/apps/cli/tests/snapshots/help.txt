@@ -8,6 +8,7 @@ Commands:
   ssrs             Report servers (SSRS and Power BI Report Server): inventory, impact, export, copy, import and deploy
   ingest           Run a Lance ingestion pipeline config (dry run unless --write)
   lance            Inspect, search, explain, and compact Lance datasets and LanceDB directories
+  kusto            Query, inspect, check and format against Azure Data Explorer and Fabric Eventhouse
   retrieval        Replay retrieval suites, import qrels, inspect RAG traces and validate retrieval projects
   schema           Inspect schema objects on a saved connection
   context          Export LLM-ready schema context from the cached catalog

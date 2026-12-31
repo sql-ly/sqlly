@@ -46,6 +46,16 @@ fn main() {
             println!("cargo:rustc-link-arg-bins=-Wl,--stack,8388608");
         }
     }
+    // macOS maps its system libraries 2 GB above where a program loads. With
+    // the debug map (over 800 MB) the debug unit test binary is larger than
+    // that, and dyld ends it with "Library not loaded" before the first test.
+    // Without the map, backtraces keep function names but lose line numbers.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+        && std::env::var("PROFILE").as_deref() == Ok("debug")
+    {
+        println!("cargo:rustc-link-arg=-Wl,-S");
+    }
+
     // Mac App Store edition: compile the StoreKit / bookmark glue.
     if std::env::var_os("CARGO_FEATURE_APP_STORE").is_some()
         && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")

@@ -255,6 +255,60 @@ pub fn collect_objects_sql(database_type: DatabaseType, database: &str) -> Resul
     }
 }
 
+/// [`collect_objects_sql`] for a connection. On a Fabric warehouse the table
+/// signature also holds precision and scale: a narrower `decimal` or a
+/// shorter `datetime2` would lose data without showing up as a difference.
+pub(crate) fn collect_objects_sql_for(
+    profile: &sqlly_core::ConnectionProfile,
+    database: &str,
+) -> Result<String, String> {
+    let sql = collect_objects_sql(profile.database_type, database)?;
+    Ok(if sqlly_services::fabric_host::is_warehouse(profile) {
+        sql.replacen(
+            "c.max_length, ') '",
+            "c.max_length, ',', c.precision, ',', c.scale, ') '",
+            1,
+        )
+    } else {
+        sql
+    })
+}
+
+/// Compare precision and scale only when both sides have them. A snapshot
+/// saved before they were collected, or a SQL Server on the other side, has
+/// only the length, and every table would show as changed.
+fn align_table_signatures(
+    source: &mut [SchemaObject],
+    target: &mut [SchemaObject],
+    source_type: DatabaseType,
+    target_type: DatabaseType,
+) {
+    static PRECISE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\((-?\d+),\d+,\d+\) (NULL|NOT NULL)").expect("valid pattern")
+    });
+    if [source_type, target_type]
+        .iter()
+        .any(|side| side.connection_kind() != ConnectionKind::Tds)
+    {
+        return;
+    }
+    let precise = |objects: &[SchemaObject]| {
+        objects
+            .iter()
+            .any(|object| object.kind == "TABLE" && PRECISE.is_match(&object.definition))
+    };
+    let longer = match (precise(source), precise(target)) {
+        (true, false) => source,
+        (false, true) => target,
+        _ => return,
+    };
+    for table in longer.iter_mut().filter(|object| object.kind == "TABLE") {
+        table.definition = PRECISE
+            .replace_all(&table.definition, "($1) $2")
+            .into_owned();
+    }
+}
+
 pub(crate) fn database_list_sql(database_type: DatabaseType) -> Option<&'static str> {
     match database_type.connection_kind() {
         ConnectionKind::Tds => {
@@ -866,9 +920,15 @@ impl SchemaComparePane {
         &mut self,
         source_type: DatabaseType,
         target_type: DatabaseType,
-        target_objects: Vec<SchemaObject>,
+        mut target_objects: Vec<SchemaObject>,
         cx: &mut gpui::Context<Self>,
     ) {
+        align_table_signatures(
+            &mut self.source_objects,
+            &mut target_objects,
+            source_type,
+            target_type,
+        );
         align_single_database_names(
             &mut self.source_objects,
             &target_objects,
@@ -1087,7 +1147,7 @@ impl SchemaComparePane {
                 mut profile,
                 database,
             } => {
-                let sql = collect_objects_sql(profile.database_type, &database)?;
+                let sql = collect_objects_sql_for(&profile, &database)?;
                 profile.database = Some(database);
                 let services = self.router.services_for(&profile);
                 let context = Box::new(ToolDialogContext::new(*profile, services));
@@ -1869,6 +1929,40 @@ mod tests {
             kind: kind.to_string(),
             definition: def.to_string(),
         }
+    }
+
+    #[test]
+    fn a_warehouse_signature_holds_precision_and_scale() {
+        let mut profile = sqlly_core::ConnectionProfile::azure_sql_entra_browser(
+            "w",
+            "x.datawarehouse.fabric.microsoft.com",
+            "Sales",
+        );
+        let sql = collect_objects_sql_for(&profile, "Sales").unwrap();
+        assert!(sql.contains("c.precision, ',', c.scale"), "{sql}");
+        profile.server = "x.database.windows.net".into();
+        let sql = collect_objects_sql_for(&profile, "Sales").unwrap();
+        assert!(!sql.contains("c.precision"), "{sql}");
+    }
+
+    #[test]
+    fn precision_and_scale_count_only_when_both_sides_have_them() {
+        let db = DatabaseType::SqlServer;
+        let differences = |source: &str, target: &str| {
+            let mut source = [obj("dbo", "Orders", "TABLE", source)];
+            let mut target = [obj("dbo", "Orders", "TABLE", target)];
+            align_table_signatures(&mut source, &mut target, db, db);
+            compare_objects(&source, &target, db, db).len()
+        };
+        let old = "Id int(4) NOT NULL, Price decimal(9) NULL, Note varchar(-1) NULL";
+        let new = "Id int(4,10,0) NOT NULL, Price decimal(9,18,2) NULL, Note varchar(-1,0,0) NULL";
+        assert_eq!(differences(old, new), 0);
+        assert_eq!(differences(new, old), 0);
+        assert_eq!(differences(new, new), 0);
+        let other_scale = new.replace("18,2", "18,4");
+        assert_eq!(differences(new, &other_scale), 1);
+        let other_length = old.replace("decimal(9)", "decimal(5)");
+        assert_eq!(differences(&other_length, new), 1);
     }
 
     #[test]

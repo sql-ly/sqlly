@@ -17,6 +17,7 @@ pub mod bigquery;
 mod bypass_tests;
 mod classify;
 pub mod databricks;
+pub mod dax;
 pub mod kusto;
 mod outside;
 mod plain_write;
@@ -32,8 +33,8 @@ mod statistics;
 
 pub use batch_lead::{BatchLeadViolation, tsql_batch_lead_violation};
 pub use classify::{
-    BlockedSpan, DangerousArtifact, SafetyClassification, StatementKindHint, changes_schema_for,
-    classify_select_only, classify_select_only_for, find_dangerous_artifact,
+    BlockedSpan, DangerousArtifact, SafetyClassification, StatementKindHint, acts_beyond_session,
+    changes_schema_for, classify_select_only, classify_select_only_for, find_dangerous_artifact,
     find_dangerous_artifact_for, is_session_set_batch, is_single_statement_for,
     statement_kind_hint, statement_kind_hint_for,
 };

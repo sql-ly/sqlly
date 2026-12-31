@@ -20,6 +20,7 @@
 //! - [`feedback`]: what an IntelliSense report from a Kusto tab records.
 //! - [`error_fix`]: Kusto service errors mapped to a source range with quick fixes.
 
+mod actions;
 mod analysis;
 mod complete;
 mod diagnostics;
@@ -27,11 +28,15 @@ pub mod error_fix;
 pub mod feedback;
 mod hover;
 mod model;
+mod rules;
 mod schema;
+mod symbols;
 mod syntax;
+mod tsql;
 pub mod values;
 mod vocabulary;
 
+pub use actions::{KqlCodeAction, KqlCodeActionKind, code_actions};
 pub use analysis::{
     ColumnOrigin, CursorContext, ExprSlot, LetBinding, Scope, ScopeColumn, Slot, ValueSlot,
     cursor_context,
@@ -50,6 +55,10 @@ pub use feedback::{FeedbackLanguage, KqlCaptureInput, KqlFeedbackContext};
 pub use hover::{KqlHover, hover_at, signature_help_at};
 pub use model::schema_from_model;
 pub use schema::{DynamicPaths, KqlColumn, KqlEntityKind, KqlSchema, KqlTable, KqlType};
+pub use symbols::{
+    KqlDefinition, KqlReference, KqlReferences, KqlSymbol, KqlSymbolKind, RenameRefusal,
+    definition_at, references_at, rename_edits, symbol_at,
+};
 pub use syntax::{KqlLineState, KqlToken, KqlTokenKind, classify_line, line_states};
 pub use values::{
     KqlValueCatalog, KqlValueRequest, REQUEST_DEBOUNCE_MS, SAMPLE_ROWS, SAMPLE_TIMEOUT_SECS,
@@ -77,10 +86,38 @@ pub fn mask_sqlly_directives(text: &str) -> std::borrow::Cow<'_, str> {
     sqlly_lang::kql::directives::normalize(text)
 }
 
+/// `text` for the KQL analysis: [`mask_sqlly_directives`], with queries
+/// written in T-SQL (see [`sqlly_lang::kql::request::is_tsql`]) blanked out,
+/// so none of the KQL rules read them. Byte offsets still hold.
+pub fn kql_text(text: &str) -> std::borrow::Cow<'_, str> {
+    let masked = mask_sqlly_directives(text);
+    if !masked.lines().any(|line| line.trim() == "--") {
+        return masked;
+    }
+    let mut out: Option<String> = None;
+    for (start, end) in query_ranges(&masked) {
+        if !sqlly_lang::kql::request::is_tsql(&text[start..end]) {
+            continue;
+        }
+        let blank: String = masked[start..end]
+            .bytes()
+            .map(|b| if b == b'\n' { '\n' } else { ' ' })
+            .collect();
+        out.get_or_insert_with(|| masked.to_string())
+            .replace_range(start..end, &blank);
+    }
+    out.map_or(masked, std::borrow::Cow::Owned)
+}
+
+/// The queries of a script as Run Statement runs them: like
+/// [`query_blocks`], but blocks that only make sense together (a `let` and
+/// the query after it, a pipeline with a gap in it) are one.
+pub use sqlly_lang::kql::queries::{query_range_at, query_ranges};
+
 /// The byte range of the statement around `cursor` (from its first token to
 /// the `;` that ends it), for Run Statement and the statement highlight.
 pub fn statement_range_at(text: &str, cursor: usize) -> Option<(usize, usize)> {
-    let text = &*mask_sqlly_directives(text);
+    let text = &*kql_text(text);
     let p = analysis::parsed(text);
     let st = p
         .statements

@@ -17,6 +17,16 @@ pub(crate) struct PendingDatabaseRename {
     pub disconnect_others: bool,
 }
 
+/// A rename and the run that carries it out. It holds for that run alone.
+#[derive(Clone, Debug)]
+pub(crate) struct RenameRun {
+    rename: PendingDatabaseRename,
+    tab_id: String,
+    sql: String,
+    /// The run in the tab's results, once it has begun.
+    run: Option<u64>,
+}
+
 /// The new database name for something bound to (`profile_id`, `database`),
 /// or `None` when the rename does not concern it.
 pub(crate) fn renamed_database(
@@ -44,10 +54,79 @@ pub(crate) fn in_use_retry_offer(
 }
 
 impl AppView {
+    /// Runs `sql`, which carries out `rename`, in the tab at `tab_idx`.
+    pub(super) fn run_database_rename(
+        &mut self,
+        tab_idx: usize,
+        rename: PendingDatabaseRename,
+        sql: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab_id) = self.tabs.get(tab_idx).map(|tab| tab.id.clone()) else {
+            return;
+        };
+        self.pending_database_rename = Some(RenameRun {
+            rename,
+            tab_id: tab_id.clone(),
+            sql,
+            run: None,
+        });
+        let refused = self.execute_or_refusal(tab_idx, execute::ExecuteOrigin::UserRun, cx);
+        let results = self.tabs.get(tab_idx).map(|tab| tab.results.clone());
+        let goes_on = results.is_some_and(|results| self.is_under_way(tab_idx, &results, cx));
+        if refused.is_some() && !goes_on {
+            self.forget_database_rename(&tab_id);
+        }
+    }
+
+    /// What was to run in this tab is not run.
+    pub(super) fn forget_database_rename(&mut self, tab_id: &str) {
+        self.pending_database_rename
+            .take_if(|pending| pending.tab_id == tab_id);
+    }
+
+    /// Whether the run that starts in this tab is a rename. Its text is sent as
+    /// it was written, so that it is known again.
+    pub(super) fn is_database_rename(&self, tab_idx: usize) -> bool {
+        let tab_id = self.tabs.get(tab_idx).map(|tab| &tab.id);
+        let pending = self.pending_database_rename.as_ref();
+        pending.is_some_and(|pending| Some(&pending.tab_id) == tab_id && pending.run.is_none())
+    }
+
+    /// `sql` passed every question in this tab. Only the rename itself, on its
+    /// own server, keeps the rename.
+    pub(super) fn keep_database_rename_for(&mut self, tab_id: &str, sql: &str, server: uuid::Uuid) {
+        let text = |sql: &str| sql.trim().trim_end_matches(';').trim_end().to_string();
+        self.pending_database_rename.take_if(|pending| {
+            pending.tab_id == tab_id
+                && (pending.rename.server_id != server || text(&pending.sql) != text(sql))
+        });
+    }
+
+    pub(super) fn database_rename_begins(&mut self, tab_idx: usize, run: u64) {
+        let tab_id = self.tabs.get(tab_idx).map(|tab| &tab.id);
+        if let Some(pending) = self.pending_database_rename.as_mut()
+            && Some(&pending.tab_id) == tab_id
+        {
+            pending.run = Some(run);
+        }
+    }
+
+    /// The rename that this run carried out, which has ended now.
+    pub(super) fn take_database_rename(
+        &mut self,
+        tab_id: &str,
+        run: u64,
+    ) -> Option<PendingDatabaseRename> {
+        self.pending_database_rename
+            .take_if(|pending| pending.tab_id == tab_id && pending.run == Some(run))
+            .map(|pending| pending.rename)
+    }
+
     /// A rename run failed: drop the bookkeeping, and when the database was
     /// only in use, queue the retry offer for the next render.
-    pub(super) fn fail_pending_database_rename(&mut self, error: &str) {
-        if let Some(rename) = self.pending_database_rename.take() {
+    pub(super) fn fail_pending_database_rename(&mut self, tab_id: &str, run: u64, error: &str) {
+        if let Some(rename) = self.take_database_rename(tab_id, run) {
             self.pending_rename_retry = in_use_retry_offer(rename, error);
         }
     }
@@ -116,6 +195,13 @@ impl AppView {
         {
             profile.database = Some(new_name);
         }
+        self.ai_panel.update(cx, |panel, _| {
+            if let Some(on) = panel.run_profile()
+                && let Some(new_name) = renamed_database(rename, on.id.0, on.database.as_deref())
+            {
+                panel.database_was_renamed(new_name);
+            }
+        });
         let store = ConnectionStore::global();
         if let Some(mut saved) = store.get(rename.server_id)
             && let Some(new_name) = renamed_database(rename, saved.id.0, saved.database.as_deref())

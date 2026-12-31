@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use sqlly_core::{ConnectionProfile, StudioError, StudioResult};
 
-use super::client::{TdsClient, Wire, connect_to};
+use super::client::{ColdStart, TdsClient, Wire, connect_to};
 use crate::ssh::DialPoint;
 
 /// How long the side connection may take to log in. After that no KILL is
@@ -209,7 +209,7 @@ impl TdsCancelHandle {
                 return Err(not_sent("the server did not say which session this is"));
             }
         };
-        let login = connect_to(&self.dial, &self.profile);
+        let login = connect_to(&self.dial, &self.profile, ColdStart::GiveUp);
         let mut side = tokio::time::timeout(LOGIN_LIMIT, login)
             .await
             .map_err(|_| gave_up("log in"))??;

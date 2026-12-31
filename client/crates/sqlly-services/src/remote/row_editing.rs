@@ -10,7 +10,9 @@
 //! [`UnavailableRowEditingService`] remains for bundles with no established
 //! session (`unavailable_services`).
 
+use crate::query::RunFailure;
 use crate::remote::engine::{RemoteEngine, decode_report_json, engine_connection_json};
+use crate::row_editing::errors::save_unsure;
 use crate::row_editing::{
     BatchOutcome, BatchRequest, ColumnExpression, DeleteRowOutcome, DeleteRowRequest,
     FkLabelRequest, FkLabelResult, FkSearchRequest, FkSearchResult, InsertRowOutcome,
@@ -21,10 +23,77 @@ use crate::row_editing::{
 use async_trait::async_trait;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use sqlly_core::{CellValue, ConnectionProfile, StudioError, StudioResult};
+use sqlly_core::{CellValue, ConnectionKind, ConnectionProfile, StudioError, StudioResult};
 use sqlly_remote::engine_protocol::{
     FRAME_TAG_ROW_EDIT_REPORT, FramedTransport, REQUEST_TAG_ROW_EDIT,
 };
+
+/// One op as the engine reads it.
+struct EncodedRequest {
+    connection: String,
+    op: &'static str,
+    payload: String,
+}
+
+impl EncodedRequest {
+    fn body(&self, id: &str) -> Vec<u8> {
+        sqlly_remote::engine_protocol::layouts::request_header(id)
+            .string(&self.connection)
+            .string(self.op)
+            .string(&self.payload)
+            .done()
+    }
+}
+
+fn encode_request(
+    profile: &ConnectionProfile,
+    op: &'static str,
+    request: &impl Serialize,
+) -> StudioResult<EncodedRequest> {
+    let payload = serde_json::to_string(request)
+        .map_err(|e| StudioError::InvalidInput(format!("encode row_edit {op} request: {e}")))?;
+    Ok(EncodedRequest {
+        connection: engine_connection_json(profile)?,
+        op,
+        payload,
+    })
+}
+
+fn decode_outcome<Out: DeserializeOwned>(op: &str, body: &[u8]) -> StudioResult<Out> {
+    let json = decode_report_json(body)?;
+    serde_json::from_str(&json)
+        .map_err(|e| StudioError::Connection(format!("decode row_edit {op} outcome: {e}")))
+}
+
+/// Whether the text of a failed write proves that nothing was saved.
+fn was_refused(op: &str, error: &StudioError, engine: ConnectionKind) -> bool {
+    let StudioError::Connection(text) = error else {
+        // Not supported there.
+        return true;
+    };
+    let text = text
+        .strip_prefix(&format!("row_edit {op}: "))
+        .unwrap_or(text);
+    if text.contains("so it was rolled back") {
+        return true;
+    }
+    let Some(text) = text.strip_prefix("Query execution error: ") else {
+        return false;
+    };
+    // An error of SQL Server that leaves the connection open.
+    let class = text.strip_prefix("Token error: ").and_then(|text| {
+        text.rsplit_once(", class: ")?
+            .1
+            .strip_suffix(')')?
+            .parse::<u8>()
+            .ok()
+    });
+    if engine == ConnectionKind::Tds {
+        return class.is_some_and(|class| class < 20);
+    }
+    let error = StudioError::QueryExecution(text.into());
+    RunFailure::of(&error, engine) == RunFailure::Answered
+}
 
 /// Engine-backed [`RowEditingService`] for relay sessions.
 pub struct RemoteRowEditingService<T> {
@@ -44,22 +113,44 @@ impl<T: FramedTransport + 'static> RemoteRowEditingService<T> {
         op: &'static str,
         request: &Req,
     ) -> StudioResult<Out> {
-        let conn = engine_connection_json(profile)?;
-        let payload = serde_json::to_string(request)
-            .map_err(|e| StudioError::InvalidInput(format!("encode row_edit {op} request: {e}")))?;
+        let request = encode_request(profile, op, request)?;
         let body = self
             .engine
             .report_request(REQUEST_TAG_ROW_EDIT, FRAME_TAG_ROW_EDIT_REPORT, |id| {
-                sqlly_remote::engine_protocol::layouts::request_header(id)
-                    .string(&conn)
-                    .string(op)
-                    .string(&payload)
-                    .done()
+                request.body(id)
             })
             .await?;
-        let json = decode_report_json(&body)?;
-        serde_json::from_str(&json)
-            .map_err(|e| StudioError::Connection(format!("decode row_edit {op} outcome: {e}")))
+        decode_outcome(op, &body)
+    }
+
+    /// [`Self::op`] for a write. The error says whether the changes may be
+    /// saved, also when the bridge is gone before it has answered.
+    async fn write<Req: Serialize, Out: DeserializeOwned>(
+        &self,
+        profile: &ConnectionProfile,
+        op: &'static str,
+        request: &Req,
+    ) -> StudioResult<Out> {
+        let request = encode_request(profile, op, request)?;
+        let report =
+            self.engine
+                .report_or_failure(REQUEST_TAG_ROW_EDIT, FRAME_TAG_ROW_EDIT_REPORT, |id| {
+                    request.body(id)
+                });
+        let body = report.await.map_err(|failure| {
+            // An older bridge does not tell the two apart.
+            let tells = self
+                .engine
+                .supports(sqlly_remote::engine_protocol::CAPABILITY_ROW_EDIT_UNSURE_SAVES);
+            let kind = profile.database_type.connection_kind();
+            let refused = || tells || was_refused(op, &failure.error, kind);
+            if failure.maybe_done || !refused() {
+                save_unsure(&failure.error)
+            } else {
+                failure.error
+            }
+        })?;
+        decode_outcome(op, &body).map_err(|error| save_unsure(&error))
     }
 
     /// Refuse, before anything is sent, a write carrying an expression the
@@ -147,7 +238,7 @@ impl<T: FramedTransport + 'static> RowEditingService for RemoteRowEditingService
         request: UpdateRowRequest,
     ) -> StudioResult<UpdateRowOutcome> {
         self.check_expressions(&request.expressions)?;
-        self.op(profile, "update_row", &request).await
+        self.write(profile, "update_row", &request).await
     }
 
     async fn fk_search(
@@ -190,7 +281,7 @@ impl<T: FramedTransport + 'static> RowEditingService for RemoteRowEditingService
         request: InsertRowRequest,
     ) -> StudioResult<InsertRowOutcome> {
         self.check_expressions(&request.expressions)?;
-        self.op(profile, "insert_row", &request).await
+        self.write(profile, "insert_row", &request).await
     }
 
     async fn delete_row(
@@ -198,7 +289,7 @@ impl<T: FramedTransport + 'static> RowEditingService for RemoteRowEditingService
         profile: &ConnectionProfile,
         request: DeleteRowRequest,
     ) -> StudioResult<DeleteRowOutcome> {
-        self.op(profile, "delete_row", &request).await
+        self.write(profile, "delete_row", &request).await
     }
 
     async fn apply_batch(
@@ -218,7 +309,7 @@ impl<T: FramedTransport + 'static> RowEditingService for RemoteRowEditingService
                 StagedOp::Delete { .. } => {}
             }
         }
-        self.op(profile, "apply_batch", &request).await
+        self.write(profile, "apply_batch", &request).await
     }
 }
 

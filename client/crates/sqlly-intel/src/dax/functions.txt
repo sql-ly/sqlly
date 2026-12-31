@@ -1,0 +1,461 @@
+# name|category|parameters|summary. Names and parameters follow the DAX function reference on Microsoft Learn.
+ABS|Math and trig|number|Number without its sign.
+ACCRINTM|Financial|issue, maturity, rate, par, [basis]|Accrued interest of a security that pays at maturity.
+ACCRINT|Financial|issue, first_interest, settlement, rate, par, frequency, [basis], [calc_method]|Accrued interest of a security that pays periodically.
+ACOSH|Math and trig|number|Inverse hyperbolic cosine.
+ACOS|Math and trig|number|Angle whose cosine is the number, in radians.
+ACOTH|Math and trig|number|Inverse hyperbolic cotangent.
+ACOT|Math and trig|number|Angle whose cotangent is the number, in radians.
+ADDCOLUMNS|Table manipulation|table, name, expression, [name], [expression], ...|Table with extra calculated columns.
+ADDMISSINGITEMS|Table manipulation|[showAll_columnName], [showAll_columnName], ..., table, [groupBy_columnName], [filterTable], [groupBy_columnName], [filterTable], ...|Brings back rows SUMMARIZECOLUMNS left out for being blank.
+ALLCROSSFILTERED|Filter|table|Clears every filter that reaches a table, including those from related tables.
+ALLEXCEPT|Filter|table, column, [column], ...|Clears a table's filters except those on the columns you name.
+ALLNOBLANKROW|Filter|table or column, [column], [column], ...|Like ALL, without the blank row added for unmatched relationships.
+ALLSELECTED|Filter|[tableName or columnName], [columnName], [columnName], ...|Removes filters from inside the visual but keeps those chosen outside it.
+ALL|Filter|[table or column], [column], [column], ...|All rows of a table or all values of columns, ignoring filters.
+AMORDEGRC|Financial|cost, date_purchased, first_period, salvage, period, rate, [basis]|Depreciation for one accounting period, French degressive method.
+AMORLINC|Financial|cost, date_purchased, first_period, salvage, period, rate, [basis]|Depreciation for one accounting period, French linear method.
+AND|Logical|logical1, logical2|TRUE when both conditions are true.
+APPROXIMATEDISTINCTCOUNT|Aggregation|columnName|Estimates how many different values a column has, faster than an exact count on large DirectQuery sources.
+ASINH|Math and trig|number|Inverse hyperbolic sine.
+ASIN|Math and trig|number|Angle whose sine is the number, in radians.
+ATANH|Math and trig|number|Inverse hyperbolic tangent.
+ATAN|Math and trig|number|Angle whose tangent is the number, in radians.
+AVERAGEA|Aggregation|column|Average of a column, counting text as 0 and TRUE as 1.
+AVERAGEX|Aggregation|table, expression|Average of an expression worked out for each row of a table.
+AVERAGE|Aggregation|column|Average of the numbers in a column.
+BETA.DIST|Statistical|x, alpha, beta, cumulative, [A], [B]|Beta distribution.
+BETA.INV|Statistical|probability, alpha, beta, [A], [B]|Inverse of the beta distribution.
+BITAND|Logical|number, number|Bitwise AND of two numbers.
+BITLSHIFT|Logical|Number, Shift_Amount|Moves a number's bits to the left.
+BITOR|Logical|number, number|Bitwise OR of two numbers.
+BITRSHIFT|Logical|Number, Shift_Amount|Moves a number's bits to the right.
+BITXOR|Logical|number, number|Bitwise XOR of two numbers.
+BLANK|Other||The blank value.
+CALCULATETABLE|Filter|expression, [filter1], [filter2], ...|Works out a table expression with changed filters.
+CALCULATE|Filter|expression, [filter1], [filter2], ...|Works out an expression with changed filters.
+CALENDARAUTO|Date and time|[fiscal_year_end_month]|One-column table of dates covering every date in the model.
+CALENDAR|Date and time|start_date, end_date|One-column table of every date between two dates.
+CEILING|Math and trig|number, significance|Rounds up to a multiple of the significance.
+CHISQ.DIST.RT|Statistical|x, deg_freedom|Right tail of the chi-squared distribution.
+CHISQ.DIST|Statistical|x, deg_freedom, cumulative|Chi-squared distribution.
+CHISQ.INV.RT|Statistical|probability, deg_freedom|Inverse of the right-tailed chi-squared distribution.
+CHISQ.INV|Statistical|probability, deg_freedom|Inverse of the left-tailed chi-squared distribution.
+CLOSINGBALANCEMONTH|Time intelligence|expression, dates or calendar, [filter]|The expression on the last day of the month.
+CLOSINGBALANCEQUARTER|Time intelligence|expression, dates or calendar, [filter]|The expression on the last day of the quarter.
+CLOSINGBALANCEWEEK|Time intelligence|expression, calendar, [filter]|The expression on the last day of the week.
+CLOSINGBALANCEYEAR|Time intelligence|expression, dates or calendar, [filter], [year_end_date]|The expression on the last day of the year.
+COALESCE|Logical|expression, expression, [expression], ...|First expression that is not blank.
+COLUMNSTATISTICS|Information||Table of every column's minimum, maximum, distinct count and longest text.
+COMBINA|Statistical|number, number_chosen|Number of combinations with repeats.
+COMBINEVALUES|Text|delimiter, expression, expression, [expression], ...|Joins values into one text, for multi-column DirectQuery relationships.
+COMBIN|Statistical|number, number_chosen|Number of combinations without repeats.
+CONCATENATEX|Text|table, expression, [delimiter], [orderBy_expression], [order], ...|Joins an expression worked out for each row, with a separator.
+CONCATENATE|Text|text1, text2|Joins two texts.
+CONFIDENCE.NORM|Statistical|alpha, standard_dev, size|Confidence interval of a mean, normal distribution.
+CONFIDENCE.T|Statistical|alpha, standard_dev, size|Confidence interval of a mean, Student's t distribution.
+CONTAINSROW|Information|Table, Value, [Value], ...|TRUE when a table has a row with these values. IN is the short form.
+CONTAINSSTRINGEXACT|Information|within_text, find_text|TRUE when text holds other text, matching case.
+CONTAINSSTRING|Information|within_text, find_text|TRUE when text holds other text, ignoring case.
+CONTAINS|Information|table, columnName, value, [columnName], [value], ...|TRUE when a table has a row with these column values.
+CONVERT|Math and trig|Expression, Datatype|Changes a value to another data type.
+COSH|Math and trig|number|Hyperbolic cosine.
+COS|Math and trig|number|Cosine of an angle in radians.
+COTH|Math and trig|number|Hyperbolic cotangent.
+COT|Math and trig|number|Cotangent of an angle in radians.
+COUNTAX|Aggregation|table, expression|Number of rows where the expression is not blank, whatever its type.
+COUNTA|Aggregation|column|Number of rows where the column is not blank, whatever its type.
+COUNTBLANK|Aggregation|column|Number of blank values in a column.
+COUNTROWS|Aggregation|[table]|Number of rows in a table.
+COUNTX|Aggregation|table, expression|Number of rows where the expression gives a number, date or text.
+COUNT|Aggregation|column|Number of rows where the column is not blank.
+COUPDAYBS|Financial|settlement, maturity, frequency, [basis]|Days from the start of the coupon period to settlement.
+COUPDAYSNC|Financial|settlement, maturity, frequency, [basis]|Days from settlement to the next coupon.
+COUPDAYS|Financial|settlement, maturity, frequency, [basis]|Days in the coupon period that holds the settlement date.
+COUPNCD|Financial|settlement, maturity, frequency, [basis]|Next coupon date after settlement.
+COUPNUM|Financial|settlement, maturity, frequency, [basis]|Number of coupons between settlement and maturity.
+COUPPCD|Financial|settlement, maturity, frequency, [basis]|Last coupon date before settlement.
+CROSSFILTER|Relationship|columnName1, columnName2, direction|Sets which way a relationship filters, inside CALCULATE.
+CROSSJOIN|Table manipulation|table, table, [table], ...|Every combination of the rows of the tables.
+CUMIPMT|Financial|rate, nper, pv, start_period, end_period, type|Interest paid on a loan between two periods.
+CUMPRINC|Financial|rate, nper, pv, start_period, end_period, type|Principal paid on a loan between two periods.
+CURRENCY|Math and trig|value|Turns a value into a fixed decimal number.
+CURRENTGROUP|Table manipulation||Rows of the current group, inside GROUPBY.
+CUSTOMDATA|Information||The CustomData text from the connection string.
+DATATABLE|Table manipulation|column_name, data_type, ..., values|Table written out as constants.
+DATEADD|Time intelligence|dates or calendar, number_of_intervals, interval, [Extension], [Truncation]|Dates moved by a number of intervals.
+DATEDIFF|Date and time|Date1, Date2, Interval|Number of interval boundaries between two dates.
+DATESBETWEEN|Time intelligence|dates or calendar, StartDate, EndDate|Dates from a start to an end date.
+DATESINPERIOD|Time intelligence|dates or calendar, start_date, number_of_intervals, interval, [endbehavior]|Dates of a period counted from a start date.
+DATESMTD|Time intelligence|dates or calendar|Month to date.
+DATESQTD|Time intelligence|dates or calendar|Quarter to date.
+DATESWTD|Time intelligence|calendar|Week to date.
+DATESYTD|Time intelligence|dates or calendar, [year_end_date]|Year to date.
+DATEVALUE|Date and time|date_text|Turns a date written as text into a date.
+DATE|Date and time|year, month, day|Date from a year, month and day.
+DAY|Date and time|date|Day of the month, 1 to 31.
+DB|Financial|cost, salvage, life, period, [month]|Depreciation by the fixed-declining balance method.
+DDB|Financial|cost, salvage, life, period, [factor]|Depreciation by the double-declining balance method.
+DEGREES|Math and trig|angle|Radians to degrees.
+DETAILROWS|Table manipulation|[Measure]|Rows a measure's detail rows expression returns.
+DISC|Financial|settlement, maturity, pr, redemption, [basis]|Discount rate of a security.
+DISTINCTCOUNTNOBLANK|Aggregation|column|Number of different values in a column, leaving blank out.
+DISTINCTCOUNT|Aggregation|column|Number of different values in a column, counting blank as one.
+DISTINCT|Table manipulation|column or table|Different values of a column, or a table without repeated rows.
+DIVIDE|Math and trig|numerator, denominator, [alternateresult]|Divides, giving blank or the alternate when the bottom number is 0.
+DOLLARDE|Financial|fractional_dollar, fraction|Turns a price written as a fraction into a decimal.
+DOLLARFR|Financial|decimal_dollar, fraction|Turns a decimal price into a fraction.
+DURATION|Financial|settlement, maturity, coupon, yld, frequency, [basis]|Macauley duration of a security.
+EARLIER|Filter|column, number|Value of a column in an outer row context.
+EARLIEST|Filter|column|Value of a column in the outermost row context.
+EDATE|Date and time|start_date, months|Same day a number of months before or after a date.
+EFFECT|Financial|nominal_rate, npery|Effective annual rate from a nominal rate.
+ENDOFMONTH|Time intelligence|dates or calendar|Last date of the month.
+ENDOFQUARTER|Time intelligence|dates or calendar|Last date of the quarter.
+ENDOFWEEK|Time intelligence|calendar|Last date of the week.
+ENDOFYEAR|Time intelligence|dates or calendar, [year_end_date]|Last date of the year.
+EOMONTH|Date and time|start_date, months|Last day of the month a number of months before or after a date.
+ERROR|Other|text|Stops with an error message.
+EVALUATEANDLOG|Other|Value, [Label], [MaxRows]|Returns the value and writes it to the server's DAX evaluation log.
+EVEN|Math and trig|number|Rounds up to the next even whole number.
+EXACT|Text|text1, text2|TRUE when two texts are the same, matching case.
+EXCEPT|Table manipulation|tableExpression1, tableExpression2|Rows of the first table that are not in the second.
+EXPON.DIST|Statistical|x, lambda, cumulative|Exponential distribution.
+EXP|Math and trig|number|e raised to a power.
+EXTERNALMEASURE|Other|MeasureName, [Type], [Datasource]|Refers to a measure of a remote model.
+FACT|Math and trig|number|Factorial of a number.
+FALSE|Logical||The value FALSE.
+FILTERS|Table manipulation|columnName|Values applied directly as filters to a column.
+FILTER|Filter|table, filter|Rows of a table where a condition is true.
+FIND|Text|find_text, within_text, [start_num], [NotFoundValue]|Position of text inside other text, matching case.
+FIRSTDATE|Time intelligence|dates or calendar|First date in the current filter.
+FIRSTNONBLANKVALUE|Filter|column, expression|The expression at the first value of a column where it is not blank.
+FIRSTNONBLANK|Filter|column, expression|First value of a column where the expression is not blank.
+FIXED|Text|number, decimals, no_commas|Number as text with fixed decimals.
+FLOOR|Math and trig|number, significance|Rounds down to a multiple of the significance.
+FORMAT|Text|value, format_string, [locale_name]|Value as text in a format you choose.
+FV|Financial|rate, nper, pmt, [pv], [type]|Future value of an investment with constant payments.
+GCD|Math and trig|number1, number2|Greatest common divisor.
+GENERATEALL|Table manipulation|table1, table2|Like GENERATE, keeping rows with no match.
+GENERATESERIES|Table manipulation|startValue, endValue, [incrementValue]|One-column table of evenly spaced values.
+GENERATE|Table manipulation|table1, table2|Each row of the first table joined with a second table worked out for it.
+GEOMEANX|Statistical|table, expression|Geometric mean of an expression worked out for each row.
+GEOMEAN|Statistical|column|Geometric mean of a column.
+GROUPBY|Table manipulation|table, [groupBy_columnName], [groupBy_columnName], ..., [name], [expression], [name], [expression], ...|Groups a table; aggregate each group with CURRENTGROUP.
+HASONEFILTER|Information|columnName|TRUE when exactly one value of the column is filtered directly.
+HASONEVALUE|Information|columnName|TRUE when the filters leave exactly one value in the column.
+HOUR|Date and time|datetime|Hour of a time, 0 to 23.
+IF.EAGER|Logical|logical_test, value_if_true, [value_if_false]|Like IF, but always works out both values.
+IFERROR|Logical|value, value_if_error|The value, or an alternate when it is an error.
+IF|Logical|logical_test, value_if_true, [value_if_false]|One value when a condition is true, another when it is not.
+IGNORE|Table manipulation|expression|Leaves an expression out of the blank-row test in SUMMARIZECOLUMNS.
+INDEX|Filter|position, [relation or axis], [orderBy], [blanks], [partitionBy], [matchBy], [reset]|Row at an absolute position within a partition.
+INFO.ALTERNATEOFDEFINITIONS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.ANNOTATIONS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.ATTRIBUTEHIERARCHIES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.ATTRIBUTEHIERARCHYSTORAGES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.CALCDEPENDENCY|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.CALCULATIONGROUPS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.CALCULATIONITEMS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.CALENDARCOLUMNGROUPS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.CALENDARCOLUMNREFERENCES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.CALENDARS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.CATALOGS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.CHANGEDPROPERTIES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.COLUMNPARTITIONSTORAGES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.COLUMNPERMISSIONS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.COLUMNSTORAGES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.COLUMNS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.CSDLMETADATA|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.CULTURES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.DATACOVERAGEDEFINITIONS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.DATASOURCES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.DELTATABLEMETADATASTORAGES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.DEPENDENCIES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.DETAILROWSDEFINITIONS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.DICTIONARYSTORAGES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.EXCLUDEDARTIFACTS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.EXPRESSIONS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.EXTENDEDPROPERTIES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.FORMATSTRINGDEFINITIONS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.FUNCTIONS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.GENERALSEGMENTMAPSEGMENTMETADATASTORAGES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.GROUPBYCOLUMNS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.HIERARCHIES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.HIERARCHYSTORAGES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.KPIS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.LEVELS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.LINGUISTICMETADATA|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.MEASURES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.MODEL|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.OBJECTTRANSLATIONS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.PARQUETFILESTORAGES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.PARTITIONSTORAGES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.PARTITIONS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.PERSPECTIVECOLUMNS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.PERSPECTIVEHIERARCHIES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.PERSPECTIVEMEASURES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.PERSPECTIVES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.PERSPECTIVETABLES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.PROPERTIES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.QUERYGROUPS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.REFRESHPOLICIES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.RELATEDCOLUMNDETAILS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.RELATIONSHIPINDEXSTORAGES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.RELATIONSHIPSTORAGES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.RELATIONSHIPS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.ROLEMEMBERSHIPS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.ROLES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.SEGMENTMAPSTORAGES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.SEGMENTSTORAGES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.STORAGEFILES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.STORAGEFOLDERS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.STORAGETABLECOLUMNSEGMENTS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.STORAGETABLECOLUMNS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.STORAGETABLES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.TABLEPERMISSIONS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.TABLESTORAGES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.TABLES|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.USERDEFINEDFUNCTIONS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.VARIATIONS|INFO|[Restriction name], [Restriction value], ...|Model metadata as a table, with the columns of the matching schema rowset. Usually needs admin permission on the model.
+INFO.VIEW.COLUMNS|INFO||The model's columns as a table, readable by anyone who can query the model.
+INFO.VIEW.MEASURES|INFO||The model's measures as a table, readable by anyone who can query the model.
+INFO.VIEW.RELATIONSHIPS|INFO||The model's relationships as a table, readable by anyone who can query the model.
+INFO.VIEW.TABLES|INFO||The model's tables as a table, readable by anyone who can query the model.
+INTERSECT|Table manipulation|tableExpression1, tableExpression2|Rows that are in both tables, keeping repeats.
+INTRATE|Financial|settlement, maturity, investment, redemption, [basis]|Interest rate of a fully invested security.
+INT|Math and trig|number|Rounds down to a whole number.
+IPMT|Financial|rate, per, nper, pv, [fv], [type]|Interest part of one loan payment.
+ISAFTER|Information|scalar_expression, scalar_expression, [sort_order], [scalar_expression], [scalar_expression], [sort_order], ...|TRUE for rows that sort after the given values.
+ISBLANK|Information|value|TRUE when a value is blank.
+ISBOOLEAN|Information|value|TRUE when a value is TRUE or FALSE.
+ISCROSSFILTERED|Information|TableNameOrColumnName|TRUE when a column, or one related to it, is filtered.
+ISCURRENCY|Information|value|TRUE when a value is a fixed decimal number.
+ISDATETIME|Information|value|TRUE when a value is a date and time.
+ISDECIMAL|Information|value|TRUE when a value is a fixed decimal number.
+ISDOUBLE|Information|value|TRUE when a value is a decimal number.
+ISEMPTY|Information|tableExpression|TRUE when a table has no rows.
+ISERROR|Information|value|TRUE when a value is an error.
+ISEVEN|Information|number|TRUE when a number is even.
+ISFILTERED|Information|TableNameOrColumnName|TRUE when the column itself is filtered.
+ISINSCOPE|Information|columnName|TRUE when the column is the grouping level of the current row.
+ISINT64|Information|value|TRUE when a value is a whole number.
+ISINTEGER|Information|value|TRUE when a value is a whole number.
+ISLOGICAL|Information|value|TRUE when a value is TRUE or FALSE.
+ISNONTEXT|Information|value|TRUE when a value is not text. Blanks count as not text.
+ISNUMBER|Information|value|TRUE when a value is a number.
+ISNUMERIC|Information|value|TRUE when a value is a number.
+ISO.CEILING|Math and trig|number, [significance]|Rounds up to a multiple of the significance.
+ISODD|Information|number|TRUE when a number is odd.
+ISONORAFTER|Information|scalar_expression, scalar_expression, [sort_order], [scalar_expression], [scalar_expression], [sort_order], ...|TRUE for rows that sort at or after the given values.
+ISPMT|Financial|rate, per, nper, pv|Interest for one period of a loan with even principal payments.
+ISSELECTEDMEASURE|Information|M1, M2, ...|TRUE when the measure being calculated is one of those listed, in a calculation item.
+ISSTRING|Information|value|TRUE when a value is text.
+ISSUBTOTAL|Information|columnName|TRUE when a SUMMARIZE row is a subtotal for the column.
+ISTEXT|Information|value|TRUE when a value is text.
+KEEPFILTERS|Filter|expression|Adds a filter to the existing ones instead of replacing them.
+LASTDATE|Time intelligence|dates or calendar|Last date in the current filter.
+LASTNONBLANKVALUE|Filter|column, expression|The expression at the last value of a column where it is not blank.
+LASTNONBLANK|Filter|column, expression|Last value of a column where the expression is not blank.
+LCM|Math and trig|number1, number2|Least common multiple.
+LEFT|Text|text, num_chars|First characters of a text.
+LEN|Text|text|Number of characters.
+LINESTX|Statistical|table, expressionY, expressionX, ..., [const]|Straight line that best fits expressions worked out for each row.
+LINEST|Statistical|columnY, columnX, ..., [const]|Straight line that best fits the columns, with its statistics.
+LN|Math and trig|number|Natural logarithm.
+LOG10|Math and trig|number|Base-10 logarithm.
+LOG|Math and trig|number, base|Logarithm to the base you choose.
+LOOKUPVALUE|Filter|result_columnName, search_columnName, search_value, [search2_columnName], [search2_value], [alternateResult], ...|Value from the row where the search columns match.
+LOOKUPWITHTOTALS|Filter|expression, colref, expression, [colref], [expression], ...|Works out an expression at a chosen place in the visual matrix, allowing totals.
+LOOKUP|Filter|expression, colref, expression, [colref], [expression], [AssociatedColumnsBehavior], ...|Works out an expression at a chosen place in the visual matrix.
+LOWER|Text|text|Text in lower case.
+MATCHBY|Filter|[matchBy_columnName], [matchBy_columnName], ...|Names the columns a window function uses to tell rows apart.
+MAXA|Aggregation|column|Largest value in a column, counting TRUE as 1 and text as 0.
+MAXX|Aggregation|table, expression, [variant]|Largest result of an expression worked out for each row of a table.
+MAX|Aggregation|column|Largest value in a column, or the larger of two expressions.
+MDURATION|Financial|settlement, maturity, coupon, yld, frequency, [basis]|Modified duration of a security.
+MEDIANX|Statistical|table, expression|Middle value of an expression worked out for each row.
+MEDIAN|Statistical|column|Middle value of a column.
+MID|Text|text, start_num, num_chars|Characters from the middle of a text.
+MINA|Aggregation|column|Smallest value in a column, counting TRUE as 1 and text as 0.
+MINUTE|Date and time|datetime|Minute of a time, 0 to 59.
+MINX|Aggregation|table, expression, [variant]|Smallest result of an expression worked out for each row of a table.
+MIN|Aggregation|column|Smallest value in a column, or the smaller of two expressions.
+MOD|Math and trig|number, divisor|Remainder of a division, with the sign of the divisor.
+MONTH|Date and time|datetime|Month number, 1 to 12.
+MOVINGAVERAGE|Filter|column, windowSize, [includeCurrent], [axis], [orderBy], [blanks], [reset]|Moving average along an axis of the visual matrix.
+MROUND|Math and trig|number, multiple|Rounds to the nearest multiple.
+NAMEOF|Information|object, [component], [escaped]|Name of a column or measure as text.
+NATURALINNERJOIN|Table manipulation|LeftTable, RightTable|Joins two tables on their shared columns.
+NATURALLEFTOUTERJOIN|Table manipulation|LeftTable, RightTable|Joins two tables on shared columns, keeping all rows of the left one.
+NETWORKDAYS|Date and time|start_date, end_date, [weekend], [holidays]|Number of working days between two dates.
+NEXTDAY|Time intelligence|dates or calendar|The day after.
+NEXTMONTH|Time intelligence|dates or calendar|All dates of the next month.
+NEXTQUARTER|Time intelligence|dates or calendar|All dates of the next quarter.
+NEXTWEEK|Time intelligence|calendar|All dates of the next week.
+NEXTYEAR|Time intelligence|dates or calendar, [year_end_date]|All dates of the next year.
+NOMINAL|Financial|effect_rate, npery|Nominal annual rate from an effective rate.
+NONVISUAL|Information|expression|Marks a filter in SUMMARIZECOLUMNS that totals should ignore.
+NORM.DIST|Statistical|X, Mean, Standard_dev, Cumulative|Normal distribution.
+NORM.INV|Statistical|Probability, Mean, Standard_dev|Inverse of the normal distribution.
+NORM.S.DIST|Statistical|Z, Cumulative|Standard normal distribution.
+NORM.S.INV|Statistical|Probability|Inverse of the standard normal distribution.
+NOT|Logical|logical|Turns TRUE into FALSE and FALSE into TRUE.
+NOW|Date and time||Current date and time.
+NPER|Financial|rate, pmt, pv, [fv], [type]|Number of periods an investment or loan needs.
+ODDFPRICE|Financial|settlement, maturity, issue, first_coupon, rate, yld, redemption, frequency, [basis]|Price of a security with an odd first period.
+ODDFYIELD|Financial|settlement, maturity, issue, first_coupon, rate, pr, redemption, frequency, [basis]|Yield of a security with an odd first period.
+ODDLPRICE|Financial|settlement, maturity, last_interest, rate, yld, redemption, frequency, [basis]|Price of a security with an odd last period.
+ODDLYIELD|Financial|settlement, maturity, last_interest, rate, pr, redemption, frequency, [basis]|Yield of a security with an odd last period.
+ODD|Math and trig|number|Rounds up to the next odd whole number.
+OFFSET|Filter|delta, [relation or axis], [orderBy], [blanks], [partitionBy], [matchBy], [reset]|Row a number of positions before or after the current one.
+OPENINGBALANCEMONTH|Time intelligence|expression, dates or calendar, [filter]|The expression at the end of the previous month.
+OPENINGBALANCEQUARTER|Time intelligence|expression, dates or calendar, [filter]|The expression at the end of the previous quarter.
+OPENINGBALANCEWEEK|Time intelligence|expression, calendar, [filter]|The expression at the end of the previous week.
+OPENINGBALANCEYEAR|Time intelligence|expression, dates or calendar, [filter], [year_end_date]|The expression at the end of the previous year.
+ORDERBY|Filter|[orderBy_expression], [order], [orderBy_expression], [order], ...|Sets the sort order inside a window function.
+OR|Logical|logical1, logical2|TRUE when either condition is true.
+PARALLELPERIOD|Time intelligence|dates or calendar, number_of_intervals, interval|Whole periods before or after the current dates.
+PARTITIONBY|Filter|[partitionBy_columnName], [partitionBy_columnName], ...|Sets the groups a window function works within.
+PATHCONTAINS|Parent and child|path, item|TRUE when an item is in a path.
+PATHITEMREVERSE|Parent and child|path, position, [type]|Item at a position in a path, counted from the right.
+PATHITEM|Parent and child|path, position, [type]|Item at a position in a path, counted from the left.
+PATHLENGTH|Parent and child|path|Number of items in a path.
+PATH|Parent and child|ID_columnName, parent_columnName|Chain of parents of the current ID, as delimited text.
+PDURATION|Financial|rate, pv, fv|Periods an investment needs to reach a value.
+PERCENTILE.EXC|Statistical|column, k|Percentile of a column, leaving out 0 and 1.
+PERCENTILE.INC|Statistical|column, k|Percentile of a column, including 0 and 1.
+PERCENTILEX.EXC|Statistical|table, expression, k|Percentile of an expression for each row, leaving out 0 and 1.
+PERCENTILEX.INC|Statistical|table, expression, k|Percentile of an expression for each row, including 0 and 1.
+PERMUT|Statistical|number, number_chosen|Number of ordered selections.
+PI|Math and trig||The number pi.
+PMT|Financial|rate, nper, pv, [fv], [type]|Payment of a loan with constant payments and rate.
+POISSON.DIST|Statistical|x, mean, cumulative|Poisson distribution.
+POWER|Math and trig|number, power|A number raised to a power.
+PPMT|Financial|rate, per, nper, pv, [fv], [type]|Principal part of one loan payment.
+PREVIOUSDAY|Time intelligence|dates or calendar|The day before.
+PREVIOUSMONTH|Time intelligence|dates or calendar|All dates of the previous month.
+PREVIOUSQUARTER|Time intelligence|dates or calendar|All dates of the previous quarter.
+PREVIOUSWEEK|Time intelligence|calendar|All dates of the previous week.
+PREVIOUSYEAR|Time intelligence|dates or calendar, [year_end_date]|All dates of the previous year.
+PRICEDISC|Financial|settlement, maturity, discount, redemption, [basis]|Price of a discounted security.
+PRICEMAT|Financial|settlement, maturity, issue, rate, yld, [basis]|Price of a security that pays at maturity.
+PRICE|Financial|settlement, maturity, rate, yld, redemption, frequency, [basis]|Price of a security that pays periodic interest.
+PRODUCTX|Aggregation|table, expression|Multiplies the results of an expression worked out for each row.
+PRODUCT|Aggregation|column|Multiplies the numbers in a column together.
+PV|Financial|rate, nper, pmt, [fv], [type]|Present value of a loan or investment.
+QUARTER|Date and time|date|Quarter number, 1 to 4.
+QUOTIENT|Math and trig|numerator, denominator|Whole-number part of a division.
+RADIANS|Math and trig|angle|Degrees to radians.
+RANDBETWEEN|Math and trig|bottom, top|Random whole number between two numbers.
+RAND|Math and trig||Random number from 0 up to 1.
+RANGE|Filter|step, [includeCurrent], [axis], [orderBy], [blanks], [reset]|Interval of rows along an axis of the visual matrix.
+RANK.EQ|Statistical|value, columnName, [order]|Rank of a number in a column.
+RANKX|Statistical|table, expression, [value], [order], [ties]|Rank of an expression among the rows of a table.
+RANK|Filter|[ties], [relation or axis], [orderBy], [blanks], [partitionBy], [matchBy], [reset]|Rank of the current row within its partition.
+RATE|Financial|nper, pmt, pv, [fv], [type], [guess]|Interest rate per period of an annuity.
+RECEIVED|Financial|settlement, maturity, investment, discount, [basis]|Amount received at maturity for a fully invested security.
+RELATEDTABLE|Relationship|tableName|Rows of a related table for the current row.
+RELATED|Relationship|column|Value of a column on the other side of a relationship.
+REMOVEFILTERS|Filter|[table or column], [column], [column], ...|Clears filters from tables or columns, inside CALCULATE.
+REPLACE|Text|old_text, start_num, num_chars, new_text|Replaces characters by position.
+REPT|Text|text, num_times|Repeats a text.
+RIGHT|Text|text, num_chars|Last characters of a text.
+ROLLUPADDISSUBTOTAL|Table manipulation|[grandtotalFilter], groupBy_columnName, name, [groupLevelFilter], [groupBy_columnName], [name], [groupLevelFilter], ...|Adds subtotals and a flag column to SUMMARIZECOLUMNS.
+ROLLUPGROUP|Table manipulation|groupBy_columnName, [groupBy_columnName], ...|Treats several columns as one subtotal level.
+ROLLUPISSUBTOTAL|Table manipulation|[grandTotalFilter], groupBy_columnName, isSubtotal_columnName, [groupLevelFilter], [groupBy_columnName], [isSubtotal_columnName], [groupLevelFilter], ...|Pairs subtotal columns with their flags, inside ADDMISSINGITEMS.
+ROLLUP|Table manipulation|groupBy_columnName, [groupBy_columnName], ...|Adds subtotals to SUMMARIZE.
+ROUNDDOWN|Math and trig|number, num_digits|Rounds toward zero.
+ROUNDUP|Math and trig|number, num_digits|Rounds away from zero.
+ROUND|Math and trig|number, num_digits|Rounds to a number of digits.
+ROWNUMBER|Filter|[relation or axis], [orderBy], [blanks], [partitionBy], [matchBy], [reset]|Position of the current row within its partition, with no ties.
+ROW|Table manipulation|name, expression, [name], [expression], ...|Table with a single row.
+RRI|Financial|nper, pv, fv|Growth rate that takes one value to another.
+RUNNINGSUM|Filter|column, [axis], [orderBy], [blanks], [reset]|Running total along an axis of the visual matrix.
+SAMEPERIODLASTYEAR|Time intelligence|dates or calendar|The same dates one year earlier.
+SAMPLECARTESIANPOINTSBYCOVER|Statistical|Size, Table, XAxis, YAxis, [Radius], [MaxMinRatio], [MaxBlankRatio]|Sample of points that keeps the shape of a scatter plot.
+SAMPLE|Statistical|n_value, table, orderBy_expression, [order], [orderBy_expression], [order], ...|Evenly spread sample of a table's rows.
+SEARCH|Text|find_text, within_text, [start_num], [NotFoundValue]|Position of text inside other text, ignoring case.
+SECOND|Date and time|time|Second of a time, 0 to 59.
+SELECTCOLUMNS|Table manipulation|Table, [Name], Expression, [Name], ...|Table with only the columns you define.
+SELECTEDMEASUREFORMATSTRING|Information||Format of the measure being calculated.
+SELECTEDMEASURENAME|Information||Name of the measure being calculated.
+SELECTEDMEASURE|Information||The measure being calculated, in a calculation item.
+SELECTEDVALUE|Filter|columnName, [alternateResult]|The column's value when only one is in the filter, otherwise the alternate.
+SIGN|Math and trig|number|1, 0 or -1 for a positive, zero or negative number.
+SINH|Math and trig|number|Hyperbolic sine.
+SIN|Math and trig|number|Sine of an angle in radians.
+SLN|Financial|cost, salvage, life|Straight-line depreciation for one period.
+SQRTPI|Math and trig|number|Square root of a number times pi.
+SQRT|Math and trig|number|Square root.
+STARTOFMONTH|Time intelligence|dates or calendar|First date of the month.
+STARTOFQUARTER|Time intelligence|dates or calendar|First date of the quarter.
+STARTOFWEEK|Time intelligence|calendar|First date of the week.
+STARTOFYEAR|Time intelligence|dates or calendar|First date of the year.
+STDEV.P|Statistical|ColumnName|Standard deviation of a whole population.
+STDEV.S|Statistical|ColumnName|Standard deviation of a sample.
+STDEVX.P|Statistical|table, expression|Standard deviation of a whole population, for an expression per row.
+STDEVX.S|Statistical|table, expression|Standard deviation of a sample, for an expression per row.
+SUBSTITUTEWITHINDEX|Table manipulation|table, indexColumnName, indexColumnsTable, [orderBy_expression], [order], [orderBy_expression], [order], ...|Replaces columns with their position in another table.
+SUBSTITUTE|Text|text, old_text, new_text, instance_num|Replaces one text with another.
+SUMMARIZECOLUMNS|Table manipulation|groupBy_columnName, [groupBy_columnName], [filterTable], [name], [expression], ...|Groups by columns and adds expressions, leaving blank rows out.
+SUMMARIZE|Table manipulation|table, groupBy_columnName, [groupBy_columnName], [name], [expression], ...|Groups a table by columns.
+SUMX|Aggregation|table, expression|Adds up an expression worked out for each row of a table.
+SUM|Aggregation|column|Adds up the numbers in a column.
+SWITCH|Logical|expression, value, result, [value], [result], [else], ...|Result paired with the first matching value.
+SYD|Financial|cost, salvage, life, per|Depreciation by the sum-of-years' digits.
+T.DIST.2T|Statistical|X, Deg_freedom|Student's t distribution, two tails.
+T.DIST.RT|Statistical|X, Deg_freedom|Student's t distribution, right tail.
+T.DIST|Statistical|X, Deg_freedom, Cumulative|Student's t distribution, left tail.
+T.INV.2T|Statistical|Probability, Deg_freedom|Inverse of the two-tailed t distribution.
+T.INV|Statistical|Probability, Deg_freedom|Inverse of the left-tailed t distribution.
+TABLEOF|Information|reference|The table a column, measure or calendar belongs to.
+TANH|Math and trig|number|Hyperbolic tangent.
+TAN|Math and trig|number|Tangent of an angle in radians.
+TBILLEQ|Financial|settlement, maturity, discount|Bond-equivalent yield of a Treasury bill.
+TBILLPRICE|Financial|settlement, maturity, discount|Price of a Treasury bill.
+TBILLYIELD|Financial|settlement, maturity, pr|Yield of a Treasury bill.
+TEXTCONTAINS|Information|within_text_column, search_text, [match_mode]|TRUE when a text column matches the search text, using a text index.
+TEXTSIMILARITY|Information|within_text_column, search_text, [match_mode]|How closely a text column matches the search text.
+TIMEVALUE|Date and time|time_text|Turns a time written as text into a time.
+TIME|Date and time|hour, minute, second|Time from hours, minutes and seconds.
+TOCSV|Other|Table, [MaxRows], [Delimiter], [IncludeHeaders]|Table as CSV text.
+TODAY|Date and time||Current date.
+TOJSON|Other|Table, [MaxRows]|Table as JSON text.
+TOPN|Table manipulation|N_Value, Table, OrderBy_Expression, [Order], [OrderBy_Expression], [Order], ...|First N rows of a table by an expression.
+TOTALMTD|Time intelligence|expression, dates or calendar, [filter]|The expression for the month to date.
+TOTALQTD|Time intelligence|expression, dates or calendar, [filter]|The expression for the quarter to date.
+TOTALWTD|Time intelligence|expression, calendar, [filter]|The expression for the week to date.
+TOTALYTD|Time intelligence|expression, dates or calendar, [filter], [year_end_date]|The expression for the year to date.
+TREATAS|Table manipulation|tableExpression, column, [column], [column], ...|Applies a table's values as filters on other columns.
+TRIM|Text|text|Removes extra spaces.
+TRUE|Logical||The value TRUE.
+TRUNC|Math and trig|number, num_digits|Cuts off the decimal part.
+UNICHAR|Text|number|Character with this Unicode number.
+UNICODE|Text|Text|Unicode number of the first character.
+UNION|Table manipulation|tableExpression1, tableExpression2, [tableExpression], ...|Rows of several tables one after another.
+UPPER|Text|text|Text in upper case.
+USERCULTURE|Information||Language of the current user.
+USERELATIONSHIP|Relationship|columnName1, columnName2|Uses an inactive relationship, inside CALCULATE.
+USERNAME|Information||Name of the current user.
+USEROBJECTID|Information||Object ID of the current user.
+USERPRINCIPALNAME|Information||Sign-in name of the current user.
+UTCNOW|Date and time||Current date and time in UTC.
+UTCTODAY|Date and time||Current date in UTC.
+VALUES|Table manipulation|TableNameOrColumnName|Different values of a column in the current filter, or the rows of a table.
+VALUE|Text|text|Turns text into a number.
+VAR.P|Statistical|columnName|Variance of a whole population.
+VAR.S|Statistical|columnName|Variance of a sample.
+VARX.P|Statistical|table, expression|Variance of a whole population, for an expression per row.
+VARX.S|Statistical|table, expression|Variance of a sample, for an expression per row.
+VDB|Financial|cost, salvage, life, start_period, end_period, [factor], [no_switch]|Depreciation for any period by the double-declining method.
+WEEKDAY|Date and time|date, return_type|Day of the week as a number.
+WEEKNUM|Date and time|date, [return_type]|Week number in the year.
+WINDOW|Filter|from, [from_type], to, [to_type], [relation or axis], [orderBy], [blanks], [partitionBy], [matchBy], [reset]|Rows between two positions around the current row.
+XIRR|Financial|table, values, dates, [guess], [alternateResult]|Internal rate of return for cash flows on given dates.
+XNPV|Financial|table, values, dates, rate|Present value of cash flows on given dates.
+YEARFRAC|Date and time|start_date, end_date, basis|Fraction of a year between two dates.
+YEAR|Date and time|date|Four-digit year of a date.
+YIELDDISC|Financial|settlement, maturity, pr, redemption, [basis]|Annual yield of a discounted security.
+YIELDMAT|Financial|settlement, maturity, issue, rate, pr, [basis]|Annual yield of a security that pays at maturity.
+YIELD|Financial|settlement, maturity, rate, pr, redemption, frequency, [basis]|Yield of a security that pays periodic interest.

@@ -446,6 +446,11 @@ impl Sidebar {
         self.schema_tree.read(cx).server_load_failed(profile_id)
     }
 
+    /// Whether the server's databases are listed already.
+    pub fn server_loaded(&self, profile_id: Uuid, cx: &App) -> bool {
+        self.schema_tree.read(cx).server_loaded(profile_id)
+    }
+
     /// Whether the sidebar has any content to render — saved connections or
     /// discovered Azure resources. Used by the render method to decide between
     /// the schema tree and the empty-state placeholder.
@@ -663,6 +668,17 @@ impl Sidebar {
             tree.set_filter_scopes(self.filter_scopes.clone(), cx);
         });
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_server_for_test(
+        &mut self,
+        profile: &ConnectionProfile,
+        listed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.schema_tree
+            .update(cx, |tree, _| tree.set_server_for_test(profile, listed));
     }
 
     #[cfg(test)]

@@ -117,6 +117,9 @@ fn refusal(store: &StoreFile, profile: &ConnectionProfile) -> Option<CliError> {
             "the debugger needs a direct connection; this one goes through a relay",
         ));
     }
+    if let Err(refusal) = super::connections::refuse_unknown_group(store, profile) {
+        return Some(refusal);
+    }
     let (production, select_only) = inherited_safety(store, profile);
     let mut protected = profile.clone();
     protected.block_all_but_select = select_only;

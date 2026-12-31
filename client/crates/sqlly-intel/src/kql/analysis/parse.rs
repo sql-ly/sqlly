@@ -12,13 +12,16 @@ pub struct Parsed {
     pub all: Vec<Token>,
     /// Significant tokens only, in order.
     pub toks: Vec<Token>,
-    /// Token-index range of each statement in `toks`, split at depth-0 `;`.
+    /// Token-index range of each statement in `toks`, split at depth-0 `;`
+    /// and at the blank lines between queries.
     pub statements: Vec<StatementSpan>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatementSpan {
     pub kind: StatementKind,
+    /// Which query of the script the statement belongs to, from 0.
+    pub query: usize,
     /// Index range into `Parsed::toks`.
     pub first: usize,
     pub last: usize,
@@ -57,7 +60,7 @@ pub fn parsed(text: &str) -> Rc<Parsed> {
 }
 
 pub(super) fn parse_uncached(text: &str, hash: u64) -> Parsed {
-    let all = lex(text);
+    let all = script_tokens(text);
     let toks: Vec<Token> = all
         .iter()
         .filter(|t| !t.kind.is_trivia())
@@ -67,34 +70,45 @@ pub(super) fn parse_uncached(text: &str, hash: u64) -> Parsed {
     let mut depth = 0i32;
     let mut first = 0usize;
     let mut region_start = 0usize;
-    let mut push = |first: usize, last_excl: usize, region_start: usize, region_end: usize| {
-        if first >= last_excl {
-            return;
-        }
-        let kind = classify_statement(text, &toks[first..last_excl]);
-        statements.push(StatementSpan {
-            kind,
-            first,
-            last: last_excl,
-            region_start,
-            region_end,
-        });
-    };
+    let mut query = 0usize;
+    let mut push =
+        |query: usize, first: usize, last_excl: usize, region_start: usize, region_end: usize| {
+            if first >= last_excl {
+                return;
+            }
+            let kind = classify_statement(text, &toks[first..last_excl]);
+            statements.push(StatementSpan {
+                kind,
+                query,
+                first,
+                last: last_excl,
+                region_start,
+                region_end,
+            });
+        };
+    let breaks = query_breaks(text, &all);
+    let mut next_break = breaks.iter().peekable();
     for (i, t) in toks.iter().enumerate() {
+        if let Some(gap) = next_break.next_if(|b| b.start == t.start) {
+            push(query, first, i, region_start, gap.end);
+            query += 1;
+            first = i;
+            region_start = gap.end + 1;
+        }
         match t.kind {
             TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
             TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
                 depth = (depth - 1).max(0)
             }
             TokenKind::Semicolon if depth == 0 => {
-                push(first, i, region_start, t.start);
+                push(query, first, i, region_start, t.start);
                 first = i + 1;
                 region_start = t.end;
             }
             _ => {}
         }
     }
-    push(first, toks.len(), region_start, text.len());
+    push(query, first, toks.len(), region_start, text.len());
     Parsed {
         hash,
         all,
@@ -125,11 +139,15 @@ fn classify_statement(text: &str, stmt_toks: &[Token]) -> StatementKind {
     if head.kind != TokenKind::Ident {
         return StatementKind::Tabular;
     }
-    let next_is_ident = stmt_toks.get(1).is_some_and(|t| t.kind == TokenKind::Ident);
-    if !next_is_ident {
+    let word = head.text(text);
+    let is = |at: usize, kind: TokenKind| stmt_toks.get(at).is_some_and(|t| t.kind == kind);
+    // `let ['max rows'] = 5`
+    if word.eq_ignore_ascii_case("let") && is(1, TokenKind::LBracket) && is(2, TokenKind::String) {
+        return StatementKind::Let;
+    }
+    if !is(1, TokenKind::Ident) {
         return StatementKind::Tabular;
     }
-    let word = head.text(text);
     if word.eq_ignore_ascii_case("let") {
         StatementKind::Let
     } else if word.eq_ignore_ascii_case("set") {

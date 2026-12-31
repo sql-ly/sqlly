@@ -149,47 +149,37 @@ impl ResultsView {
         let Some(state) = self.grid_state_for_slot(slot, cx) else {
             return CellCopyOutcome::Nothing;
         };
-        let (selection, display_indices, window_offset) = {
-            let s = state.read(cx);
-            // The staged-edit marker column holds no value to copy.
-            let marker = self.grid_marker_width_of(slot, s);
-            (
-                selection_in_result_columns(&s.selection, marker),
-                s.display_indices.clone(),
-                s.window.map(|w| w.offset),
-            )
-        };
-        if !matches!(selection, sqlly_datatable::Selection::Cell(..)) {
-            return CellCopyOutcome::Nothing;
-        }
-        let Some(focus) = crate::cell_detail_model::focused_cell(&selection, &display_indices)
+        let grid = state.read(cx);
+        // The staged-edit marker column holds no value to copy.
+        let marker = self.grid_marker_width_of(slot, grid);
+        let sqlly_datatable::Selection::Cell(display_row, column) =
+            selection_in_result_columns(&grid.selection, marker)
         else {
             return CellCopyOutcome::Nothing;
         };
-        let source_row = window_offset.map_or(focus.source_row, |offset| {
-            offset.saturating_add(focus.source_row)
-        });
-        let Some(row) = self.source_row_for_slot(slot, source_row, cx) else {
+        let Some(source_row) = self.result_row_shown_at(slot, grid, display_row) else {
+            return CellCopyOutcome::Nothing;
+        };
+        let Some(row) = self.row_of_result(slot, source_row, cx) else {
             return CellCopyOutcome::Nothing;
         };
         let Some(columns) = self.result_set_at(slot).map(|rs| rs.columns.clone()) else {
             return CellCopyOutcome::Nothing;
         };
         let prefs = self.effective_formatting_for_slot(slot);
-        let trunc_row = self.truncation_row_for_grid(slot, focus.source_row, window_offset);
-        if !column_export_masked(&columns, focus.column, &prefs)
-            && self.truncated_cell(slot, trunc_row, focus.column).is_some()
+        if !column_export_masked(&columns, column, &prefs)
+            && self.truncated_cell(slot, source_row, column).is_some()
         {
             self.request_cell_hydration(
                 slot,
-                trunc_row,
-                focus.column,
+                source_row,
+                column,
                 crate::cell_hydration::HydratePurpose::Copy,
                 cx,
             );
             return CellCopyOutcome::FetchingFullValue;
         }
-        let Some(text) = cell_copy_text(&columns, row, focus.column, &prefs) else {
+        let Some(text) = cell_copy_text(&columns, row, column, &prefs) else {
             return CellCopyOutcome::Nothing;
         };
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));

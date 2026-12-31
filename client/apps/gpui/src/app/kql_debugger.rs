@@ -55,10 +55,14 @@ impl AppView {
             cx.notify();
             return;
         }
+        if self.connection_is_gone(tab_idx, cx) {
+            self.refuses_other_connection(tab_idx, cx);
+            return;
+        }
         let Some(editor) = self.tabs.get(tab_idx).map(|t| t.editor.clone()) else {
             return;
         };
-        let (profile, executor) = self.kql_debugger_connection();
+        let (profile, executor) = self.kql_debugger_connection(cx);
         let panel = cx.new(|cx| KqlDebuggerPanel::new(editor, executor, profile, cx));
         cx.subscribe(&panel, Self::handle_kql_debugger_event)
             .detach();
@@ -75,11 +79,12 @@ impl AppView {
     /// in-process services).
     fn kql_debugger_connection(
         &self,
+        cx: &Context<Self>,
     ) -> (
         Option<ConnectionProfile>,
         std::sync::Arc<dyn sqlly_services::QueryExecutor>,
     ) {
-        let profile = self.active_profile.clone();
+        let profile = self.connection_to_debug_on(self.active_tab, cx);
         let executor = match &profile {
             Some(p) => self.services_for_profile(p).queries,
             None => self.services.queries.clone(),
@@ -96,8 +101,8 @@ impl AppView {
         panel: &Entity<KqlDebuggerPanel>,
         cx: &mut Context<Self>,
     ) {
-        let same_profile = panel.read(cx).connection_is(self.active_profile.as_ref());
-        let (profile, executor) = self.kql_debugger_connection();
+        let (profile, executor) = self.kql_debugger_connection(cx);
+        let same_profile = panel.read(cx).connection_is(profile.as_ref());
         if !same_profile {
             panel.update(cx, |p, cx| p.set_connection(profile, executor, cx));
         } else if !panel.read(cx).executor_is(&executor) {
@@ -337,6 +342,39 @@ mod tests {
                 this.active_profile = None;
                 assert!(this.kql_debugger_section(idx, "test", cx).is_some());
                 assert!(panel.read(cx).connection_is(None));
+            })
+        });
+    }
+
+    /// A tab whose connection was deleted does not debug on the window's.
+    #[gpui::test]
+    fn no_debugging_for_a_deleted_connection(cx: &mut TestAppContext) {
+        let (app, cx) = open_app(cx);
+        cx.update(|window, cx| {
+            app.update(cx, |this, cx| {
+                let mut kusto = sqlly_core::ConnectionProfile::azure_sql_entra_browser(
+                    "help",
+                    "help.kusto.windows.net",
+                    "Samples",
+                );
+                kusto.database_type = sqlly_core::DatabaseType::Kusto;
+                this.active_profile = Some(kusto.clone());
+                this.new_tab(cx, Some("StormEvents | take 1".into()));
+                let idx = this.active_tab;
+                this.toggle_kql_debugger(idx, window, cx);
+                let panel = this.tabs[idx].kql_debugger.clone().expect("panel opened");
+                assert!(panel.read(cx).connection_is(Some(&kusto)));
+                this.tabs[idx].connection_target = Some(crate::tabs::TabConnectionTarget {
+                    profile_id: uuid::Uuid::new_v4(),
+                    database: None,
+                });
+                assert!(this.kql_debugger_section(idx, "test", cx).is_some());
+                assert!(panel.read(cx).connection_is(None));
+                this.toggle_kql_debugger(idx, window, cx);
+                this.toggle_kql_debugger(idx, window, cx);
+                assert!(this.tabs[idx].kql_debugger.is_none());
+                let status = &this.status_message;
+                assert!(status.starts_with("Nothing was run."), "{status}");
             })
         });
     }

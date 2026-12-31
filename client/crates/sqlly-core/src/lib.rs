@@ -17,12 +17,14 @@ pub mod error;
 pub mod event;
 pub mod formula_guard;
 pub mod kusto_endpoint;
+pub mod kusto_monitor;
 pub mod lance_remote;
 pub mod object_model;
 pub mod open_files;
 pub mod operational;
 pub mod oracle_tns;
 pub mod redact;
+pub mod semantic_model_endpoint;
 // Writes the crash log with std::fs; a browser tab has no filesystem and
 // panics already reach the console via console_error_panic_hook.
 #[cfg(not(target_arch = "wasm32"))]
@@ -64,7 +66,8 @@ pub use connection::{
     KubePortForward, KubeTargetKind, MaskRule, MaskingOverrides, PgOAuthFlow, ProxyHop, ProxyKind,
     RuleScope, SecretCopy, SecretProvider, SecretRef, SshAuth, SshHop, SshKeepalive,
     SshTunnelConfig, SsmPortForward, StoredMessage, TlsMode, TransportChain, TunnelProfile,
-    TunnelProfileId, copy_name, redact_error_summary, unique_copy_name,
+    TunnelProfileId, copy_name, groups_checked_file, groups_named, names_without_entry,
+    no_entry_reason, redact_error_summary, unique_copy_name,
 };
 pub use connection_management::*;
 pub use connection_management_commands::{
@@ -99,12 +102,19 @@ pub use profile_store::{
     PROFILE_EXPORT_VERSION, ProfileExportBundle, ProfileStore, export_profile,
 };
 pub use recovery::{RecoveredTab, RecoveryError, RecoverySnapshot};
-pub use redact::{mask_statement_secrets, redact_sql, statement_outline, strip_statement_values};
+pub use redact::{
+    mask_statement_secrets, redact_query, redact_query_split, redact_sql, statement_outline,
+    strip_statement_values,
+};
 pub use redis_sentinel::RedisSentinelConfig;
 pub use registered_servers::{
     GroupId, RegisteredServer, RegisteredServerError, RegisteredServerStore, ServerGroup,
 };
 pub use row_stream::{RowBatch, RowChannelClosed, RowReceiver, RowSender, row_channel};
+pub use semantic_model_endpoint::{
+    PowerBiWorkspace, SemanticModelEndpoint, SemanticModelEndpointError, SemanticModelSettings,
+    address_part, is_guid, is_semantic_model_address, semantic_model_token_scope,
+};
 pub use sqlly_lang::message::DisplayMessage;
 // Engine identity/capability vocabulary, re-exported so downstream crates can
 // dispatch on `profile.database_type` without a direct sqlmodel dependency.

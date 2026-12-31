@@ -16,6 +16,7 @@ use crate::table_actions::ColumnDescriptor;
 use crate::theme::Theme;
 
 mod bulk_menu;
+pub(crate) mod kusto;
 pub(crate) mod lance_load;
 pub(crate) mod lance_menu;
 mod load;
@@ -696,6 +697,15 @@ impl SchemaTree {
     /// its stable `srv:{uuid}` id), so refreshing the connection list does not
     /// collapse a server the user has drilled into.
     pub fn set_connections(&mut self, profiles: Vec<ConnectionProfile>, cx: &mut Context<Self>) {
+        // A token belongs to the account it was signed in for.
+        for old in &self.profiles {
+            if profiles
+                .iter()
+                .any(|new| new.id == old.id && new.entra_account != old.entra_account)
+            {
+                self.runtime_entra_tokens.remove(&old.id.0);
+            }
+        }
         self.profiles = profiles;
         // A deleted connection must not leave a dangling health entry behind.
         let profiles = &self.profiles;
@@ -786,6 +796,18 @@ impl SchemaTree {
         self.azure_discoveries = discoveries;
         self.rebuild_roots();
         cx.notify();
+    }
+
+    /// Puts the server in the tree, with its databases listed or not.
+    #[cfg(test)]
+    pub(crate) fn set_server_for_test(&mut self, profile: &ConnectionProfile, listed: bool) {
+        let kind = NodeKind::Server { id: profile.id.0 };
+        let id = format!("srv:{}", profile.id.0);
+        let mut node = TreeNode::new(id, profile.name.clone(), kind, 0);
+        if listed {
+            node.load_state = LoadState::Loaded;
+        }
+        self.roots = vec![node];
     }
 
     /// Test fixture helper: open every node. Discovered Azure nodes start
@@ -2416,6 +2438,13 @@ impl SchemaTree {
         walk(&self.roots, profile_id)
     }
 
+    /// Whether the databases of the server are listed already, so that
+    /// [`Self::activate`] loads nothing.
+    pub fn server_loaded(&self, profile_id: Uuid) -> bool {
+        find_server_node(&self.roots, &format!("srv:{profile_id}"))
+            .is_some_and(|node| node.load_state == LoadState::Loaded)
+    }
+
     /// The active server node, regardless of grouping/expansion.
     fn active_server(&self) -> Option<&TreeNode> {
         let id = self.active?;
@@ -3890,8 +3919,21 @@ mod tests {
             2,
         ));
         server.children.push(tables);
+        let mut views = TreeNode::new("s:mv", "Views", NodeKind::MaterializedViewsFolder, 1);
+        views.children.push(TreeNode::new(
+            "s:mv:daily",
+            "Daily",
+            NodeKind::MaterializedView {
+                schema: "db".into(),
+                name: "Daily".into(),
+            },
+            2,
+        ));
+        server.children.push(views);
         let roots = vec![server];
 
+        let path = find_object_path(&roots, None, None, "Daily").expect("a materialized view");
+        assert_eq!(path, vec!["s", "s:mv", "s:mv:daily"]);
         let path = find_object_path(&roots, None, Some("dbo"), "orders").expect("found");
         assert_eq!(path, vec!["s", "s:t", "s:t:orders"]);
         // Schema filter is honored.
@@ -8720,6 +8762,38 @@ mod tests {
             m::IncompleteRegions::default(),
         );
         snap
+    }
+
+    /// A semantic model has no schemas, views, routines or indexes, so the tree
+    /// lists its tables by name with their columns and measures, and a measure
+    /// looks different from a column.
+    #[test]
+    fn a_semantic_model_lists_tables_columns_and_measures_only() {
+        use sqlly_lang::sqlmodel::DatabaseType::AnalysisServices;
+        for schema_display in [
+            crate::preferences::SchemaDisplayMode::FlatPrefixed,
+            crate::preferences::SchemaDisplayMode::SchemaFolders,
+        ] {
+            let prefs = crate::preferences::DataModelPreferences {
+                schema_display,
+                ..Default::default()
+            };
+            let hydrated = build_hydrated_db_children(
+                "srv:x:db:m",
+                1,
+                &tables_snapshot(&[("Model", "Sales")]),
+                &["Model".to_string()],
+                prefs,
+                AnalysisServices,
+            );
+            assert_eq!(hydrated.len(), 1);
+            assert!(matches!(hydrated[0].kind, NodeKind::TablesFolder));
+            let sales = &hydrated[0].children[0];
+            assert_eq!(sales.title, "Sales");
+            assert!(sales.children.is_empty(), "no Indexes or Triggers folder");
+        }
+        let glyph = |detail| super::render::row_glyph(&NodeKind::Column, Some(detail));
+        assert_ne!(glyph("measure, nullable"), glyph("double, nullable"));
     }
 
     /// A table the data model marks as external (IntelliSense still completes

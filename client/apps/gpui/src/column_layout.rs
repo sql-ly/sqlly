@@ -328,11 +328,62 @@ pub fn single_table_target_qualified(
         _ => return None,
     };
 
-    if !table_post_from_tail_valid(&tokens, idx) {
+    if !table_post_from_tail_valid(&tokens, idx) || names_another_table(&tokens[idx..]) {
         return None;
     }
 
     Some((database, schema, table))
+}
+
+/// Whether a comma, a MySQL `STRAIGHT_JOIN` or an `APPLY` after the first table,
+/// with or without an alias, begins another one. `tail` is what follows the name of the first.
+fn names_another_table(tail: &[sqlly_intel::query::tokenizer::Token<'_>]) -> bool {
+    /// What ends the list of tables. Later commas are in lists of their own.
+    const ENDS: [&str; 22] = [
+        "where",
+        "group",
+        "having",
+        "window",
+        "qualify",
+        "order",
+        "limit",
+        "offset",
+        "fetch",
+        "for",
+        "option",
+        "with",
+        "start",
+        "connect",
+        "cluster",
+        "distribute",
+        "sort",
+        "prewhere",
+        "settings",
+        "format",
+        "use",
+        "into",
+    ];
+    let is = |token: &sqlly_intel::query::tokenizer::Token<'_>, text: &str| {
+        eq_ascii_ignore_case(token.text, text)
+    };
+    // An alias may be called like one of those words.
+    let alias = usize::from(tail.first().is_some_and(|token| is(token, "as")));
+    if tail.get(alias + 1).is_some_and(|token| is(token, ",")) {
+        return true;
+    }
+    let begins = |token| {
+        [",", "straight_join", "apply"]
+            .iter()
+            .any(|text| is(token, text))
+    };
+    let ends = |at: usize| {
+        // `FOR SYSTEM_TIME AS OF` belongs to the table, `FOR UPDATE` does not.
+        let of_the_table = tail.get(at + 1).is_some_and(|next| is(next, "system_time"));
+        ENDS.iter().any(|word| is(&tail[at], word)) && !of_the_table
+    };
+    (2 * alias..tail.len())
+        .take_while(|at| !ends(*at))
+        .any(|at| begins(&tail[at]))
 }
 
 fn table_post_from_tail_valid(
@@ -653,6 +704,67 @@ mod tests {
     fn three_part_name_drops_database_qualifier() {
         let key = key_for("h", "d", "dbo", "SELECT * FROM db1.dbo.T");
         assert_eq!(key, table_key("h", "d", "dbo", "t"));
+    }
+
+    #[test]
+    fn what_names_another_table_after_the_first() {
+        for sql in [
+            "SELECT * FROM orders o, customers c",
+            "SELECT * FROM orders AS o, customers AS c WHERE o.id = c.id",
+            "SELECT * FROM dbo.orders o, dbo.customers c ORDER BY o.id",
+            "SELECT * FROM [orders] [o], [customers] [c]",
+            "SELECT * FROM orders start, customers c",
+            "SELECT * FROM orders AS format, customers c",
+            "SELECT * FROM orders o /* one */, customers c",
+            "SELECT * FROM orders, customers",
+            "SELECT * FROM orders o,",
+            "SELECT * FROM orders o STRAIGHT_JOIN customers c ON o.id = c.id",
+            "SELECT * FROM orders STRAIGHT_JOIN customers",
+            "SELECT * FROM orders o CROSS APPLY dbo.customers c",
+            "SELECT * FROM orders AS o OUTER APPLY dbo.customers c",
+            "SELECT * FROM orders FOR SYSTEM_TIME AS OF '2026-01-01' AS o, customers c",
+            "SELECT * FROM orders o, (SELECT 1 AS x) d",
+            "SELECT * FROM orders o, LATERAL (SELECT 1 AS x) d",
+            "SELECT * FROM orders o, generate_series(1, 2) g",
+        ] {
+            assert_eq!(single_table_target(sql), None, "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_comma_elsewhere_leaves_a_single_table() {
+        for sql in [
+            "SELECT * FROM orders",
+            "SELECT a, b FROM orders",
+            "SELECT coalesce(a, b), c FROM orders o",
+            "SELECT * FROM orders o ORDER BY a, b",
+            "SELECT * FROM orders AS o ORDER BY a, b",
+            "SELECT * FROM orders ORDER BY a, b",
+            "SELECT a, b FROM orders o GROUP BY a, b",
+            "SELECT * FROM orders o WHERE a = 'x, y' ORDER BY a, b",
+            "SELECT * FROM orders LIMIT 5, 10",
+            "SELECT * FROM orders o LIMIT 5, 10",
+            "SELECT * FROM orders o FOR UPDATE OF a, b",
+            "SELECT * FROM orders FOR SYSTEM_TIME AS OF '2026-01-01' ORDER BY a, b",
+            "SELECT * FROM orders FOR SYSTEM_TIME AS OF '2026-01-01' AS o WHERE a = 1",
+            "SELECT * FROM orders SETTINGS a = 1, b = 2",
+            "SELECT * FROM orders o CLUSTER BY a, b",
+        ] {
+            let table = single_table_target(sql).map(|(_, table)| table);
+            assert_eq!(table.as_deref(), Some("orders"), "{sql}");
+        }
+    }
+
+    /// With a bracket after FROM, no single table was ever assumed.
+    #[test]
+    fn commas_in_brackets_after_from_change_nothing() {
+        for sql in [
+            "SELECT * FROM orders WITH (NOLOCK, INDEX(1))",
+            "SELECT * FROM orders WHERE id IN (1, 2)",
+            "SELECT * FROM orders o ORDER BY coalesce(a, b)",
+        ] {
+            assert_eq!(single_table_target(sql), None, "{sql}");
+        }
     }
 
     #[test]

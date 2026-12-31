@@ -52,6 +52,10 @@ impl AppView {
             cx.notify();
             return None;
         }
+        if self.connection_is_gone(tab_idx, cx) {
+            self.refuses_other_connection(tab_idx, cx);
+            return None;
+        }
         let editor = self.tabs.get(tab_idx)?.editor.clone();
         let profile = self.active_profile.clone();
         let production = profile.as_ref().map(|p| self.production_check(p, cx).1);
@@ -163,7 +167,7 @@ impl AppView {
             Some(&profile),
             tenant.as_deref(),
             crate::connection::ConnectionStore::global(),
-            self.production_unlock.as_ref(),
+            self.production_unlock(&profile),
             sqlly_intel::query::safety::Instant::now(),
         );
         let answer = match decision {
@@ -190,6 +194,7 @@ impl AppView {
                     notebook_cell: None,
                     notebook_target: None,
                     run_on: None,
+                    places: vec![own_connection::place_on(&profile)],
                     debugger: true,
                     multi_targets: None,
                     redis_wholesale: false,
@@ -266,11 +271,11 @@ impl AppView {
         let width = tab.plsql_debugger_width;
         // `active_profile` belongs to the active tab only, and not even to that
         // one while its own connection is not back.
+        let profile = self.connection_to_debug_on(tab_idx, cx);
         if tab_idx == self.active_tab
-            && self.other_connection(tab_idx, cx).is_none()
-            && !panel.read(cx).connection_is(self.active_profile.as_ref())
+            && (profile.is_none() || self.other_connection(tab_idx, cx).is_none())
+            && !panel.read(cx).connection_is(profile.as_ref())
         {
-            let profile = self.active_profile.clone();
             let production = profile.as_ref().map(|p| self.production_check(p, cx).1);
             panel.update(cx, |p, cx| p.set_connection(profile, production, cx));
         }
@@ -468,6 +473,47 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn production_is_debugged_with_its_own_unlock(cx: &mut TestAppContext) {
+        use sqlly_intel::query::safety::{Instant, UnlockWindow, WriteUnlock};
+        let (app, cx) = open_app(cx);
+        cx.run_until_parked();
+        let mut profile = oracle(false);
+        profile.production_override = Some(true);
+        crate::connection::ConnectionStore::global()
+            .change_in_memory(profile.id.0, Some(profile.clone()));
+        let panel = cx.update(|window, cx| {
+            app.update(cx, |this, cx| {
+                this.active_profile = Some(profile.clone());
+                this.new_tab(cx, Some("DELETE FROM t WHERE id = 1".into()));
+                let tab_idx = this.active_tab;
+                this.open_plsql_debugger(tab_idx, window, cx).unwrap()
+            })
+        });
+        let locked = Some("plsql_debugger.problem.production_locked");
+        for (unlocked, runs_on, problem) in [
+            (oracle(false), None, locked),
+            (profile, Some("demo".to_string()), None),
+        ] {
+            app.update(cx, |this, _| {
+                let unlock = WriteUnlock::start(UnlockWindow::OneMinute, Instant::now());
+                this.production_unlocks.give(&unlocked, unlock);
+            });
+            cx.update(|window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.run_command(DebugCommand::Continue, window, cx);
+                    assert_eq!(panel.problem().and_then(|p| p.key()), problem);
+                })
+            });
+            let review = |this: &AppView, _: &gpui::App| this.pending.mutation_review.clone();
+            assert!(app.read_with(cx, review).is_none(), "not before the yes");
+            // On production the panel first says what debugging does there.
+            cx.update(|_, cx| panel.update(cx, |panel, cx| panel.answer_yes(cx)));
+            let review = app.read_with(cx, review);
+            assert_eq!(review.map(|review| review.places.join(", ")), runs_on);
+        }
+    }
+
     /// The debugger's Start asks what Run would ask for the same text, and
     /// runs exactly the text that was agreed to.
     #[gpui::test]
@@ -582,6 +628,33 @@ mod tests {
                 assert!(!this.plsql_debugger_available());
                 assert!(this.open_plsql_debugger(tab_idx, window, cx).is_none());
             });
+        });
+    }
+
+    /// A tab whose connection was deleted does not debug on the window's.
+    #[gpui::test]
+    fn no_debugging_for_a_deleted_connection(cx: &mut TestAppContext) {
+        let (app, cx) = open_app(cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            app.update(cx, |this, cx| {
+                let window_on = oracle(false);
+                this.active_profile = Some(window_on.clone());
+                this.new_tab(cx, Some("BEGIN NULL; END;".into()));
+                let tab_idx = this.active_tab;
+                let panel = this.open_plsql_debugger(tab_idx, window, cx).unwrap();
+                assert!(panel.read(cx).connection_is(Some(&window_on)));
+                this.tabs[tab_idx].connection_target = Some(crate::tabs::TabConnectionTarget {
+                    profile_id: uuid::Uuid::new_v4(),
+                    database: None,
+                });
+                assert!(this.plsql_debugger_section(tab_idx, "test", cx).is_some());
+                assert!(panel.read(cx).connection_is(None));
+                this.close_plsql_debugger(tab_idx, cx);
+                assert!(this.open_plsql_debugger(tab_idx, window, cx).is_none());
+                let status = &this.status_message;
+                assert!(status.starts_with("Nothing was run."), "{status}");
+            })
         });
     }
 

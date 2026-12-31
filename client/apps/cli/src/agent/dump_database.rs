@@ -227,6 +227,7 @@ async fn run_inner(args: DumpArgs) -> Result<DumpReport, CliError> {
     profile = apply_database_override(profile, Some(args.database.clone()))?;
     let database = effective_database(&profile)?;
 
+    super::connections::refuse_unknown_group(&store, &profile)?;
     if is_production(&store, &profile) {
         return Err(CliError::policy(
             "database dumps are refused on production connections from the CLI",
@@ -712,6 +713,7 @@ mod tests {
         let store = crate::agent::connections::StoreFile {
             tunnel_profiles: Vec::new(),
             version: 1,
+            groups_checked: false,
             profiles: vec![profile.clone()],
             environments: vec![],
             clients: Vec::new(),

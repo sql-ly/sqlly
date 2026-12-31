@@ -229,6 +229,17 @@ async fn run_query_producer_unlimited(
         ConnectionKind::KustoHttp => {
             run_kusto_query(profile, sql, events, rows_tx, cancel_slot).await
         }
+        ConnectionKind::AnalysisServicesHttp => {
+            // Boxed: an inline engine future makes this one too deep to compile.
+            Box::pin(run_semantic_model_query(
+                profile,
+                sql,
+                events,
+                rows_tx,
+                cancel_slot,
+            ))
+            .await
+        }
         ConnectionKind::SnowflakeHttp => {
             super::warehouse::run_snowflake(profile, sql, events, rows_tx, session, cancel_slot)
                 .await
@@ -1506,10 +1517,48 @@ async fn run_kusto_query(
     rows_tx: &sqlly_core::RowSender,
     cancel_slot: &CancelSlot,
 ) -> StudioResult<Option<String>> {
+    let ready = crate::cloud_auth::warehouse::signed_in(profile).await?;
+    let profile: &ConnectionProfile = &ready.profile;
     let client = sqlly_engines::kusto::open_client(profile).await?;
     register_kusto_cancel(cancel_slot, &client, events);
     let _release = ReleaseHook(cancel_slot);
     sqlly_engines::kusto::execute_on_client(&client, profile, sql, events, Some(rows_tx))
+        .await
+        .map(|()| None)
+}
+
+/// Semantic model arm (Power BI, Fabric, Analysis Services over HTTP): no
+/// pool. Cancel stops reading at once and, where the protocol has a way,
+/// asks the server to stop too; the outcome goes to the run's Messages.
+pub fn register_semantic_model_cancel(
+    cancel_slot: &CancelSlot,
+    client: &std::sync::Arc<sqlly_engines::ssas::SemanticModelClient>,
+    events: &EventBus,
+) {
+    let handle = sqlly_engines::ssas::cancel_handle(client);
+    let events = events.clone();
+    *cancel_slot.lock().expect("cancel slot poisoned") = Some(Box::new(move || {
+        let session = handle.running_session();
+        let cancel = handle.cancel();
+        tokio::spawn(async move {
+            let outcome = cancel.await;
+            tracing::debug!(?outcome, "semantic model cancel request settled");
+            sqlly_engines::ssas::publish_cancel_outcome(&events, session, &outcome);
+        });
+    }));
+}
+
+async fn run_semantic_model_query(
+    profile: &ConnectionProfile,
+    sql: &str,
+    events: &EventBus,
+    rows_tx: &sqlly_core::RowSender,
+    cancel_slot: &CancelSlot,
+) -> StudioResult<Option<String>> {
+    let client = std::sync::Arc::new(sqlly_engines::ssas::open_client(profile).await?);
+    register_semantic_model_cancel(cancel_slot, &client, events);
+    let _release = ReleaseHook(cancel_slot);
+    sqlly_engines::ssas::execute_on_client(&client, profile, sql, events, Some(rows_tx))
         .await
         .map(|()| None)
 }

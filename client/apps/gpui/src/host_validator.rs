@@ -17,6 +17,9 @@ pub enum HostValidationResult {
     InvalidInstance,
     /// An Azure Data Explorer cluster URI that does not parse.
     InvalidClusterUri,
+    /// Not a semantic model address; `semantic_model::form::address_error`
+    /// says why.
+    InvalidModelAddress,
 }
 
 /// Splits `host\instance` (or `host/instance`) into `(host, instance)`.

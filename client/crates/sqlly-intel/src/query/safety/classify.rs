@@ -60,7 +60,7 @@ impl SafetyClassification {
                 .split(" (as ")
                 .nth(1)
                 .and_then(|tail| tail.strip_suffix(" reads it)"))
-                .unwrap_or("primary");
+                .unwrap_or("SQLLY");
             message = message.with_arg("reading", reading);
         }
         if let Some(keyword) = reason
@@ -122,6 +122,12 @@ pub fn statement_kind_hint(sql: &str) -> StatementKindHint {
 
 /// First keyword of the first statement, read as `db` reads it.
 pub fn statement_kind_hint_for(db: DatabaseType, sql: &str) -> StatementKindHint {
+    if db.is_dax() {
+        return match super::dax::first_non_query(sql) {
+            None => StatementKindHint::Select,
+            Some(_) => StatementKindHint::Other,
+        };
+    }
     if db.is_kql() {
         return match super::kusto::first_non_read(sql) {
             None => StatementKindHint::Select,
@@ -151,6 +157,10 @@ pub fn statement_kind_hint_for(db: DatabaseType, sql: &str) -> StatementKindHint
 /// Property graph DDL counts too (`CREATE PROPERTY GRAPH`, and Apache AGE's
 /// `SELECT create_graph('g')` family), so graph IntelliSense reloads.
 pub fn changes_schema_for(db: DatabaseType, sql: &str) -> bool {
+    // Nothing that could change a semantic model is ever sent.
+    if db.is_dax() {
+        return false;
+    }
     if db.is_kql() {
         return super::kusto::changes_schema(sql);
     }
@@ -240,6 +250,33 @@ pub fn classify_select_only_for(db: DatabaseType, sql: &str) -> SafetyClassifica
             ),
         };
     }
+    if db.is_dax() {
+        return match super::dax::first_non_query(sql) {
+            None if sql.trim().is_empty() => {
+                SafetyClassification::blocked("empty query".to_string(), None)
+            }
+            None => SafetyClassification {
+                select_only: true,
+                reason: None,
+                blocked_span: None,
+            },
+            Some(found) => {
+                let hint = found.name_hint(sql).map(|hint| format!("; {hint}"));
+                SafetyClassification::blocked(
+                    format!(
+                        "line {}: {} does not start a query{}",
+                        found.line,
+                        found.name,
+                        hint.unwrap_or_default()
+                    ),
+                    Some(BlockedSpan {
+                        start: found.start,
+                        end: found.end,
+                    }),
+                )
+            }
+        };
+    }
     if db.is_kql() {
         return match super::kusto::first_non_read(sql) {
             None if sql.trim().is_empty() => {
@@ -253,9 +290,7 @@ pub fn classify_select_only_for(db: DatabaseType, sql: &str) -> SafetyClassifica
             Some(found) => SafetyClassification::blocked(
                 format!(
                     "line {}: {} is not a read-only command: it {}",
-                    found.line,
-                    found.name,
-                    found.reason()
+                    found.line, found.name, found.reason
                 ),
                 Some(BlockedSpan {
                     start: found.start,
@@ -395,8 +430,9 @@ fn classify_view(unit: &UnitViews, view: &View, dest: Destination, depth: usize)
         // on the safe list. Its own `SET` is the only mutating keyword it may
         // carry.
         if first == "SET" && statement.words.first() == Some(first) {
-            let statement_text = &text[statement.start..statement.end];
-            if !set_segments_are_session_scoped(statement_text) {
+            let span_in_text = statement.start..statement.end;
+            let live = &view.shadow[span_in_text.clone()];
+            if !set_segments_are_session_scoped(&text[span_in_text], live) {
                 return ViewVerdict::Blocked(SafetyClassification::blocked(
                     reading(
                         "SET statement changes more than this session's reporting and \
@@ -513,6 +549,289 @@ pub fn is_session_set_batch(db: DatabaseType, sql: &str) -> bool {
         })
 }
 
+/// Whether `sql` does more on `db` than read and steer its own session. `USE`,
+/// `SET` for the session, the begin or end of a transaction, and statements
+/// that show something act on nothing by themselves; next to a statement that
+/// acts, that one counts. What is not known for sure acts. A `SET` is judged
+/// by its form also where [`classify_select_only_for`] takes it for a read.
+pub fn acts_beyond_session(db: DatabaseType, sql: &str) -> bool {
+    let reads = classify_select_only_for(db, sql).select_only;
+    // A command of Kusto begins with a dot, which is no word: `.set-or-append`.
+    // DAX has none of the statements below.
+    if db.is_kql() || db.is_dax() || db.is_command_engine() {
+        return !reads && !sql.trim().is_empty();
+    }
+    let dest = Destination::Engine(db);
+    let units = unit_views(sql, dest);
+    let sets_more = units.iter().any(|unit| {
+        unit.views.views.iter().any(|view| {
+            statement_words(view).iter().any(|statement| {
+                let span = statement.start..statement.end;
+                let live = &view.shadow[span.clone()];
+                statement.words.first().is_some_and(|word| word == "SET")
+                    && !is_statistics_sentinel(&unit.unit.text[span])
+                    && set_segments(live)
+                        .into_iter()
+                        .any(|own| is_set(&live[own.clone()]) && !sets_the_session(&live[own]))
+            })
+        })
+    });
+    if sets_more || reads {
+        return sets_more;
+    }
+    units.iter().any(|unit| {
+        let text = &unit.unit.text;
+        let acts = |view: &View| {
+            dangerous_artifact_in(view).is_some()
+                || first_side_effect(text, view, dest, 0).is_some()
+                || statement_words(view).iter().any(|statement| {
+                    let span = statement.start..statement.end;
+                    !steers_or_shows(view.engine, &view.shadow[span.clone()], &statement.words)
+                        && !classify_select_only_for(db, &text[span]).select_only
+                })
+        };
+        unit.views.ambiguity().is_some() || unit.views.views.iter().any(acts)
+    })
+}
+
+/// Whether one statement, `live` without its comments and texts, only steers
+/// its session or shows something.
+fn steers_or_shows(engine: LexEngine, live: &str, words: &[String]) -> bool {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let Some((first, rest)) = words.split_first() else {
+        return false;
+    };
+    // Snowflake chains statements with `->>`.
+    if live.contains("->>") {
+        return false;
+    }
+    let calls = live.contains('(');
+    // T-SQL runs a next statement without a separator before it.
+    let acts = rest.iter().any(|word| is_mutating_keyword(word));
+    let separated = engine != LexEngine::TSql;
+    match *first {
+        "USE" => uses_a_place(live),
+        "SET" => set_segments(live)
+            .into_iter()
+            .all(|own| is_set(&live[own.clone()]) && sets_the_session(&live[own])),
+        "BEGIN" | "START" | "COMMIT" | "ROLLBACK" => {
+            const OWN: [&str; 13] = [
+                "TRAN",
+                "TRANSACTION",
+                "WORK",
+                "AND",
+                "NO",
+                "CHAIN",
+                "RELEASE",
+                "TO",
+                "SAVEPOINT",
+                "WITH",
+                "DELAYED_DURABILITY",
+                "ON",
+                "OFF",
+            ];
+            let mut named = false;
+            !acts
+                && rest.iter().enumerate().all(|(at, word)| {
+                    let has_a_name = at > 0
+                        && matches!(rest[at - 1], "TRAN" | "TRANSACTION" | "TO" | "SAVEPOINT");
+                    OWN.contains(word) || (has_a_name && !std::mem::replace(&mut named, true))
+                })
+        }
+        "SAVEPOINT" => separated && !calls && rest.len() <= 1,
+        // `SHOW CREATE TABLE t` and `SHOW GRANTS` have such words in them.
+        "SHOW" => separated && !calls && !rest.contains(&"INTO"),
+        "DESCRIBE" | "DESC" => {
+            let of_a_statement = |word: &&str| {
+                matches!(
+                    *word,
+                    "ANALYZE"
+                        | "CALL"
+                        | "EXTENDED"
+                        | "FORMAT"
+                        | "FOR"
+                        | "REPLACE"
+                        | "SELECT"
+                        | "WITH"
+                )
+            };
+            separated && !calls && !acts && rest.len() <= 4 && !rest.iter().any(of_a_statement)
+        }
+        "TABLE" => separated && !calls && !acts && rest.len() <= 3,
+        "VALUES" => {
+            separated
+                && rest
+                    .iter()
+                    .all(|word| matches!(*word, "ROW" | "NULL" | "TRUE" | "FALSE"))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `live` is as a whole a `USE` of one database, schema, role or
+/// warehouse.
+fn uses_a_place(live: &str) -> bool {
+    let parts = signs_and_words(live);
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    match parts.as_slice() {
+        ["USE", name] => is_plain_name(name),
+        [
+            "USE",
+            "CATALOG" | "DATABASE" | "ROLE" | "SCHEMA" | "WAREHOUSE",
+            path @ ..,
+        ] => is_plain_path(path),
+        _ => false,
+    }
+}
+
+/// Whether `live`, one statement that begins with `SET`, is as a whole one of
+/// the forms known to set something for the session only. Any other is not.
+fn sets_the_session(live: &str) -> bool {
+    if live.to_ascii_uppercase().contains("PASSWORD") {
+        return false;
+    }
+    let parts = signs_and_words(live);
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    let of_the_server = parts.iter().flat_map(|part| part.split('.')).any(|name| {
+        matches!(
+            name.trim_start_matches('@'),
+            "GLOBAL" | "PERSIST" | "PERSIST_ONLY"
+        )
+    });
+    let ["SET", parts @ ..] = parts.as_slice() else {
+        return false;
+    };
+    if of_the_server {
+        return false;
+    }
+    match without_scope(parts) {
+        ["ROLE", role] => is_plain_name(role) || *role == "''",
+        ["TRANSACTION", how @ ..] => {
+            const HOW: [&str; 13] = [
+                "ISOLATION",
+                "LEVEL",
+                "READ",
+                "ONLY",
+                "WRITE",
+                "COMMITTED",
+                "UNCOMMITTED",
+                "REPEATABLE",
+                "SERIALIZABLE",
+                "SNAPSHOT",
+                "NOT",
+                "DEFERRABLE",
+                ",",
+            ];
+            !how.is_empty() && how.iter().all(|word| HOW.contains(word))
+        }
+        [option, "ON" | "OFF"] => is_plain_name(option),
+        ["IDENTITY_INSERT", table @ .., "ON" | "OFF"] => is_plain_path(table),
+        // `ANSI_NULLS, ANSI_WARNINGS ON`
+        [options @ .., "ON" | "OFF"] if options.contains(&",") && !options.contains(&"=") => {
+            options
+                .split(|part| *part == ",")
+                .enumerate()
+                .all(|(at, option)| match option {
+                    ["STATISTICS", option] if at == 0 => is_plain_name(option),
+                    [option] => is_plain_name(option),
+                    _ => false,
+                })
+        }
+        ["STATISTICS", option, "ON" | "OFF"] => is_plain_name(option),
+        ["TIME", "ZONE", value @ ..] => is_plain_value(value),
+        [option, value @ ..]
+            if SESSION_SET_OPTIONS.contains(&option.to_ascii_lowercase().as_str())
+                && is_plain_value(value) =>
+        {
+            true
+        }
+        [name, "TO", values @ ..] => {
+            is_plain_name(name) && values.split(|part| *part == ",").all(is_plain_value)
+        }
+        parts => {
+            let mut items = parts.split(|part| *part == ",");
+            items.next().is_some_and(is_plain_assignment)
+                // `search_path = a, b` goes on with values.
+                && items.all(|item| is_plain_assignment(item) || is_plain_value(item))
+        }
+    }
+}
+
+/// What a `SET` says after a leading `SESSION` or `LOCAL`.
+fn without_scope<'a, 'b>(parts: &'a [&'b str]) -> &'a [&'b str] {
+    match parts {
+        ["SESSION" | "LOCAL", rest @ ..] if rest.len() > 1 => rest,
+        _ => parts,
+    }
+}
+
+fn is_plain_name(part: &str) -> bool {
+    let is_word = part.starts_with(|c: char| c.is_alphabetic() || "_@$".contains(c));
+    part == "[]" || (is_word && !is_mutating_keyword(part))
+}
+
+/// Names with dots between them, such as `[dbo].[t]`.
+fn is_plain_path(parts: &[&str]) -> bool {
+    parts.split(|part| *part == ".").all(|name| match name {
+        [name] => is_plain_name(name),
+        _ => false,
+    })
+}
+
+fn is_plain_number(part: &str) -> bool {
+    part.starts_with(|c: char| c.is_ascii_digit())
+        && (part.parse::<f64>().is_ok()
+            || part
+                .strip_prefix("0X")
+                .is_some_and(|digits| digits.chars().all(|c| c.is_ascii_hexdigit())))
+}
+
+/// A single name, number or text.
+fn is_plain_value(value: &[&str]) -> bool {
+    match value {
+        ["''"] | ["N", "''"] => true,
+        ["-" | "+", number] => is_plain_number(number),
+        [value] => is_plain_name(value) || is_plain_number(value),
+        _ => false,
+    }
+}
+
+fn is_plain_assignment(item: &[&str]) -> bool {
+    match without_scope(item) {
+        [name, "=", value @ ..] | [name, ":", "=", value @ ..] => {
+            is_plain_name(name) && is_plain_value(value)
+        }
+        _ => false,
+    }
+}
+
+/// The words and signs of `live` in upper case, a text as `''` and a quoted
+/// name as `[]`. A name with dots in it is one word unless it is quoted.
+fn signs_and_words(live: &str) -> Vec<String> {
+    let in_word = |c: char| c.is_alphanumeric() || "_@$".contains(c);
+    let live = live.trim().trim_end_matches(';');
+    let mut parts = Vec::new();
+    let mut chars = live.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_whitespace() {
+            continue;
+        }
+        parts.push(match c {
+            '\'' if chars.any(|c| c == '\'') => "''".to_string(),
+            '[' if chars.any(|c| c == ']') => "[]".to_string(),
+            c if in_word(c) => {
+                let mut word = String::from(c);
+                while let Some(next) = chars.next_if(|c| in_word(*c) || *c == '.') {
+                    word.push(next);
+                }
+                word.to_ascii_uppercase()
+            }
+            c => c.to_string(),
+        });
+    }
+    parts
+}
+
 /// Words outside the keyword table that may come before the `SELECT` of a
 /// statement that only reads. `DELIMITER` is an instruction to a MySQL client
 /// that no server runs.
@@ -617,7 +936,8 @@ pub fn find_dangerous_artifact(sql: &str) -> Option<DangerousArtifact> {
 pub fn find_dangerous_artifact_for(db: DatabaseType, sql: &str) -> Option<DangerousArtifact> {
     // KQL has no server file-system or shell functions; its writes are
     // management commands, which the read-only classifier judges.
-    if db.is_kql() {
+    // A semantic model only ever receives queries.
+    if db.is_kql() || db.is_dax() {
         return None;
     }
     dangerous_artifact(sql, Destination::Engine(db))
@@ -748,17 +1068,24 @@ const NEXT_STATEMENT_WORDS: &[&str] = &[
     "revoke", "print", "return", "waitfor",
 ];
 
-/// Split `statement` at each [`NEXT_STATEMENT_WORDS`] word outside quotes
-/// and parentheses, and require every `SET` segment to be session-scoped.
-/// The other segments are judged by the caller's mutating-keyword scan.
-fn set_segments_are_session_scoped(statement: &str) -> bool {
-    let lower = statement.to_ascii_lowercase();
+/// Whether `segment` begins with the word `SET`.
+fn is_set(segment: &str) -> bool {
+    segment
+        .get(..3)
+        .is_some_and(|word| word.eq_ignore_ascii_case("set"))
+}
+
+/// Where the statements in `live` are, cut at each [`NEXT_STATEMENT_WORDS`]
+/// word outside texts, quoted names and parentheses. `live` is a part of a
+/// shadow: a text is blank between its quotes, a quoted name is in brackets.
+fn set_segments(live: &str) -> Vec<std::ops::Range<usize>> {
+    let lower = live.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let mut starts = Vec::new();
     let (mut i, mut depth) = (0usize, 0i32);
     while i < bytes.len() {
         match bytes[i] {
-            q @ (b'\'' | b'"' | b'`' | b'[') => {
+            q @ (b'\'' | b'[') => {
                 let close = if q == b'[' { b']' } else { q };
                 i += 1;
                 while i < bytes.len() && bytes[i] != close {
@@ -789,22 +1116,28 @@ fn set_segments_are_session_scoped(statement: &str) -> bool {
         }
     }
     starts.push(lower.len());
-    starts.windows(2).all(|pair| {
-        let segment = &statement[pair[0]..pair[1]];
-        !segment[..3.min(segment.len())].eq_ignore_ascii_case("set")
-            || is_session_scoped_set(segment)
+    starts.windows(2).map(|pair| pair[0]..pair[1]).collect()
+}
+
+/// Whether every `SET` in `statement`, whose shadow is `live`, is
+/// session-scoped. The other segments are judged by the caller's
+/// mutating-keyword scan.
+fn set_segments_are_session_scoped(statement: &str, live: &str) -> bool {
+    set_segments(live).into_iter().all(|own| {
+        let has_comment = ["--", "/*", "#"]
+            .iter()
+            .any(|mark| statement[own.clone()].contains(mark));
+        // Interior comments: fail closed.
+        !is_set(&live[own.clone()]) || (!has_comment && is_session_scoped_set(&live[own]))
     })
 }
 
-/// True when `statement` (one whole `SET …` statement) only sets
+/// True when `live` (the shadow of one whole `SET …` statement) only sets
 /// session-scoped options from [`SESSION_SET_OPTIONS`], user variables
 /// (`SET @x = …`), or a transaction's isolation level — never GLOBAL or
 /// PERSIST scope and never READ WRITE. Anything unrecognized is refused.
-fn is_session_scoped_set(statement: &str) -> bool {
-    let lower = statement.to_ascii_lowercase();
-    if lower.contains("--") || lower.contains("/*") || lower.contains('#') {
-        return false; // interior comments: fail closed
-    }
+fn is_session_scoped_set(live: &str) -> bool {
+    let lower = live.to_ascii_lowercase();
     let Some(rest) = lower.trim().strip_prefix("set") else {
         return false;
     };
@@ -860,24 +1193,25 @@ fn is_session_set_name(name: &str) -> bool {
     SESSION_SET_OPTIONS.contains(&name) || name.starts_with("enable_")
 }
 
-fn split_top_level_commas(text: &str) -> Vec<&str> {
+fn split_top_level_commas(live: &str) -> Vec<&str> {
     let mut items = Vec::new();
-    let (mut depth, mut quote, mut start) = (0i32, None::<char>, 0usize);
-    for (i, c) in text.char_indices() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
+    let (mut depth, mut close, mut start) = (0i32, None::<char>, 0usize);
+    for (i, c) in live.char_indices() {
+        match (close, c) {
+            (Some(end), c) if c == end => close = None,
             (Some(_), _) => {}
-            (None, '\'' | '"' | '`') => quote = Some(c),
+            (None, '\'') => close = Some('\''),
+            (None, '[') => close = Some(']'),
             (None, '(') => depth += 1,
             (None, ')') => depth -= 1,
             (None, ',') if depth == 0 => {
-                items.push(&text[start..i]);
+                items.push(&live[start..i]);
                 start = i + 1;
             }
             _ => {}
         }
     }
-    items.push(&text[start..]);
+    items.push(&live[start..]);
     items
 }
 
@@ -912,6 +1246,25 @@ pub(super) fn is_mutating_keyword(keyword: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dax_name_that_reads_as_a_statement_says_how_to_write_it() {
+        let reason = |sql: &str| {
+            classify_select_only_for(DatabaseType::AnalysisServices, sql)
+                .reason
+                .expect(sql)
+        };
+        let said = reason("EVALUATE\nCALCULATETABLE(Sales; Process[x] = 1)");
+        assert!(
+            said.starts_with("line 2: Process does not start a query; "),
+            "{said}"
+        );
+        assert!(said.contains("write 'Process' or [Process]"), "{said}");
+        for other in ["DROP TABLE x", "-- x\nREFRESH CUBE y", "EVALUATE FILTER(A"] {
+            let said = reason(other);
+            assert!(said.ends_with("does not start a query"), "{said}");
+        }
+    }
 
     #[test]
     fn read_shaped_server_side_artifacts_are_blocked() {

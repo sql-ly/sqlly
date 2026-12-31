@@ -18,7 +18,7 @@ use super::host::{McpHost, Session, Table as Rows};
 use super::pii::is_sensitive_column;
 use super::proposals::{ProposalKind, read_proposal};
 use super::rate_limit::RateClass;
-use super::rules::{MASKED, column_is_masked};
+use super::rules::{MASKED, column_in_schema_is_masked};
 use super::schema_model::{Model, Table, words};
 use crate::database_search::sql_literal;
 
@@ -622,7 +622,8 @@ impl McpHost {
 // ---- pure helpers -----------------------------------------------------------
 
 fn masked(session: &Session, table: &Table, column: &str) -> bool {
-    column_is_masked(&session.masking, &session.profile, &table.name, column)
+    let (rules, profile) = (&session.masking, &session.profile);
+    column_in_schema_is_masked(rules, profile, &table.schema, &table.name, column)
         || session.pii.enabled && is_sensitive_column(column, &session.pii)
 }
 

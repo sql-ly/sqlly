@@ -6438,6 +6438,26 @@ fn signature_help_refreshes_on_cursor_move_and_respects_dismissal(cx: &mut gpui:
 
 /// Signature help scans only the caret's statement; offsets it reports
 /// (and Esc dismissal keyed on them) stay document-absolute.
+/// Replacing the whole text by paste must not leave the old call's help behind.
+#[gpui::test]
+fn signature_help_follows_a_paste(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    view.update(cx, |e, cx| {
+        let sql = "SELECT DATEADD(day, 1, x)";
+        e.set_text(sql, cx);
+        e.cursor = sql.find('(').expect("paren") + 1;
+        e.refresh_signature_help(cx);
+        assert!(e.signature_help.is_some(), "inside DATEADD(");
+        e.select_all(cx);
+    });
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("SELECT 1".to_string()));
+    view.update_in(cx, |e, window, cx| {
+        e.handle_paste(&Paste, window, cx);
+        assert_eq!(e.text(), "SELECT 1");
+        assert!(e.signature_help.is_none(), "the old call is gone");
+    });
+}
+
 #[gpui::test]
 fn signature_help_in_a_later_statement_keeps_absolute_offsets(cx: &mut gpui::TestAppContext) {
     let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
@@ -8773,4 +8793,142 @@ fn kql_auto_pipe_continues_the_pipeline_when_turned_on(cx: &mut gpui::TestAppCon
             "SQL never gets a pipe"
         );
     });
+}
+
+/// Captures the open popup as F2 does and checks that nothing of `looked_up`
+/// is in the report or its picture, with the literals masked and revealed.
+pub(super) fn feedback_without_values(
+    view: &gpui::Entity<SqlEditor>,
+    cx: &mut gpui::VisualTestContext,
+    looked_up: &[&str],
+) -> crate::intellisense_feedback::FeedbackSnapshot {
+    use crate::intellisense_feedback::render_popup_png;
+    use base64::Engine as _;
+
+    // The values are in the popup, or the check would prove nothing.
+    let shown = view.read_with(cx, |editor, _| editor.completions.clone());
+    let popup = format!("{shown:?}");
+    for value in looked_up {
+        assert!(popup.contains(value), "{value} is not in {popup}");
+    }
+
+    let captured = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let seen = captured.clone();
+    cx.update(|window, cx| {
+        cx.subscribe(view, move |_view, event: &SqlEditorEvent, _cx| {
+            if let SqlEditorEvent::FeedbackRequested { snapshot, .. } = event {
+                *seen.borrow_mut() = Some((**snapshot).clone());
+            }
+        })
+        .detach();
+        view.update(cx, |editor, cx| {
+            editor.open_intellisense_feedback(window, cx);
+        });
+    });
+    let mut snapshot = captured.borrow_mut().take().expect("a report");
+    // This machine's own settings are not part of the check.
+    snapshot.settings = None;
+
+    // Every suggestion is still there, in order.
+    let kinds = |kind: &CompletionKind| format!("{kind:?}").to_ascii_lowercase();
+    assert_eq!(
+        snapshot
+            .suggestions
+            .iter()
+            .map(|s| (s.kind.clone(), s.score))
+            .collect::<Vec<_>>(),
+        shown
+            .iter()
+            .map(|item| (kinds(&item.kind), item.score))
+            .collect::<Vec<_>>(),
+    );
+    // The picture is drawn from the suggestions as reported.
+    let picture = render_popup_png(&snapshot.suggestions, snapshot.selected_index)
+        .map(|png| base64::engine::general_purpose::STANDARD.encode(png));
+    assert!(picture.is_some());
+    assert!(snapshot.popup_image_png == picture, "another picture");
+
+    let mut revealed = snapshot.clone();
+    revealed.reveal_literals();
+    for report in [&snapshot, &revealed] {
+        let json = String::from_utf8(report.to_json_bytes()).unwrap();
+        for value in looked_up {
+            assert!(!json.contains(value), "{value} is in {json}");
+        }
+    }
+    snapshot
+}
+
+fn open_value_lookup(
+    editor: &mut SqlEditor,
+    table: &str,
+    column: &str,
+    entries: Vec<sqlly_services::ValueLookupEntry>,
+    cx: &mut Context<SqlEditor>,
+) {
+    let sql = format!("SELECT * FROM {table} WHERE {column} = ");
+    editor.set_text(&sql, cx);
+    editor.cursor = sql.len();
+    let context = ValueContext {
+        column: Some(column.into()),
+        table: Some(table.into()),
+        schema: None,
+        operator: sqlly_services::ValueOperator::Equals,
+        partial_value: String::new(),
+        replace_start: sql.len(),
+        replace_end: sql.len(),
+        has_opening_quote: false,
+    };
+    editor.value_lookup_fk = editor.fk_pivot_for_value_context(&context);
+    editor.active_value_lookup = Some(context);
+    editor.value_lookup_token = 1;
+    editor.value_lookup_pending = true;
+    editor.apply_value_lookup_entries(1, entries, cx);
+}
+
+#[gpui::test]
+fn feedback_leaves_out_looked_up_column_values(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    view.update(cx, |editor, cx| {
+        // A table that shares its name with a value is no part of the report.
+        editor.completion_catalog = Arc::new(CompletionCatalog {
+            objects: vec![CompletionObject::table("dbo", "Tonic", vec!["Id".into()])],
+            ..Default::default()
+        });
+        editor.value_lookup_base_items = vec![dot_item("Price", CompletionKind::Column)];
+        let entries = ["Tonic Water", "Ginger Ale"]
+            .map(sqlly_services::ValueLookupEntry::plain)
+            .to_vec();
+        open_value_lookup(editor, "Item", "Name", entries, cx);
+    });
+    let report = feedback_without_values(&view, cx, &["Tonic", "Ginger Ale"]);
+    let labels: Vec<&str> = report
+        .suggestions
+        .iter()
+        .map(|s| s.label.as_str())
+        .collect();
+    assert_eq!(labels, ["<sampled value>", "<sampled value>", "Price"]);
+    assert!(report.catalog.objects.is_empty());
+}
+
+#[gpui::test]
+fn feedback_leaves_out_foreign_key_names_and_keys(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+    let ddl = "CREATE TABLE dbo.Categories (CategoryID nvarchar(9) PRIMARY KEY, CategoryName nvarchar(15));\nCREATE TABLE dbo.Products (ProductID int PRIMARY KEY, CategoryID nvarchar(9) REFERENCES dbo.Categories(CategoryID))";
+    let fragments = sqlly_lang::sqlparse::lower(
+        &sqlly_lang::sqlparse::parse(ddl, sqlly_lang::sqlmodel::Dialect::SqlServer),
+        sqlly_lang::sqlmodel::Provenance::Database {
+            profile: "test".into(),
+        },
+    );
+    view.update(cx, |editor, cx| {
+        editor.schema_snapshot = Arc::new(snapshot_from_fragments(fragments));
+        let entries = vec![sqlly_services::ValueLookupEntry {
+            value: "KEY-7744".into(),
+            label: Some("Beverages".into()),
+        }];
+        open_value_lookup(editor, "Products", "CategoryID", entries, cx);
+        assert!(editor.value_lookup_fk.is_some());
+    });
+    feedback_without_values(&view, cx, &["KEY-7744", "Beverages"]);
 }

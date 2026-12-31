@@ -104,7 +104,12 @@ impl ConnectionManagement {
         cx.notify();
     }
 
-    fn save_entity(&mut self, kind: EntityKind, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save_entity(
+        &mut self,
+        kind: EntityKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if crate::connection::connections_are_proxied() {
             self.entity_status =
                 crate::localization::text("connections.management.proxy_entity_save_read_only");
@@ -129,7 +134,7 @@ impl ConnectionManagement {
         };
         let safety = self.entity_safety.clone();
         let store = ConnectionStore::global();
-        match kind {
+        let refusal = match kind {
             EntityKind::Client => store.upsert_client(ClientEntity {
                 id,
                 name: name.clone(),
@@ -151,6 +156,11 @@ impl ConnectionManagement {
                 image_path,
                 safety,
             }),
+        };
+        if let Some(refusal) = refusal {
+            let old = Self::entity_rows(kind).into_iter().find(|row| row.id == id);
+            self.refuse_entity(&refusal, &old.map_or(name, |row| row.name), cx);
+            return;
         }
         self.entity_selected = Some(id);
         self.entity_status = crate::localization::format(
@@ -159,8 +169,31 @@ impl ConnectionManagement {
         );
         // Entity names may have changed — keep the Connections pane's
         // client / project selects in sync.
+        if let Some(client) = store.client_called(&self.client) {
+            self.client = client.name;
+        }
+        if let Some(project) = store.project_called(&self.project) {
+            self.project = project.name;
+        }
         self.sync_entity_selects(window, cx);
         cx.emit(ConnectionManagementEvent::EntitiesChanged);
+        cx.notify();
+    }
+
+    fn refuse_entity(&mut self, refusal: &GroupRefusal, name: &str, cx: &mut Context<Self>) {
+        let connections = refusal.connections();
+        let args = [("entity_name", name), ("connections", &connections)];
+        self.entity_status = match refusal {
+            GroupRefusal::InUse(_) => {
+                crate::localization::format("connections.management.entity_in_use", &args)
+            }
+            GroupRefusal::NameFixed(_) => {
+                crate::localization::format("connections.management.entity_name_fixed", &args)
+            }
+            GroupRefusal::NameTaken => {
+                crate::localization::text("connections.management.entity_name_taken")
+            }
+        };
         cx.notify();
     }
 
@@ -204,7 +237,12 @@ impl ConnectionManagement {
         cx.notify();
     }
 
-    fn remove_entity(&mut self, kind: EntityKind, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn remove_entity(
+        &mut self,
+        kind: EntityKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if crate::connection::connections_are_proxied() {
             self.entity_status =
                 crate::localization::text("connections.management.proxy_entity_remove_read_only");
@@ -221,10 +259,19 @@ impl ConnectionManagement {
             return;
         };
         let store = ConnectionStore::global();
-        match kind {
+        let removed = Self::entity_rows(kind).into_iter().find(|row| row.id == id);
+        let refusal = match kind {
             EntityKind::Client => store.remove_client(id),
             EntityKind::Project => store.remove_project(id),
             EntityKind::Environment => store.remove_environment(id),
+        };
+        if let Some(refusal) = refusal {
+            self.refuse_entity(
+                &refusal,
+                &removed.map_or_else(String::new, |row| row.name),
+                cx,
+            );
+            return;
         }
         let first = Self::entity_rows(kind).first().map(|row| row.id);
         match first {
@@ -242,35 +289,30 @@ impl ConnectionManagement {
         cx.notify();
     }
 
+    /// What it means that the client or project in the form has no entry.
+    pub(super) fn unknown_group_note(&self) -> Option<String> {
+        let store = ConnectionStore::global();
+        let mut profile = store.get(self.editing_id?)?;
+        profile.client = Some(self.client.clone());
+        profile.project = Some(self.project.clone());
+        let names = store.names_without_entry(&profile).join(", ");
+        let key = if store.unknown_groups(&profile).is_empty() {
+            "connections.management.unknown_group_managed"
+        } else {
+            "connections.management.unknown_group"
+        };
+        let args = [("names", names.as_str())];
+        (!names.is_empty()).then(|| crate::localization::format(key, &args))
+    }
+
     /// Safety flags forced on by the entities this connection is assigned to
     /// (client / project / environment by name), mirroring Swift's
     /// server-inherits-entity-safety force-down. Returns `(flag label,
     /// source entity name)` pairs, deduped by flag.
     pub(super) fn inherited_safety(&self) -> Vec<(String, String)> {
         let store = ConnectionStore::global();
-        let mut sources: Vec<(String, SafetyFeatures)> = Vec::new();
-        let client = self.client.trim();
-        if !client.is_empty()
-            && let Some(e) = store
-                .clients()
-                .into_iter()
-                .find(|e| e.name.eq_ignore_ascii_case(client))
-        {
-            sources.push((e.name, e.safety));
-        }
-        let project = self.project.trim();
-        if !project.is_empty()
-            && let Some(e) = store
-                .projects()
-                .into_iter()
-                .find(|e| e.name.eq_ignore_ascii_case(project))
-        {
-            sources.push((e.name, e.safety));
-        }
-        let environments = store.environments();
-        if let Some(e) = self.environment.find_entity(&environments, |e| &e.name) {
-            sources.push((e.name.clone(), e.safety.clone()));
-        }
+        let sources =
+            store.inherited_rules(Some(&self.client), Some(&self.project), self.environment);
 
         let mut out: Vec<(String, String)> = Vec::new();
         for field in SafetyField::all() {

@@ -3,6 +3,7 @@
 
 use super::trace::MAX_TOKENS;
 use super::*;
+use crate::masking::mask_error_values_on;
 use sqlly_core::DatabaseType;
 
 #[path = "trace_cases.rs"]
@@ -94,10 +95,23 @@ fn hidden(overrides: &MaskingOverrides, sql: &str, columns: &[&str]) -> Vec<bool
     columns_for_ai(&MaskingRules::default(), overrides, sql, &names(columns)).hide(true)
 }
 
+/// As [`hidden`], for a query that ran on a semantic model.
+fn model_hidden(own: &MaskingOverrides, sql: &str, columns: &[&str]) -> Vec<bool> {
+    let engine = Some(DatabaseType::AnalysisServices);
+    columns_for_ai_from(engine, &MaskingRules::default(), own, sql, &names(columns)).hide(true)
+}
+
 /// Whether the one column `c` of `sql`, run on `engine`, is hidden.
 fn hidden_from(engine: DatabaseType, sql: &str) -> bool {
     let (rules, own) = (MaskingRules::default(), email_masked());
     let traced = columns_for_ai_from(Some(engine), &rules, &own, sql, &names(&["c"]));
+    traced.hide(true) == [true]
+}
+
+/// Whether the one column `x` of `sql`, run on `engine`, is hidden.
+fn x_hidden_from(engine: DatabaseType, sql: &str) -> bool {
+    let (rules, own) = (MaskingRules::default(), email_masked());
+    let traced = columns_for_ai_from(Some(engine), &rules, &own, sql, &names(&["x"]));
     traced.hide(true) == [true]
 }
 
@@ -107,6 +121,307 @@ fn a_renamed_masked_column_is_hidden() {
         let hidden = hidden(&email_masked(), sql, columns);
         assert_eq!(hidden.last(), Some(&true), "{sql}: {hidden:?}");
     }
+}
+
+/// Queries that return a masked `Email` in their one column, `[x]`, with a
+/// rule for the column and with one for the column of `Customer`.
+const DAX_LEAKS: &[&str] = &[
+    "EVALUATE SELECTCOLUMNS(Customer, \"x\", Customer[Email])",
+    "EVALUATE SELECTCOLUMNS('Customer', \"x\", [Email])",
+    "// c\nDEFINE VAR t = Customer EVALUATE SELECTCOLUMNS(t, \"x\", UPPER([Email]))",
+    "DEFINE MEASURE Customer[m] = MAX(Customer[Email]) EVALUATE ROW(\"x\", [m])",
+    "EVALUATE ROW(\"x\", CONCATENATEX(Customer, Customer[Email], \",\"))",
+    "EVALUATE ROW(\"x\", TOCSV(Customer))",
+    "EVALUATE ROW(\"x\", ToJson(TOPN(5, 'Customer')))",
+    "EVALUATE UNION(ROW(\"x\", \"\"), Customer)",
+    "EVALUATE TREATAS(Customer, Region[x])",
+    "EVALUATE TREATAS(VALUES(Customer), Region[x])",
+    "EVALUATE SELECTCOLUMNS(COLUMNSTATISTICS(), \"x\", [Max Value])",
+    "EVALUATE DETAILROWS([Total])",
+    "EVALUATE ROW(\"x\", TOPN(1, ALLEXCEPT(Customer, Customer[Id], Customer[City])))",
+    "EVALUATE ROW(\"x\", CALCULATETABLE(ALLEXCEPT(Customer, Customer[Id])))",
+    "EVALUATE UNION(ROW(\"x\", \"\"), TOPN(1, Customer))",
+    "EVALUATE UNION(ROW(\"x\", \"\"), VALUES(Customer))",
+    "EVALUATE UNION(ROW(\"x\", \"\"), VALUES(Customer[Email]))",
+    "EVALUATE TREATAS(VALUES(Customer[Email]), Region[x])",
+    "EVALUATE ROW(\"x\", My.Function(Customer))",
+    "DEFINE FUNCTION f = (t : TABLE) => TOCSV(t) EVALUATE ROW(\"x\", f(Customer))",
+    "EVALUATE ROW(\"x\", 1 | 2)",
+    "EVALUATE ROW(\"x\", \"a",
+    "EVALUATE Region; SELECT [Customer].[Email].Members ON 0 FROM [Sales]",
+    "SELECT [Customer].[Email].Members ON 0 FROM [Sales]",
+    "SELECT {[Measures].[m]} ON COLUMNS FROM [Sales]",
+    "SELECT * FROM $SYSTEM.DISCOVER_SESSIONS",
+    "SELECT [SESSION_ID] AS x FROM $SYSTEM.DISCOVER_SESSIONS",
+    "SELECT [SESSION_ID] AS x FROM [$SYSTEM].[DISCOVER_SESSIONS]",
+    "SELECT SESSION_ID AS x FROM [$System].DISCOVER_SESSIONS",
+    "WITH MEMBER [Measures].[x] AS [Customer].[Email].CurrentMember.Name SELECT [Measures].[x] ON 0 FROM [Sales]",
+];
+
+#[test]
+fn a_masked_column_renamed_in_dax_is_hidden() {
+    for sql in DAX_LEAKS {
+        for own in [
+            email_masked(),
+            table_rule("customer.email"),
+            table_rule("customer.*"),
+        ] {
+            assert_eq!(model_hidden(&own, sql, &["[x]"]), [true], "{sql}");
+            // On another engine it may be anything.
+            assert_eq!(hidden(&own, sql, &["[x]"]), [true], "{sql}");
+        }
+    }
+    let own = table_rule("Customer.Email");
+    for (sql, columns) in [
+        ("EVALUATE Customer", ["Customer[City]", "Customer[Email]"]),
+        (
+            "DEFINE TABLE t = Customer EVALUATE t",
+            ["t[City]", "t[Email]"],
+        ),
+        (
+            "EVALUATE SUMMARIZE(Customer, Customer[City], \"Email\", 1)",
+            ["Customer[City]", "[Email]"],
+        ),
+    ] {
+        assert_eq!(model_hidden(&own, sql, &columns), [false, true], "{sql}");
+    }
+}
+
+#[test]
+fn an_answer_in_dax_without_a_masked_column_is_not_hidden() {
+    for sql in [
+        "EVALUATE ROW(\"x\", COUNTROWS(Customer))",
+        "EVALUATE SELECTCOLUMNS(Customer, \"x\", Customer[City])",
+        "EVALUATE SUMMARIZECOLUMNS('Date'[Year], TREATAS({\"West\"}, Region[Name]), \"x\", [Total Sales])",
+        "DEFINE MEASURE Sales[m] = VAR a = SUM(Sales[Amount]) RETURN DIVIDE(a, 2) EVALUATE ROW(\"x\", [m]) ORDER BY [x] DESC",
+        "EVALUATE FILTER(Region, Region[Name] = \"email\" || Region[Name] IN {\"password\"}) -- email",
+        "EVALUATE INFO.VIEW.TABLES()",
+        "EVALUATE ROW(\"x\", CALCULATE([Total], ALLEXCEPT(Customer, Customer[City])))",
+        "EVALUATE SUMMARIZECOLUMNS(TREATAS(VALUES(Region[Name]), Sales[Region]), \"x\", [Total])",
+        "EVALUATE CALCULATETABLE(ROW(\"x\", [Total]), TREATAS(ALL('My Region'[Name], [Zone]), Sales[Region], Sales[Zone]))",
+        "EVALUATE UNION(ROW(\"x\", [Total]), SELECTCOLUMNS(Customer, \"y\", Customer[City]), DISTINCT(Region[Name]))",
+        "EVALUATE ROW(\"x\", USERPRINCIPALNAME())",
+    ] {
+        for own in [email_masked(), table_rule("Customer.Email")] {
+            assert_eq!(model_hidden(&own, sql, &["[x]"]), [false], "{sql}");
+        }
+    }
+    // An exemption for another table's column is none for this one.
+    let mut own = email_masked();
+    own.exclude.push(MaskRule {
+        pattern: "Vendor.Email".into(),
+        scope: RuleScope::TableDotColumn,
+    });
+    let columns = ["Vendor[Email]", "Customer[Email]"];
+    let sql = "EVALUATE FILTER(Vendor, TRUE())";
+    assert_eq!(model_hidden(&own, sql, &columns), [false, true]);
+    // A mask on `*email*`, and one column that is exempt.
+    let mut own = email_masked();
+    own.exclude.push(MaskRule {
+        pattern: "Vendor[Email]".into(),
+        scope: RuleScope::ColumnName,
+    });
+    for (sql, column, masked) in [
+        ("EVALUATE VALUES(Vendor[Email])", "Vendor[Email]", false),
+        (
+            "EVALUATE SELECTCOLUMNS('Vendor', \"x\", 'Vendor'[Email])",
+            "[x]",
+            false,
+        ),
+        (
+            "EVALUATE SELECTCOLUMNS(Vendor, \"x\", [Email])",
+            "[x]",
+            true,
+        ),
+        (
+            "EVALUATE ROW(\"x\", MAX(Vendor[Email]) & MAX(Customer[Email]))",
+            "[x]",
+            true,
+        ),
+        (
+            "DEFINE TABLE Vendor = Customer EVALUATE SELECTCOLUMNS(Vendor, \"x\", Vendor[Email])",
+            "[x]",
+            true,
+        ),
+        (
+            "DEFINE COLUMN Vendor[Email] = RELATED(t[c]) EVALUATE SELECTCOLUMNS(Vendor, \"x\", Vendor[Email])",
+            "[x]",
+            true,
+        ),
+    ] {
+        assert_eq!(model_hidden(&own, sql, &[column]), [masked], "{sql}");
+    }
+    // Another table's column of that name.
+    let sql = "EVALUATE SELECTCOLUMNS(Vendor, \"x\", Vendor[Email])";
+    assert_eq!(
+        model_hidden(&table_rule("Customer.Email"), sql, &["[x]"]),
+        [false]
+    );
+}
+
+#[test]
+fn a_dax_name_can_be_written_in_other_ways() {
+    let cyrillic = table_rule("Клиенты[Имя]");
+    let sql = "EVALUATE SELECTCOLUMNS('Клиенты', \"x\", [ИМЯ])";
+    assert_eq!(model_hidden(&cyrillic, sql, &["[x]"]), [true]);
+    let sql = "EVALUATE SELECTCOLUMNS('Клиенты', \"x\", 'Клиенты'[ИМЯ])";
+    assert_eq!(model_hidden(&cyrillic, sql, &["[x]"]), [true]);
+    // An exemption is for the column as it is written.
+    let own = MaskingOverrides {
+        include: vec![MaskRule {
+            pattern: "имя".into(),
+            scope: RuleScope::ColumnName,
+        }],
+        exclude: cyrillic.include.clone(),
+    };
+    assert_eq!(model_hidden(&own, sql, &["[x]"]), [true]);
+    let shown = sql.replace("ИМЯ", "Имя");
+    assert_eq!(model_hidden(&own, &shown, &["[x]"]), [false]);
+    // Some keywords can be the name of a table.
+    let sql = "EVALUATE SELECTCOLUMNS(Start, \"x\", Start[Email])";
+    assert_eq!(
+        model_hidden(&table_rule("Start.Email"), sql, &["[x]"]),
+        [true]
+    );
+    let level = MaskingOverrides {
+        include: vec![MaskRule {
+            pattern: "[Geography].[Geo].[City].[MEMBER_CAPTION]".into(),
+            scope: RuleScope::ColumnName,
+        }],
+        exclude: vec![],
+    };
+    let sql = "EVALUATE SELECTCOLUMNS(Geography, \"x\", Geography[City])";
+    assert_eq!(model_hidden(&level, sql, &["[x]"]), [true]);
+}
+
+/// `DEFINE` starts a line of an Oracle script, too.
+#[test]
+fn an_oracle_script_with_defines_does_not_lose_a_name() {
+    for sql in [
+        "DEFINE cutoff = 10\nSELECT \"EMAIL\" AS contact FROM users",
+        "DEFINE table = users\nSELECT \"EMAIL\" AS contact FROM &table",
+        "DEFINE table = 1\nSELECT \"EMAIL\" AS contact FROM users WHERE evaluate = 1",
+        "DEFINE c = 1\nWITH t(a, b) AS (SELECT * FROM users) SELECT b FROM t",
+        "DEFINE table = evaluate\nWITH t(a, b) AS (SELECT * FROM users) SELECT b FROM t",
+    ] {
+        assert_eq!(hidden(&email_masked(), sql, &["contact"]), [true], "{sql}");
+    }
+}
+
+/// A column goes through only when every dialect that reads the statement
+/// shows it, whichever comes first or last.
+#[test]
+fn all_dialects_have_to_agree() {
+    for sql in [
+        // To MySQL `--email` subtracts twice, to the others it is a comment.
+        "SELECT 1 --email\n AS x FROM users",
+        // To MySQL this is text, to the others a column.
+        "SELECT \"email\" AS x FROM users",
+    ] {
+        assert_eq!(hidden(&email_masked(), sql, &["x"]), [true], "{sql}");
+    }
+    let sql = "SELECT 1 --city\n AS x FROM users";
+    assert!(!x_hidden_from(DatabaseType::SqlServer, sql));
+    assert!(!x_hidden_from(DatabaseType::MySql, sql));
+}
+
+/// A Redis command may quote one half of what a `table.column` rule names.
+#[test]
+fn names_and_quoted_text_count_together() {
+    let rule = table_rule("users.email");
+    for (sql, masked) in [
+        ("HGET users 'email'", true),
+        ("HGET 'users' email", true),
+        ("HGET users 'city'", false),
+        ("HGET shops 'email'", false),
+    ] {
+        assert_eq!(hidden(&rule, sql, &["x"]), [masked], "{sql}");
+    }
+}
+
+/// Conditions inside expressions are no statements in one another, however
+/// many there are.
+#[test]
+fn many_conditions_do_not_hide_a_column() {
+    let distinct = ["count(DISTINCT IF(city = 'c', id, NULL))"; 12].join(" + ");
+    let nested = format!(
+        "{}'z'{}",
+        "CASE WHEN id = 1 THEN 'a' ELSE ".repeat(12),
+        " END".repeat(12)
+    );
+    for value in [distinct, nested] {
+        let sql = format!("SELECT {value} AS x FROM users");
+        assert_eq!(hidden(&email_masked(), &sql, &["x"]), [false], "{sql}");
+    }
+}
+
+/// A refused or failed statement has no columns and is not looked into.
+#[test]
+fn a_result_without_columns_is_not_followed() {
+    let rules = MaskingRules::default();
+    let traced = columns_for_ai(&rules, &email_masked(), "SELECT * FROM t", &[]);
+    assert_eq!(traced.tables, None);
+    assert!(traced.hide(true).is_empty());
+}
+
+/// Quoted names with another case are other names to PostgreSQL and the same
+/// to SQL Server.
+#[test]
+fn a_quoted_name_in_another_case_counts_as_both() {
+    let own = email_masked();
+    for sql in [
+        "WITH \"Users\" AS (SELECT id AS email FROM t) SELECT email AS x FROM users",
+        "WITH users AS (SELECT id AS email FROM t) SELECT email AS x FROM \"Users\"",
+        "WITH \"C\" AS (SELECT id AS y FROM t), c AS (SELECT email AS y FROM users) SELECT y AS x FROM \"C\" UNION ALL SELECT y FROM c",
+        "WITH c AS (SELECT email AS y FROM users), \"C\" AS (SELECT id AS y FROM t) SELECT y AS x FROM c",
+    ] {
+        assert_eq!(hidden(&own, sql, &["x"]), [true], "{sql}");
+    }
+    for sql in [
+        "WITH C AS (SELECT id AS y FROM users) SELECT y AS x FROM c",
+        "WITH \"C\" AS (SELECT id AS y FROM users) SELECT y AS x FROM \"C\"",
+        // Neither the one nor a table of that name shows a masked column.
+        "WITH [Cte] AS (SELECT id AS y FROM users) SELECT y AS x FROM cte",
+        "WITH \"Cte\" AS (SELECT id AS y FROM users) SELECT y AS x FROM cte",
+    ] {
+        assert_eq!(hidden(&own, sql, &["x"]), [false], "{sql}");
+    }
+}
+
+#[test]
+fn a_kusto_name_can_be_written_in_other_ways() {
+    let own = email_masked();
+    for sql in [
+        r"users | project x = ['em\u0061il']",
+        r"users | project x = ['em\x61il']",
+        "users | project x = [~~~email~~~]",
+        "users | project x = bag[strcat('em', 'ail')]",
+        "let k = strcat('em', 'ail'); users | project x = bag[k]",
+        r"let k = 'em\u0061il'; users | project x = bag[k]",
+        // Another engine may end this string elsewhere.
+        r"users | where Message has 'a\u0061' | project x = city",
+    ] {
+        assert_eq!(hidden(&own, sql, &["x"]), [true], "{sql}");
+    }
+    let rule = table_rule("users.email");
+    for sql in [
+        "let t = strcat('us', 'ers'); table(t) | project x = email",
+        r"table('us\u0065rs') | project x = email",
+    ] {
+        assert_eq!(hidden(&rule, sql, &["x"]), [true], "{sql}");
+    }
+    for sql in [
+        "users | project x = strcat(city, 'a')",
+        "users | project x = bag['city']",
+        "database('d').table('users') | project x = strcat(city, 'a')",
+    ] {
+        assert_eq!(hidden(&own, sql, &["x"]), [false], "{sql}");
+    }
+    // Without the engine, every string counts once one of them names a table.
+    let sql = "database('d').table('logs') | where Category == 'users' | project x = email";
+    assert_eq!(hidden(&rule, sql, &["x"]), [true]);
+    let sql = "database('d').table('logs') | where Category == 'email' | project x = city";
+    assert_eq!(hidden(&own, sql, &["x"]), [true]);
 }
 
 /// Agent mode and MCP ask about the tables found, so none may be left out.
@@ -239,6 +554,87 @@ fn a_table_rule_counts_for_its_table() {
         "logs | where Message has 'users' | project x = email",
     ] {
         assert_eq!(hidden(&rule("users.email"), sql, &["x"]), [false], "{sql}");
+    }
+}
+
+#[test]
+fn a_statement_is_what_any_engine_could_read_it_as() {
+    for (sql, columns) in [
+        // What follows is a string to an engine without `#` comments.
+        (
+            "# a | b don't\nSELECT x FROM (SELECT * FROM users) AS t(id, x)",
+            &["x"][..],
+        ),
+        ("# a | b don't\nCALL p()", &["x"]),
+        (
+            "// a | b don't\nSELECT x FROM (SELECT * FROM users) AS t(id, x)",
+            &["x"],
+        ),
+        (
+            "EXPLAIN SELECT 1--1; SELECT 'a' AS a, 'b' AS b UNION SELECT * FROM users",
+            &["a", "b"],
+        ),
+        (
+            "SHOW TABLES # don't\n; SELECT 'a' AS a UNION SELECT * FROM users",
+            &["a"],
+        ),
+        ("SHOW VARIABLES WHERE a | b # don't\n; CALL p()", &["x"]),
+        // TiDB runs it.
+        (
+            "SELECT id AS x FROM t /*T! UNION SELECT email FROM users */",
+            &["x"],
+        ),
+    ] {
+        let hidden = hidden(&email_masked(), sql, columns);
+        assert!(hidden.iter().all(|hidden| *hidden), "{sql}: {hidden:?}");
+    }
+    for sql in [
+        "logs | where a == '#1' and b != 'it\\'s' | project x",
+        "SHOW TABLES # don't",
+        "SHOW TABLES --all",
+        "EXPLAIN SELECT 5--1",
+    ] {
+        assert_eq!(hidden(&email_masked(), sql, &["x"]), [false], "{sql}");
+    }
+}
+
+/// The engine that ran a statement must have a say in what it reads.
+#[test]
+fn a_text_that_only_one_engine_reads_so_needs_that_engine() {
+    use DatabaseType::*;
+    // MySQL's own parser does not know `SOUNDS LIKE`.
+    let sounds = "SELECT id AS x FROM t WHERE 1=5--1 UNION SELECT email FROM users WHERE email SOUNDS LIKE 'x'";
+    assert!(x_hidden_from(MySql, sounds));
+    // To Snowflake, both `//` start a comment; to others, a string is between.
+    let slashes = "SELECT id AS x FROM t // '\n UNION SELECT email FROM users // '";
+    assert!(x_hidden_from(Snowflake, slashes));
+    for (engine, sql) in [
+        (SqlServer, "SELECT id AS x FROM t --SELECT * FROM old"),
+        (Postgres, "--SELECT * FROM old\nSELECT id AS x FROM t"),
+        (Postgres, r"SELECT 'C:\' AS x"),
+        (Postgres, r"SELECT E'it\'s' AS x"),
+        (Postgres, "SELECT $q$it's$q$ AS x"),
+        (Postgres, "SELECT id AS x FROM t /* /* a */ don't */"),
+        (Sqlite, "SELECT id AS x FROM t --old"),
+        (Oracle, "SELECT id AS x FROM t --old"),
+        (MySql, "SELECT 5--1 AS x"),
+        (MySql, "SELECT id AS x FROM t # don't"),
+        (MySql, r"SELECT 'it\'s' AS x"),
+        (BigQuery, "SELECT '''it's''' AS x"),
+        (Snowflake, "SELECT id AS x FROM t // don't"),
+        (LanceDb, "SELECT id AS x FROM t --old"),
+    ] {
+        assert!(!x_hidden_from(engine, sql), "{engine:?}: {sql}");
+        // Without the engine nobody can tell.
+        assert_eq!(hidden(&email_masked(), sql, &["x"]), [true], "{sql}");
+        assert!(x_hidden_from(Teradata, sql), "{sql}");
+    }
+    // All read these in one way.
+    for sql in [
+        "SELECT id AS x FROM t -- SELECT * FROM old",
+        "SELECT 'http://x' AS x /* don't */",
+    ] {
+        assert_eq!(hidden(&email_masked(), sql, &["x"]), [false], "{sql}");
     }
 }
 
@@ -676,6 +1072,8 @@ fn an_ordinary_kusto_query_shows_what_is_not_masked() {
         "users | where city == 'Oslo' and at > datetime(2026-01-01) | project id, city, email",
         "-- sqlly grid: lock\nusers | sort by id desc | take 10",
         "Client | where id > 1",
+        "users | summarize arg_max(at, *) by id",
+        "users | summarize c = count(), arg_min(bin(at, 1h), *) by id",
         "union users, people | take 5",
     ] {
         let own = email_masked();
@@ -704,6 +1102,7 @@ fn an_ordinary_kusto_query_shows_what_is_not_masked() {
         "users | project c = case(id > 1, 'a', id > 0, 'b', 'c')",
         "users | project c = parse_url(link)['Host'], d = strcat_array(names, ',')",
         "users | project c = trim_start('x', city), d = gettype(id), e = zip(a, b)",
+        "users | where notempty(city) and ingestion_time() > ago(1d) | project c = array_slice(tags, 0, 2)",
         ".show tables | project c = TableName",
     ] {
         assert_eq!(kusto_hidden(&email_masked(), sql, &["c"]), [false], "{sql}");
@@ -712,7 +1111,7 @@ fn an_ordinary_kusto_query_shows_what_is_not_masked() {
 
 #[test]
 fn an_error_of_a_kusto_query_quotes_no_value() {
-    use crate::masking::{mask_error_values_on, why_all_is_masked};
+    use crate::masking::why_all_is_masked;
     let error = "Near 'id': could not convert 'ann@x.org'";
     // The value could be `ann@x.org' near 'id`: one that holds quotes itself
     // looks the same. So all that follows is hidden, and only the start stays.
@@ -740,6 +1139,7 @@ fn an_error_of_a_kusto_query_quotes_no_value() {
     let why = |sql| why_all_is_masked(DatabaseType::Kusto, &rules, &own, sql);
     assert!(why("users | invoke f(id)").is_some());
     assert_eq!(why("users | take 5"), None);
+    assert_eq!(why("users | summarize arg_max(at, *) by id"), None);
     let off = MaskingRules {
         enabled: false,
         ..MaskingRules::default()
@@ -846,6 +1246,7 @@ fn nested_statements_do_not_use_up_the_stack() {
         nested("IF a THEN ", "; END IF"),
         nested("WHILE 1 = 1 ", ""),
         nested("CASE WHEN a THEN ", "; END CASE"),
+        nested("CASE WHEN a THEN ", "; END CASE").map(|sql| format!("IF a THEN {sql}; END IF")),
         nested("CREATE RULE r AS ON INSERT TO t DO ", ""),
         nested("CREATE PROCEDURE p AS ", ""),
         nested("CREATE TRIGGER r ON t AFTER INSERT AS ", ""),
@@ -875,7 +1276,7 @@ fn nested_statements_do_not_use_up_the_stack() {
             // One that starts so gives a plan and is not parsed.
             let plan = ["EXPLAIN", "DESC"].iter().any(|own| sql.starts_with(own));
             assert_eq!(hidden(&email_masked(), sql, &["x"]), [!plan], "{sql}");
-            assert_eq!(hidden_from(DatabaseType::MySql, sql), !plan, "{sql}");
+            assert_eq!(x_hidden_from(DatabaseType::MySql, sql), !plan, "{sql}");
             assert!(hidden(&email_masked(), sql, &[]).is_empty());
             for engine in ENGINES {
                 reads(engine, sql);
@@ -1016,6 +1417,7 @@ fn a_rule_covers_a_column_in_any_case_and_script() {
         assert!(hidden(&by_table, sql, name), "{pattern}: {sql} {name}");
         let words = identifiers(sql);
         assert!(mentions_masked_column(
+            Names::Other,
             &rules,
             &by_table,
             &[words, names(&[name])].concat()
@@ -1045,6 +1447,149 @@ fn a_rule_covers_a_column_in_any_case_and_script() {
     assert!(whole.contains("planted"), "{whole}");
     let shown = mask_error_values(&rules, &own, sql, error);
     assert!(!shown.contains("planted"), "{shown}");
+}
+
+/// Some engines give the value of a key column under a name of their own.
+#[test]
+fn a_masked_key_is_hidden_under_its_second_name() {
+    use DatabaseType::*;
+    let rules = MaskingRules::default();
+    let on = |engine, own: &MaskingOverrides, sql: &str| {
+        let columns = names(&["x"]);
+        match engine {
+            Some(engine) => columns_for_ai_on(engine, &rules, own, sql, &columns),
+            None => columns_for_ai(&rules, own, sql, &columns),
+        }
+    };
+    let hidden =
+        |engine, own: &MaskingOverrides, sql: &str| on(engine, own, sql).hide(true) == [true];
+    let own = email_masked();
+    for (engine, name) in [
+        (Sqlite, "rowid"),
+        (Sqlite, "ROWID"),
+        (Sqlite, "_rowid_"),
+        (Sqlite, "oid"),
+        (MySql, "_rowid"),
+        (SqlServer, "IDENTITYCOL"),
+        (SqlServer, "ROWGUIDCOL"),
+        (SqlServer, "$IDENTITY"),
+        (SqlServer, "$ROWGUID"),
+    ] {
+        for sql in [
+            format!("SELECT {name} AS x FROM users"),
+            format!("SELECT u.{name} AS x FROM users u"),
+            format!("SELECT max({name}) AS x FROM users"),
+            format!("SELECT x FROM (SELECT {name} AS x FROM users) q"),
+            format!("SELECT {name} AS x FROM (SELECT * FROM users) q"),
+        ] {
+            assert!(hidden(Some(engine), &own, &sql), "{engine:?}: {sql}");
+            assert!(hidden(None, &own, &sql), "{sql}");
+        }
+    }
+    // Which rows come back says nothing of the values in them.
+    let sql = "SELECT city AS x FROM users WHERE rowid = 7";
+    assert!(!hidden(Some(Sqlite), &own, sql));
+    // A place or a version is not the value of a key.
+    for (engine, name) in [
+        (Oracle, "ROWID"),
+        (Postgres, "ctid"),
+        (Postgres, "oid"),
+        (DuckDb, "rowid"),
+        (SqlServer, "rowversion"),
+    ] {
+        let sql = format!("SELECT {name} AS x FROM users");
+        assert!(!hidden(Some(engine), &own, &sql), "{engine:?}: {sql}");
+    }
+    assert!(!hidden(None, &own, "SELECT oid AS x FROM pg_class"));
+    let sql = "SELECT rowid AS x FROM (SELECT id AS rowid FROM users) q";
+    assert!(!hidden(Some(Sqlite), &own, sql));
+
+    let sql = "SELECT rowid AS x FROM users";
+    for (pattern, masked) in [
+        ("users.ssn", true),
+        ("main.users.ssn", true),
+        ("users.*", true),
+        ("us*.no", true),
+        ("orders.email", false),
+        ("main.orders.email", false),
+    ] {
+        let own = table_rule(pattern);
+        assert_eq!(hidden(None, &own, sql), masked, "{pattern}");
+        let only = MaskingRules {
+            enabled: true,
+            patterns: vec![],
+        };
+        let traced = columns_for_ai_on(Sqlite, &only, &own, sql, &names(&["x"]));
+        assert_eq!(traced.hide(true), [masked], "{pattern}");
+    }
+    let mut exempt = own.clone();
+    exempt.exclude.push(MaskRule {
+        pattern: "rowid".into(),
+        scope: RuleScope::ColumnName,
+    });
+    assert!(!hidden(Some(Sqlite), &exempt, sql));
+    // The default rules count where the columns of the table are looked up.
+    let none = MaskingOverrides::default();
+    assert!(!hidden(None, &none, sql));
+    let traced = on(Some(Sqlite), &none, sql);
+    assert!(traced.tables.is_some());
+    assert_eq!(traced.clone().hide(true), [true]);
+    assert_eq!(traced.hide(false), [false]);
+}
+
+/// `ñ` and `n` with an accent of its own are one name to some engines.
+#[test]
+fn an_accent_that_is_a_character_of_its_own_hides_as_well() {
+    let own = |pattern: &str, exclude: &[&str]| {
+        let rule = |pattern: &str| MaskRule {
+            pattern: pattern.into(),
+            scope: RuleScope::ColumnName,
+        };
+        MaskingOverrides {
+            include: vec![rule(pattern)],
+            exclude: exclude.iter().map(|pattern| rule(pattern)).collect(),
+        }
+    };
+    let forms = ["ñ", "n\u{303}"];
+    for (one, other) in [(forms[0], forms[1]), (forms[1], forms[0])] {
+        for sql in [
+            format!("SELECT \"{other}\" AS x FROM users"),
+            format!("SELECT u.{other} AS x FROM users u"),
+            format!("users | project x = {other}"),
+        ] {
+            assert_eq!(hidden(&own(one, &[]), &sql, &["x"]), [true], "{sql}");
+        }
+        let sql = format!("EVALUATE SELECTCOLUMNS(Users, \"x\", Users[{other}])");
+        assert_eq!(
+            model_hidden(&own(one, &[]), &sql, &["[x]"]),
+            [true],
+            "{sql}"
+        );
+        let sql = format!("EVALUATE SELECTCOLUMNS(A{other}os, \"x\", [Email])");
+        let rule = table_rule(&format!("A{one}os.Email"));
+        assert_eq!(model_hidden(&rule, &sql, &["[x]"]), [true], "{sql}");
+        // An exemption counts as it is written.
+        let sql = format!("SELECT \"{other}\" AS x FROM users");
+        assert_eq!(hidden(&own(one, &[one]), &sql, &["x"]), [true], "{sql}");
+        assert_eq!(hidden(&own(one, &[other]), &sql, &["x"]), [false], "{sql}");
+        // Names that a statement gives, written in the other form.
+        for sql in [
+            format!("WITH \"{one}\" AS (SELECT email AS x FROM users) SELECT x FROM \"{other}\""),
+            format!(
+                "WITH \"{one}\"(a, b) AS (SELECT id, email FROM users UNION ALL SELECT b, a FROM \"{other}\") SELECT a AS x FROM \"{one}\""
+            ),
+            format!("SELECT \"{other}\" AS x FROM (SELECT email AS \"{one}\", t.* FROM t) q"),
+            format!("SELECT \"{other}\".c AS x FROM (SELECT email AS c FROM users) \"{one}\", t"),
+        ] {
+            assert_eq!(hidden(&email_masked(), &sql, &["x"]), [true], "{sql}");
+        }
+        for sql in [
+            format!("WITH \"{one}\" AS (SELECT id AS x FROM users) SELECT x FROM \"{one}\""),
+            format!("SELECT q.\"{one}\" AS x FROM (SELECT id AS \"{one}\" FROM users) q"),
+        ] {
+            assert_eq!(hidden(&email_masked(), &sql, &["x"]), [false], "{sql}");
+        }
+    }
 }
 
 /// Migration proof, masked copies and data changes decide through this.
@@ -1151,6 +1696,147 @@ fn a_statement_that_calls_the_unknown_can_read_anything() {
         ),
     ] {
         assert_eq!(what_it_reads(engine, &rules, &own, sql), expected, "{sql}");
+    }
+}
+
+#[test]
+fn a_kusto_column_named_after_its_type_is_the_masked_one() {
+    let sql = "union users, people | take 5";
+    let names = ["id", "email_string", "email_long", "city_string"];
+    let expected = [false, true, true, false];
+    assert_eq!(hidden(&email_masked(), sql, &names), expected);
+}
+
+#[test]
+fn a_kusto_table_by_itself_is_a_query() {
+    let own = email_masked();
+    for sql in ["users", "['users']", "let a = 1;\nusers", "show"] {
+        let hidden = kusto_hidden(&own, sql, &["id", "email"]);
+        assert_eq!(hidden, [false, true], "{sql}");
+    }
+    let sql = "['us' 'ers'] | take 5";
+    let hidden = kusto_hidden(&table_rule("users.email"), sql, &["id", "email"]);
+    assert_eq!(hidden, [true, true], "a name in pieces is not followed");
+    for sql in [
+        "OwnFunction()",
+        "SELECT id FROM users",
+        "--\nSELECT id FROM t",
+    ] {
+        assert_eq!(kusto_hidden(&own, sql, &["id"]), [true], "{sql}");
+    }
+}
+
+/// A query without a common operator behind a pipe, and names that only the
+/// service's own reading of them shows.
+#[test]
+fn every_kusto_query_is_read_by_its_own_rules() {
+    for sql in [
+        "users | facet by id with (project c = ['em' 'ail'])",
+        "users | partition by id { project c = ['em' 'ail'] }",
+        "show | project c = ['em' 'ail']",
+        "users | extend a = long(//) | project c = email",
+        "users | take 5\n#x ```\n| project c = email // ```",
+        "users | extend c = ['my_function'](id)",
+    ] {
+        assert_eq!(kusto_hidden(&email_masked(), sql, &["c"]), [true], "{sql}");
+    }
+    let own = MaskingOverrides {
+        include: vec![MaskRule {
+            pattern: "2email".into(),
+            scope: RuleScope::ColumnName,
+        }],
+        exclude: Vec::new(),
+    };
+    let sql = "users | project c = 2email";
+    assert_eq!(kusto_hidden(&own, sql, &["c"]), [true]);
+}
+
+/// The text of a query can hold any value, a masked one too.
+#[test]
+fn the_text_of_other_queries_is_hidden() {
+    for sql in [
+        ".show queries | project x = Text",
+        ".show running queries | project x = Text",
+        ".show commands-and-queries | take 5",
+        ".show queries",
+    ] {
+        assert_eq!(kusto_hidden(&email_masked(), sql, &["x"]), [true], "{sql}");
+    }
+    let sql = ".show tables | project TableName";
+    assert_eq!(kusto_hidden(&email_masked(), sql, &["TableName"]), [false]);
+}
+
+#[test]
+fn a_kusto_plan_is_not_a_result_that_can_be_followed() {
+    for sql in [
+        ".show queryplan <| users | take 5",
+        ".show queryplan <| users",
+    ] {
+        assert_eq!(hidden(&email_masked(), sql, &["Plan"]), [true], "{sql}");
+    }
+}
+
+/// Without a `project`, the result has all columns, as after `SELECT *`.
+#[test]
+fn a_kusto_query_reads_more_than_it_names() {
+    let error = "Near 'id': could not convert 'ann@x.org'";
+    let rules = MaskingRules::default();
+    for engine in [DatabaseType::Kusto, DatabaseType::Postgres] {
+        let sql = if engine == DatabaseType::Kusto {
+            "users | where toint(id) > 1"
+        } else {
+            "SELECT * FROM users WHERE id > 1"
+        };
+        let said = mask_error_values_on(engine, &rules, &email_masked(), sql, error);
+        assert_eq!(said, "Near 'id': could not convert '[masked]'");
+    }
+    assert_eq!(
+        reads(DatabaseType::Kusto, "users | where id > 1"),
+        Reads::Rows
+    );
+    for sql in [
+        "users | invoke f()",
+        "OwnFunction(1) | take 5",
+        "union * | take 5",
+    ] {
+        assert_eq!(reads(DatabaseType::Kusto, sql), Reads::Unknown, "{sql}");
+    }
+    let off = MaskingRules {
+        enabled: false,
+        ..MaskingRules::default()
+    };
+    let sql = "users | take 5";
+    let said = mask_error_values_on(DatabaseType::Kusto, &off, &email_masked(), sql, error);
+    assert_eq!(said, error);
+}
+
+/// Whatever the connection's rules look like, Kusto gets no way around them.
+#[test]
+fn a_kusto_connection_hides_every_known_leak() {
+    let all = cases::LEAKS.iter().chain(cases::KUSTO_LEAKS);
+    // What is no KQL cannot run there.
+    let all = all.filter(|(sql, _)| super::trace::may_be_kql(sql) && !sql.contains("HGET"));
+    let mut seen = 0;
+    for (sql, columns) in all {
+        for own in [email_masked(), table_rule("users.email")] {
+            let hidden = kusto_hidden(&own, sql, columns);
+            assert_eq!(hidden.last(), Some(&true), "{sql}");
+        }
+        seen += 1;
+    }
+    assert!(seen > 25, "{seen}");
+}
+
+/// Without the engine, what only Kusto can run is still taken for that.
+#[test]
+fn a_kusto_leak_is_hidden_when_the_engine_is_not_known() {
+    for (sql, columns) in cases::KUSTO_LEAKS {
+        for own in [email_masked(), table_rule("users.email")] {
+            let none = None;
+            let hidden =
+                columns_for_ai_from(none, &MaskingRules::default(), &own, sql, &names(columns));
+            assert_eq!(hidden.hide(true).last(), Some(&true), "{sql}");
+        }
     }
 }
 

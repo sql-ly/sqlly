@@ -5,8 +5,8 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use crate::intellisense_feedback::redact_sql;
 use crate::query_version_history::{SnapshotSet, decode_sets, encode_sets, gunzip, gzip};
+use crate::result_snapshots::engine_from_name;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -45,14 +45,6 @@ pub struct CachedResultMeta {
     /// versions could save another run's query, and `query` is cut short.
     #[serde(default)]
     pub query_known: bool,
-}
-
-/// The engine a cache entry's `engine` names (written with
-/// `DatabaseType::display_name`), or `None` for a name no engine has.
-pub fn engine_from_name(name: &str) -> Option<sqlly_lang::sqlmodel::DatabaseType> {
-    sqlly_lang::sqlmodel::DatabaseType::ALL
-        .into_iter()
-        .find(|db| db.display_name() == name)
 }
 
 #[derive(Debug, Clone)]
@@ -151,12 +143,15 @@ impl ResultCache {
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         write_owner_only_atomic(&payload_path, &gz).map_err(|e| e.to_string())?;
 
-        let query: String = redact_sql(&meta_input.query).chars().take(2000).collect();
-        let kept: std::collections::HashSet<String> = sqlly_services::masking::identifiers(&query)
-            .into_iter()
+        let engine = engine_from_name(&meta_input.engine);
+        let query: String = sqlly_core::redact_query(&meta_input.query, engine)
+            .chars()
+            .take(2000)
             .collect();
+        let names = |sql: &str| sqlly_services::masking::identifiers_on(engine, sql);
+        let kept: std::collections::HashSet<String> = names(&query).into_iter().collect();
         let query_known = !query.trim().is_empty()
-            && sqlly_services::masking::identifiers(&meta_input.query)
+            && names(&meta_input.query)
                 .iter()
                 .all(|name| kept.contains(name));
         let meta = CachedResultMeta {

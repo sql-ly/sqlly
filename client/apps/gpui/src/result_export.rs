@@ -528,6 +528,7 @@ pub(crate) struct JsonRowPlan {
     /// Pre-escaped key prefixes: `"\"k\":"` for column 0, `",\"k\":"` for column `i > 0`.
     key_prefixes: Vec<String>,
     is_numeric: Vec<bool>,
+    is_vector: Vec<bool>,
 }
 
 impl JsonRowPlan {
@@ -549,9 +550,14 @@ impl JsonRowPlan {
             })
             .collect();
         let is_numeric = precompute_column_numeric(columns);
+        let is_vector = columns
+            .iter()
+            .map(|c| crate::vector_columns::is_vector_type(&c.data_type))
+            .collect();
         Self {
             key_prefixes,
             is_numeric,
+            is_vector,
         }
     }
 }
@@ -587,6 +593,10 @@ pub(crate) fn write_json_object(
                     && let Some(number) = numeric_literal(s)
                 {
                     out.push_str(number);
+                } else if plan.is_vector.get(i).copied().unwrap_or(false)
+                    && let Some(array) = crate::vector_columns::json_vector(s)
+                {
+                    out.push_str(array);
                 } else {
                     out.push('"');
                     write_json_escaped(out, s);
@@ -643,6 +653,10 @@ pub(crate) fn json_object_named(
                     && let Some(number) = numeric_literal(s)
                 {
                     out.push_str(number);
+                } else if crate::vector_columns::is_vector_type(&col.data_type)
+                    && let Some(array) = crate::vector_columns::json_vector(s)
+                {
+                    out.push_str(array);
                 } else {
                     out.push('"');
                     write_json_escaped(&mut out, s);
@@ -1951,6 +1965,31 @@ mod tests {
         let r = row(&[CellValue::I64(1), CellValue::String("Alice".into())]);
         let out = json(&c, &[r]);
         assert_eq!(out, r#"[{"id":1,"name":"Alice"}]"#);
+    }
+
+    #[test]
+    fn json_writes_vector_columns_as_arrays() {
+        let columns = vec![
+            ResultColumn {
+                name: "e".into(),
+                data_type: "vector(2)".into(),
+                nullable: true,
+            },
+            ResultColumn {
+                name: "t".into(),
+                data_type: "varchar(max)".into(),
+                nullable: true,
+            },
+        ];
+        let row = vec![
+            CellValue::String("[1.5, 2]".into()),
+            CellValue::String("[1.5, 2]".into()),
+        ];
+        let expected = r#"{"e":[1.5, 2],"t":"[1.5, 2]"}"#;
+        let rows = [row];
+        assert_eq!(json_lines(&columns, &rows), expected);
+        let names = unique_column_names(&columns);
+        assert_eq!(json_object_named(&columns, &names, &rows[0]), expected);
     }
 
     #[test]

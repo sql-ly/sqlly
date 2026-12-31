@@ -1,10 +1,13 @@
 //! Docked Cell Details panel: the focused cell value (editable on an editable
 //! result, staged like any grid edit) plus a row form.
 
+use std::rc::Rc;
+
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, ScrollHandle,
     SharedString, Subscription, Window, div, prelude::*, px,
 };
+use gpui_component::Disableable as _;
 use gpui_component::Selectable as _;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -15,6 +18,7 @@ use crate::cell_detail_model::{
     CellDetail, CellEditGate, DockSide, FocusedCell, PanelEdit, display_text,
 };
 use crate::icon_catalog::AppIcon;
+use crate::results::staging::HeldCell;
 use crate::structured_data::{self, ContentPreview};
 use crate::structured_data_viewer::{StructuredDataViewer, StructuredDataViewerEvent};
 use crate::theme::Theme;
@@ -34,10 +38,8 @@ pub enum CellDetailEvent {
     /// Stage an edit of the panel's cell (the pinned cell when pinned)
     /// through the grid's staged-edit path.
     StageEdit {
-        /// The run whose rows were shown when editing began.
-        run: u64,
-        slot: usize,
-        focus: FocusedCell,
+        /// The cell as it was when editing began.
+        cell: Rc<HeldCell>,
         edit: PanelEdit,
     },
     /// The JSON explorer's Insert at cursor: put generated KQL into the
@@ -67,12 +69,14 @@ struct CellEdit {
     json_storage: crate::json_edit_format::JsonEditStorage,
     /// Cmd/Ctrl+Enter applies and Escape reverts while the editor has focus.
     _keys: Subscription,
-    run: u64,
+    cell: Rc<HeldCell>,
 }
 
 pub struct CellDetailPanel {
+    /// The shown cell, for an edit of it.
+    cell: Option<Rc<HeldCell>>,
     /// The run whose rows are shown.
-    run: u64,
+    run: Option<u64>,
     detail: Option<CellDetail>,
     slot: usize,
     focus: Option<FocusedCell>,
@@ -92,6 +96,10 @@ pub struct CellDetailPanel {
     edit_notice: Option<((usize, usize, usize), String)>,
     /// Engine of the result shown, for the JSON explorer's KQL gate.
     engine: Option<sqlly_lang::sqlmodel::DatabaseType>,
+    /// Fabric item the result came from, for the cut-off string note.
+    fabric_surface: Option<sqlly_intel::fabric_tsql::FabricSurface>,
+    /// What to say under the value: a vector's size, or that text may be cut.
+    value_note: Option<crate::vector_columns::ValueNote>,
     /// The value viewer's explorer events (insert, census).
     _viewer_events: Option<Subscription>,
     /// The census in flight: its `(slot, column)` and the flag that stops
@@ -120,7 +128,8 @@ impl CellDetailPanel {
             slot: 0,
             focus: None,
             pinned: None,
-            run: 0,
+            cell: None,
+            run: None,
             view_mode: DetailView::Value,
             value_viewer: None,
             value_key: None,
@@ -131,6 +140,8 @@ impl CellDetailPanel {
             edit: None,
             edit_notice: None,
             engine: None,
+            fabric_surface: None,
+            value_note: None,
             _viewer_events: None,
             census_cancel: None,
         }
@@ -143,14 +154,42 @@ impl CellDetailPanel {
         }
     }
 
+    /// What an edit of the shown cell `(slot, focus)` would change. A draft
+    /// keeps the cell it was begun on.
+    pub fn set_cell(&mut self, slot: usize, focus: FocusedCell, cell: Option<HeldCell>) {
+        if self.slot == slot && self.focus == Some(focus) {
+            self.cell = cell.map(Rc::new);
+        }
+    }
+
+    /// The run whose rows are shown from now on.
     pub fn set_run(&mut self, run: u64) {
-        self.run = run;
+        self.run = Some(run);
+    }
+
+    /// The cell the panel is pinned to, with its row.
+    pub fn pinned_cell(&self) -> Option<&HeldCell> {
+        self.pinned?;
+        self.cell.as_deref()
     }
 
     /// The engine behind the result the panel shows (the JSON explorer
     /// offers KQL generation by engine and column type).
     pub fn set_engine(&mut self, engine: Option<sqlly_lang::sqlmodel::DatabaseType>) {
         self.engine = engine;
+    }
+
+    pub(crate) fn set_fabric_surface(
+        &mut self,
+        surface: Option<sqlly_intel::fabric_tsql::FabricSurface>,
+    ) {
+        self.fabric_surface = surface;
+    }
+
+    fn refresh_value_note(&mut self) {
+        self.value_note = self.detail.as_ref().and_then(|detail| {
+            crate::vector_columns::value_note(&detail.data_type, &detail.value, self.fabric_surface)
+        });
     }
 
     /// Hand a finished census to the value viewer, if it still shows the
@@ -191,16 +230,23 @@ impl CellDetailPanel {
         if self.value_key != key || value_changed {
             self.viewer_stale = true;
             // The draft was for the old cell (or for a value since replaced,
-            // e.g. by the edit it just staged).
-            self.edit = None;
+            // e.g. by the edit it just staged). After another run it stays
+            // until another cell is chosen, and the panel says why it can't be
+            // applied.
+            let another_cell = key.is_some() && self.value_key != key;
+            if another_cell || !self.draft_is_of_earlier_run() {
+                self.edit = None;
+            }
         }
         if self.value_key != key {
             self.edit_gate = None;
+            self.cell = None;
         }
         self.slot = slot;
         self.focus = focus;
         self.detail = detail;
         self.value_key = key;
+        self.refresh_value_note();
         cx.notify();
     }
 
@@ -215,6 +261,7 @@ impl CellDetailPanel {
                 field.is_null = matches!(value, CellValue::Null);
             }
             self.viewer_stale = true;
+            self.refresh_value_note();
             cx.notify();
         }
     }
@@ -247,7 +294,9 @@ impl CellDetailPanel {
         if self.slot != slot || self.focus != Some(focus) {
             return;
         }
-        if gate != CellEditGate::Editable {
+        // A draft of an earlier run can't be staged anyway. It stays until the
+        // person has copied it or cancels.
+        if gate != CellEditGate::Editable && !self.draft_is_of_earlier_run() {
             self.edit = None;
         }
         if self.edit_gate.as_ref() != Some(&gate) {
@@ -266,9 +315,14 @@ impl CellDetailPanel {
         self.edit_gate.as_ref()
     }
 
-    #[cfg(test)]
     pub fn is_editing(&self) -> bool {
         self.edit.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn draft(&self, cx: &gpui::App) -> Option<String> {
+        let edit = self.edit.as_ref()?;
+        Some(edit.editor.read(cx).value().to_string())
     }
 
     #[cfg(test)]
@@ -285,7 +339,9 @@ impl CellDetailPanel {
         if self.edit.is_some() || self.edit_gate != Some(CellEditGate::Editable) {
             return;
         }
-        let (Some(detail), Some(focus)) = (self.detail.as_ref(), self.focus) else {
+        let (Some(detail), Some(focus), Some(cell)) =
+            (self.detail.as_ref(), self.focus, self.cell.clone())
+        else {
             return;
         };
         let json_storage = crate::json_edit_format::JsonEditStorage::current();
@@ -349,18 +405,30 @@ impl CellDetailPanel {
             seed,
             json_storage,
             _keys: keys,
-            run: self.run,
+            cell,
         });
         self.edit_notice = None;
         self.view_mode = DetailView::Value;
         cx.notify();
     }
 
+    /// Whether the query has run again since editing began: the draft is of
+    /// rows that are gone, and only a new one can be staged.
+    pub fn draft_is_of_earlier_run(&self) -> bool {
+        let edit = self.edit.as_ref();
+        edit.zip(self.run)
+            .is_some_and(|(edit, run)| !edit.cell.is_of_run(run))
+    }
+
     /// Stage the editor's text for the edited cell. Unchanged text closes
     /// the editor without staging; a staged value closes it when the panel
     /// re-reads the cell, and a refused one leaves the draft in place.
     pub fn apply_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(edit) = &self.edit else {
+        let Some(edit) = self
+            .edit
+            .as_ref()
+            .filter(|_| !self.draft_is_of_earlier_run())
+        else {
             return;
         };
         let draft = edit.editor.read(cx).value().to_string();
@@ -375,16 +443,14 @@ impl CellDetailPanel {
             self.cancel_edit(cx);
             return;
         };
-        let (run, slot, focus) = (edit.run, edit.slot, edit.focus);
+        let (cell, slot, focus) = (edit.cell.clone(), edit.slot, edit.focus);
         self.edit_notice = self
             .detail
             .as_ref()
             .and_then(|detail| crate::cell_detail_model::json_warning(&detail.data_type, &draft))
             .map(|notice| ((slot, focus.source_row, focus.column), notice));
         cx.emit(CellDetailEvent::StageEdit {
-            run,
-            slot,
-            focus,
+            cell,
             edit: panel_edit,
         });
         cx.notify();
@@ -392,15 +458,17 @@ impl CellDetailPanel {
 
     /// Stage NULL for the edited cell (an empty draft stages '' instead).
     pub fn set_null_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(edit) = &self.edit else {
+        let Some(edit) = self
+            .edit
+            .as_ref()
+            .filter(|_| !self.draft_is_of_earlier_run())
+        else {
             return;
         };
-        let (run, slot, focus) = (edit.run, edit.slot, edit.focus);
+        let cell = edit.cell.clone();
         self.edit_notice = None;
         cx.emit(CellDetailEvent::StageEdit {
-            run,
-            slot,
-            focus,
+            cell,
             edit: PanelEdit::Null,
         });
     }
@@ -412,13 +480,18 @@ impl CellDetailPanel {
         }
     }
 
-    /// The focused cell's raw value, for the byte-exact format picker.
     #[cfg(test)]
     pub fn field_values_for_test(&self) -> Vec<String> {
         let fields = self.detail.iter().flat_map(|detail| &detail.fields);
         fields.map(|field| field.value.clone()).collect()
     }
 
+    #[cfg(test)]
+    pub fn row_label_for_test(&self) -> Option<String> {
+        self.detail.as_ref().map(|detail| detail.row_label.clone())
+    }
+
+    /// The focused cell's raw value, for the byte-exact format picker.
     pub fn value_for_open(&self) -> Option<CellValue> {
         self.detail.as_ref().map(|detail| detail.value.clone())
     }
@@ -800,7 +873,7 @@ impl CellDetailPanel {
     /// The strip under the Value view: why editing is not possible (or the
     /// last edit's notice), and while editing Set NULL / Cancel / Apply.
     fn render_edit_footer(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        if self.view_mode != DetailView::Value || self.detail.is_none() {
+        if self.view_mode != DetailView::Value || (self.detail.is_none() && self.edit.is_none()) {
             return None;
         }
         let s = Theme::scaled;
@@ -829,23 +902,38 @@ impl CellDetailPanel {
             .border_t_1()
             .border_color(Theme::border());
         if self.edit.is_some() {
-            bar = bar
-                .child(
-                    Button::new("cell-detail-set-null")
-                        .small()
-                        .ghost()
-                        .label(crate::localization::text(
-                            "results.cell_details.set_null_button",
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| this.set_null_edit(cx))),
-                )
-                .child(note(crate::localization::format(
+            let gone = self.draft_is_of_earlier_run();
+            let hint = if gone {
+                // Too long for the space between the buttons.
+                bar = bar.child(
+                    note(earlier_run_note())
+                        .debug_selector(|| "cell-detail-earlier-run".to_string())
+                        .flex_none()
+                        .w_full()
+                        .text_color(Theme::warning()),
+                );
+                div().flex_1()
+            } else {
+                note(crate::localization::format(
                     "results.cell_details.edit_hint",
                     &[(
                         "apply_shortcut",
                         &format!("{}+Enter", crate::keybindings::PRIMARY_LABEL),
                     )],
-                )))
+                ))
+            };
+            bar = bar
+                .child(
+                    Button::new("cell-detail-set-null")
+                        .small()
+                        .ghost()
+                        .disabled(gone)
+                        .label(crate::localization::text(
+                            "results.cell_details.set_null_button",
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| this.set_null_edit(cx))),
+                )
+                .child(hint)
                 .child(
                     Button::new("cell-detail-cancel-edit")
                         .small()
@@ -859,6 +947,7 @@ impl CellDetailPanel {
                     Button::new("cell-detail-apply-edit")
                         .small()
                         .primary()
+                        .disabled(gone)
                         .label(crate::localization::text(
                             "results.cell_details.apply_edit_button",
                         ))
@@ -904,6 +993,37 @@ impl CellDetailPanel {
     }
 }
 
+impl CellDetailPanel {
+    fn render_value_note(&self) -> Option<gpui::Div> {
+        if self.view_mode != DetailView::Value || self.edit.is_some() {
+            return None;
+        }
+        let note = self.value_note.as_ref()?;
+        Some(
+            div()
+                .px(px(Theme::scaled(8.0)))
+                .py(px(Theme::scaled(4.0)))
+                .border_t_1()
+                .border_color(Theme::border())
+                .text_size(px(Theme::font_size_ratio(0.85)))
+                .text_color(Theme::text_dim())
+                .child(note.text()),
+        )
+    }
+}
+
+/// Why a draft cannot be staged any more, and what to do about it.
+pub(crate) fn earlier_run_note() -> String {
+    let button = |key: &str| crate::localization::text(key);
+    crate::localization::format(
+        "results.cell_details.edit_of_earlier_run",
+        &[
+            ("cancel", &button("results.cell_details.cancel_edit_button")),
+            ("edit", &button("results.cell_details.edit_button")),
+        ],
+    )
+}
+
 impl Render for CellDetailPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_value_viewer(window, cx);
@@ -922,6 +1042,7 @@ impl Render for CellDetailPanel {
             .track_focus(&self.focus_handle)
             .child(header)
             .child(body)
+            .children(self.render_value_note())
             .children(edit_footer)
     }
 }

@@ -138,6 +138,12 @@ fn saved_for(profile: &ConnectionProfile) -> Option<ConnectionProfile> {
     Some(saved)
 }
 
+/// Whether the saved connection of `profile` has another server or login by
+/// now, so that nothing given for the saved one reaches `profile`.
+pub(super) fn is_saved_for_elsewhere(profile: &ConnectionProfile) -> bool {
+    saved_for(profile).is_some_and(|saved| saved_way(&saved) != saved_way(profile))
+}
+
 /// Gives `profile` what was picked in the toolbar for `from`, if both lead to
 /// the same server with the same login, in the same environment.
 fn keep_picks(profile: &mut ConnectionProfile, from: &ConnectionProfile) {
@@ -196,7 +202,7 @@ pub(super) fn without_picks(profile: &ConnectionProfile) -> ConnectionProfile {
 }
 
 /// [`server_of`] for telling whether settings were changed.
-fn saved_way(profile: &ConnectionProfile) -> LeadsTo {
+pub(super) fn saved_way(profile: &ConnectionProfile) -> LeadsTo {
     server_of(&without_picks(profile))
 }
 
@@ -240,6 +246,26 @@ impl AskedFor {
             target: TabConnectionTarget::of(profile),
             server: server_of(profile),
             address: address(profile),
+        }
+    }
+
+    pub(super) fn connection(&self) -> uuid::Uuid {
+        self.target.profile_id
+    }
+}
+
+/// The place that SQL of the AI panel was written for.
+#[derive(Clone)]
+pub(super) struct WrittenFor {
+    place: AskedFor,
+    name: String,
+}
+
+impl WrittenFor {
+    pub(super) fn of(profile: &ConnectionProfile) -> Self {
+        Self {
+            place: AskedFor::of(profile),
+            name: place(&profile.name, profile.database.as_deref()),
         }
     }
 }
@@ -296,7 +322,7 @@ pub(crate) fn asks_before_saving_a_row(profile: &ConnectionProfile) -> bool {
 /// that is gone, or was changed since, nobody can say: that is never the same
 /// as another one, not even as another one of that kind.
 #[derive(Clone)]
-struct LeadsTo(Option<String>);
+pub(super) struct LeadsTo(Option<String>);
 
 impl PartialEq for LeadsTo {
     fn eq(&self, other: &Self) -> bool {
@@ -345,6 +371,20 @@ fn place(name: &str, database: Option<&str>) -> String {
         Some(database) => format!("{name} / {database}"),
         None => name.to_string(),
     }
+}
+
+/// [`place`] of a message in the AI panel.
+pub(crate) fn name_of(written_on: &crate::ai_conversations::WrittenPlace) -> String {
+    let name = written_on.profile().map_or_else(
+        || crate::localization::text("shell.connections.server_fallback"),
+        |profile| profile.name,
+    );
+    place(&name, written_on.database.as_deref())
+}
+
+/// [`place`] of a connection as it is used.
+pub(crate) fn place_on(profile: &ConnectionProfile) -> String {
+    place(&profile.name, profile.database.as_deref())
 }
 
 /// `pin` names the connection and database that `active` is on. A pin without
@@ -414,6 +454,8 @@ pub(super) fn why_rows_have_no_place(results: &Entity<ResultsView>, cx: &App) ->
         "shell.execute.rows_of_earlier_run"
     } else if view.rows_read_before_use() {
         "shell.execute.rows_read_before_use"
+    } else if view.names_may_differ() {
+        "shell.execute.rows_of_session_names"
     } else {
         return None;
     };
@@ -537,6 +579,7 @@ impl AppView {
                 self.connection_changed(tab_idx, cx);
             }
         }
+        self.production_unlocks.end(id);
         self.connections_asked += 1;
         self.connections_ended.insert(id, self.connections_asked);
     }
@@ -671,11 +714,154 @@ impl AppView {
     }
 
     fn place_of(&self, target: &TabConnectionTarget, cx: &Context<Self>) -> String {
+        let store = crate::connection::ConnectionStore::global();
         let name = self
             .resolve_explorer_target(Some(&target.profile_id), None, cx)
             .map(|p| p.name)
+            .or_else(|| store.name_of_deleted(target.profile_id))
             .unwrap_or_else(|| crate::localization::text("shell.connections.server_fallback"));
         place(&name, target.database.as_deref())
+    }
+
+    /// The window went on from `before`: an empty AI panel that was there too
+    /// goes along. One that the explorer sent elsewhere stays.
+    pub(super) fn ai_panel_follows(
+        &mut self,
+        before: Option<&ConnectionProfile>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(before), Some(now)) = (before, self.active_profile.clone()) else {
+            return;
+        };
+        let panel = self.ai_panel.read(cx).run_profile();
+        if panel.is_some_and(|panel| AskedFor::of(panel) == AskedFor::of(before)) {
+            self.ai_panel
+                .update(cx, |panel, cx| panel.follow_window(now, cx));
+        }
+    }
+
+    /// Whether SQL of the AI panel must not run, because the window is on
+    /// another connection or database than it was written for. The person then
+    /// reads why.
+    pub(super) fn refuses_ai_sql(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(window) = self.active_profile.clone() else {
+            let text = crate::localization::text("shell.execute.no_active_connection");
+            self.set_status(StatusLevel::Error, text);
+            cx.notify();
+            return true;
+        };
+        let written_for = self.ai_panel.read(cx).run_profile().map(WrittenFor::of);
+        if written_for.is_none() {
+            self.say_ai_has_no_connection(cx);
+            return true;
+        }
+        self.is_for_other_place(written_for.as_ref(), &window, cx)
+    }
+
+    /// Whether SQL of the AI panel must not be put into this tab, because
+    /// that belongs to another place than the SQL was written for. The
+    /// person then reads why. Without any connection, only SQL for the panel's
+    /// own is let in.
+    pub(super) fn refuses_to_insert(
+        &mut self,
+        tab_idx: usize,
+        written_on: Option<&crate::ai_conversations::WrittenPlace>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let written_for = match written_on {
+            Some(place) => match place.profile() {
+                Some(profile) => profile,
+                None => {
+                    self.say_connection_of_sql_is_gone(place, cx);
+                    return true;
+                }
+            },
+            None => match self.ai_panel.read(cx).run_profile() {
+                Some(profile) => profile.clone(),
+                None => return false,
+            },
+        };
+        let pin = self.other_connection(tab_idx, cx).or_else(|| {
+            let tab = self.tabs.get(tab_idx)?;
+            let mut returning = self.returning_tabs.iter();
+            let returning = returning.find(|r| r.tab_id == tab.id && r.slot.strong_count() > 0)?;
+            Some(returning.target.clone())
+        });
+        let own = pin.and_then(|pin| {
+            self.resolve_explorer_target(Some(&pin.profile_id), pin.database.as_deref(), cx)
+        });
+        let Some(goes_to) = own.or_else(|| self.active_profile.clone()) else {
+            if written_on.is_some() {
+                let text = crate::localization::text("shell.execute.no_active_connection");
+                self.set_status(StatusLevel::Error, text);
+                cx.notify();
+            }
+            return written_on.is_some();
+        };
+        self.is_for_other_place(Some(&WrittenFor::of(&written_for)), &goes_to, cx)
+    }
+
+    pub(super) fn say_connection_of_sql_is_gone(
+        &mut self,
+        written_on: &crate::ai_conversations::WrittenPlace,
+        cx: &mut Context<Self>,
+    ) {
+        let place = name_of(written_on);
+        let text =
+            crate::localization::format("shell.ai.sql_connection_gone", &[("place", &place)]);
+        self.say_in_corner(text.clone(), cx);
+        self.set_status(StatusLevel::Error, text);
+        cx.notify();
+    }
+
+    /// An unknown place is another one too.
+    fn is_for_other_place(
+        &mut self,
+        written_for: Option<&WrittenFor>,
+        goes_to: &ConnectionProfile,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if written_for.is_some_and(|written_for| written_for.place == AskedFor::of(goes_to)) {
+            return false;
+        }
+        let mut to = place(&goes_to.name, goes_to.database.as_deref());
+        let mut from = written_for.map_or_else(
+            || crate::localization::text("shell.connections.server_fallback"),
+            |written_for| written_for.name.clone(),
+        );
+        if let Some(written_for) = written_for.filter(|_| from == to) {
+            from = format!("{from} ({})", written_for.place.address);
+            to = format!("{to} ({})", address(goes_to));
+        }
+        let key = "shell.execute.ai_sql_for_other_connection";
+        let text = crate::localization::format(key, &[("panel", &from), ("place", &to)]);
+        self.say_in_corner(text.clone(), cx);
+        self.set_status(StatusLevel::Error, text);
+        cx.notify();
+        true
+    }
+
+    /// Runs SQL of the AI panel in the tab in front. The place it was written
+    /// for goes with it: a sign-in can come before it is sent.
+    pub(super) fn run_ai_sql(&mut self, cx: &mut Context<Self>) {
+        let panel = self.ai_panel.read(cx).run_profile().map(WrittenFor::of);
+        if let (Some(tab), Some(written_for)) = (self.tabs.get(self.active_tab), panel) {
+            self.ai_sql_places.insert(tab.id.clone(), written_for);
+        }
+        self.execute_query_with_origin(self.active_tab, ExecuteOrigin::AiRun, cx);
+    }
+
+    /// Whether SQL of the AI panel is about to go to another place than the
+    /// one it was written for, or nobody knows which one that is. The person
+    /// then reads that nothing was run.
+    pub(super) fn ai_sql_goes_elsewhere(
+        &mut self,
+        tab_id: &str,
+        goes_to: &ConnectionProfile,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let written_for = self.ai_sql_places.get(tab_id).cloned();
+        self.is_for_other_place(written_for.as_ref(), goes_to, cx)
     }
 
     /// Whether a run of `origin` in this tab must not use the window's
@@ -770,7 +956,7 @@ impl AppView {
     /// nothing: until then the window showed another place.
     fn only_connects(&mut self, tab_idx: usize, cx: &mut Context<Self>) -> bool {
         let tab_id = self.tabs[tab_idx].id.clone();
-        if !self.connects_to_run(tab_idx, cx) {
+        if self.connection_is_gone(tab_idx, cx) || !self.connects_to_run(tab_idx, cx) {
             return false;
         }
         self.forget_refused_run();
@@ -913,7 +1099,11 @@ impl AppView {
         profile: &ConnectionProfile,
     ) -> Result<ConnectionProfile, String> {
         let mut ruled = rules_for_rows(profile)?;
-        self.apply_effective_rules(&mut ruled, None);
+        let store = crate::connection::ConnectionStore::global();
+        if let Some(reason) = crate::mutation_review::unknown_group_refusal(&ruled, store) {
+            return Err(reason);
+        }
+        self.apply_effective_rules(&mut ruled);
         match crate::row_edit_gate::effective_connection_block_reason(Some(&ruled)) {
             Some(reason) => Err(reason),
             None => Ok(ruled),
@@ -1009,8 +1199,34 @@ impl AppView {
         true
     }
 
+    /// Whether the connection this tab belongs to was deleted. One that is
+    /// open but was never saved is still there.
+    pub(super) fn connection_is_gone(&self, tab_idx: usize, cx: &Context<Self>) -> bool {
+        let tab = self.tabs.get(tab_idx);
+        let pin = tab.and_then(|tab| tab.connection_target.as_ref());
+        pin.is_some_and(|pin| {
+            let active = self.active_profile.as_ref();
+            active.is_none_or(|active| active.id.0 != pin.profile_id)
+                && self
+                    .resolve_explorer_target(Some(&pin.profile_id), None, cx)
+                    .is_none()
+        })
+    }
+
+    /// The window's connection for a debugger in this tab: none if the tab's
+    /// own was deleted.
+    pub(super) fn connection_to_debug_on(
+        &self,
+        tab_idx: usize,
+        cx: &Context<Self>,
+    ) -> Option<ConnectionProfile> {
+        let gone = self.connection_is_gone(tab_idx, cx);
+        self.active_profile.clone().filter(|_| !gone)
+    }
+
     /// Where this tab belongs, if the window is on a connection that the tab
-    /// must not use. Without its own, deleted since, it uses the window's.
+    /// must not use. If its own was deleted, it must not use any until the
+    /// person chooses one.
     pub(super) fn other_connection(
         &self,
         tab_idx: usize,
@@ -1018,6 +1234,9 @@ impl AppView {
     ) -> Option<TabConnectionTarget> {
         let tab = self.tabs.get(tab_idx)?;
         let pin = tab.connection_target.as_ref()?;
+        if self.connection_is_gone(tab_idx, cx) {
+            return Some(pin.clone());
+        }
         let active = self.active_profile.as_ref()?;
         if is_on(pin, active) {
             return None;
@@ -1099,7 +1318,9 @@ impl AppView {
         }
         let staged = view.staged_place().cloned();
         let tab = self.tabs.iter().position(|tab| tab.results == *results);
-        if tab.is_some_and(|tab_idx| self.refuses_other_connection(tab_idx, cx)) {
+        // Edits made on a deleted connection have a text of their own.
+        let deleted = staged.as_ref().is_some_and(is_deleted);
+        if !deleted && tab.is_some_and(|tab_idx| self.refuses_other_connection(tab_idx, cx)) {
             return None;
         }
         let active = self.active_profile.clone();
@@ -1158,7 +1379,7 @@ impl AppView {
         shows
     }
 
-    fn say_not_staged(&mut self, reason: String, cx: &mut Context<Self>) {
+    pub(super) fn say_not_staged(&mut self, reason: String, cx: &mut Context<Self>) {
         self.say_in_corner(reason.clone(), cx);
         self.set_status(StatusLevel::Error, reason);
         cx.notify();
@@ -1179,6 +1400,14 @@ impl AppView {
     }
 
     pub(super) fn elsewhere_text(&self, pin: &TabConnectionTarget, cx: &Context<Self>) -> String {
+        let active = self.active_profile.as_ref();
+        let own = self.resolve_explorer_target(Some(&pin.profile_id), None, cx);
+        if own.is_none() && active.is_none_or(|active| active.id.0 != pin.profile_id) {
+            return crate::localization::format(
+                "shell.execute.tab_on_deleted_connection",
+                &[("tab", &self.place_of(pin, cx))],
+            );
+        }
         crate::localization::format(
             "shell.execute.tab_on_other_connection",
             &[
@@ -1301,6 +1530,34 @@ impl AppView {
         true
     }
 
+    /// Whether one of several reviewed targets was edited or deleted since.
+    /// Then none of them runs, and the person reads which one it is.
+    fn a_target_is_another_by_now(
+        &mut self,
+        review: &PendingMutationReview,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let targets = review.multi_targets.as_deref().unwrap_or_default();
+        for (at, asked) in targets.iter().enumerate() {
+            let now = crate::connection::ConnectionStore::global().get(asked.connection());
+            if now.is_none() {
+                let name = review.places.get(at).cloned().unwrap_or_default();
+                let text = crate::localization::format(
+                    "report_servers.usage.connection_gone",
+                    &[("name", &name)],
+                );
+                self.say_in_corner(text.clone(), cx);
+                self.set_status(StatusLevel::Error, text);
+                cx.notify();
+                return true;
+            }
+            if self.reviewed_for_other_connection(Some(asked), now, cx) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Execute in the change review, after the connection or database it was
     /// shown for went away: it closes, and nothing is run.
     pub(super) fn drops_review_for_other_connection(
@@ -1314,12 +1571,15 @@ impl AppView {
                 .and_then(|idx| self.notebook_cell_profile(idx, target, cx).ok()),
             None => self.active_profile.clone(),
         };
-        if !self.reviewed_for_other_connection(review.run_on.as_ref(), now, cx) {
+        if !self.reviewed_for_other_connection(review.run_on.as_ref(), now, cx)
+            && !self.a_target_is_another_by_now(review, cx)
+        {
             return false;
         }
         self.pending.mutation_review = None;
         // As on Cancel: not for the next, unrelated run.
         self.execute_rollback_bypass_once = false;
+        self.forget_database_rename(&review.tab_id);
         #[cfg(not(target_arch = "wasm32"))]
         self.mcp_write_not_sent(&review.tab_id, super::mcp_proposals::SETTINGS_CHANGED);
         let said = sqlly_core::DisplayMessage::raw(self.status_message.clone());

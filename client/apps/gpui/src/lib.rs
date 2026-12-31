@@ -68,6 +68,7 @@ mod cell_formatters;
 mod cell_hydration;
 mod cell_syntax;
 mod cell_transform;
+mod chosen_button;
 mod chrome_tabs;
 mod cli_command;
 pub mod cloud_ai;
@@ -83,6 +84,7 @@ mod config_version;
 mod connect_picker;
 mod connection;
 mod connection_editor;
+mod connection_editor_kusto;
 mod connection_editor_oracle;
 mod connection_editor_warehouse;
 #[cfg(not(target_arch = "wasm32"))]
@@ -180,6 +182,8 @@ mod engine_form;
 mod entity_editing;
 mod entity_management;
 mod entra_accounts_dialog;
+mod entra_credential_flow;
+mod entra_credential_form;
 mod entra_grouping;
 mod er_diagram;
 mod er_export;
@@ -222,6 +226,7 @@ mod grid_filter_builder;
 mod grid_goto_column;
 mod grid_sort;
 mod grid_transpose;
+mod held_key;
 mod help_content;
 mod history_panel;
 #[cfg(not(target_arch = "wasm32"))]
@@ -239,6 +244,10 @@ mod kql_custom_range_dialog;
 #[cfg(not(target_arch = "wasm32"))]
 mod kql_debugger;
 mod kql_productivity;
+#[cfg(not(target_arch = "wasm32"))]
+mod kusto_connection_details;
+#[cfg(not(target_arch = "wasm32"))]
+mod kusto_studio;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lance;
 #[cfg(not(target_arch = "wasm32"))]
@@ -272,6 +281,7 @@ mod query_builder;
 mod query_builder_model;
 #[cfg(not(target_arch = "wasm32"))]
 mod ssh_challenge_dialog;
+mod vector_columns;
 mod view_designer_model;
 // The pure half of SQLly Embedded's launch context; only the browser build
 // opens launch tabs, native builds compile it for its tests.
@@ -351,6 +361,7 @@ mod log_console;
 mod lsp_debug;
 mod maintenance_dialog;
 mod map_view;
+mod markdown_text;
 mod masking_rules;
 mod menu_bar;
 mod model_codegen;
@@ -482,6 +493,7 @@ mod screenshot;
 mod scrollbars;
 mod security_dialog;
 mod security_model;
+mod semantic_model;
 // The keyboard-driven switch is used by desktop-only panels.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 mod segmented;
@@ -1033,6 +1045,7 @@ pub fn init_ui(services: Services, cx: &mut App) {
         // Profile and per-command overrides are resolved from the persisted
         // shortcut settings before the first window can receive a key event.
         keybindings::register_app_keybindings(cx);
+        held_key::install(cx);
 
         #[cfg(not(target_arch = "wasm32"))]
         crate::app::AppView::warn_of_unstopped_statements(cx);

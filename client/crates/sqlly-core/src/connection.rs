@@ -226,6 +226,73 @@ impl ConnectionEnvironment {
                     .find(|e| self.matches_entity_name(name_of(e)))
             })
     }
+
+    /// Every entity of this environment. Two can share the name, and then the
+    /// rules of both count.
+    pub fn find_entities<T>(self, entities: &[T], name_of: impl Fn(&T) -> &str) -> Vec<&T> {
+        let found = self.find_entity(entities, &name_of).map(&name_of);
+        groups_named(entities, found, name_of)
+    }
+}
+
+/// The clients or projects a connection belongs to by `name`, however it is
+/// capitalized or spaced. Two can share a name, and then the rules of both
+/// count.
+pub fn groups_named<'a, T>(
+    entities: &'a [T],
+    name: Option<&str>,
+    name_of: impl Fn(&T) -> &str,
+) -> Vec<&'a T> {
+    let name = name.map(str::trim).unwrap_or_default();
+    let named = |e: &&T| !name.is_empty() && name_of(e).trim().eq_ignore_ascii_case(name);
+    entities.iter().filter(named).collect()
+}
+
+/// The client and project names of `profile` that no entry has. The rules
+/// behind such a name are unknown.
+pub fn names_without_entry<C, P>(
+    profile: &ConnectionProfile,
+    clients: &[C],
+    client_name: impl Fn(&C) -> &str,
+    projects: &[P],
+    project_name: impl Fn(&P) -> &str,
+) -> Vec<String> {
+    let (client, project) = (profile.client.as_deref(), profile.project.as_deref());
+    let missing = [
+        client.filter(|name| groups_named(clients, Some(*name), client_name).is_empty()),
+        project.filter(|name| groups_named(projects, Some(*name), project_name).is_empty()),
+    ];
+    let names = missing.into_iter().flatten().map(str::trim);
+    names
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+impl ConnectionProfile {
+    /// Whether the connection counts as production: the one answer for the
+    /// app, the CLI and agents. What a person set on the connection counts;
+    /// otherwise any doubt means production. `handed_down` is whether one of
+    /// its clients, projects or environments says so, or is unknown.
+    pub fn counts_as_production(&self, handed_down: bool) -> bool {
+        let production = self.environment == ConnectionEnvironment::Production || handed_down;
+        self.production_override.unwrap_or(production)
+    }
+}
+
+/// The empty file beside the connections file `store` that says the same as
+/// its `groups_checked`. Older versions drop that field when they save.
+pub fn groups_checked_file(store: &std::path::Path) -> std::path::PathBuf {
+    store.with_extension("groups-checked")
+}
+
+/// Why a connection with [`names_without_entry`] is protected, and what to do
+/// about it.
+pub fn no_entry_reason(names: &[String]) -> String {
+    format!(
+        "there is no client or project \"{}\", so the safety rules of this connection are unknown and it is protected like production (SELECT only); create the entry in the app, or change the connection",
+        names.join("\", \"")
+    )
 }
 
 /// Where a [`ConnectionProfile`] originated. Provenance drives UI affordances
@@ -252,6 +319,14 @@ pub enum ConnectionProvenance {
     /// variable (see [`crate::provisioning`]): rebuilt on every launch, never
     /// written to the saved connections file, and read-only in the app.
     Provisioned,
+}
+
+impl ConnectionProvenance {
+    /// Whether the connection comes from a file an administrator wrote. It may
+    /// name clients and projects that have no entry here.
+    pub fn is_managed(self) -> bool {
+        matches!(self, Self::Proxied | Self::Provisioned)
+    }
 }
 
 /// Binds a profile to a specific Microsoft Entra account so that the same
@@ -1144,7 +1219,9 @@ pub struct ConnectionProfile {
     /// PostgreSQL 17+ direct TLS (`sslnegotiation=direct`): open the TLS
     /// handshake straight away, with the `postgresql` ALPN, instead of
     /// sending `SSLRequest` first, so SNI-routing TLS proxies can pass the
-    /// connection through. Ignored when TLS is disabled; off by default and
+    /// connection through. On SQL Server connections it is TDS 8.0
+    /// (`Encrypt=Strict`): TLS comes before the first TDS message and the
+    /// certificate is always checked. Ignored when TLS is disabled; off by default and
     /// for every profile saved before the field existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tls_direct: bool,
@@ -1343,6 +1420,10 @@ pub struct ConnectionProfile {
     /// every other engine and on profiles saved before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warehouse: Option<crate::warehouse::WarehouseSettings>,
+    /// Semantic models only: test what a role or another user would see.
+    /// Secret-free. Absent on profiles saved before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic_model: Option<crate::semantic_model_endpoint::SemanticModelSettings>,
     /// Oracle Database only: enterprise session options (administrative role,
     /// proxy user, edition, `TNS_ADMIN`, wallet directory, TCPS, external
     /// auth, and `V$SESSION` instrumentation tags). Secret-free.
@@ -1362,6 +1443,18 @@ pub enum DisplayTimeZone {
 }
 
 impl ConnectionProfile {
+    /// Whether this connection signs in to an Analysis Services address over
+    /// plain HTTP on another computer.
+    pub fn sends_readable_password(&self) -> bool {
+        self.database_type.is_dax()
+            && self
+                .authentication
+                .username()
+                .is_some_and(|user| !user.trim().is_empty())
+            && crate::SemanticModelEndpoint::parse(&self.server)
+                .is_ok_and(|endpoint| endpoint.is_readable_on_the_network())
+    }
+
     /// The schemas hidden from the explorer in `database`, if any.
     pub fn hidden_schemas_in(&self, database: &str) -> Option<&std::collections::BTreeSet<String>> {
         self.hidden_schemas
@@ -1800,6 +1893,7 @@ impl ConnectionProfile {
             display_time_zone: None,
             lance_remote: None,
             warehouse: None,
+            semantic_model: None,
             oracle_options: None,
             masking: MaskingOverrides::default(),
             tls_trust_os_roots: false,
@@ -1923,6 +2017,7 @@ impl ConnectionProfile {
             display_time_zone: None,
             lance_remote: None,
             warehouse: None,
+            semantic_model: None,
             oracle_options: None,
             masking: MaskingOverrides::default(),
             tls_trust_os_roots: false,
@@ -2056,6 +2151,7 @@ impl ConnectionProfile {
             display_time_zone: None,
             lance_remote: None,
             warehouse: None,
+            semantic_model: None,
             oracle_options: None,
             masking: MaskingOverrides::default(),
             tls_trust_os_roots: false,
@@ -2160,7 +2256,9 @@ impl ConnectionProfile {
             }
             AuthenticationType::AuthToken { .. } => "auth-token".to_string(),
             AuthenticationType::PostgresOAuth { username, .. } => format!("pg-oauth:{username}"),
-            AuthenticationType::Warehouse(auth) => format!("warehouse:{}", auth.method()),
+            AuthenticationType::Warehouse(auth) => auth
+                .azure_identity()
+                .unwrap_or_else(|| format!("warehouse:{}", auth.method())),
         };
         let mut identity = format!(
             "{}|{}|{}|{}|{}|{}",
@@ -2171,6 +2269,32 @@ impl ConnectionProfile {
             self.encrypt,
             self.trust_server_certificate,
         );
+        // Roles and an impersonated user hide objects, and an Entra account
+        // sees only what it was given.
+        if self.database_type.is_dax() {
+            let settings = self.semantic_model.clone().unwrap_or_default();
+            let account = self
+                .entra_account
+                .as_ref()
+                .map(|account| format!("{account:?}"))
+                .unwrap_or_default();
+            let user = settings.effective_user_name.unwrap_or_default();
+            // A token, or an Entra sign-in bound to no account, does not say
+            // whose it is, so what it saw stays with this connection.
+            let nameless = match self.authentication {
+                AuthenticationType::AuthToken { .. } => true,
+                AuthenticationType::EntraBrowser | AuthenticationType::EntraDeviceCode => {
+                    account.is_empty()
+                }
+                _ => false,
+            };
+            if nameless {
+                identity.push_str(&format!("|profile:{}", self.id.0));
+            }
+            for part in settings.roles.iter().chain([&user, &account]) {
+                identity.push_str(&format!("|{}:{part}", part.len()));
+            }
+        }
         // A proxy user, a role or an edition sees other objects, and one
         // alias can name another server in another TNS_ADMIN folder. Added
         // only when set, so existing Oracle catalogs keep their key.
@@ -2253,6 +2377,21 @@ impl ConnectionProfile {
     pub fn validate_warehouse(&self) -> Vec<String> {
         let engine = self.database_type;
         let mut errors = Vec::new();
+        if engine == DatabaseType::Kusto
+            && self.warehouse.is_none()
+            && let AuthenticationType::Warehouse(auth) = &self.authentication
+        {
+            if !auth.supports(engine) {
+                errors.push(format!(
+                    "this sign-in method is not supported for {}",
+                    engine.display_name()
+                ));
+            }
+            if let Err(error) = crate::kusto_endpoint::KustoEndpoint::parse(&self.server) {
+                errors.push(error.to_string());
+            }
+            return errors;
+        }
         if !engine.is_cloud_warehouse() {
             if self.warehouse.is_some() || self.authentication.is_warehouse() {
                 errors.push(format!(
@@ -2299,6 +2438,15 @@ impl ConnectionProfile {
         errors
     }
 
+    /// Whether this is a SQL Server connection with strict encryption (TDS
+    /// 8.0). The certificate is then always checked, whatever
+    /// `trust_server_certificate` still holds.
+    pub fn uses_strict_tds(&self) -> bool {
+        self.tls_direct
+            && self.encrypt
+            && self.database_type.connection_kind() == crate::ConnectionKind::Tds
+    }
+
     /// Identity used to key warm-connection pools. Same as
     /// [`catalog_identity`] for non-Entra auth; for Entra auth it additionally
     /// binds the specific account (`account_id|tenant_id`) so two Entra users
@@ -2312,6 +2460,10 @@ impl ConnectionProfile {
     /// unique id, so two unbound profiles can never collide either.
     pub fn pool_identity(&self) -> String {
         let mut base = self.catalog_identity();
+        if self.uses_strict_tds() {
+            // Never reuse a session opened before strict was turned on.
+            base.push_str("|strict");
+        }
         if let Some(settings) = &self.warehouse {
             // A session holds its virtual warehouse, schema and limits.
             let settings = serde_json::to_string(settings).unwrap_or_default();
@@ -2388,6 +2540,12 @@ impl ConnectionProfile {
                     WarehouseAuth::GoogleDefault { .. } => "Google default credentials",
                     WarehouseAuth::GoogleServiceAccountFile { .. } => "Google service account",
                     WarehouseAuth::RedshiftIam { .. } => "AWS IAM",
+                    WarehouseAuth::AzureCli { .. } => "Azure CLI",
+                    WarehouseAuth::AzureManagedIdentity { .. } => "Azure managed identity",
+                    WarehouseAuth::AzureServicePrincipal { .. } => "Azure service principal",
+                    WarehouseAuth::AzureServicePrincipalCertificate { .. } => {
+                        "Azure service principal (certificate)"
+                    }
                 };
                 match auth.username() {
                     Some(user) => format!("{method} ({user})"),
@@ -2743,6 +2901,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn every_group_of_a_name_is_found() {
+        let groups = ["Billing", "Dev", " billing ", "Development", "DEV", ""];
+        let named = |name| groups_named(&groups, name, |n| n);
+        assert_eq!(named(Some("BILLING ")), [&"Billing", &" billing "]);
+        assert!(named(Some(" ")).is_empty() && named(None).is_empty());
+        let dev = ConnectionEnvironment::Dev.find_entities(&groups, |n| n);
+        assert_eq!(dev, [&"Dev", &"DEV"]);
+        let local = ConnectionEnvironment::Local.find_entities(&groups, |n| n);
+        assert!(local.is_empty());
+    }
+
     /// A profile with every optional field populated and every keyring slot
     /// filled, so the duplicate test notices a field the copy forgot. When a
     /// field is added to `ConnectionProfile`, set it here (struct literal, no
@@ -2868,6 +3038,7 @@ mod tests {
             display_time_zone: None,
             lance_remote: None,
             warehouse: None,
+            semantic_model: None,
             oracle_options: None,
             masking: MaskingOverrides {
                 include: vec![MaskRule {
@@ -3883,6 +4054,74 @@ mod tests {
         );
     }
 
+    fn kusto_profile(auth: WarehouseAuth) -> ConnectionProfile {
+        let mut profile = ConnectionProfile::sql_login(
+            "adx",
+            "https://help.kusto.windows.net",
+            "",
+            SecretRef::empty_in_memory(),
+        );
+        profile.database_type = DatabaseType::Kusto;
+        profile.authentication = AuthenticationType::Warehouse(auth);
+        profile
+    }
+
+    // Two principals on one cluster see different tables, so they must not
+    // share a cached catalog or a pool.
+    #[test]
+    fn azure_principals_on_one_cluster_keep_separate_catalogs() {
+        let principal = |client_id: &str, key: &str| {
+            kusto_profile(WarehouseAuth::AzureServicePrincipal {
+                tenant: "contoso.example".into(),
+                client_id: client_id.into(),
+                secret_ref: SecretRef {
+                    provider: SecretProvider::InMemory,
+                    key: key.into(),
+                },
+            })
+        };
+        let one = principal("app-one", "s3cret-value").catalog_identity();
+        assert_ne!(one, principal("app-two", "s3cret-value").catalog_identity());
+        assert_eq!(one, principal("app-one", "rotated").catalog_identity());
+        assert!(!one.contains("s3cret-value"));
+        let managed = |client_id: &str| {
+            kusto_profile(WarehouseAuth::AzureManagedIdentity {
+                client_id: client_id.into(),
+            })
+            .catalog_identity()
+        };
+        assert_ne!(managed(""), managed("user-assigned"));
+        let cli = |tenant: &str| {
+            kusto_profile(WarehouseAuth::AzureCli {
+                tenant: tenant.into(),
+            })
+            .catalog_identity()
+        };
+        assert_ne!(cli(""), cli("other.example"));
+        assert_ne!(cli(""), managed(""));
+    }
+
+    #[test]
+    fn azure_sign_ins_are_only_valid_for_a_kusto_address() {
+        let mut profile = kusto_profile(WarehouseAuth::AzureCli {
+            tenant: String::new(),
+        });
+        assert_eq!(profile.validate_warehouse(), Vec::<String>::new());
+        profile.server = "https://kusto.windows.net.evil.example".into();
+        assert!(!profile.validate_warehouse().is_empty());
+        profile.server = "https://help.kusto.windows.net".into();
+        profile.authentication = AuthenticationType::Warehouse(WarehouseAuth::ClientCredentials {
+            client_id: "app".into(),
+            secret_ref: SecretRef::empty_in_memory(),
+        });
+        assert!(!profile.validate_warehouse().is_empty());
+        profile.authentication = AuthenticationType::Warehouse(WarehouseAuth::AzureCli {
+            tenant: String::new(),
+        });
+        profile.database_type = DatabaseType::Databricks;
+        assert!(!profile.validate_warehouse().is_empty());
+    }
+
     #[test]
     fn catalog_identity_matches_legacy_engine_format() {
         // The format keys on-disk catalog files — it must stay byte-stable.
@@ -3961,6 +4200,25 @@ mod tests {
         );
         profile.database = Some("sales".to_string());
         assert_eq!(profile.pool_identity(), sales);
+    }
+
+    #[test]
+    fn strict_encryption_splits_sql_server_pools_but_not_catalogs() {
+        let mut profile =
+            ConnectionProfile::sql_login("s", "sql.example", "sa", SecretRef::empty_in_memory());
+        profile.encrypt = true;
+        let (pool, catalog) = (profile.pool_identity(), profile.catalog_identity());
+        profile.tls_direct = true;
+        assert!(profile.uses_strict_tds());
+        assert_ne!(profile.pool_identity(), pool);
+        assert_eq!(profile.catalog_identity(), catalog);
+        profile.encrypt = false;
+        assert!(!profile.uses_strict_tds());
+        // On PostgreSQL the flag only changes how the TLS handshake starts.
+        profile.encrypt = true;
+        profile.database_type = DatabaseType::Postgres;
+        assert!(!profile.uses_strict_tds());
+        assert_eq!(profile.pool_identity(), profile.catalog_identity());
     }
 
     #[test]
@@ -4888,5 +5146,25 @@ mod tests {
         let restored: ConnectionProfile = serde_json::from_value(value).unwrap();
         assert_eq!(restored.tls_mode, TlsMode::Legacy);
         assert_eq!(restored.effective_tls_mode(), TlsMode::VerifyFull);
+    }
+
+    #[test]
+    fn two_pasted_power_bi_tokens_never_share_what_one_may_see() {
+        let mut first = ConnectionProfile::auth_token(
+            "BI",
+            "powerbi://api.powerbi.com/v1.0/myorg/Sales",
+            443,
+            SecretRef::empty_in_memory(),
+        );
+        first.database_type = DatabaseType::AnalysisServices;
+        let mut second = first.clone();
+        second.id = ConnectionId::new();
+        assert_ne!(first.catalog_identity(), second.catalog_identity());
+        assert_eq!(first.catalog_identity(), first.clone().catalog_identity());
+        // An Entra sign-in nobody bound to an account says no more than that.
+        for profile in [&mut first, &mut second] {
+            profile.authentication = AuthenticationType::EntraBrowser;
+        }
+        assert_ne!(first.catalog_identity(), second.catalog_identity());
     }
 }

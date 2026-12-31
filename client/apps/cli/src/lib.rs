@@ -3,6 +3,7 @@
 //! itself and no separate program has to be installed.
 
 pub mod fabric_cmd;
+pub mod fabric_columns;
 pub mod mcp;
 
 /// Options of `mcp` when it serves (rather than runs a subcommand).

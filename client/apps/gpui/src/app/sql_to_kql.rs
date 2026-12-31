@@ -128,6 +128,7 @@ impl AppView {
             tab.sql_to_kql.is_some()
                 || tab.fabric_studio.is_some()
                 || tab.is_report_servers()
+                || tab.is_kusto_studio()
                 || tab.access_review_view().is_some()
         }) {
             return None;

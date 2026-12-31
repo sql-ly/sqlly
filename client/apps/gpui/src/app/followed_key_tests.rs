@@ -70,6 +70,16 @@ fn followed_key_is_not_in_a_question_about_its_error(cx: &mut TestAppContext) {
                     error: ERROR.into(),
                     sql: sql.into(),
                     tab_id: app.tabs[app.active_tab].id.clone(),
+                    profile: ConnectionStore::create_sql_login(
+                        "Local",
+                        "127.0.0.1",
+                        1,
+                        None,
+                        "u",
+                        "",
+                        true,
+                        false,
+                    ),
                     source: RunSource::default(),
                 });
                 app.handle_explain_last_error(cx);
@@ -152,6 +162,36 @@ fn followed_key_is_not_in_a_question_about_the_selected_sql(cx: &mut TestAppCont
     assert!(!prompt.contains("ann@"), "{prompt}");
 }
 
+#[gpui::test]
+fn followed_key_is_not_in_a_script_to_convert_for_fabric(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let _store = no_connections(&dir);
+    let _session = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    let sql = follow(&app, cx);
+    let warehouse = ConnectionStore::create_sql_login(
+        "Warehouse",
+        "x.datawarehouse.fabric.microsoft.com",
+        1433,
+        None,
+        "u",
+        "",
+        true,
+        false,
+    );
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.active_profile = Some(warehouse);
+            let editor = app.tabs[app.active_tab].editor.clone();
+            editor.update(cx, |e, cx| e.adopt_caret_state(sql.len(), Some(0), cx));
+            app.convert_selection_for_fabric(cx);
+        })
+    });
+    let prompt = prompt(&app, cx);
+    assert!(prompt.contains("FROM \"public\".\"users\""), "{prompt}");
+    assert!(!prompt.contains("ann@"), "{prompt}");
+}
+
 /// The text around the caret, for a completion.
 #[gpui::test]
 fn followed_key_is_not_in_the_text_that_is_completed(cx: &mut TestAppContext) {
@@ -186,4 +226,33 @@ fn followed_key_is_known_by_its_condition_in_other_tabs(cx: &mut TestAppContext)
     assert!(!copied.contains("ann@"), "{copied}");
     let own = "SELECT 1 FROM t WHERE sender = 'ann@x.example'";
     assert_eq!(without_followed_keys(None, own), own);
+}
+
+#[gpui::test]
+fn followed_key_is_not_in_a_question_about_kql(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let _store = no_connections(&dir);
+    let _session = SessionFileGuard::with(&WorkspaceSession::new());
+    let (app, cx) = open_app(cx);
+    follow(&app, cx);
+    let kql = "users | where email == 'ann@x.example'";
+    for cheaper in [false, true] {
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                let editor = app.tabs[app.active_tab].editor.clone();
+                editor.update(cx, |e, cx| {
+                    e.set_database_type(DatabaseType::Kusto, cx);
+                    e.set_text(kql, cx);
+                });
+                if cheaper {
+                    app.handle_make_kql_cheaper_with_ai(cx);
+                } else {
+                    app.handle_explain_kql_with_ai(cx);
+                }
+            })
+        });
+        let prompt = prompt(&app, cx);
+        assert!(prompt.contains("users | where email"), "{prompt}");
+        assert!(!prompt.contains("ann@"), "{prompt}");
+    }
 }

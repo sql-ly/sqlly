@@ -5,7 +5,7 @@
 //! inserted upstream, so earlier operators keep their meaning.
 
 use super::lexer::{Token, TokenKind};
-use super::pipeline::{StageKind, parse_script_tokens};
+use super::pipeline::{StageKind, script_tokens_at};
 use super::tokens::{Depth, significant_between as significant};
 
 /// Rows fetched by a stage preview.
@@ -116,7 +116,7 @@ impl StagePlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DebugPlan {
     pub refusal: Option<PlanRefusal>,
-    /// Index of the target statement in the parsed script.
+    /// Index of the target statement in its query.
     pub statement_index: Option<usize>,
     /// Byte range of the target statement.
     pub statement_start: usize,
@@ -291,7 +291,7 @@ const SIDE_EFFECT_PLUGINS: &[&str] = &[
     "infer_storage_schema_with_suggestions",
 ];
 
-const KNOWN_SAFE_PLUGINS: &[&str] = &[
+pub(super) const KNOWN_SAFE_PLUGINS: &[&str] = &[
     "bag_unpack",
     "pivot",
     "narrow",
@@ -322,6 +322,8 @@ const KNOWN_SAFE_PLUGINS: &[&str] = &[
     "geo_line_lookup",
     "geo_polygon_lookup",
     "series_fit_poly",
+    "sequence_detect",
+    "rows_near",
 ];
 
 #[derive(Default)]
@@ -441,9 +443,10 @@ fn scan(src: &str, sig: &[&Token], stage_operator: &str, sorted_before: bool) ->
     f
 }
 
-/// Plan the debugger for the tabular statement at `cursor` in `src`.
+/// Plan the debugger for the tabular statement at `cursor` in `src`. Only the
+/// query around the caret counts: another one in the tab runs on its own.
 pub fn plan_debug(src: &str, cursor: usize) -> DebugPlan {
-    let (script, tokens) = parse_script_tokens(src);
+    let (script, tokens) = script_tokens_at(src, cursor);
     let mut plan = DebugPlan {
         refusal: None,
         statement_index: None,
@@ -457,7 +460,11 @@ pub fn plan_debug(src: &str, cursor: usize) -> DebugPlan {
         plan.refusal = Some(PlanRefusal::ManagementCommand);
         return plan;
     }
-    let Some((idx, stmt)) = script.tabular_at(cursor) else {
+    // A T-SQL query has no stages to step through.
+    let Some((idx, stmt)) = script
+        .tabular_at(cursor)
+        .filter(|(_, s)| !s.stages.is_empty())
+    else {
         plan.refusal = Some(PlanRefusal::NoTabularStatement);
         return plan;
     };
@@ -678,6 +685,35 @@ mod tests {
             [
                 false, true, true, false, true, false, false, true, false, true, false
             ]
+        );
+    }
+
+    #[test]
+    fn a_plan_covers_only_the_query_under_the_caret() {
+        let src = "let n = 1;\nT | take 1\n\nlet m = 2;\nU | where a > m | take 5\n\n.drop table T\n\n--\nselect a from T";
+        let plan = plan_debug(src, 0);
+        assert_eq!(plan.stages.len(), 2);
+        assert_eq!(
+            build_stage_request(
+                &plan,
+                src,
+                1,
+                RequestMode::Count,
+                &RequestOptions::default()
+            )
+            .unwrap(),
+            "let n = 1;\nT | take 1\n| count"
+        );
+        let plan = plan_debug(src, src.find("where").unwrap());
+        assert_eq!(plan.prelude, "let m = 2");
+        assert_eq!(plan.stages.len(), 3);
+        assert_eq!(
+            plan_debug(src, src.find(".drop").unwrap()).refusal,
+            Some(PlanRefusal::ManagementCommand)
+        );
+        assert_eq!(
+            plan_debug(src, src.len()).refusal,
+            Some(PlanRefusal::NoTabularStatement)
         );
     }
 

@@ -484,10 +484,17 @@ fn production_needs_its_unlock_and_a_confirmation(cx: &mut gpui::TestAppContext)
     desk.approved();
     assert!(desk.probe().refusal.is_some(), "production is locked");
     desk.app.clone().update(desk.cx, |app, cx| {
-        app.production_unlock = Some(WriteUnlock::start(
-            UnlockWindow::FiveMinutes,
-            Instant::now(),
-        ));
+        let unlock = WriteUnlock::start(UnlockWindow::FiveMinutes, Instant::now());
+        let mut other = app.active_profile.clone().expect("connected");
+        other.id = sqlly_core::ConnectionId(uuid::Uuid::new_v4());
+        app.production_unlocks.give(&other, unlock);
+        app.sync_data_change_policy(cx);
+    });
+    assert!(desk.probe().refusal.is_some(), "another one is unlocked");
+    desk.app.clone().update(desk.cx, |app, cx| {
+        let unlock = WriteUnlock::start(UnlockWindow::FiveMinutes, Instant::now());
+        let profile = app.active_profile.clone().expect("connected");
+        app.production_unlocks.give(&profile, unlock);
         app.sync_data_change_policy(cx);
     });
     let probe = desk.run();
@@ -495,19 +502,18 @@ fn production_needs_its_unlock_and_a_confirmation(cx: &mut gpui::TestAppContext)
     assert_eq!(desk.name(), "Ada");
 
     // Locked again while the question is on screen.
-    desk.app
-        .clone()
-        .update(desk.cx, |app, _| app.production_unlock = None);
+    desk.app.clone().update(desk.cx, |app, _| {
+        app.production_unlocks = Default::default()
+    });
     desk.on_view(|view, cx| view.press_confirm(cx));
     let probe = desk.wait_for("the refusal", |p| p.notice.is_some());
     assert!(probe.outcome.is_none());
     assert_eq!(desk.name(), "Ada");
 
     desk.app.clone().update(desk.cx, |app, cx| {
-        app.production_unlock = Some(WriteUnlock::start(
-            UnlockWindow::FiveMinutes,
-            Instant::now(),
-        ));
+        let unlock = WriteUnlock::start(UnlockWindow::FiveMinutes, Instant::now());
+        let profile = app.active_profile.clone().expect("connected");
+        app.production_unlocks.give(&profile, unlock);
         app.sync_data_change_policy(cx);
     });
     assert!(desk.run().reviewing);

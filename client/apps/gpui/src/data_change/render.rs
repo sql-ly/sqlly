@@ -233,6 +233,12 @@ impl DataChangeView {
                 .border_color(accent)
                 .child(strong(title).text_color(accent))
                 .child(text::many_lines(&review.ask.bottom_line))
+                .children(review.ask.production.then(|| {
+                    text::many_lines(&crate::localization::format(
+                        "shell.mutation_review.runs_on",
+                        &[("place", &review.ask.place)],
+                    ))
+                }))
                 .when(review.ask.unbounded, |el| {
                     el.child(problem(crate::localization::text(
                         "data_change.review.unbounded",

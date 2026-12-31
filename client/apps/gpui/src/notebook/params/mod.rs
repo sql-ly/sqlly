@@ -76,6 +76,23 @@ struct Pending {
     stored: Option<Value>,
 }
 
+/// What Apply asked about before it runs cells that change data. A yes counts
+/// only for exactly this: the cells with their SQL and connection, and the
+/// values that were waiting.
+#[derive(Clone, Debug, PartialEq)]
+struct ChangeQuestion {
+    cells: Vec<ChangingCell>,
+    drafts: BTreeMap<String, Pending>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ChangingCell {
+    id: String,
+    sql: Result<String, String>,
+    /// The connection's profile and database.
+    runs_on: Option<(String, Option<String>)>,
+}
+
 #[derive(Default)]
 struct OptionsSlot {
     fingerprint: Option<String>,
@@ -97,6 +114,8 @@ pub struct ParamsState {
     drafts: BTreeMap<String, Pending>,
     /// Remote cells a reactive change will re-run once applied.
     pending_runs: Vec<String>,
+    /// Shown in the Apply bar and not answered yet.
+    question: Option<ChangeQuestion>,
     options: HashMap<String, OptionsSlot>,
     cache: VecDeque<(String, OptionsPage)>,
     search: HashMap<String, String>,
@@ -132,6 +151,7 @@ impl Default for ParamsState {
             errors: HashMap::new(),
             drafts: BTreeMap::new(),
             pending_runs: Vec::new(),
+            question: None,
             options: HashMap::new(),
             cache: VecDeque::new(),
             search: HashMap::new(),
@@ -904,9 +924,62 @@ impl NotebookView {
         out
     }
 
+    /// Whether Apply would let `id` change data on its connection. A cell
+    /// that is read-only, or that runs in the notebook, cannot.
+    pub(in crate::notebook) fn applying_changes_data(&self, id: &str) -> bool {
+        self.doc.run_mode() == RunMode::Reactive
+            && !self.doc.targets_local(id)
+            && self
+                .doc
+                .cell_by_id(id)
+                .is_some_and(|cell| !cell.read_only())
+            && self.doc.writes(id)
+    }
+
+    /// What Apply has to ask now; `None` when nothing it runs changes data.
+    fn change_question(&self) -> Option<ChangeQuestion> {
+        let cells: Vec<ChangingCell> = self
+            .param_apply_preview()
+            .into_iter()
+            .filter(|id| self.applying_changes_data(id))
+            .map(|id| ChangingCell {
+                sql: self.doc.sql_for_run(&id),
+                runs_on: self
+                    .cell_connection(&id)
+                    .0
+                    .map(|choice| (choice.profile_id, choice.database)),
+                id,
+            })
+            .collect();
+        (!cells.is_empty()).then(|| ChangeQuestion {
+            cells,
+            drafts: self.param_ui.drafts.clone(),
+        })
+    }
+
+    /// Whether the Apply bar waits for a yes to what Apply would run now.
+    pub(in crate::notebook) fn asks_about_changes(&self) -> bool {
+        self.param_ui.question.is_some() && self.param_ui.question == self.change_question()
+    }
+
+    /// Answer the Apply bar's question with no: the changes keep waiting.
+    pub(in crate::notebook) fn cancel_apply(&mut self, cx: &mut Context<Self>) {
+        self.param_ui.question = None;
+        cx.notify();
+    }
+
     /// Store every pending change and, in reactive mode, run what they and
-    /// earlier changes invalidated.
+    /// earlier changes invalidated. Cells that change data run only when the
+    /// question about them was shown before and still stands; otherwise this
+    /// asks it and applies nothing.
     pub fn apply_params(&mut self, cx: &mut Context<Self>) {
+        let question = self.change_question();
+        if question.is_some() && self.param_ui.question != question {
+            self.param_ui.question = question;
+            cx.notify();
+            return;
+        }
+        self.param_ui.question = None;
         let drafts = std::mem::take(&mut self.param_ui.drafts);
         let mut changed = Vec::new();
         for (name, pending) in drafts {
@@ -995,6 +1068,7 @@ impl NotebookView {
 
     /// Drop pending changes and forget queued re-runs.
     pub fn discard_params(&mut self, cx: &mut Context<Self>) {
+        self.param_ui.question = None;
         self.param_ui.drafts.clear();
         self.param_ui.typing.clear();
         self.param_ui

@@ -1,9 +1,8 @@
 //! Whether the statement of a failed run may have been carried out. The event
 //! of a failure has only its text.
 
+use sqlly_core::ConnectionKind;
 use sqlly_core::StudioError;
-#[cfg(not(target_arch = "wasm32"))]
-use sqlly_lang::sqlmodel::ConnectionKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunFailure {
@@ -29,7 +28,6 @@ pub(super) const STATEMENT_RUNNING: &str =
 impl RunFailure {
     /// `Answered` only on proof: every other error of a driver may just as
     /// well mean that the answer is missing.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn of(error: &StudioError, engine: ConnectionKind) -> Self {
         match error {
             StudioError::QueryExecutionMessage(message)
@@ -48,12 +46,17 @@ impl RunFailure {
 /// the two wire protocols begin a server's own error, and no other, with these
 /// words, and the code tells whether it can stand in for a missing answer. A
 /// SQL Server run ends well for its driver after an error of the server.
-#[cfg(not(target_arch = "wasm32"))]
 fn is_answer(text: &str, engine: ConnectionKind) -> bool {
     match engine {
         ConnectionKind::SqliteFile => true,
         // An attached database can be on another machine.
-        ConnectionKind::DuckDbFile => DUCKDB_ANSWERS.iter().any(|kind| text.starts_with(kind)),
+        ConnectionKind::DuckDbFile => {
+            let commit = text.strip_prefix("TransactionContext Error: Failed to commit: ");
+            DUCKDB_ANSWERS.iter().any(|kind| text.starts_with(kind))
+                || commit.is_some_and(|why| DUCKDB_COMMIT.iter().any(|it| why.starts_with(it)))
+        }
+        // SQLite checks its constraints before it commits.
+        ConnectionKind::HranaHttp => text.contains(" constraint failed"),
         // Has the code in front of the colon if the outcome is open.
         ConnectionKind::PostgresWire => text.starts_with("db error: "),
         ConnectionKind::MySqlWire => {
@@ -66,7 +69,6 @@ fn is_answer(text: &str, engine: ConnectionKind) -> bool {
 }
 
 /// Errors of DuckDB itself, not of a connection it uses.
-#[cfg(not(target_arch = "wasm32"))]
 const DUCKDB_ANSWERS: [&str; 5] = [
     "Parser Error: ",
     "Binder Error: ",
@@ -75,9 +77,14 @@ const DUCKDB_ANSWERS: [&str; 5] = [
     "Conversion Error: ",
 ];
 
+/// Why DuckDB refuses a COMMIT. It names no kind of error there.
+const DUCKDB_COMMIT: [&str; 2] = [
+    "PRIMARY KEY or UNIQUE constraint violation: ",
+    "Duplicate key \"",
+];
+
 /// The server shuts down, failed while it committed, ended the connection or
 /// lost it, or (TiDB) does not know the outcome.
-#[cfg(not(target_arch = "wasm32"))]
 const MYSQL_UNSURE: [u16; 7] = [1053, 1180, 1927, 2006, 2013, 4031, 8501];
 
 /// How the latest failed runs ended, until someone asks.

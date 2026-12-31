@@ -499,7 +499,7 @@ pub(crate) fn find_object<'a>(
     if found.is_some() {
         return found;
     }
-    let builtins = crate::fabric_tsql::fabric_query_insights_builtin_objects();
+    let builtins = crate::fabric_tsql::activity_dmv_builtin_objects();
     match &parts_buf[..len] {
         [bare] => builtins
             .iter()

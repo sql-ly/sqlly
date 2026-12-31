@@ -10,12 +10,24 @@ use tokio_util::compat::TokioAsyncWriteCompatExt;
 
 use super::client::TdsClient;
 
+/// What the server does with a COMMIT.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum OnCommit {
+    #[default]
+    Answer,
+    /// It carries it out and ends the connection without an answer.
+    Cut,
+    /// It answers with an error and rolls back.
+    Refuse,
+}
+
 /// What the server was sent and did.
 #[derive(Default)]
 pub struct Seen {
     pub texts: Vec<String>,
     pub committed: usize,
     pub rolled_back: usize,
+    pub on_commit: OnCommit,
     /// The server answers a ROLLBACK with an error and does nothing.
     pub keeps_open: bool,
     /// The server answers every change of the setting with an error.
@@ -52,6 +64,14 @@ impl Seen {
                 error(out, 195);
             } else {
                 self.implicit = has(" ON");
+            }
+            return done(out, 0, None);
+        }
+        if has("COMMIT") && self.on_commit == OnCommit::Refuse {
+            error(out, 41305);
+            if std::mem::take(&mut self.open) > 0 {
+                self.rolled_back += 1;
+                out.extend(environment(10, false));
             }
             return done(out, 0, None);
         }
@@ -218,7 +238,11 @@ async fn serve(mut stream: TcpStream, seen: Arc<Mutex<Seen>>) -> Option<()> {
                 } else {
                     rows(&mut out, &[1]);
                 }
+                let cut = text.contains("COMMIT") && seen.on_commit == OnCommit::Cut;
                 seen.texts.push(text);
+                if cut {
+                    return None;
+                }
             }
         }
         send(&mut stream, &out, last).await?;

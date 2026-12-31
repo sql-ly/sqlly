@@ -31,6 +31,7 @@ fn connection_request_maps_to_profile() {
         warehouse: None,
         warehouse_auth: None,
         database_user: None,
+        semantic_model: sqlly_core::SemanticModelSettings::from_text("Reader", ""),
     }
     .into_profile()
     .unwrap();
@@ -41,6 +42,10 @@ fn connection_request_maps_to_profile() {
     assert!(profile.encrypt);
     assert!(!profile.trust_server_certificate);
     assert_eq!(profile.timeout_seconds, 45);
+    assert_eq!(
+        profile.semantic_model,
+        sqlly_core::SemanticModelSettings::from_text("Reader", "")
+    );
 }
 
 #[test]
@@ -141,6 +146,7 @@ fn entra_connection_request_maps_to_entra_profile() {
         warehouse: None,
         warehouse_auth: None,
         database_user: None,
+        semantic_model: None,
     }
     .into_profile()
     .unwrap();
@@ -186,6 +192,7 @@ fn entra_connection_without_safety_fields_does_not_block() {
         warehouse: None,
         warehouse_auth: None,
         database_user: None,
+        semantic_model: None,
     }
     .into_profile()
     .unwrap();
@@ -226,6 +233,7 @@ fn safety_fields_pass_through_into_profile() {
             warehouse: None,
             warehouse_auth: None,
             database_user: None,
+            semantic_model: None,
         }
         .into_profile()
         .unwrap();
@@ -1075,6 +1083,7 @@ fn sql_profile(server: &str, db: Option<&str>, user: &str) -> ConnectionProfile 
         warehouse: None,
         warehouse_auth: None,
         database_user: None,
+        semantic_model: None,
     }
     .into_profile()
     .unwrap()
@@ -1698,6 +1707,7 @@ fn test_connection() -> EngineConnection {
         warehouse: None,
         warehouse_auth: None,
         database_user: None,
+        semantic_model: None,
     }
 }
 

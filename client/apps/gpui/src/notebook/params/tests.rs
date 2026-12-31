@@ -720,6 +720,113 @@ fn remote_cells_wait_for_apply_in_reactive_mode(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn apply_asks_before_it_runs_cells_that_change_data(cx: &mut TestAppContext) {
+    let _root = DataRoot::new();
+    let mut region = ParameterDef::new("region", ParamType::String);
+    region.default = Some(json!("EU"));
+    let mut nb = notebook(
+        vec![region],
+        &[
+            (
+                "clean",
+                CellKind::Sql,
+                "DELETE FROM sales WHERE region = :region",
+            ),
+            (
+                "locked",
+                CellKind::Sql,
+                "DELETE FROM old_sales WHERE region = :region",
+            ),
+        ],
+    );
+    nb.settings.run_mode = RunMode::Reactive;
+    nb.cells[0].execution_policy.read_only = false;
+    nb.cells[1].execution_policy.read_only = true;
+    let (view, events, cx) = open(cx, nb, NotebookOpening::New);
+    draw(&view, cx);
+    edit(&view, cx, "region", Edit::Text("US".into()));
+    cx.run_until_parked();
+    view.update(cx, |v, cx| {
+        assert!(v.applying_changes_data("clean"));
+        assert!(!v.applying_changes_data("locked"), "it is never run");
+        assert!(!v.asks_about_changes());
+        v.apply_params(cx);
+        assert!(v.asks_about_changes());
+        assert!(v.param_ui.has_pending(), "nothing is applied yet");
+    });
+    draw(&view, cx);
+    assert!(run_cells(&events).is_empty());
+
+    // Another value makes it another change, so a yes to the first is void.
+    edit(&view, cx, "region", Edit::Text("APAC".into()));
+    cx.run_until_parked();
+    view.update(cx, |v, cx| {
+        assert!(!v.asks_about_changes());
+        v.apply_params(cx);
+        assert!(v.asks_about_changes());
+        v.cancel_apply(cx);
+        assert!(!v.asks_about_changes());
+        assert!(v.param_ui.has_pending(), "the change keeps waiting");
+        v.apply_params(cx);
+    });
+    cx.run_until_parked();
+    assert!(run_cells(&events).is_empty());
+
+    view.update(cx, |v, cx| v.apply_params(cx));
+    cx.run_until_parked();
+    assert_eq!(run_cells(&events), ["clean"]);
+    view.update(cx, |v, _| {
+        assert!(!v.param_ui.has_pending());
+        assert!(!v.asks_about_changes());
+    });
+}
+
+#[gpui::test]
+fn a_double_click_on_apply_keeps_the_change_waiting(cx: &mut TestAppContext) {
+    let _root = DataRoot::new();
+    let mut region = ParameterDef::new("region", ParamType::String);
+    region.default = Some(json!("EU"));
+    let mut nb = notebook(
+        vec![region],
+        &[(
+            "clean",
+            CellKind::Sql,
+            "DELETE FROM sales WHERE region = :region",
+        )],
+    );
+    nb.settings.run_mode = RunMode::Reactive;
+    nb.cells[0].execution_policy.read_only = false;
+    let (view, events, cx) = open(cx, nb, NotebookOpening::New);
+    draw(&view, cx);
+    edit(&view, cx, "region", Edit::Text("US".into()));
+    cx.run_until_parked();
+    draw(&view, cx);
+    let at = cx.debug_bounds("nbp-apply").expect("drawn").center();
+    for click_count in [1, 2] {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count,
+        });
+        cx.run_until_parked();
+        draw(&view, cx);
+        view.update(cx, |v, _| {
+            assert!(v.asks_about_changes(), "click {click_count}");
+            assert!(v.param_ui.has_pending(), "click {click_count}");
+        });
+    }
+    assert!(run_cells(&events).is_empty());
+}
+
+#[gpui::test]
 fn manual_mode_changes_mark_cells_stale_without_running(cx: &mut TestAppContext) {
     let _root = DataRoot::new();
     let mut region = ParameterDef::new("region", ParamType::String);

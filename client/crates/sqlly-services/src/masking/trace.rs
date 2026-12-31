@@ -11,6 +11,7 @@
 //! statement that the tracer did not come across makes it `None`. So every
 //! part is visited, also when an earlier one already settled the answer.
 
+use super::code::names_of_several_words;
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::rc::Rc;
@@ -31,11 +32,15 @@ use sqlparser::dialect::{
 };
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, Tokenizer};
+use unicode_normalization::char::is_combining_mark;
 
+use super::dax::Dax;
 use super::{
-    Lexeme, MaskingRules, Reading, brackets_differ, could_apply, exemption_matches, has_table_rule,
-    identifiers, lexemes, lexemes_as, mentions_masked_column, names_in_sql, pattern_matches,
-    regex_inner, rule_matches, should_mask, should_mask_result, with_regex,
+    Lexeme, MaskingRules, Names, Reading, brackets_differ, could_apply, exemption_matches,
+    has_table_rule, identifiers, in_either_form, is_model_regex, lexemes, lexemes_as,
+    mentions_masked_column, names_in_sql, pattern_matches, regex_inner, rule_matches,
+    runs_comments, same_name, should_mask_in, should_mask_result, should_mask_result_in,
+    with_regex,
 };
 use sqlly_core::{ConnectionKind, DatabaseType, MaskRule, MaskingOverrides, RuleScope};
 use sqlly_intel::query::safety::{FileReads, duckdb_file_reads, duckdb_may_be_file};
@@ -91,6 +96,27 @@ pub fn columns_for_ai_from(
     sql: &str,
     columns: &[String],
 ) -> Traced {
+    let engine = Engine {
+        ran: engine,
+        keys: None,
+    };
+    trace(engine, rules, overrides, sql, columns, For::Ai, &[])
+}
+
+/// [`columns_for_ai`] on an `engine`, for a caller that finds out whether the
+/// tables read have a masked column. So a second name of a key, which may be a
+/// masked one, is held back with any rule.
+pub fn columns_for_ai_on(
+    engine: DatabaseType,
+    rules: &MaskingRules,
+    overrides: &MaskingOverrides,
+    sql: &str,
+    columns: &[String],
+) -> Traced {
+    let engine = Engine {
+        ran: Some(engine),
+        keys: Some(engine),
+    };
     trace(engine, rules, overrides, sql, columns, For::Ai, &[])
 }
 
@@ -103,6 +129,10 @@ pub fn columns_for_people_from(
     sql: &str,
     columns: &[String],
 ) -> Traced {
+    let engine = Engine {
+        ran: engine,
+        keys: None,
+    };
     trace(engine, rules, overrides, sql, columns, For::People, &[])
 }
 
@@ -115,15 +145,26 @@ pub fn columns_for_ai_by_name(
     sql: &str,
     columns: &[String],
 ) -> Traced {
-    trace(
-        Some(engine),
-        rules,
-        overrides,
-        sql,
-        columns,
-        For::AiByName,
-        &[],
-    )
+    let engine = Engine {
+        ran: Some(engine),
+        keys: None,
+    };
+    trace(engine, rules, overrides, sql, columns, For::AiByName, &[])
+}
+
+/// What is known of the engine that ran a statement.
+#[derive(Clone, Copy)]
+struct Engine {
+    ran: Option<DatabaseType>,
+    /// The same, for the caller of [`columns_for_ai_on`] only.
+    keys: Option<DatabaseType>,
+}
+
+impl Engine {
+    const UNKNOWN: Self = Self {
+        ran: None,
+        keys: None,
+    };
 }
 
 /// Who sees the result that is traced.
@@ -248,7 +289,7 @@ fn trace_kusto(
     sql: &str,
     columns: &[String],
 ) -> Option<Traced> {
-    let kusto = Kusto::plain(sql).filter(|_| names_places_plainly(sql))?;
+    let kusto = Kusto::plain(sql).filter(|own| !own.hides_a_name && names_places_plainly(sql))?;
     if has_table_rule(rules, overrides) && kusto.reads_unnamed_tables(sql) {
         return None;
     }
@@ -257,7 +298,8 @@ fn trace_kusto(
         words.extend(kusto.strings.iter().cloned());
     }
     words.extend(kusto.fields_cut_out());
-    if mentions_masked_column(rules, overrides, &with_names_before_kusto(&words)?) {
+    let all = with_names_before_kusto(&words)?;
+    if mentions_masked_column(Names::Other, rules, overrides, &all) {
         return None;
     }
     Some(masked_by_name(rules, overrides, columns, &words))
@@ -417,7 +459,7 @@ fn has_other_strings(sql: &str) -> bool {
 }
 
 fn trace(
-    engine: Option<DatabaseType>,
+    engine: Engine,
     rules: &MaskingRules,
     overrides: &MaskingOverrides,
     sql: &str,
@@ -442,9 +484,16 @@ fn trace(
             tables: Some(Vec::new()),
         };
     }
+    let on_a_model = engine.ran.is_some_and(DatabaseType::is_dax);
+    let dax = (on_a_model && sql.len() <= MAX_BYTES).then(|| Dax::read(sql));
+    let dax = dax.flatten();
+    let kind = match &dax {
+        Some(dax) if dax.certain => Names::Model,
+        _ => Names::Other,
+    };
     let named: Vec<bool> = columns
         .iter()
-        .map(|name| should_mask(rules, overrides, name, None))
+        .map(|name| should_mask_in(kind, rules, overrides, name, None))
         .collect();
     let untraced = Traced {
         hidden: vec![true; columns.len()],
@@ -455,14 +504,42 @@ fn trace(
         return untraced;
     }
     // An engine that is not known may be DuckDB.
-    let mut files = if engine.is_none_or(is_duckdb) && shown_to != For::People {
+    let mut files = if engine.ran.is_none_or(is_duckdb) && shown_to != For::People {
         duckdb_file_reads(sql)
     } else {
         FileReads::default()
     };
     files.names.retain(|name| !is_a_cell(cells, name));
-    if engine.is_some_and(DatabaseType::is_kql) {
+    if engine.ran.is_some_and(DatabaseType::is_kql) {
         return trace_kusto(rules, overrides, sql, columns).unwrap_or(untraced);
+    }
+    if let Some(dax) = dax {
+        let mut all = overrides.include.iter().chain(&rules.patterns);
+        let counted = dax.names_except(|table, name| {
+            let mut exempt = overrides.exclude.iter();
+            exempt.any(|rule| exemption_matches(rule, name, Some(table), kind))
+        });
+        if !dax.followed
+            || all.any(is_model_regex)
+            || mentions_masked_column(kind, rules, overrides, &counted)
+        {
+            return untraced;
+        }
+        let masked = |name: &String| {
+            let words = Some(dax.names.as_slice());
+            should_mask_result_in(kind, rules, overrides, name, None, words)
+        };
+        let hidden: Vec<bool> = columns.iter().map(masked).collect();
+        return Traced {
+            named: hidden.clone(),
+            hidden,
+            tables: Some(Vec::new()),
+        };
+    }
+    if on_a_model || engine.ran.is_none() && Dax::read(sql).is_some() {
+        // MDX or a metadata query, which nothing here follows. Without the
+        // engine, `EVALUATE x` may also have called a procedure `evaluate`.
+        return untraced;
     }
     let words = identifiers(sql);
     // An engine that reads a comment or a string differently runs another
@@ -471,6 +548,16 @@ fn trace(
         return untraced;
     };
     let tokens = &readings[0];
+    // The metadata queries of Analysis Services, in either spelling.
+    let reads_system = tokens.iter().enumerate().any(|(at, token)| match token {
+        Lexeme::Name(name, true) => name.to_ascii_lowercase().starts_with("$system"),
+        Lexeme::Mark('$') => tokens.get(at + 1).is_some_and(|next| next.is("system")),
+        _ => false,
+    });
+    // The parser skips a comment that MySQL, MariaDB and TiDB run.
+    if runs_comments(sql) || reads_system {
+        return untraced;
+    }
     let nests = nests_comments(sql)
         || sql.matches("/*").nth(1).is_some()
             && Reading::all(sql, brackets_differ(sql))
@@ -483,13 +570,6 @@ fn trace(
                     };
                     lexemes_as(sql, reading) != lexemes_as(sql, nested)
                 });
-    // MySQL, MariaDB and TiDB run what is in `/*! … */`; the parser skips it.
-    let runs_comments = ["/*!", "/*m!", "/*M!", "/*t!", "/*T!"]
-        .iter()
-        .any(|own| sql.contains(own));
-    if runs_comments {
-        return untraced;
-    }
     if !starts_like_sql(tokens) {
         // KQL, a Redis command or a statement about the server. None of them
         // renames a column without naming it, apart from the calls and
@@ -504,7 +584,7 @@ fn trace(
         if files.any() || nests || readings.iter().any(|own| other(own)) {
             return untraced;
         }
-        if engine.is_none() && tokens.contains(&Lexeme::Mark('|')) && !is_plain_kql(sql) {
+        if engine.ran.is_none() && tokens.contains(&Lexeme::Mark('|')) && !is_plain_kql(sql) {
             // It may have run on Kusto.
             return untraced;
         }
@@ -512,7 +592,7 @@ fn trace(
             .then(|| Kusto::read(sql, false))
             .flatten();
         let table_rule = has_table_rule(rules, overrides);
-        let mentions = |words: &[String]| mentions_masked_column(rules, overrides, words);
+        let mentions = |words: &[String]| mentions_masked_column(kind, rules, overrides, words);
         // It may have run on Kusto, so as much counts as in [`trace_kusto`].
         let mentions_in_kql =
             |words: &[String]| with_names_before_kusto(words).is_none_or(|all| mentions(&all));
@@ -521,9 +601,16 @@ fn trace(
             Some(kusto) if table_rule && kusto.reads_unnamed_tables(sql) => true,
             Some(kusto) if kusto.has_index || kusto.names_tables_in_strings() => {
                 // `table('users') | project email`: a rule needs both names.
-                let mut all = quoted(sql);
+                // `words` has every string whole; here some come apart, too.
+                let tables = kusto.table_strings().filter(|_| !kusto.has_index);
+                let mut all = match tables {
+                    Some(tables) => tables
+                        .iter()
+                        .flat_map(|name| whole_and_words(name))
+                        .collect(),
+                    None => [quoted(sql), kusto.strings.clone()].concat(),
+                };
                 all.extend(words.iter().chain(&kusto.names).cloned());
-                all.extend(kusto.strings.iter().cloned());
                 all.extend(kusto.fields_cut_out());
                 mentions_in_kql(&all)
             }
@@ -533,7 +620,7 @@ fn trace(
             None => mentions(&[quoted(sql), words.clone()].concat()),
         };
         if named_there
-            || kusto.is_some_and(|kusto| !calls_are_known(&kusto.tokens))
+            || kusto.is_some_and(|kusto| kusto.hides_a_name || !calls_are_known(&kusto.tokens))
             || !about_the_server && !(is_kql_or_redis(tokens) && calls_are_known(tokens))
         {
             return untraced;
@@ -547,13 +634,13 @@ fn trace(
     // A dialect that does not know a statement is left out below. When it is
     // the engine's own, the others may have read another statement.
     let read_by_its_engine = || {
-        let own = engine.and_then(own_dialect);
+        let own = engine.ran.and_then(own_dialect);
         own.is_some_and(|dialect| Parser::parse_sql(dialect, sql).is_ok())
     };
     let odd_operator = hides_a_comment_in_an_operator(sql);
     // These dialects read the operator or the comment in another way than
     // their engines do.
-    let misread = match engine.map(DatabaseType::connection_kind) {
+    let misread = match engine.ran.map(DatabaseType::connection_kind) {
         Some(ConnectionKind::PostgresWire) => odd_operator,
         Some(ConnectionKind::RedshiftWire) => odd_operator || nests,
         _ => false,
@@ -584,57 +671,67 @@ fn trace(
         let Ok(statements) = Parser::parse_sql(dialect, sql) else {
             continue;
         };
-        let mut tracer = Tracer {
-            rules,
-            overrides,
-            by_name,
-            engine,
-            hides_files: shown_to != For::People,
-            cells,
-            splits_names: dialect.is::<BigQueryDialect>() && read_by_its_engine(),
-            tables: Vec::new(),
-            visited: HashSet::new(),
-            sources: HashSet::new(),
-            certain: true,
-            steps: 0,
-            depth: 0,
-        };
-        let mut hidden = tracer.statements(&statements, columns);
-        // It reads a file where the tracer saw none.
-        let met = |name: &Vec<String>| tracer.sources.contains(&whole_name(name));
-        if !files.names.iter().all(met) || files.otherwise && tracer.certain {
-            hidden = tracer.give_up(vec![true; columns.len()]);
-        }
-        let hidden: Vec<bool> = hidden.iter().zip(&named).map(|(a, b)| *a || *b).collect();
-        let missed = visit_relations(&statements, |name| {
-            if tracer.visited.contains(&std::ptr::from_ref(name)) {
-                ControlFlow::Continue(())
-            } else {
-                ControlFlow::Break(())
+        // `"Users"` and `users` are one name to some engines and two to
+        // others, so a query that has both is followed in both ways.
+        for exact in [false, true] {
+            let mut tracer = Tracer {
+                engine: engine.ran,
+                keys: engine.keys,
+                rules,
+                overrides,
+                by_name,
+                hides_files: shown_to != For::People,
+                cells,
+                splits_names: dialect.is::<BigQueryDialect>() && read_by_its_engine(),
+                tables: Vec::new(),
+                visited: HashSet::new(),
+                sources: HashSet::new(),
+                certain: true,
+                steps: 0,
+                depth: 0,
+                exact,
+                spelled_twice: false,
+            };
+            let mut hidden = tracer.statements(&statements, columns);
+            // It reads a file where the tracer saw none.
+            let met = |name: &Vec<String>| tracer.sources.contains(&whole_name(name));
+            if !files.names.iter().all(met) || files.otherwise && tracer.certain {
+                hidden = tracer.give_up(vec![true; columns.len()]);
             }
-        });
-        let certain = tracer.certain && missed.is_continue();
-        let tables = certain.then_some(tracer.tables);
-        result = Some(match result {
-            None => Traced {
-                hidden,
-                named: named.clone(),
-                tables,
-            },
-            Some(before) => Traced {
-                hidden: before
-                    .hidden
-                    .iter()
-                    .zip(&hidden)
-                    .map(|(a, b)| *a || *b)
-                    .collect(),
-                named: before.named,
-                tables: before.tables.zip(tables).map(|(mut all, more)| {
-                    all.extend(more);
-                    all
-                }),
-            },
-        });
+            let hidden: Vec<bool> = hidden.iter().zip(&named).map(|(a, b)| *a || *b).collect();
+            let missed = visit_relations(&statements, |name| {
+                if tracer.visited.contains(&std::ptr::from_ref(name)) {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            });
+            let certain = tracer.certain && missed.is_continue();
+            let tables = certain.then(|| std::mem::take(&mut tracer.tables));
+            result = Some(match result {
+                None => Traced {
+                    hidden,
+                    named: named.clone(),
+                    tables,
+                },
+                Some(before) => Traced {
+                    hidden: before
+                        .hidden
+                        .iter()
+                        .zip(&hidden)
+                        .map(|(a, b)| *a || *b)
+                        .collect(),
+                    named: before.named,
+                    tables: before.tables.zip(tables).map(|(mut all, more)| {
+                        all.extend(more);
+                        all
+                    }),
+                },
+            });
+            if !tracer.spelled_twice {
+                break;
+            }
+        }
     }
     result.unwrap_or(untraced)
 }
@@ -672,6 +769,14 @@ pub fn what_it_reads(
             _ => Reads::Unknown,
         };
     }
+    if engine.is_dax() {
+        // A table without its columns stands for all of them. Nothing here
+        // follows MDX or a metadata query.
+        return match Dax::read(sql) {
+            Some(own) if own.followed => Reads::Rows,
+            _ => Reads::Unknown,
+        };
+    }
     // No rule names what is in a file.
     if is_duckdb(engine) && duckdb_file_reads(sql).any() {
         return Reads::Unknown;
@@ -684,8 +789,7 @@ pub fn what_it_reads(
         return Reads::Unknown;
     }
     // MySQL runs what is in `/*! … */`, and Redshift nests comments.
-    let comments = ["/*!", "/*m!", "/*M!", "/*t!", "/*T!"];
-    let misread = comments.iter().any(|own| sql.contains(own))
+    let misread = runs_comments(sql)
         || hides_a_comment_in_an_operator(sql)
         || engine.connection_kind() == ConnectionKind::RedshiftWire && nests_comments(sql);
     if misread {
@@ -855,12 +959,21 @@ pub fn settings_columns(
             .iter()
             .all(|own| words.iter().any(|word| word.eq_ignore_ascii_case(own)));
         let all = if statement {
-            let traced = trace(None, rules, overrides, text, columns, For::Ai, tables);
+            let traced = trace(
+                Engine::UNKNOWN,
+                rules,
+                overrides,
+                text,
+                columns,
+                For::Ai,
+                tables,
+            );
             traced.hidden.contains(&true)
         } else {
             let whole = std::slice::from_ref(text);
-            mentions_masked_column(rules, overrides, &words)
-                || mentions_masked_column(rules, overrides, whole)
+            let mentions =
+                |words: &[String]| mentions_masked_column(Names::Other, rules, overrides, words);
+            mentions(&words) || mentions(whole)
         };
         if all {
             return vec![true; columns.len()];
@@ -873,7 +986,17 @@ pub fn settings_columns(
     let value = ["value".to_string()];
     for expression in expressions {
         let sql = format!("SELECT ({expression}) AS value FROM {}", names.join(", "));
-        if trace(None, rules, overrides, &sql, &value, For::Ai, tables).hidden[0] {
+        if trace(
+            Engine::UNKNOWN,
+            rules,
+            overrides,
+            &sql,
+            &value,
+            For::Ai,
+            tables,
+        )
+        .hidden[0]
+        {
             return vec![true; columns.len()];
         }
     }
@@ -897,15 +1020,21 @@ pub fn table_column_is_masked(
     rules.enabled && masked_in_table(rules, overrides, &table, column)
 }
 
+/// A table's name with its schema and without.
+fn names_of(table: &[String]) -> Vec<String> {
+    (0..table.len()).map(|at| table[at..].join(".")).collect()
+}
+
 fn masked_in_table(
     rules: &MaskingRules,
     overrides: &MaskingOverrides,
     table: &[String],
     column: &str,
 ) -> bool {
-    let names: Vec<String> = (0..table.len()).map(|at| table[at..].join(".")).collect();
+    let names = names_of(table);
     let any = |test: &dyn Fn(Option<&str>) -> bool| names.iter().any(|name| test(Some(name)));
-    let shown = |rule: &MaskRule| any(&|table| exemption_matches(rule, column, table));
+    let shown =
+        |rule: &MaskRule| any(&|table| exemption_matches(rule, column, table, Names::Other));
     let hides = |rule: &MaskRule| {
         any(&|table| rule_matches(rule, column, table)) || names_schema(rule, table, column)
     };
@@ -923,22 +1052,28 @@ fn names_schema(rule: &MaskRule, table: &[String], column: &str) -> bool {
     };
     match regex_inner(&rule.pattern) {
         Some(inner) => {
-            // `^public\.users\.email$`, from its end.
-            let mut halves = inner.rsplitn(3, "\\.");
-            let (Some(own), Some(name), Some(_)) = (halves.next(), halves.next(), halves.next())
-            else {
-                return false;
-            };
             // A half that does not stand alone could match.
-            let matches = |half: &str, text: &str| {
-                let whole = format!("^(?:{})$", half.trim_end_matches('$'));
-                with_regex(whole, true, |half| {
-                    half.is_some_and(|half| half.is_match(text))
-                }) || with_regex(half.to_string(), false, |half| half.is_none())
+            let is_match = |whole: &str, text: &str| {
+                with_regex(whole.to_string(), true, |whole| {
+                    whole.is_some_and(|whole| whole.is_match(text))
+                })
             };
-            inner.matches("\\.").count() > table.len()
-                && matches(name, last)
-                && matches(own, column)
+            let matches = |half: String, whole: String, text: &str| {
+                in_either_form(&whole, text, is_match)
+                    || with_regex(half, false, |half| half.is_none())
+            };
+            // `^public\.users\.email$`, from its end; `^a$|^b$` is two patterns.
+            inner.split("|^").any(|inner| {
+                let mut halves = inner.rsplitn(3, "\\.");
+                let (Some(own), Some(name), Some(_)) =
+                    (halves.next(), halves.next(), halves.next())
+                else {
+                    return false;
+                };
+                inner.matches("\\.").count() > table.len()
+                    && matches(name.to_string(), format!("^(?:{name})$"), last)
+                    && matches(own.to_string(), format!("^(?:{own})"), column)
+            })
         }
         None => {
             let known = table.join(".");
@@ -955,12 +1090,18 @@ fn quoted(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     for quote in ['\'', '"', '`'] {
         for part in text.split(quote).skip(1) {
-            found.push(part.trim().to_string());
-            let words = part.split(|c: char| !(c.is_alphanumeric() || c == '_'));
-            found.extend(words.filter(|word| !word.is_empty()).map(str::to_string));
+            found.extend(whole_and_words(part));
         }
     }
     found
+}
+
+fn whole_and_words(text: &str) -> Vec<String> {
+    let words = text.split(|c: char| !(c.is_alphanumeric() || c == '_' || is_combining_mark(c)));
+    std::iter::once(text.trim())
+        .chain(words.filter(|word| !word.is_empty()))
+        .map(str::to_string)
+        .collect()
 }
 
 /// `sql` without the strings that follow a LIKE.
@@ -981,6 +1122,9 @@ struct Kusto {
     strings: Vec<String>,
     /// An index such as `bag[key]` makes a name of a string elsewhere.
     has_index: bool,
+    /// Whether a name may be put together or written with escapes, so that
+    /// the query does not say it.
+    hides_a_name: bool,
 }
 
 impl Kusto {
@@ -1017,6 +1161,9 @@ impl Kusto {
         let mut beside = false;
         let mut brackets = 0_usize;
         let mut has_index = false;
+        let mut escapes = false;
+        let mut escaped_name = false;
+        let mut calls_in_index = false;
         let mut at = 0;
         while let Some(&c) = chars.get(at) {
             if starts(at, "//") {
@@ -1036,6 +1183,11 @@ impl Kusto {
                 while !starts(at, close) {
                     if fence.is_none() && !verbatim && chars.get(at) == Some(&'\\') {
                         at += 1;
+                        // `\u0061` is an `a`.
+                        let next = *chars.get(at)?;
+                        let marked = matches!(next, 'u' | 'U' | 'x') || next.is_ascii_digit();
+                        escapes |= marked;
+                        escaped_name |= marked && brackets > 0;
                         if let Some((c, length)) = escaped(&chars[at..]) {
                             text.push(c);
                             at += length;
@@ -1056,9 +1208,7 @@ impl Kusto {
                 }
                 beside = true;
                 if brackets > 0 {
-                    names.push(text.trim().to_string());
-                    let words = text.split(|c: char| !(c.is_alphanumeric() || c == '_'));
-                    names.extend(words.filter(|word| !word.is_empty()).map(str::to_string));
+                    names.extend(whole_and_words(&text));
                 }
                 code.push_str(" '' ");
                 continue;
@@ -1074,6 +1224,7 @@ impl Kusto {
                     });
                 }
                 ']' => brackets = brackets.saturating_sub(1),
+                '(' => calls_in_index |= brackets > 0,
                 _ => {}
             }
             // None of these opens a comment, a string or a name in Kusto.
@@ -1093,12 +1244,61 @@ impl Kusto {
             return None;
         }
         names.extend(names_in_sql(&code));
-        Some(Self {
+        let mut kusto = Self {
             tokens,
             names,
             strings,
             has_index,
+            hides_a_name: false,
+        };
+        let by_string = has_index || kusto.names_tables_in_strings();
+        let put_together = has_index || kusto.table_strings().is_none();
+        kusto.hides_a_name = escaped_name
+            || escapes && by_string
+            || has_index && calls_in_index
+            || put_together && kusto.puts_strings_together();
+        Some(kusto)
+    }
+
+    /// Whether it calls a function that can make a name out of others.
+    fn puts_strings_together(&self) -> bool {
+        const CALLS: &str = "\
+            strcat replace_string replace_regex replace substring split extract extract_all \
+            translate reverse format repeat concat concat_ws trim";
+        self.tokens.windows(2).any(|pair| {
+            matches!(pair, [Lexeme::Name(name, false), Lexeme::Mark('(')]
+                if in_list(CALLS, &name.to_ascii_lowercase()))
         })
+    }
+
+    /// The strings that name a table or a place, or `None` when one of the
+    /// calls gets something else than strings.
+    fn table_strings(&self) -> Option<Vec<String>> {
+        let mut found = Vec::new();
+        let mut strings = self.strings.iter();
+        let mut inside = false;
+        let mut before: Option<&Lexeme> = None;
+        for token in &self.tokens {
+            match token {
+                Lexeme::Mark('\'') => {
+                    let text = strings.next()?;
+                    if inside {
+                        found.push(text.clone());
+                    }
+                }
+                Lexeme::Mark('(') if inside => return None,
+                Lexeme::Mark('(') => {
+                    inside = matches!(before, Some(Lexeme::Name(name, false))
+                        if in_list(TAKES_A_PLACE, &name.to_ascii_lowercase()));
+                }
+                Lexeme::Mark(')') => inside = false,
+                Lexeme::Mark(',') => {}
+                _ if inside => return None,
+                _ => {}
+            }
+            before = Some(token);
+        }
+        Some(found)
     }
 
     /// Whether it may read tables that it does not name in full: `union us*`,
@@ -1157,7 +1357,16 @@ impl Kusto {
             log log10 log2 max min now parse_csv parse_ipv4 parse_path parse_url parse_version pi \
             pow radians rand repeat replace reverse round rtrim sign sin sqrt startofday stdev \
             stdevif strcat_array strcat_delim substring sum tan translate trim trim_end trim_start \
-            typeof url_decode url_encode variance zip";
+            typeof url_decode url_encode variance zip \
+            array_concat array_index_of array_slice array_sum bin_at current_database dcount_hll \
+            format_bytes hll hll_merge ingestion_time ipv4_is_in_range ipv4_is_match \
+            ipv4_is_private isascii isfinite isinf isnan isutf8 make_list_if make_set_if new_guid \
+            notempty notnull row_cumsum row_rank_dense row_rank_min series_decompose \
+            series_decompose_anomalies series_fill_const series_fill_linear series_fit_line \
+            series_outliers set_difference set_has_element set_intersect set_union stdevp strcmp \
+            unixtime_microseconds_todatetime unixtime_milliseconds_todatetime \
+            unixtime_nanoseconds_todatetime unixtime_seconds_todatetime varianceif variancep \
+            week_of_year";
         // Case matters: `Count()` is another function than `count()`.
         calls_are_in(tokens, |name| {
             in_list(KQL_WORDS, name) || in_list(FUNCTIONS, name)
@@ -1184,7 +1393,7 @@ impl Kusto {
             pair[0] == Lexeme::Mark('|') && (pair[1].is("parse") || pair[1].is("mv"))
         };
         self.calls_one_of("extract extract_all split replace replace_string replace_regex trim trim_start trim_end strcat")
-            || self.calls_one_of("substring") && self.calls_one_of("indexof")
+            || self.calls_one_of("substring") && self.calls_one_of("indexof strlen")
             || self.tokens.windows(2).any(parses)
     }
 
@@ -1194,10 +1403,15 @@ impl Kusto {
         if !self.takes_text_apart() {
             return Vec::new();
         }
-        let words = self.strings.iter();
-        let words = words.flat_map(|own| own.split(|c: char| !c.is_alphanumeric() && c != '_'));
+        let words = self.strings.iter().flat_map(|own| {
+            own.split(|c: char| !(c.is_alphanumeric() || c == '_' || is_combining_mark(c)))
+        });
         let words = words.filter(|word| !word.is_empty());
-        words.map(str::to_string).collect()
+        let longer = self
+            .strings
+            .iter()
+            .flat_map(|own| names_of_several_words(own));
+        words.chain(longer).map(str::to_string).collect()
     }
 }
 
@@ -1246,14 +1460,17 @@ fn nests_statements(tokens: &[Lexeme]) -> bool {
         let mut all = tokens.iter().enumerate();
         all.any(|(at, token)| token.is(word) && first(at))
     };
-    let blocks = tokens.iter().enumerate().filter(|(at, token)| {
-        let block = ["if", "while", "create", "loop", "repeat"];
-        block.iter().any(|word| token.is(word)) && begins(*at)
-    });
+    let words = ["if", "while", "create", "loop", "repeat"];
+    let blocks = tokens
+        .iter()
+        .enumerate()
+        .filter(|(at, token)| words.iter().any(|word| token.is(word)) && begins(*at));
+    // A CASE statement can stand in any of them; elsewhere it is an expression.
+    let holds_cases = starts("case") || words.iter().any(|word| starts(word));
     count(&["begin", "explain", "describe", "prepare"]) > 1
         || count(&["match_recognize"]) > 0
         || starts("desc") && count(&["desc", "explain", "describe"]) > 1
-        || starts("case") && count(&["case"]) > MAX_BLOCKS
+        || holds_cases && count(&["case"]) > MAX_BLOCKS
         || blocks.count() > MAX_BLOCKS
 }
 
@@ -1363,13 +1580,37 @@ fn calls_are_in(tokens: &[Lexeme], is_listed: impl Fn(&str) -> bool) -> bool {
     ];
     tokens.iter().enumerate().all(|(at, token)| {
         let Lexeme::Name(name, quoted) = token else {
-            // `arg_max(time, *)` can give each column a new name.
-            return *token != Lexeme::Mark('*') || tokens.get(at + 1) != Some(&Lexeme::Mark(')'));
+            // `x = arg_max(time, *)` can give each column a new name.
+            return *token != Lexeme::Mark('*')
+                || tokens.get(at + 1) != Some(&Lexeme::Mark(')'))
+                || star_keeps_names(&tokens[..at]);
         };
         let call = !quoted && tokens.get(at + 1) == Some(&Lexeme::Mark('('));
         let known = |list: &[&str]| list.iter().any(|own| own.eq_ignore_ascii_case(name));
         !(!quoted && known(REFUSED)) && (!call || is_listed(name))
     })
+}
+
+/// Whether the `*` behind `before` is the last argument of an `arg_max` or
+/// `arg_min` whose result gets no name. Every column then keeps its own.
+fn star_keeps_names(before: &[Lexeme]) -> bool {
+    let mut depth = 0_usize;
+    let open = before.iter().rposition(|token| {
+        match token {
+            Lexeme::Mark(')') => depth += 1,
+            Lexeme::Mark('(') if depth == 0 => return true,
+            Lexeme::Mark('(') => depth -= 1,
+            _ => {}
+        }
+        false
+    });
+    let Some([first @ .., Lexeme::Name(function, false)]) = open.map(|at| &before[..at]) else {
+        return false;
+    };
+    matches!(function.as_str(), "arg_max" | "arg_min")
+        && first
+            .last()
+            .is_some_and(|token| token.is("summarize") || *token == Lexeme::Mark(','))
 }
 
 /// Catalog columns that hold sample values of a column.
@@ -1549,7 +1790,7 @@ struct Source {
 
 #[derive(Clone, Default)]
 struct Env {
-    ctes: Vec<(String, Rc<Rel>)>,
+    ctes: Vec<(Ident, Rc<Rel>)>,
     /// Innermost last.
     scopes: Vec<Vec<Source>>,
 }
@@ -1562,11 +1803,14 @@ enum Found {
 }
 
 struct Tracer<'a> {
+    /// `None` when it is not known.
+    engine: Option<DatabaseType>,
+    /// See [`Engine::keys`].
+    keys: Option<DatabaseType>,
     rules: &'a MaskingRules,
     overrides: &'a MaskingOverrides,
     /// The result columns are matched by name alone.
     by_name: bool,
-    engine: Option<DatabaseType>,
     /// Nothing that may come from a file is shown.
     hides_files: bool,
     /// Cells of a notebook that the statement reads by name.
@@ -1584,6 +1828,10 @@ struct Tracer<'a> {
     certain: bool,
     steps: usize,
     depth: usize,
+    /// `"Users"` and `users` are two names.
+    exact: bool,
+    /// Whether that made a difference.
+    spelled_twice: bool,
 }
 
 pub(super) fn is_duckdb(engine: DatabaseType) -> bool {
@@ -1631,6 +1879,13 @@ fn joins_arrays(join: &Join) -> bool {
         join.join_operator,
         JoinOperator::ArrayJoin | JoinOperator::LeftArrayJoin | JoinOperator::InnerArrayJoin
     )
+}
+
+/// Whether some engine may take the two for one name that are not the
+/// [`same`]: `n` with an accent of its own for `ñ`, or `İ` for `i`. Which one a
+/// statement means is then not known.
+fn may_be_same(a: &str, b: &str) -> bool {
+    !same(a, b) && same_name(a, b)
 }
 
 fn parts(name: &ObjectName) -> Option<Vec<String>> {
@@ -1880,7 +2135,7 @@ impl Tracer<'_> {
         let mut env = outer.clone();
         for cte in query.with.iter().flat_map(|with| &with.cte_tables) {
             let rel = self.cte(cte, &env);
-            env.ctes.push((cte.alias.name.value.clone(), Rc::new(rel)));
+            env.ctes.push((cte.alias.name.clone(), Rc::new(rel)));
         }
         let out = self.set(&query.body, &env);
         let plain = matches!(query.for_clause, None | Some(ForClause::Browse))
@@ -1898,8 +2153,9 @@ impl Tracer<'_> {
         let first = self.query(&cte.query, env);
         let mut now = self.renamed(Rel::Query(first), Some(&cte.alias));
         let own = &cte.alias.name.value;
-        let itself =
-            |(schema, table): &(Option<String>, String)| schema.is_none() && alike(table, own);
+        let itself = |(schema, table): &(Option<String>, String)| {
+            schema.is_none() && (alike(table, own) || may_be_same(table, own))
+        };
         if !self.tables[known..].iter().any(itself) {
             return now;
         }
@@ -1908,7 +2164,7 @@ impl Tracer<'_> {
             let mut inner = env.clone();
             inner
                 .ctes
-                .push((cte.alias.name.value.clone(), Rc::new(now.clone())));
+                .push((cte.alias.name.clone(), Rc::new(now.clone())));
             let again = self.query(&cte.query, &inner);
             let again = self.renamed(Rel::Query(again), Some(&cte.alias));
             let next = match (&now, again) {
@@ -2112,17 +2368,48 @@ impl Tracer<'_> {
                     return self.unknown_source(alias.as_ref(), env);
                 }
                 self.sources.insert(whole_name(&full));
-                let cte = env.ctes.iter().rev().find(|(cte, _)| same(cte, &last));
+                let written = name.0.last().and_then(|part| part.as_ident());
+                let quoted = written.is_some_and(|ident| ident.quote_style.is_some());
+                let unclear = |(cte, _): &(Ident, Rc<Rel>)| may_be_same(&cte.value, &last);
+                if full.len() == 1 && env.ctes.iter().any(unclear) {
+                    return self.unknown_source(alias.as_ref(), env);
+                }
+                let mut ctes = env.ctes.iter().rev();
+                let mut cte = ctes.find(|(cte, _)| same(&cte.value, &last));
+                if let Some((own, _)) = cte
+                    && full.len() == 1
+                {
+                    let differs = |a: &Ident, b: &str, quoted: bool| {
+                        a.value != b && (quoted || a.quote_style.is_some())
+                    };
+                    // Which of two it is depends on the engine.
+                    let several = ctes.any(|(other, _)| {
+                        same(&other.value, &last)
+                            && differs(other, &own.value, own.quote_style.is_some())
+                    });
+                    if several {
+                        return self.unknown_source(alias.as_ref(), env);
+                    }
+                    if differs(own, &last, quoted) {
+                        self.spelled_twice = true;
+                        cte = cte.filter(|_| !self.exact);
+                    }
+                }
                 let rel = match cte {
                     Some((_, rel)) if full.len() == 1 => (**rel).clone(),
                     None if full.len() == 1
-                        && env.ctes.iter().any(|(cte, _)| alike(cte, &last)) =>
+                        && env.ctes.iter().any(|(cte, _)| {
+                            !same(&cte.value, &last) && alike(&cte.value, &last)
+                        }) =>
                     {
                         self.give_up(Rel::Made(false))
                     }
                     _ if self.may_be_file(name, &full)
                         && !(self.splits_names
-                            && env.ctes.iter().any(|(cte, _)| same(cte, &full.join(".")))) =>
+                            && env
+                                .ctes
+                                .iter()
+                                .any(|(cte, _)| same(&cte.value, &full.join(".")))) =>
                     {
                         return self.unknown_source(alias.as_ref(), env);
                     }
@@ -2286,6 +2573,8 @@ impl Tracer<'_> {
                                 Found::Hidden
                             } else if same(own, name) || same(own, without_counter(name)) {
                                 Found::Shown
+                            } else if earlier.iter().any(|name| may_be_same(own, name)) {
+                                Found::Hidden
                             } else {
                                 Found::Absent
                             }
@@ -2315,10 +2604,81 @@ impl Tracer<'_> {
     /// Whether a word of the expression `text` is a masked column, as far as
     /// the connection has not exempted it.
     fn quotes_a_masked_column(&self, text: &str) -> bool {
-        let mut words = text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')));
+        let mut words = text.split(|c: char| {
+            !(c.is_alphanumeric() || matches!(c, '_' | '$') || is_combining_mark(c))
+        });
         words.any(|word| {
             !word.is_empty()
                 && should_mask_result(self.rules, self.overrides, word, None, Some(&[]))
+        })
+    }
+
+    /// [`Self::lookup`] for a name that the statement says.
+    fn read(&mut self, rel: &Rel, name: &str) -> Found {
+        match self.lookup(rel, name) {
+            Found::Shown if self.reads_a_key(rel, name) => Found::Hidden,
+            found => found,
+        }
+    }
+
+    /// Whether `name` is a second name of a key that a rule may cover: SQLite's
+    /// `rowid` is the value of `id INTEGER PRIMARY KEY`. What the key is called
+    /// is not known here.
+    fn reads_a_key(&mut self, rel: &Rel, name: &str) -> bool {
+        // Those are rows of LanceDB, whose `_rowid` is only a place.
+        if self.by_name || !is_second_name_of_a_key(self.keys, name) {
+            return false;
+        }
+        self.steps += 1;
+        if self.steps > MAX_STEPS {
+            return self.give_up(true);
+        }
+        match rel {
+            Rel::Table(table) => {
+                // `oid` is a number of PostgreSQL's own in its catalog.
+                let catalog = |own: &String| own.to_ascii_lowercase().starts_with("pg_");
+                if self.keys.is_none() && table.last().is_some_and(catalog) {
+                    return false;
+                }
+                let names = names_of(table);
+                let exempt = |rule: &MaskRule| {
+                    let mut names = names.iter();
+                    names.any(|table| exemption_matches(rule, name, Some(table), Names::Other))
+                };
+                let mut rules = self.overrides.include.iter().chain(&self.rules.patterns);
+                !self.overrides.exclude.iter().any(exempt)
+                    && rules.any(|rule| self.may_cover_a_key(rule, &names))
+            }
+            Rel::Made(_) => false,
+            Rel::Query(cols) => {
+                let own =
+                    |col: &Col| matches!(col, Col::One(Name::Sure(own), _) if same(own, name));
+                !cols.iter().any(own)
+                    && cols.iter().any(|col| match col {
+                        Col::Star(rel) => self.reads_a_key(rel, name),
+                        Col::One(..) => false,
+                    })
+            }
+        }
+    }
+
+    /// Whether `rule` may be for the key of the table called `names`.
+    fn may_cover_a_key(&self, rule: &MaskRule, names: &[String]) -> bool {
+        static DEFAULTS: LazyLock<MaskingRules> = LazyLock::new(MaskingRules::default);
+        if rule.scope == RuleScope::ColumnName {
+            // The rules that everybody has would hide every `rowid` where
+            // nobody looks up whether the table has such a column.
+            return self.keys.is_some() || !DEFAULTS.patterns.contains(rule);
+        }
+        if regex_inner(&rule.pattern).is_some() || !rule.pattern.contains('.') {
+            return true;
+        }
+        let mut dots = rule.pattern.match_indices('.');
+        dots.any(|(at, _)| {
+            let table = &rule.pattern[..at];
+            let without_schema = table.match_indices('.').map(|(at, _)| &table[at + 1..]);
+            let mut patterns = std::iter::once(table).chain(without_schema);
+            patterns.any(|pattern| names.iter().any(|name| pattern_matches(pattern, name)))
         })
     }
 
@@ -2341,15 +2701,18 @@ impl Tracer<'_> {
         for scope in env.scopes.iter().rev() {
             let mut certain = false;
             for source in scope {
-                let here = self.lookup(&source.rel, name);
+                let here = self.read(&source.rel, name);
                 // Only a name that every engine gives it. Otherwise the column
                 // may be one of the query around this one.
                 let own_column = surely_has(&source.rel, name);
                 certain |= own_column && source.name.is_some();
                 // The name of a table is its whole row, unless a column of a
                 // subquery is called the same.
-                let is_row = source.name.as_deref().is_some_and(|own| alike(own, name));
+                let as_a_row = |own: &str| alike(own, name) || may_be_same(own, name);
+                let is_row = source.name.as_deref().is_some_and(as_a_row);
+                let unclear = |own: &str| may_be_same(own, name);
                 let harmless = here != Found::Absent
+                    && !source.name.as_deref().is_some_and(unclear)
                     && match &*source.rel {
                         Rel::Query(cols) => cols.iter().all(|col| matches!(col, Col::One(_, true))),
                         _ => false,
@@ -2380,7 +2743,7 @@ impl Tracer<'_> {
             let Some(rel) = find_in(scope, qualifier) else {
                 continue;
             };
-            let here = self.lookup(&rel, name);
+            let here = self.read(&rel, name);
             if here == Found::Hidden || (here == Found::Absent && !any) {
                 return Some(false);
             }
@@ -2621,7 +2984,9 @@ impl Tracer<'_> {
 
     /// Whether a word in `text` is the name of a masked column.
     fn names_masked(&self, text: &str) -> bool {
-        let mut words = text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-')));
+        let mut words = text.split(|c: char| {
+            !(c.is_alphanumeric() || matches!(c, '_' | '-') || is_combining_mark(c))
+        });
         words.any(|word| !word.is_empty() && self.name_masked(word))
     }
 
@@ -2706,10 +3071,11 @@ fn worse(a: Found, b: Found) -> Found {
 }
 
 /// The sources of `scope` that `qualifier` names.
-fn named<'s>(scope: &'s [Source], qualifier: &'s [String]) -> impl Iterator<Item = &'s Rc<Rel>> {
+fn named<'s>(scope: &'s [Source], qualifier: &'s [String]) -> impl Iterator<Item = &'s Source> {
+    let like = |a: &str, b: &str| same(a, b) || may_be_same(a, b);
     let named = move |source: &&Source| {
         let own = source.name.as_deref().zip(qualifier.last());
-        own.is_some_and(|(own, last)| same(own, last))
+        own.is_some_and(|(own, last)| like(own, last))
             && match &*source.rel {
                 Rel::Table(full) if qualifier.len() > 1 => {
                     full.len() < qualifier.len()
@@ -2717,17 +3083,22 @@ fn named<'s>(scope: &'s [Source], qualifier: &'s [String]) -> impl Iterator<Item
                             .iter()
                             .rev()
                             .zip(qualifier.iter().rev())
-                            .all(|(a, b)| same(a, b))
+                            .all(|(a, b)| like(a, b))
                 }
                 _ => qualifier.len() == 1,
             }
     };
-    scope.iter().filter(named).map(|source| &source.rel)
+    scope.iter().filter(named)
 }
 
 /// The source of `scope` that `qualifier` names.
 fn find_in(scope: &[Source], qualifier: &[String]) -> Option<Rc<Rel>> {
-    let mut found = named(scope, qualifier);
+    let last = qualifier.last()?;
+    let unclear = |own: &str| may_be_same(own, last);
+    if named(scope, qualifier).any(|source| source.name.as_deref().is_some_and(unclear)) {
+        return Some(Rc::new(Rel::Made(false)));
+    }
+    let mut found = named(scope, qualifier).map(|source| &source.rel);
     let first = found.next()?;
     // Two sources of one name: which of them is meant is not known.
     let one = found.all(|other| other == first);
@@ -2736,6 +3107,23 @@ fn find_in(scope: &[Source], qualifier: &[String]) -> Option<Rc<Rel>> {
     } else {
         Rc::new(Rel::Made(false))
     })
+}
+
+/// Whether `engine` gives the value of a key column also under `name`. Oracle's
+/// `ROWID` and PostgreSQL's `ctid` are places, not values. SQL Server's
+/// `$IDENTITY` is never shown: a name with a `$` is not followed.
+fn is_second_name_of_a_key(engine: Option<DatabaseType>, name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let sqlite = matches!(name.as_str(), "rowid" | "_rowid_" | "oid");
+    let mysql = name == "_rowid";
+    let sql_server = matches!(name.as_str(), "identitycol" | "rowguidcol");
+    match engine.map(DatabaseType::connection_kind) {
+        None => sqlite || mysql || sql_server,
+        Some(ConnectionKind::SqliteFile | ConnectionKind::HranaHttp) => sqlite,
+        Some(ConnectionKind::MySqlWire) => mysql,
+        Some(ConnectionKind::Tds) => sql_server,
+        Some(_) => false,
+    }
 }
 
 /// The source that `qualifier` names, innermost first.

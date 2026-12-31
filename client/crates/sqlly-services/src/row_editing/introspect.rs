@@ -15,6 +15,10 @@ use super::types::{
 pub struct DescribeColumn {
     pub name: String,
     pub is_hidden: bool,
+    /// A linked server; `None` on this one.
+    pub source_server: Option<String>,
+    /// `None` where the engine does not name it.
+    pub source_database: Option<String>,
     pub source_schema: Option<String>,
     pub source_table: Option<String>,
     pub source_column: Option<String>,
@@ -39,6 +43,8 @@ pub fn parse_describe_result(set: &MaterializedResultSet) -> Vec<DescribeColumn>
     };
     let name_at = index_of("name");
     let hidden_at = index_of("is_hidden");
+    let server_at = index_of("source_server");
+    let database_at = index_of("source_database");
     let schema_at = index_of("source_schema");
     let table_at = index_of("source_table");
     let column_at = index_of("source_column");
@@ -61,6 +67,8 @@ pub fn parse_describe_result(set: &MaterializedResultSet) -> Vec<DescribeColumn>
         .map(|row| DescribeColumn {
             name: cell_string(row, name_at).unwrap_or_default(),
             is_hidden: cell_bool(row, hidden_at),
+            source_server: cell_string(row, server_at),
+            source_database: cell_string(row, database_at),
             source_schema: cell_string(row, schema_at),
             source_table: cell_string(row, table_at),
             source_column: cell_string(row, column_at),
@@ -641,6 +649,7 @@ mod tests {
             source_schema: source.map(|(s, _, _)| s.to_string()),
             source_table: source.map(|(_, t, _)| t.to_string()),
             source_column: source.map(|(_, _, c)| c.to_string()),
+            ..DescribeColumn::default()
         }
     }
 
@@ -788,6 +797,7 @@ mod tests {
                 source_schema: Some("dbo".into()),
                 source_table: Some("Orders".into()),
                 source_column: Some("Id".into()),
+                ..DescribeColumn::default()
             }]
         );
     }
@@ -820,6 +830,7 @@ mod tests {
                 source_schema: None,
                 source_table: None,
                 source_column: None,
+                ..DescribeColumn::default()
             }]
         );
     }
@@ -839,6 +850,7 @@ mod tests {
                 source_schema: None,
                 source_table: None,
                 source_column: None,
+                ..DescribeColumn::default()
             }]
         );
     }

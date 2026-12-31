@@ -1481,6 +1481,37 @@ fn charts_with_too_many_categories_say_so() {
 }
 
 #[test]
+fn a_long_time_chart_says_how_many_points_it_leaves_out() {
+    let rows: Vec<Vec<CellValue>> = (0..5_000)
+        .map(|n| {
+            let time = format!(
+                "2026-01-{:02} {:02}:{:02}:00",
+                n / 1440 + 1,
+                n / 60 % 24,
+                n % 60
+            );
+            vec![s(&time), CellValue::F64(1.0)]
+        })
+        .collect();
+    let mut doc = ReportDoc::default();
+    doc.blocks.push(Block::Chart(ChartBlock {
+        cell_id: None,
+        spec: ChartSpec::new(ChartKind::Line).x("at").y("v"),
+        data: TableBlock::new(
+            vec![
+                TableColumn::new("at", "datetime"),
+                TableColumn::new("v", "double"),
+            ],
+            rows,
+        ),
+        caption: None,
+    }));
+    let html = render(&doc, ReportFormat::Html, &opts()).unwrap().fidelity;
+    assert!(html.has(|k| matches!(k, FidelityKind::PointsLeftOut { count } if *count > 0)));
+    assert!(!html.has(|k| matches!(k, FidelityKind::CategoriesCapped { .. })));
+}
+
+#[test]
 fn csv_keeps_negative_zero() {
     assert_eq!(
         csv::csv_value(&CellValue::F64(-0.0), format::ColumnKind::Float, true),

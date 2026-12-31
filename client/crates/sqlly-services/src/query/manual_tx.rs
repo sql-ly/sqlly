@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use sqlly_core::{ConnectionKind, DisplayMessage, StudioError, StudioResult};
 
-use super::TransactionEnd;
+use super::{RunFailure, TransactionEnd};
 
 /// Engine client pinned to a tab for the life of a manual transaction, or to
 /// a script for the length of its run.
@@ -368,13 +368,31 @@ pub(crate) fn commit_unknown(error: &StudioError) -> StudioError {
     )
 }
 
-/// A COMMIT that failed because the connection broke may have been carried out.
-pub(crate) fn commit_failed(error: StudioError) -> StudioError {
-    if sqlly_engines::driver::is_connection_lost(&error) {
+/// The answer to a COMMIT of row edits that failed with `error`. Only a refusal
+/// by the database itself proves that nothing was saved.
+pub(crate) fn commit_failed(error: StudioError, engine: ConnectionKind) -> StudioError {
+    if RunFailure::of(&error, engine) == RunFailure::Answered
+        || oracle_rolled_back(&error, engine)
+        || libsql_not_reached(&error, engine)
+    {
+        error
+    } else if sqlly_engines::driver::is_connection_lost(&error) {
         commit_unknown(&error)
     } else {
-        error
+        crate::row_editing::save_unsure(&error)
     }
+}
+
+/// The COMMIT was never sent.
+fn libsql_not_reached(error: &StudioError, engine: ConnectionKind) -> bool {
+    engine == ConnectionKind::HranaHttp
+        && matches!(error, StudioError::Connection(text) if text.starts_with("cannot reach "))
+}
+
+/// `ORA-02091: transaction rolled back`, as after a deferred constraint.
+fn oracle_rolled_back(error: &StudioError, engine: ConnectionKind) -> bool {
+    engine == ConnectionKind::OracleNet
+        && matches!(error, StudioError::QueryExecution(text) if text.contains("ORA-02091"))
 }
 
 /// The answer to Commit when there is nothing left to commit.

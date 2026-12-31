@@ -1,0 +1,523 @@
+{
+  "store": {
+    "version": 4,
+    "groups_checked": true,
+    "profiles": [
+      {
+        "id": "00000000-0000-0000-0000-000000000112",
+        "name": "belongs to nothing",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "LOCAL",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY"
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000113",
+        "name": "plain environment",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "DEV",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY"
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000114",
+        "name": "client and project without rules",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "DEV",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY",
+        "client": "Open",
+        "project": "open"
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000115",
+        "name": "blank names",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "DEV",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY",
+        "client": "  ",
+        "project": ""
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000116",
+        "name": "own flag",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "DEV",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY",
+        "production_override": true
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000117",
+        "name": "production environment",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "PRODUCTION",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY"
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000118",
+        "name": "flagged environment",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "STAGING",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY"
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000119",
+        "name": "flagged client",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "DEV",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY",
+        "client": " acme "
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000120",
+        "name": "flagged project",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "DEV",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY",
+        "project": "shop"
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000121",
+        "name": "one of two clients flagged",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "DEV",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY",
+        "client": "Billing"
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000122",
+        "name": "one of two environments flagged",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "TEST",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY"
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000123",
+        "name": "unknown client",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "DEV",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY",
+        "client": "Nobody"
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000124",
+        "name": "unknown project",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "DEV",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY",
+        "project": "Nobody"
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000125",
+        "name": "provisioned with unknown client",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "DEV",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY",
+        "client": "Nobody",
+        "provenance": "provisioned"
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000126",
+        "name": "provisioned in flagged client",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "DEV",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY",
+        "client": "Acme",
+        "provenance": "provisioned"
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000127",
+        "name": "own exception from the client",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "DEV",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY",
+        "client": "Acme",
+        "production_override": false
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000128",
+        "name": "own exception from production",
+        "server": "db.example.com",
+        "port": 1433,
+        "database": "app",
+        "environment": "PRODUCTION",
+        "authentication": {
+          "SqlLogin": {
+            "username": "ada",
+            "secret_ref": {
+              "provider": "MacOsKeychain",
+              "key": "x"
+            }
+          }
+        },
+        "encrypt": true,
+        "trust_server_certificate": false,
+        "timeout_seconds": 30,
+        "application_name": "SQLLY",
+        "production_override": false
+      }
+    ],
+    "environments": [
+      {
+        "id": "00000000-0000-0000-0000-000000000101",
+        "name": "Production",
+        "safety": {}
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000102",
+        "name": "Dev",
+        "safety": {}
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000103",
+        "name": "Staging",
+        "safety": {
+          "is_production": true
+        }
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000104",
+        "name": "Test",
+        "safety": {}
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000105",
+        "name": " test ",
+        "safety": {
+          "is_production": true
+        }
+      }
+    ],
+    "clients": [
+      {
+        "id": "00000000-0000-0000-0000-000000000106",
+        "name": "Acme",
+        "safety": {
+          "is_production": true
+        }
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000107",
+        "name": "Billing",
+        "safety": {}
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000108",
+        "name": "BILLING",
+        "safety": {
+          "is_production": true
+        }
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000109",
+        "name": "Open",
+        "safety": {}
+      }
+    ],
+    "projects": [
+      {
+        "id": "00000000-0000-0000-0000-000000000110",
+        "name": "Shop",
+        "safety": {
+          "is_production": true
+        }
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000111",
+        "name": "Open",
+        "safety": {}
+      }
+    ]
+  },
+  "cases": [
+    {
+      "connection": "belongs to nothing",
+      "production": false
+    },
+    {
+      "connection": "plain environment",
+      "production": false
+    },
+    {
+      "connection": "client and project without rules",
+      "production": false
+    },
+    {
+      "connection": "blank names",
+      "production": false
+    },
+    {
+      "connection": "own flag",
+      "production": true
+    },
+    {
+      "connection": "production environment",
+      "production": true
+    },
+    {
+      "connection": "flagged environment",
+      "production": true
+    },
+    {
+      "connection": "flagged client",
+      "production": true
+    },
+    {
+      "connection": "flagged project",
+      "production": true
+    },
+    {
+      "connection": "one of two clients flagged",
+      "production": true
+    },
+    {
+      "connection": "one of two environments flagged",
+      "production": true
+    },
+    {
+      "connection": "unknown client",
+      "production": true
+    },
+    {
+      "connection": "unknown project",
+      "production": true
+    },
+    {
+      "connection": "provisioned with unknown client",
+      "production": false
+    },
+    {
+      "connection": "provisioned in flagged client",
+      "production": true
+    },
+    {
+      "connection": "own exception from the client",
+      "production": false
+    },
+    {
+      "connection": "own exception from production",
+      "production": false
+    }
+  ]
+}

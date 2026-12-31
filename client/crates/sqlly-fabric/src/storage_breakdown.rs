@@ -3,17 +3,50 @@
 //! Rolls up OneLake storage consumption across tables (`active_bytes`,
 //! `time_travel_bytes`, `orphan_bytes`), Lakehouse `Files/` folders,
 //! Lakehouses, Workspaces, and the full Tenant, estimating monthly storage
-//! costs and reclaimable waste at a configurable per-GB-month rate (defaulting
-//! to `$0.023/GB-month`, the OneLake standard storage rate).
+//! costs and reclaimable waste from the price the caller names. Without a price
+//! the report has bytes and no amounts.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::capacity::price::{PriceSource, format_amount};
 use crate::export::{csv_field, md_cell};
 
-/// OneLake standard storage rate in USD per GB-month (GiB = 1024^3 bytes).
-pub const DEFAULT_ONELAKE_PRICE_PER_GB_MONTH: f64 = 0.023;
+/// What a GB (1024^3 bytes) of OneLake storage costs for a month.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoragePrice {
+    pub per_gb_month: f64,
+    /// ISO 4217 code, such as `USD`.
+    pub currency: String,
+    /// Azure region name, such as `eastus2`; empty when the user typed a
+    /// price without one.
+    #[serde(default)]
+    pub region: String,
+    #[serde(default)]
+    pub source: PriceSource,
+}
+
+impl StoragePrice {
+    /// The price with its origin, to stand next to the amounts.
+    fn describe(&self) -> String {
+        let from = match self.source {
+            PriceSource::RetailApi { fetched_at } => {
+                format!("Azure price list, read {}", fetched_at.format("%Y-%m-%d"))
+            }
+            PriceSource::Entered => "entered price".to_string(),
+        };
+        let region = if self.region.is_empty() {
+            "region not named"
+        } else {
+            &self.region
+        };
+        format!(
+            "{} {} per GB-month ({region}, {from})",
+            self.per_gb_month, self.currency
+        )
+    }
+}
 
 const BYTES_PER_GB: f64 = (1024u64 * 1024 * 1024) as f64;
 
@@ -45,7 +78,7 @@ pub struct TableStorageBreakdown {
     pub time_travel_bytes: u64,
     pub orphan_bytes: u64,
     pub total_bytes: u64,
-    pub estimated_monthly_cost_usd: f64,
+    pub estimated_monthly_cost: Option<f64>,
 }
 
 /// Cost and byte breakdown rolled up for a single Lakehouse.
@@ -61,8 +94,8 @@ pub struct LakehouseStorageBreakdown {
     pub files_bytes: u64,
     pub total_bytes: u64,
     pub wasted_pct: f64,
-    pub estimated_monthly_cost_usd: f64,
-    pub estimated_reclaimable_monthly_cost_usd: f64,
+    pub estimated_monthly_cost: Option<f64>,
+    pub estimated_reclaimable_monthly_cost: Option<f64>,
     pub tables: Vec<TableStorageBreakdown>,
 }
 
@@ -77,23 +110,24 @@ pub struct WorkspaceStorageBreakdown {
     pub files_bytes: u64,
     pub total_bytes: u64,
     pub wasted_pct: f64,
-    pub estimated_monthly_cost_usd: f64,
-    pub estimated_reclaimable_monthly_cost_usd: f64,
+    pub estimated_monthly_cost: Option<f64>,
+    pub estimated_reclaimable_monthly_cost: Option<f64>,
     pub lakehouses: Vec<LakehouseStorageBreakdown>,
 }
 
 /// Tenant-wide OneLake storage and orphan-file cost breakdown.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TenantStorageBreakdown {
-    pub price_per_gb_month: f64,
+    /// The price behind every amount. Without it every amount is `None`.
+    pub price: Option<StoragePrice>,
     pub tables_active_bytes: u64,
     pub tables_time_travel_bytes: u64,
     pub tables_orphan_bytes: u64,
     pub files_bytes: u64,
     pub total_bytes: u64,
     pub wasted_pct: f64,
-    pub estimated_monthly_cost_usd: f64,
-    pub estimated_reclaimable_monthly_cost_usd: f64,
+    pub estimated_monthly_cost: Option<f64>,
+    pub estimated_reclaimable_monthly_cost: Option<f64>,
     pub workspaces: Vec<WorkspaceStorageBreakdown>,
 }
 
@@ -101,8 +135,8 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-fn cost_usd(bytes: u64, price_per_gb_month: f64) -> f64 {
-    round2((bytes as f64 / BYTES_PER_GB) * price_per_gb_month)
+fn cost(bytes: u64, price: Option<&StoragePrice>) -> Option<f64> {
+    price.map(|p| (bytes as f64 / BYTES_PER_GB) * p.per_gb_month)
 }
 
 fn wasted_pct(orphan_bytes: u64, total_bytes: u64) -> f64 {
@@ -118,16 +152,13 @@ fn bytes_to_gb(bytes: u64) -> f64 {
 }
 
 /// Rolls up OneLake storage and estimated monthly cost per table, lakehouse,
-/// workspace, and tenant.
+/// workspace, and tenant. A price that is not a number of zero or more is
+/// the same as none.
 pub fn analyze_storage_breakdown(
     inputs: &[LakehouseStorageInput],
-    price_per_gb_month: f64,
+    price: Option<&StoragePrice>,
 ) -> TenantStorageBreakdown {
-    let rate = if price_per_gb_month.is_finite() {
-        price_per_gb_month.max(0.0)
-    } else {
-        DEFAULT_ONELAKE_PRICE_PER_GB_MONTH
-    };
+    let price = price.filter(|p| p.per_gb_month.is_finite() && p.per_gb_month >= 0.0);
 
     let mut by_workspace: BTreeMap<String, (String, Vec<LakehouseStorageBreakdown>)> =
         BTreeMap::new();
@@ -147,7 +178,7 @@ pub fn analyze_storage_breakdown(
                     time_travel_bytes: t.time_travel_bytes,
                     orphan_bytes: t.orphan_bytes,
                     total_bytes,
-                    estimated_monthly_cost_usd: cost_usd(total_bytes, rate),
+                    estimated_monthly_cost: cost(total_bytes, price),
                 }
             })
             .collect();
@@ -183,8 +214,8 @@ pub fn analyze_storage_breakdown(
             files_bytes: lh.files_bytes,
             total_bytes,
             wasted_pct: wasted_pct(tables_orphan_bytes, total_bytes),
-            estimated_monthly_cost_usd: cost_usd(total_bytes, rate),
-            estimated_reclaimable_monthly_cost_usd: cost_usd(tables_orphan_bytes, rate),
+            estimated_monthly_cost: cost(total_bytes, price),
+            estimated_reclaimable_monthly_cost: cost(tables_orphan_bytes, price),
             tables,
         };
 
@@ -230,8 +261,8 @@ pub fn analyze_storage_breakdown(
                 files_bytes,
                 total_bytes,
                 wasted_pct: wasted_pct(tables_orphan_bytes, total_bytes),
-                estimated_monthly_cost_usd: cost_usd(total_bytes, rate),
-                estimated_reclaimable_monthly_cost_usd: cost_usd(tables_orphan_bytes, rate),
+                estimated_monthly_cost: cost(total_bytes, price),
+                estimated_reclaimable_monthly_cost: cost(tables_orphan_bytes, price),
                 lakehouses,
             }
         })
@@ -261,15 +292,15 @@ pub fn analyze_storage_breakdown(
         .saturating_add(files_bytes);
 
     TenantStorageBreakdown {
-        price_per_gb_month: rate,
+        price: price.cloned(),
         tables_active_bytes,
         tables_time_travel_bytes,
         tables_orphan_bytes,
         files_bytes,
         total_bytes,
         wasted_pct: wasted_pct(tables_orphan_bytes, total_bytes),
-        estimated_monthly_cost_usd: cost_usd(total_bytes, rate),
-        estimated_reclaimable_monthly_cost_usd: cost_usd(tables_orphan_bytes, rate),
+        estimated_monthly_cost: cost(total_bytes, price),
+        estimated_reclaimable_monthly_cost: cost(tables_orphan_bytes, price),
         workspaces,
     }
 }
@@ -283,23 +314,31 @@ pub fn storage_breakdown_to_json(
 
 /// Renders a [`TenantStorageBreakdown`] as a Markdown report.
 pub fn storage_breakdown_to_markdown(report: &TenantStorageBreakdown) -> String {
+    let amount = |v: Option<f64>| match (v, &report.price) {
+        (Some(v), Some(p)) => md_cell(&format_amount(v, &p.currency)),
+        _ => "not known".to_string(),
+    };
+    let price = report.price.as_ref().map_or_else(
+        || "none given, so no costs are shown".to_string(),
+        StoragePrice::describe,
+    );
     let mut out = format!(
         "# OneLake Storage & Orphan-File Cost Breakdown\n\n\
-         **Rate:** ${:.4}/GB-month | **Total:** {:.2} GB (${:.2}/mo) | **Orphan waste:** {:.2} GB ({:.1}%, reclaimable ${:.2}/mo)\n\n\
-         | Workspace | Lakehouse | Active GB | Time Travel GB | Orphan GB | Files GB | Total GB | Wasted % | Monthly USD |\n\
+         **Price:** {} | **Total:** {:.2} GB ({} per month) | **Orphan waste:** {:.2} GB ({:.1}%, reclaimable {} per month)\n\n\
+         | Workspace | Lakehouse | Active GB | Time Travel GB | Orphan GB | Files GB | Total GB | Wasted % | Monthly cost |\n\
          |---|---|---:|---:|---:|---:|---:|---:|---:|\n",
-        report.price_per_gb_month,
+        md_cell(&price),
         bytes_to_gb(report.total_bytes),
-        report.estimated_monthly_cost_usd,
+        amount(report.estimated_monthly_cost),
         bytes_to_gb(report.tables_orphan_bytes),
         report.wasted_pct,
-        report.estimated_reclaimable_monthly_cost_usd,
+        amount(report.estimated_reclaimable_monthly_cost),
     );
 
     for ws in &report.workspaces {
         for lh in &ws.lakehouses {
             out.push_str(&format!(
-                "| {} | {} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.1}% | ${:.2} |\n",
+                "| {} | {} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.1}% | {} |\n",
                 md_cell(&ws.workspace_name),
                 md_cell(&lh.lakehouse_name),
                 bytes_to_gb(lh.tables_active_bytes),
@@ -308,7 +347,7 @@ pub fn storage_breakdown_to_markdown(report: &TenantStorageBreakdown) -> String 
                 bytes_to_gb(lh.files_bytes),
                 bytes_to_gb(lh.total_bytes),
                 lh.wasted_pct,
-                lh.estimated_monthly_cost_usd,
+                amount(lh.estimated_monthly_cost),
             ));
         }
     }
@@ -317,11 +356,19 @@ pub fn storage_breakdown_to_markdown(report: &TenantStorageBreakdown) -> String 
 }
 
 /// Renders a [`TenantStorageBreakdown`] as RFC 4180 CSV (one row per Lakehouse)
-/// with formula-injection protection.
+/// with formula-injection protection. Amounts are empty without a price.
 pub fn storage_breakdown_to_csv(report: &TenantStorageBreakdown) -> String {
     let mut out = String::from(
-        "workspace_id,workspace_name,lakehouse_id,lakehouse_name,tables_active_bytes,tables_time_travel_bytes,tables_orphan_bytes,files_bytes,total_bytes,wasted_pct,estimated_monthly_cost_usd,estimated_reclaimable_monthly_cost_usd\n",
+        "workspace_id,workspace_name,lakehouse_id,lakehouse_name,tables_active_bytes,tables_time_travel_bytes,tables_orphan_bytes,files_bytes,total_bytes,wasted_pct,estimated_monthly_cost,estimated_reclaimable_monthly_cost,currency,price_per_gb_month,price_region\n",
     );
+    let amount = |v: Option<f64>| v.map(|v| format!("{v:.2}")).unwrap_or_default();
+    let (currency, per_gb, region) = report.price.as_ref().map_or_else(Default::default, |p| {
+        (
+            csv_field(&p.currency),
+            p.per_gb_month.to_string(),
+            csv_field(&p.region),
+        )
+    });
     for ws in &report.workspaces {
         for lh in &ws.lakehouses {
             let cells = [
@@ -335,8 +382,11 @@ pub fn storage_breakdown_to_csv(report: &TenantStorageBreakdown) -> String {
                 lh.files_bytes.to_string(),
                 lh.total_bytes.to_string(),
                 format!("{:.2}", lh.wasted_pct),
-                format!("{:.2}", lh.estimated_monthly_cost_usd),
-                format!("{:.2}", lh.estimated_reclaimable_monthly_cost_usd),
+                amount(lh.estimated_monthly_cost),
+                amount(lh.estimated_reclaimable_monthly_cost),
+                currency.clone(),
+                per_gb.clone(),
+                region.clone(),
             ];
             out.push_str(&cells.join(","));
             out.push('\n');
@@ -346,10 +396,26 @@ pub fn storage_breakdown_to_csv(report: &TenantStorageBreakdown) -> String {
 }
 
 /// Generates a deterministic sample [`TenantStorageBreakdown`] across two
-/// workspaces and three Lakehouses using [`DEFAULT_ONELAKE_PRICE_PER_GB_MONTH`].
+/// workspaces and three Lakehouses at [`sample_storage_price`].
 pub fn sample_storage_breakdown() -> TenantStorageBreakdown {
+    analyze_storage_breakdown(&sample_storage_inputs(), Some(&sample_storage_price()))
+}
+
+/// The invented storage price of the sample tenant.
+pub fn sample_storage_price() -> StoragePrice {
+    let capacity = crate::capacity::sample::price();
+    StoragePrice {
+        per_gb_month: 0.024,
+        currency: capacity.currency,
+        region: capacity.region,
+        source: capacity.source,
+    }
+}
+
+/// The byte counts behind [`sample_storage_breakdown`].
+pub fn sample_storage_inputs() -> Vec<LakehouseStorageInput> {
     let gb: u64 = 1024 * 1024 * 1024;
-    let inputs = vec![
+    vec![
         LakehouseStorageInput {
             workspace_id: "ws-sales-prod".into(),
             workspace_name: "Sales Prod".into(),
@@ -397,9 +463,7 @@ pub fn sample_storage_breakdown() -> TenantStorageBreakdown {
                 orphan_bytes: 55 * gb,
             }],
         },
-    ];
-
-    analyze_storage_breakdown(&inputs, DEFAULT_ONELAKE_PRICE_PER_GB_MONTH)
+    ]
 }
 
 #[cfg(test)]
@@ -428,18 +492,18 @@ mod tests {
         assert_eq!(report.files_bytes, expected_files);
         assert_eq!(report.total_bytes, expected_total);
 
-        let expected_cost = round2((expected_total as f64 / BYTES_PER_GB) * 0.023);
-        assert_eq!(report.estimated_monthly_cost_usd, expected_cost);
+        let expected_cost = (expected_total as f64 / BYTES_PER_GB) * 0.024;
+        assert!((report.estimated_monthly_cost.unwrap() - expected_cost).abs() < 1e-9);
         assert!(report.wasted_pct > 30.0);
-        assert!(report.estimated_reclaimable_monthly_cost_usd > 30.0);
+        assert!(report.estimated_reclaimable_monthly_cost.unwrap() > 30.0);
     }
 
     #[test]
     fn handles_empty_and_zero_byte_inputs_without_nan() {
-        let empty = analyze_storage_breakdown(&[], DEFAULT_ONELAKE_PRICE_PER_GB_MONTH);
+        let empty = analyze_storage_breakdown(&[], Some(&sample_storage_price()));
         assert_eq!(empty.total_bytes, 0);
         assert_eq!(empty.wasted_pct, 0.0);
-        assert_eq!(empty.estimated_monthly_cost_usd, 0.0);
+        assert_eq!(empty.estimated_monthly_cost, Some(0.0));
 
         let zero_lh = analyze_storage_breakdown(
             &[LakehouseStorageInput {
@@ -450,13 +514,51 @@ mod tests {
                 files_bytes: 0,
                 tables: vec![],
             }],
-            f64::NAN,
+            Some(&StoragePrice {
+                per_gb_month: f64::NAN,
+                ..sample_storage_price()
+            }),
         );
-        assert_eq!(
-            zero_lh.price_per_gb_month,
-            DEFAULT_ONELAKE_PRICE_PER_GB_MONTH
-        );
+        assert_eq!(zero_lh.price, None, "no price is made up for a bad one");
+        assert_eq!(zero_lh.estimated_monthly_cost, None);
         assert_eq!(zero_lh.workspaces[0].wasted_pct, 0.0);
+    }
+
+    #[test]
+    fn an_amount_names_its_price_and_is_left_out_without_one() {
+        let inputs = sample_storage_inputs();
+        let none = analyze_storage_breakdown(&inputs, None);
+        assert_eq!(
+            none.workspaces[0].lakehouses[0].estimated_monthly_cost,
+            None
+        );
+        let md = storage_breakdown_to_markdown(&none);
+        assert!(md.contains("no costs are shown") && !md.contains('$') && !md.contains("USD"));
+        assert!(
+            storage_breakdown_to_csv(&none)
+                .lines()
+                .nth(1)
+                .unwrap()
+                .ends_with(",,,,,")
+        );
+
+        let euro = StoragePrice {
+            per_gb_month: 0.03,
+            currency: "EUR".into(),
+            region: "westeurope".into(),
+            source: PriceSource::Entered,
+        };
+        let priced = analyze_storage_breakdown(&inputs, Some(&euro));
+        let md = storage_breakdown_to_markdown(&priced);
+        assert!(md.contains("0.03 EUR per GB-month (westeurope, entered price)"));
+        assert!(!md.contains('$'));
+        let csv = storage_breakdown_to_csv(&priced);
+        assert!(
+            csv.lines()
+                .nth(1)
+                .unwrap()
+                .ends_with(",EUR,0.03,westeurope")
+        );
     }
 
     #[test]

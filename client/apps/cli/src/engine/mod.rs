@@ -65,6 +65,7 @@ pub(crate) const ENGINE_CAPABILITIES: &[&str] = &[
     sqlly_remote::engine_protocol::CAPABILITY_ROW_EDIT_SERVER_EXPRESSIONS,
     sqlly_remote::engine_protocol::CAPABILITY_ROW_EDIT_FK_LABELS,
     sqlly_remote::engine_protocol::CAPABILITY_ROW_EDIT_APPLY_BATCH,
+    sqlly_remote::engine_protocol::CAPABILITY_ROW_EDIT_UNSURE_SAVES,
     sqlly_remote::engine_protocol::CAPABILITY_QUERY_CELL_PREVIEWS,
     sqlly_remote::engine_protocol::CAPABILITY_QUERY_EXACT_VALUES,
 ];
@@ -124,8 +125,25 @@ pub(crate) fn load_proxy_catalog(
 ) -> Result<sqlly_core::credential_proxy::ProxyCatalog> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("read proxy credential file {}", path.display()))?;
-    sqlly_core::credential_proxy::ProxyCatalog::from_credential_text(&text)
-        .map_err(|e| anyhow::anyhow!("proxy credential file {}: {e}", path.display()))
+    let catalog = sqlly_core::credential_proxy::ProxyCatalog::from_credential_text(&text)
+        .map_err(|e| anyhow::anyhow!("proxy credential file {}: {e}", path.display()))?;
+    for profile in &catalog.profiles {
+        let names = sqlly_core::names_without_entry(
+            profile,
+            &catalog.clients,
+            |label| &label.name,
+            &catalog.projects,
+            |label| &label.name,
+        );
+        if !names.is_empty() {
+            eprintln!(
+                "warning: proxied connection {}: no client or project \"{}\", so it has no rules from there",
+                profile.name,
+                names.join("\", \"")
+            );
+        }
+    }
+    Ok(catalog)
 }
 
 /// Engine event loop driven by request frames arriving on a channel. Shared by

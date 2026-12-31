@@ -976,7 +976,7 @@ fn bar_color(s: &JobStatus) -> Hsla {
     }
 }
 
-fn status_label(s: &JobStatus) -> String {
+pub(super) fn status_label(s: &JobStatus) -> String {
     match s {
         JobStatus::NotStarted => t("fabric_studio.runs.status_not_started"),
         JobStatus::InProgress => t("fabric_studio.runs.status_in_progress"),
@@ -995,7 +995,7 @@ fn status_label(s: &JobStatus) -> String {
 /// skipped or unrecognised. The failure mark is the largest, so success
 /// never out-shouts it. On a selected row every mark takes the row ink
 /// (`Theme::selection_fg`): only full ink is readable on the selection fill.
-fn status_glyph(status: &JobStatus, selected: bool) -> Div {
+pub(super) fn status_glyph(status: &JobStatus, selected: bool) -> Div {
     let ink = |c: Hsla| Theme::selection_fg(selected, c);
     let size = px(Theme::inline_icon_size());
     let frame = div()

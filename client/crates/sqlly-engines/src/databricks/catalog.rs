@@ -587,7 +587,7 @@ pub(super) async fn answer(scope: &Scope<'_>, request: &CatalogRequest) -> Studi
             CellValue::Null,
             CellValue::Null,
             cell(scope.api.base_url().trim_start_matches("https://")),
-            flag(false),
+            CellValue::Null,
         ]],
         CatalogRequest::WarehouseStatus => {
             let warehouse = super::fetch_warehouse(scope.api, scope.warehouse_id)

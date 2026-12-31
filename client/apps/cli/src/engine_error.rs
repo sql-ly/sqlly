@@ -35,6 +35,10 @@ pub enum EngineError {
     /// family, an unsupported operation on that engine).
     #[error("unsupported: {0}")]
     Unsupported(String),
+    /// Saving row edits failed, and nobody knows whether they were saved. The
+    /// text is passed through like that of [`EngineError::Query`].
+    #[error("{0}")]
+    MaybeSaved(String),
     /// Engine-internal failures that fit no other category (task panics,
     /// join errors).
     #[error("internal: {0}")]
@@ -81,6 +85,7 @@ impl EngineError {
             Self::Timeout(_) => "timeout",
             Self::Query(_) => "query",
             Self::Unsupported(_) => "unsupported",
+            Self::MaybeSaved(_) => "maybe_saved",
             Self::Internal(_) => "internal",
         }
     }
@@ -99,6 +104,7 @@ mod tests {
             (EngineError::timeout("x"), "timeout"),
             (EngineError::query("x"), "query"),
             (EngineError::unsupported("x"), "unsupported"),
+            (EngineError::MaybeSaved("x".into()), "maybe_saved"),
             (EngineError::internal("x"), "internal"),
         ];
         for (error, code) in cases {

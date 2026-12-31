@@ -631,6 +631,11 @@ impl StructuredDataViewer {
         };
     }
 
+    #[cfg(test)]
+    pub(crate) fn save_bytes_for_test(&self) -> Option<SaveBytes> {
+        self.save_bytes.clone()
+    }
+
     /// Let the viewer hand an edited, re-compressed value back (the grid
     /// stages it as a cell edit).
     pub fn set_save_bytes(&mut self, save: SaveBytes, cx: &mut gpui::Context<Self>) {
@@ -2039,7 +2044,7 @@ impl Render for StructuredDataViewer {
                 .px(px(s(16.0)))
                 .py(px(s(12.0)))
                 .child(
-                    gpui_component::text::TextView::markdown(
+                    crate::markdown_text::markdown_text(
                         "structured-data-markdown-view",
                         SharedString::from(self.text.clone()),
                     )

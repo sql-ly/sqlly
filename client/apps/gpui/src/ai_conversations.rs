@@ -1,13 +1,38 @@
-//! Persisted AI conversations. Text and SQL go through `redact_sql` before disk.
+//! Persisted AI conversations. Text and SQL go through `redact_query` before disk.
 
 use crate::host_storage::{StorageArea, load_text, remove, store_text};
-use crate::intellisense_feedback::redact_sql;
 use std::path::Path;
 
 pub const CONVERSATIONS_DIR: &str = "ai-conversations";
 pub const INDEX_FILE: &str = "ai-conversations/index.json";
 pub const MAX_CONVERSATIONS: usize = 50;
 const TITLE_CHARS: usize = 60;
+
+/// The connection and database that a message's SQL was written for.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WrittenPlace {
+    pub server_id: String,
+    #[serde(default)]
+    pub database: Option<String>,
+}
+
+impl WrittenPlace {
+    pub fn of(profile: &sqlly_core::ConnectionProfile) -> Self {
+        Self {
+            server_id: profile.id.0.to_string(),
+            database: profile.database.clone(),
+        }
+    }
+
+    /// The connection as it is saved now, on this database. `None` once it
+    /// was deleted.
+    pub fn profile(&self) -> Option<sqlly_core::ConnectionProfile> {
+        let id = uuid::Uuid::parse_str(&self.server_id).ok()?;
+        let mut profile = crate::connection::ConnectionStore::global().get(id)?;
+        profile.database = self.database.clone();
+        Some(profile)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StoredMessage {
@@ -24,6 +49,9 @@ pub struct StoredMessage {
     pub tool_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_chars: Option<usize>,
+    /// Where it was written for, if not for the conversation's own place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written_on: Option<WrittenPlace>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -66,26 +94,42 @@ pub struct ChatMessageView {
     pub is_error: bool,
     pub tool_name: Option<String>,
     pub tool_chars: Option<usize>,
+    /// Where it was written for, if not for the panel's connection.
+    pub written_on: Option<WrittenPlace>,
 }
 
-/// Redacting projection: `text` and `sql` both pass through `redact_sql`;
-/// pending messages are dropped.
-pub fn project(messages: &[ChatMessageView]) -> Vec<StoredMessage> {
+/// Redacting projection: `text` and `sql` both pass through `redact_query`
+/// for the engine of the panel's connection, or of the one the message was
+/// written for; pending messages are dropped.
+pub fn project(
+    messages: &[ChatMessageView],
+    engine: Option<sqlly_core::DatabaseType>,
+) -> Vec<StoredMessage> {
     messages
         .iter()
         .filter(|message| !message.is_pending)
-        .map(|message| StoredMessage {
-            role: message.role.clone(),
-            text: redact_sql(&message.text),
-            sql: message.sql.as_deref().map(redact_sql),
-            is_error: message.is_error,
-            kind: if message.kind == "text" {
-                String::new()
-            } else {
-                message.kind.clone()
-            },
-            tool_name: message.tool_name.clone(),
-            tool_chars: message.tool_chars,
+        .map(|message| {
+            let engine = match &message.written_on {
+                Some(place) => place.profile().map(|profile| profile.database_type),
+                None => engine,
+            };
+            StoredMessage {
+                role: message.role.clone(),
+                text: sqlly_core::redact_query(&message.text, engine),
+                sql: message
+                    .sql
+                    .as_deref()
+                    .map(|sql| sqlly_core::redact_query(sql, engine)),
+                is_error: message.is_error,
+                kind: if message.kind == "text" {
+                    String::new()
+                } else {
+                    message.kind.clone()
+                },
+                tool_name: message.tool_name.clone(),
+                tool_chars: message.tool_chars,
+                written_on: message.written_on.clone(),
+            }
         })
         .collect()
 }
@@ -399,18 +443,34 @@ mod tests {
             is_error: error,
             tool_name: None,
             tool_chars: None,
+            written_on: None,
         }
     }
 
     #[test]
+    fn projection_hides_dax_values_and_keeps_the_tables() {
+        let query = "EVALUATE FILTER('Sales', 'Sales'[Mail] = \"hunter2\")";
+        let stored = project(
+            &[view("user", "find \"hunter2\"", Some(query), false, false)],
+            Some(sqlly_core::DatabaseType::AnalysisServices),
+        );
+        let json = serde_json::to_string(&stored).unwrap();
+        assert!(!json.contains("hunter2"), "{json}");
+        assert!(json.contains("FILTER('Sales', 'Sales'[Mail]"), "{json}");
+    }
+
+    #[test]
     fn projection_redacts_literals_in_text_and_sql() {
-        let stored = project(&[view(
-            "user",
-            "password is 'hunter2'",
-            Some("SELECT 0xDEADBEEF, 'hunter2'"),
-            false,
-            false,
-        )]);
+        let stored = project(
+            &[view(
+                "user",
+                "password is 'hunter2'",
+                Some("SELECT 0xDEADBEEF, 'hunter2'"),
+                false,
+                false,
+            )],
+            None,
+        );
         assert_eq!(stored.len(), 1);
         assert!(!stored[0].text.contains("hunter2"));
         assert!(stored[0].text.contains("'<redacted>'"));
@@ -423,22 +483,25 @@ mod tests {
 
     #[test]
     fn persisted_conversation_never_contains_a_raw_literal() {
-        let messages = project(&[
-            view(
-                "user",
-                "login 'hunter2' blob 0xDEADBEEF",
-                Some("PASSWORD = 'hunter2', 0xDEADBEEF"),
-                false,
-                false,
-            ),
-            view(
-                "assistant",
-                "got 'hunter2'",
-                Some("SELECT 'hunter2', 0xDEADBEEF"),
-                false,
-                false,
-            ),
-        ]);
+        let messages = project(
+            &[
+                view(
+                    "user",
+                    "login 'hunter2' blob 0xDEADBEEF",
+                    Some("PASSWORD = 'hunter2', 0xDEADBEEF"),
+                    false,
+                    false,
+                ),
+                view(
+                    "assistant",
+                    "got 'hunter2'",
+                    Some("SELECT 'hunter2', 0xDEADBEEF"),
+                    false,
+                    false,
+                ),
+            ],
+            None,
+        );
         let conversation = Conversation {
             id: "tripwire".into(),
             title: title_from_first_user_message(&messages[0].text),
@@ -458,10 +521,13 @@ mod tests {
 
     #[test]
     fn pending_messages_are_dropped() {
-        let stored = project(&[
-            view("user", "hi", None, false, false),
-            view("assistant", "", None, true, false),
-        ]);
+        let stored = project(
+            &[
+                view("user", "hi", None, false, false),
+                view("assistant", "", None, true, false),
+            ],
+            None,
+        );
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].role, "user");
     }
@@ -488,6 +554,7 @@ mod tests {
                     kind: String::new(),
                     tool_name: None,
                     tool_chars: None,
+                    written_on: None,
                 }],
             };
             save_conversation_to(dir.path(), &conversation).unwrap();
@@ -582,6 +649,7 @@ mod tests {
                     kind: String::new(),
                     tool_name: None,
                     tool_chars: None,
+                    written_on: None,
                 },
                 StoredMessage {
                     role: "assistant".into(),
@@ -591,6 +659,7 @@ mod tests {
                     kind: String::new(),
                     tool_name: None,
                     tool_chars: None,
+                    written_on: None,
                 },
             ],
         };
@@ -618,6 +687,55 @@ mod tests {
         assert_eq!(
             history_meta_line("mystery", "not-a-timestamp", now),
             "mystery · not-a-timestamp"
+        );
+    }
+
+    /// 1.75.3 reads a chat of this version. These are its own fields; it skips
+    /// the place of a message.
+    #[test]
+    fn the_version_before_can_read_a_chat() {
+        #[allow(dead_code)]
+        #[derive(serde::Deserialize)]
+        struct MessageBefore {
+            role: String,
+            text: String,
+            #[serde(default)]
+            sql: Option<String>,
+            #[serde(default)]
+            is_error: bool,
+            #[serde(default)]
+            kind: String,
+            #[serde(default)]
+            tool_name: Option<String>,
+            #[serde(default)]
+            tool_chars: Option<usize>,
+        }
+        let message = StoredMessage {
+            role: "assistant".into(),
+            text: "here".into(),
+            sql: Some("SELECT 1".into()),
+            is_error: false,
+            kind: String::new(),
+            tool_name: None,
+            tool_chars: None,
+            written_on: Some(WrittenPlace {
+                server_id: "x".into(),
+                database: None,
+            }),
+        };
+        let json = serde_json::to_string(&message).unwrap();
+        assert!(json.contains("written_on"));
+        let before: MessageBefore = serde_json::from_str(&json).unwrap();
+        assert_eq!(before.sql.as_deref(), Some("SELECT 1"));
+        // Without a place of its own, the file is as it always was.
+        let plain = StoredMessage {
+            written_on: None,
+            ..message
+        };
+        assert!(
+            !serde_json::to_string(&plain)
+                .unwrap()
+                .contains("written_on")
         );
     }
 }

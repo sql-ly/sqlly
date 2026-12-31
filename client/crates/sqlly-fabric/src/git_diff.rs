@@ -182,6 +182,35 @@ pub struct GitWorkspaceDiff {
     pub git_only_count: usize,
     pub modified_count: usize,
     pub conflict_count: usize,
+    /// What the Git folder holds that was not compared.
+    pub skipped: Vec<SkippedPath>,
+}
+
+/// Something in a Git folder that was not read, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkippedPath {
+    /// Relative to the folder, with `/`.
+    pub path: String,
+    pub reason: String,
+}
+
+/// The items of a Git folder and what was left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalGitFolder {
+    pub items: Vec<LocalGitItem>,
+    pub skipped: Vec<SkippedPath>,
+    /// Text files outside every item folder, such as scripts.
+    pub loose: Vec<LooseFile>,
+    /// Files outside every item folder that were not read.
+    pub unread: Vec<SkippedPath>,
+}
+
+/// A text file that belongs to no item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LooseFile {
+    /// Relative to the folder, with `/`.
+    pub path: String,
+    pub text: String,
 }
 
 struct PlatformMeta {
@@ -226,7 +255,11 @@ fn parse_platform_meta(text: &str) -> Option<PlatformMeta> {
 ///
 /// All UTF-8 text files have `\r\n` normalized to `\n` so diffs and hashes are
 /// identical across macOS, Linux, and Windows.
-pub fn read_local_git_items(repo_root: &Path) -> Result<Vec<LocalGitItem>, String> {
+///
+/// A link to a file inside the folder is read like the file. Any other link is
+/// left out and listed, as is a folder that looks like an item but has no
+/// `.platform` file.
+pub fn read_local_git_folder(repo_root: &Path) -> Result<LocalGitFolder, String> {
     if !repo_root.exists() {
         return Err(format!(
             "local git directory `{}` does not exist",
@@ -241,7 +274,17 @@ pub fn read_local_git_items(repo_root: &Path) -> Result<Vec<LocalGitItem>, Strin
     }
 
     let mut item_dirs: Vec<std::path::PathBuf> = Vec::new();
-    find_platform_dirs(repo_root, &mut item_dirs)?;
+    let mut walk = Walk {
+        root: repo_root,
+        real_root: repo_root
+            .canonicalize()
+            .map_err(|e| format!("failed to read `{}`: {e}", repo_root.display()))?,
+        files: MAX_FILES,
+        bytes: MAX_TOTAL_BYTES,
+        skipped: Vec::new(),
+        outside: Vec::new(),
+    };
+    find_platform_dirs(repo_root, 0, &mut walk, &mut item_dirs)?;
     item_dirs.sort();
 
     let mut items: Vec<LocalGitItem> = Vec::with_capacity(item_dirs.len());
@@ -266,16 +309,10 @@ pub fn read_local_git_items(repo_root: &Path) -> Result<Vec<LocalGitItem>, Strin
             .map(ItemType::from_api)
             .unwrap_or(fallback_type);
 
-        let rel_dir = dir
-            .strip_prefix(repo_root)
-            .unwrap_or(&dir)
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/");
+        let rel_dir = relative(repo_root, &dir);
 
         let mut parts: Vec<LocalGitPart> = Vec::new();
-        collect_item_parts(&dir, &dir, &mut parts)?;
+        collect_item_parts(&dir, &dir, 0, &mut walk, &mut parts)?;
         parts.sort_by(|a, b| a.path.cmp(&b.path));
 
         items.push(LocalGitItem {
@@ -292,15 +329,197 @@ pub fn read_local_git_items(repo_root: &Path) -> Result<Vec<LocalGitItem>, Strin
             .cmp(&b.relative_dir)
             .then_with(|| a.display_name.cmp(&b.display_name))
     });
+    walk.skipped.sort_by(|a, b| a.path.cmp(&b.path));
+    let (loose, unread) = read_loose(repo_root, std::mem::take(&mut walk.outside));
 
-    Ok(items)
+    Ok(LocalGitFolder {
+        items,
+        skipped: walk.skipped,
+        loose,
+        unread,
+    })
 }
 
-fn find_platform_dirs(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+/// Reads the files outside items: every one that is text and not huge.
+fn read_loose(
+    root: &Path,
+    mut files: Vec<std::path::PathBuf>,
+) -> (Vec<LooseFile>, Vec<SkippedPath>) {
+    files.sort();
+    let (mut loose, mut unread) = (Vec::new(), Vec::new());
+    let mut left = MAX_LOOSE_BYTES;
+    let mut more = 0;
+    for path in files {
+        let rel = relative(root, &path);
+        if crate::column_lineage::build::is_picture(&rel) {
+            continue;
+        }
+        let size = fs::metadata(&path).map_or(0, |m| m.len());
+        let why = if size > MAX_LOOSE_FILE {
+            format!("Not read: it is over {} MB.", MAX_LOOSE_FILE >> 20)
+        } else if size > left || loose.len() >= MAX_LOOSE_FILES {
+            "Not read: there are too many files outside item folders.".to_string()
+        } else {
+            match fs::read(&path) {
+                Err(e) => format!("Not read: {e}."),
+                Ok(bytes) => match crate::column_lineage::build::as_text(&bytes) {
+                    Some(text) => {
+                        left -= size;
+                        loose.push(LooseFile {
+                            path: rel,
+                            text: text.replace("\r\n", "\n"),
+                        });
+                        continue;
+                    }
+                    None => "Not read: it is not a text file.".to_string(),
+                },
+            }
+        };
+        if unread.len() >= MAX_UNREAD_ROWS {
+            more += 1;
+            continue;
+        }
+        unread.push(SkippedPath {
+            path: rel,
+            reason: why,
+        });
+    }
+    if more > 0 {
+        unread.push(SkippedPath {
+            path: format!("{more} more files outside item folders"),
+            reason: "Not read.".into(),
+        });
+    }
+    (loose, unread)
+}
+
+/// The items alone; see [`read_local_git_folder`].
+pub fn read_local_git_items(repo_root: &Path) -> Result<Vec<LocalGitItem>, String> {
+    read_local_git_folder(repo_root).map(|f| f.items)
+}
+
+fn relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Folders nested deeper than this are not entered. Fabric allows ten.
+const MAX_FOLDER_DEPTH: usize = 64;
+/// Definition files and bytes read from one folder.
+const MAX_FILES: usize = 200_000;
+const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Files outside items that are read, and how much of them.
+const MAX_LOOSE_FILES: usize = 20_000;
+const MAX_LOOSE_FILE: u64 = 8 * 1024 * 1024;
+const MAX_LOOSE_BYTES: u64 = 256 * 1024 * 1024;
+/// Files outside items listed one by one as not read.
+const MAX_UNREAD_ROWS: usize = 200;
+
+/// One walk over a folder.
+struct Walk<'r> {
+    root: &'r Path,
+    real_root: std::path::PathBuf,
+    /// What may still be read.
+    files: usize,
+    bytes: u64,
+    skipped: Vec<SkippedPath>,
+    /// Files that no item folder holds.
+    outside: Vec<std::path::PathBuf>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntryKind {
+    Dir,
+    File,
+    Skipped,
+}
+
+impl Walk<'_> {
+    fn skip(&mut self, path: &Path, reason: &str) {
+        self.skipped.push(SkippedPath {
+            path: relative(self.root, path),
+            reason: reason.to_string(),
+        });
+    }
+
+    /// What an entry is. Following a link could leave the folder that was
+    /// asked for or go round in circles, so only a link to a file inside the
+    /// folder counts as that file.
+    fn kind(&mut self, entry: &fs::DirEntry) -> Result<EntryKind, String> {
+        let path = entry.path();
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("failed to read `{}`: {e}", path.display()))?;
+        if kind.is_dir() {
+            return Ok(EntryKind::Dir);
+        }
+        if kind.is_file() {
+            return Ok(EntryKind::File);
+        }
+        let reason = if !kind.is_symlink() {
+            "Not read: it is neither a file nor a folder."
+        } else {
+            match path.canonicalize() {
+                Err(_) => "Not read: this link leads nowhere.",
+                Ok(real) if !real.starts_with(&self.real_root) => {
+                    "Not read: this link leads out of the folder."
+                }
+                Ok(real) if real.is_file() => return Ok(EntryKind::File),
+                Ok(_) => "Not read: links to folders are not followed.",
+            }
+        };
+        self.skip(&path, reason);
+        Ok(EntryKind::Skipped)
+    }
+}
+
+/// A folder Fabric would have written for an item: named after a known type,
+/// or holding a definition file only items have.
+fn looks_like_item(dir: &Path, files: &[String]) -> bool {
+    const ONLY_ITEMS: &[&str] = &[
+        "notebook-content.py",
+        "notebook-content.sql",
+        "notebook-content.ipynb",
+        "pipeline-content.json",
+        "copyjob-content.json",
+        "mashup.pq",
+        "definition.pbir",
+        "definition.pbism",
+        "model.bim",
+        "lakehouse.metadata.json",
+    ];
+    let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let typed = name.contains('.') && !matches!(split_folder_name(name).1, ItemType::Other(_));
+    typed || files.iter().any(|f| ONLY_ITEMS.contains(&f.as_str()))
+}
+
+fn too_deep(dir: &Path) -> String {
+    format!(
+        "`{}` is nested more than {MAX_FOLDER_DEPTH} folders deep",
+        dir.display()
+    )
+}
+
+fn find_platform_dirs(
+    dir: &Path,
+    depth: usize,
+    walk: &mut Walk<'_>,
+    out: &mut Vec<std::path::PathBuf>,
+) -> Result<(), String> {
+    if depth > MAX_FOLDER_DEPTH {
+        return Err(too_deep(dir));
+    }
     let entries = fs::read_dir(dir)
         .map_err(|e| format!("failed to read directory `{}`: {e}", dir.display()))?;
     let mut subdirs: Vec<std::path::PathBuf> = Vec::new();
     let mut has_platform = false;
+    let mut files: Vec<String> = Vec::new();
+    let before = walk.skipped.len();
 
     for entry in entries {
         let entry =
@@ -311,21 +530,31 @@ fn find_platform_dirs(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(
         if name_str == ".git" {
             continue;
         }
-        if name_str == ".platform" && path.is_file() {
-            has_platform = true;
-        } else if path.is_dir() {
-            subdirs.push(path);
+        match walk.kind(&entry)? {
+            EntryKind::File if name_str == ".platform" => has_platform = true,
+            EntryKind::File => files.push(name_str.into_owned()),
+            EntryKind::Dir => subdirs.push(path),
+            EntryKind::Skipped => {}
         }
     }
 
     if has_platform {
+        // Its files are walked again, and noted then.
+        walk.skipped.truncate(before);
         out.push(dir.to_path_buf());
         // Item directories do not nest other Fabric items; stop descending.
         return Ok(());
     }
 
+    if dir != walk.root && looks_like_item(dir, &files) {
+        walk.skip(
+            dir,
+            "Not read: it looks like a Fabric item but has no .platform file.",
+        );
+    }
+    walk.outside.extend(files.iter().map(|f| dir.join(f)));
     for sub in subdirs {
-        find_platform_dirs(&sub, out)?;
+        find_platform_dirs(&sub, depth + 1, walk, out)?;
     }
     Ok(())
 }
@@ -333,8 +562,13 @@ fn find_platform_dirs(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(
 fn collect_item_parts(
     item_root: &Path,
     cur: &Path,
+    depth: usize,
+    walk: &mut Walk<'_>,
     out: &mut Vec<LocalGitPart>,
 ) -> Result<(), String> {
+    if depth > MAX_FOLDER_DEPTH {
+        return Err(too_deep(cur));
+    }
     let entries = fs::read_dir(cur)
         .map_err(|e| format!("failed to read directory `{}`: {e}", cur.display()))?;
     for entry in entries {
@@ -345,16 +579,20 @@ fn collect_item_parts(
         if name == ".git" {
             continue;
         }
-        if path.is_dir() {
-            collect_item_parts(item_root, &path, out)?;
-        } else if path.is_file() {
-            let rel = path
-                .strip_prefix(item_root)
-                .unwrap_or(&path)
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
+        let kind = walk.kind(&entry)?;
+        if kind == EntryKind::Dir {
+            collect_item_parts(item_root, &path, depth + 1, walk, out)?;
+        } else if kind == EntryKind::File {
+            let size = fs::metadata(&path).map_or(0, |m| m.len());
+            if walk.files == 0 || size > walk.bytes {
+                return Err(format!(
+                    "the folder holds more than {MAX_FILES} definition files or {} GB; open a smaller one",
+                    MAX_TOTAL_BYTES >> 30
+                ));
+            }
+            walk.files -= 1;
+            walk.bytes -= size;
+            let rel = relative(item_root, &path);
             let raw_bytes = fs::read(&path)
                 .map_err(|e| format!("failed to read file `{}`: {e}", path.display()))?;
             let mut kind = part_kind(&rel, &raw_bytes);
@@ -617,6 +855,7 @@ pub fn diff_workspace_vs_git(
         git_only_count,
         modified_count,
         conflict_count,
+        skipped: Vec::new(),
     }
 }
 
@@ -863,6 +1102,11 @@ pub fn git_diff_to_json(diff: &GitWorkspaceDiff) -> String {
             "gitOnly": diff.git_only_count,
             "conflict": diff.conflict_count,
         },
+        "skipped": diff
+            .skipped
+            .iter()
+            .map(|s| json!({ "path": s.path, "reason": s.reason }))
+            .collect::<Vec<_>>(),
         "items": items,
     });
 
@@ -883,6 +1127,13 @@ pub fn git_diff_to_markdown(diff: &GitWorkspaceDiff) -> String {
         diff.conflict_count
     );
 
+    if !diff.skipped.is_empty() {
+        let _ = writeln!(out, "## Not Compared\n");
+        for s in &diff.skipped {
+            let _ = writeln!(out, "- `{}`: {}", s.path.replace('`', "'"), s.reason);
+        }
+        let _ = writeln!(out);
+    }
     let _ = writeln!(out, "## Item Summary\n");
     let _ = writeln!(out, "| Status | Type | Item | Local Dir | Changed Parts |");
     let _ = writeln!(out, "| --- | --- | --- | --- | ---: |");
@@ -1165,5 +1416,89 @@ mod tests {
         assert_eq!(diff.items[0].pair_basis, GitPairBasis::TypeAndName);
         assert_eq!(diff.items[0].status, GitSyncStatus::Conflict);
         assert!(diff.items[0].conflict_reason.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_out_of_the_folder_are_not_followed() {
+        let outside = TempDirGuard::new("outside");
+        fs::write(outside.0.join("secret.sql"), "SELECT 1").unwrap();
+        let item = outside.0.join("Other.Notebook");
+        fs::create_dir_all(&item).unwrap();
+        fs::write(item.join(".platform"), "{}").unwrap();
+
+        let repo = TempDirGuard::new("repo");
+        let own = repo.0.join("Wh.Warehouse");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join(".platform"), "{}").unwrap();
+        fs::write(own.join("a.sql"), "SELECT 2").unwrap();
+        for (from, to) in [
+            (outside.0.join("secret.sql"), own.join("link.sql")),
+            (outside.0.clone(), own.join("dir")),
+            (outside.0.clone(), repo.0.join("elsewhere")),
+            (repo.0.clone(), repo.0.join("again")),
+        ] {
+            std::os::unix::fs::symlink(from, to).unwrap();
+        }
+        // A link that stays inside is the file it points at.
+        fs::write(repo.0.join("shared.sql"), "SELECT 3").unwrap();
+        std::os::unix::fs::symlink("../shared.sql", own.join("shared.sql")).unwrap();
+        std::os::unix::fs::symlink("nowhere", own.join("gone.sql")).unwrap();
+
+        let folder = read_local_git_folder(&repo.0).unwrap();
+        let items = &folder.items;
+        assert_eq!(items.len(), 1);
+        let paths: Vec<&str> = items[0].parts.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(paths, [".platform", "a.sql", "shared.sql"]);
+        // What is left out is said, in the comparison too.
+        let skipped: Vec<&str> = folder.skipped.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(
+            skipped,
+            [
+                "Wh.Warehouse/dir",
+                "Wh.Warehouse/gone.sql",
+                "Wh.Warehouse/link.sql",
+                "again",
+                "elsewhere"
+            ]
+        );
+        let mut diff = diff_workspace_vs_git(&[], items, &[]);
+        diff.skipped = folder.skipped;
+        assert!(git_diff_to_markdown(&diff).contains("- `Wh.Warehouse/link.sql`: Not read"));
+        let json: Value = serde_json::from_str(&git_diff_to_json(&diff)).unwrap();
+        assert_eq!(json["skipped"][0]["path"], "Wh.Warehouse/dir");
+    }
+
+    #[test]
+    fn an_item_folder_without_platform_is_listed() {
+        let repo = TempDirGuard::new("bare");
+        for (dir, file) in [
+            ("Load.Notebook", "x.txt"),
+            ("etl/load", "notebook-content.py"),
+            ("docs.v2", "readme.md"),
+        ] {
+            let dir = repo.0.join(dir);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(file), "x").unwrap();
+        }
+        let folder = read_local_git_folder(&repo.0).unwrap();
+        assert!(folder.items.is_empty());
+        let skipped: Vec<&str> = folder.skipped.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(skipped, ["Load.Notebook", "etl/load"]);
+    }
+
+    #[test]
+    fn a_folder_nested_too_deep_is_an_error() {
+        let repo = TempDirGuard::new("deep");
+        let mut dir = repo.0.clone();
+        for _ in 0..=MAX_FOLDER_DEPTH + 1 {
+            dir.push("d");
+        }
+        fs::create_dir_all(&dir).unwrap();
+        assert!(
+            read_local_git_items(&repo.0)
+                .unwrap_err()
+                .contains("nested")
+        );
     }
 }

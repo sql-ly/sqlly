@@ -15,6 +15,8 @@ pub(super) struct PendingToolImport {
     pub has_ssh_handler: bool,
     pub kind: sqlly_core::ToolFileKind,
     pub had_password_in_source: bool,
+    /// Tabs from the same workspace file, opened once the user has decided.
+    pub waiting_tabs: Option<sqlly_kusto::workspace_file::WorkspaceFile>,
 }
 
 /// What Import From Other Tools found: a secret-free preview to confirm, or
@@ -22,7 +24,7 @@ pub(super) struct PendingToolImport {
 /// importer, with the status line to show.
 #[cfg(not(target_arch = "wasm32"))]
 enum ToolImportResult {
-    Preview(PendingToolImport),
+    Preview(Box<PendingToolImport>),
     Imported(String),
 }
 
@@ -159,6 +161,7 @@ pub(super) fn classify_dropped_path(path: &std::path::Path) -> DroppedKind {
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("sql") || e.eq_ignore_ascii_case("tsql"))
+        || crate::sql_library_model::is_kql_file(path)
     {
         DroppedKind::Sql
     } else {
@@ -644,6 +647,25 @@ async fn collect_table_script(
         }
     };
     Ok(script)
+}
+
+/// What a reopened Kusto result says about itself: the connection it came
+/// from by name, and whether it holds every row.
+#[cfg(not(target_arch = "wasm32"))]
+fn kusto_bundle_banner(info: Option<&sqlly_kusto::result_bundle::BundleInfo>) -> Option<String> {
+    let info = info?;
+    let connection = info.connection.as_deref().unwrap_or("-");
+    Some(crate::localization::format(
+        if info.truncated {
+            "kusto_results.bundle.banner_first_rows"
+        } else {
+            "kusto_results.bundle.banner"
+        },
+        &[
+            ("connection", connection),
+            ("database", info.database.as_deref().unwrap_or("-")),
+        ],
+    ))
 }
 
 impl AppView {
@@ -1407,6 +1429,7 @@ impl AppView {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn connections_imported(&mut self, cx: &mut Context<Self>) {
         self.sidebar.update(cx, |s, cx| s.refresh_connections(cx));
+        self.follow_saved_models(cx);
         cx.notify();
     }
 
@@ -1612,15 +1635,7 @@ impl AppView {
                     crate::connection::ConnectionStore::global()
                         .list()
                         .iter()
-                        .map(|p| {
-                            sqlly_core::login_dedupe_key(
-                                p.database_type,
-                                &p.server,
-                                p.port,
-                                p.database.as_deref(),
-                                p.authentication.username(),
-                            )
-                        })
+                        .map(sqlly_core::tool_import::profile_login_dedupe_key)
                         .collect();
                 let (bundle, skipped) = sqlly_core::preview_to_bundle(&preview, &existing);
                 let has_ssh_handler = preview.connections.iter().any(|c| c.has_ssh_handler);
@@ -1630,7 +1645,7 @@ impl AppView {
                     .into_iter()
                     .filter(|note| bundle.profiles.iter().any(|p| p.name == note.name))
                     .collect();
-                Ok(ToolImportResult::Preview(PendingToolImport {
+                Ok(ToolImportResult::Preview(Box::new(PendingToolImport {
                     bundle,
                     skipped,
                     not_carried: preview.not_carried,
@@ -1638,13 +1653,14 @@ impl AppView {
                     has_ssh_handler,
                     kind,
                     had_password_in_source,
-                }))
+                    waiting_tabs: None,
+                })))
             })();
             let mut cx = async_cx.clone();
             weak_self
                 .update(&mut cx, |this, cx| match result {
                     Ok(ToolImportResult::Preview(pending)) => {
-                        this.pending_tool_import = Some(pending);
+                        this.pending_tool_import = Some(*pending);
                         cx.notify();
                     }
                     Ok(ToolImportResult::Imported(message)) => {
@@ -1779,12 +1795,21 @@ impl AppView {
                 ],
             ),
         );
+        if let Some(tabs) = pending.waiting_tabs {
+            self.open_waiting_tabs(tabs, cx);
+        }
         cx.notify();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn cancel_tool_import(&mut self, cx: &mut Context<Self>) {
-        self.pending_tool_import = None;
+        if let Some(tabs) = self
+            .pending_tool_import
+            .take()
+            .and_then(|pending| pending.waiting_tabs)
+        {
+            self.leave_tabs_closed(tabs.tabs.len());
+        }
         cx.notify();
     }
 
@@ -1895,7 +1920,9 @@ impl AppView {
                 | sqlly_core::ToolFileKind::DbGateEnv
                 | sqlly_core::ToolFileKind::ToadConnectionsXml
         );
-        let notes = if pending.kind == sqlly_core::ToolFileKind::KustoExplorerUserConnectionsXml {
+        let notes = if pending.waiting_tabs.is_some() {
+            crate::localization::text("workspace.file.import_notes")
+        } else if pending.kind == sqlly_core::ToolFileKind::KustoExplorerUserConnectionsXml {
             // Kusto.Explorer connections sign in with Microsoft Entra; any
             // application key or token in the source was left behind.
             crate::localization::text(if pending.had_password_in_source {
@@ -1916,6 +1943,15 @@ impl AppView {
                 },
             )
         };
+
+        // Said before the import, while it can still be left out.
+        let profiles: Vec<_> = pending
+            .bundle
+            .profiles
+            .iter()
+            .map(|profile| profile.into_profile())
+            .collect();
+        let readable = crate::connection::readable_password_warning(&profiles);
 
         Some(
             crate::dialog::Dialog::new("tool-import-dialog", |this: &mut Self| {
@@ -1940,6 +1976,14 @@ impl AppView {
                     )),
             )
             .child(div().flex().flex_col().children(rows))
+            .child(div().children(readable.map(|warning| {
+                div()
+                    .debug_selector(|| "import-readable-password".to_string())
+                    .whitespace_normal()
+                    .text_size(px(Theme::font_size()))
+                    .text_color(Theme::warning())
+                    .child(warning)
+            })))
             .child(
                 div()
                     .text_size(px(Theme::font_size()))
@@ -1963,7 +2007,14 @@ impl AppView {
             .map(|value| value.to_string_lossy().to_string())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "SQLLY Export".to_string());
-        self.new_tab(cx, Some("-- Read-only SQLLY export snapshot\n".to_string()));
+        // A saved Kusto result shows the query it came from. The tab has no
+        // connection, so nothing runs until the user picks one.
+        let kusto = snapshot.kusto.filter(|_| snapshot.source_engine.is_kql());
+        let text = match &kusto {
+            Some(info) if !info.query.trim().is_empty() => info.query.clone(),
+            _ => "-- Read-only SQLLY export snapshot\n".to_string(),
+        };
+        self.new_tab(cx, Some(text));
         let tab_index = self.active_tab;
         let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
@@ -1977,12 +2028,15 @@ impl AppView {
         let result_set = snapshot.result_set;
         tab.results.update(cx, |results, cx| {
             results.set_layout_scope(None);
+            results.set_restriction_source(None);
             results.set_source_db_type(snapshot.source_engine);
             results.set_historical_results(
-                crate::localization::format(
-                    "shell.files.readonly_export_context",
-                    &[("path", &path.display().to_string())],
-                ),
+                kusto_bundle_banner(kusto.as_ref()).unwrap_or_else(|| {
+                    crate::localization::format(
+                        "shell.files.readonly_export_context",
+                        &[("path", &path.display().to_string())],
+                    )
+                }),
                 vec![crate::query_version_history::SnapshotSet {
                     columns: result_set.columns,
                     rows: result_set.rows,
@@ -1990,9 +2044,15 @@ impl AppView {
                     masked: snapshot.masked,
                 }],
                 // Nothing in the file says which connection it was.
-                crate::results::ResultOrigin::default(),
+                crate::results::ResultOrigin {
+                    sql: kusto.as_ref().map(|info| info.query.clone()),
+                    ..Default::default()
+                },
                 cx,
             );
+            if let Some(chart) = kusto.and_then(|info| info.chart) {
+                results.restore_kusto_chart(chart, cx);
+            }
         });
         self.show_results();
         self.set_status(
@@ -2243,6 +2303,8 @@ impl AppView {
                 .extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("sql") || e.eq_ignore_ascii_case("tsql"));
+            #[cfg(not(target_arch = "wasm32"))]
+            let is_sql = is_sql || crate::sql_library_model::is_kql_file(&path);
             if !is_sql {
                 skipped += 1;
                 continue;
@@ -2741,6 +2803,9 @@ impl AppView {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if self.refuse_sql_tool_on_model(cx) {
+                return;
+            }
             if self.completion_snapshot.is_empty() {
                 self.set_status(
                     StatusLevel::Info,
@@ -3256,7 +3321,8 @@ impl AppView {
     #[cfg(not(target_arch = "wasm32"))]
     fn save_active_tab_to_library_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         use crate::sql_library_model::{
-            FRONT_MATTER_PREFIX, FrontMatter, render_front_matter, unique_file_name,
+            FRONT_MATTER_PREFIX, FrontMatter, KQL_FRONT_MATTER_PREFIX, render_front_matter,
+            unique_file_name_with,
         };
 
         let (editor_entity, tab_name) = {
@@ -3277,14 +3343,22 @@ impl AppView {
                 .as_ref()
                 .and_then(|p| p.database.clone()),
         };
+        let kql = self
+            .active_profile
+            .as_ref()
+            .is_some_and(|p| p.database_type.is_kql());
         if !text.starts_with(FRONT_MATTER_PREFIX)
-            && let Some(line) = render_front_matter(&fm)
+            && !text.starts_with(KQL_FRONT_MATTER_PREFIX)
+            && let Some(mut line) = render_front_matter(&fm)
         {
+            if kql {
+                line = line.replacen(FRONT_MATTER_PREFIX, KQL_FRONT_MATTER_PREFIX, 1);
+            }
             text = format!("{line}\n{text}");
             editor_entity.update(cx, |ed, cx| ed.set_text(text.clone(), cx));
         }
         let _ = std::fs::create_dir_all(&folder);
-        let path = unique_file_name(&folder, &tab_name);
+        let path = unique_file_name_with(&folder, &tab_name, if kql { "kql" } else { "sql" });
         match std::fs::write(&path, &text) {
             Ok(()) => {
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {

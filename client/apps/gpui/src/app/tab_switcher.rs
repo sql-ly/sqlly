@@ -226,11 +226,14 @@ impl AppView {
 
     /// The connection a tab runs against: its own target when set, otherwise
     /// the globally active connection it follows.
-    fn tab_profile(&self, tab: &QueryTab) -> Option<sqlly_core::ConnectionProfile> {
+    pub(super) fn tab_profile(&self, tab: &QueryTab) -> Option<sqlly_core::ConnectionProfile> {
         tab.connection_target
             .as_ref()
             .and_then(|t| crate::connection::ConnectionStore::global().get(t.profile_id))
-            .or_else(|| self.active_profile.clone())
+            .or_else(|| {
+                let active = self.active_profile.as_ref();
+                active.filter(|p| tab.may_be_on(p.id.0)).cloned()
+            })
     }
 
     pub(super) fn handle_next_editor_tab(

@@ -24,11 +24,11 @@ pub enum TokenKind {
     /// `project-away` and `mv-expand`, and `$left` / `$right`.
     Ident,
     /// `"…"`, `'…'`, verbatim `@"…"`, obfuscated `h"…"`, or multi-line
-    /// ```` ```…``` ````.
+    /// ```` ```…``` ```` (which takes the `h` and `@` prefixes too).
     String,
     /// Integer, real, hex or timespan literal (`7d`, `1.5h`, `10ms`).
     Number,
-    /// `// …` to end of line.
+    /// `// …` to the next [line break](is_line_break).
     Comment,
     Pipe,
     Semicolon,
@@ -79,28 +79,45 @@ const COMPOUND_WORDS: &[&str] = &[
     "top-hitters",
     "sample-distinct",
     "find-in",
+    "macro-expand",
+    "granny-asc",
+    "granny-desc",
     "in~",
 ];
 
+/// The service's own list, in its own spelling: with any other ending, digits
+/// and letters are a name (`5D`, `7us`).
 const TIMESPAN_SUFFIXES: &[&str] = &[
+    "nanoseconds",
+    "nanosecond",
+    "nanosec",
+    "nanos",
+    "nano",
     "microseconds",
     "microsecond",
+    "microsec",
+    "micros",
+    "micro",
     "milliseconds",
     "millisecond",
+    "millisec",
+    "millis",
+    "milli",
     "seconds",
     "second",
+    "sec",
     "minutes",
     "minute",
+    "min",
     "hours",
     "hour",
+    "hrs",
+    "hr",
     "days",
     "day",
     "ticks",
     "tick",
-    "micros",
-    "milli",
     "ms",
-    "us",
     "d",
     "h",
     "m",
@@ -146,6 +163,39 @@ fn is_ident_start(c: char) -> bool {
 
 fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+/// What the service ends a line at, and with it a `//` comment
+/// (<https://github.com/microsoft/Kusto-Query-Language/blob/master/grammar/KqlTokens.g4>).
+/// Every reader of KQL asks here: one that misses a line break takes the code
+/// after it for a comment. A quoted string ends only at `\r` and `\n`.
+pub fn is_line_break(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
+/// Length of the line `s` starts with, its line break left out.
+pub fn line_len(s: &str) -> usize {
+    s.find(is_line_break).unwrap_or(s.len())
+}
+
+/// The lines of `text` as the service counts them, each with its line break.
+pub fn lines_inclusive(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let len = line_len(rest);
+        let after = &rest[len..];
+        let own = if after.starts_with("\r\n") {
+            2
+        } else {
+            after.chars().next().map_or(0, char::len_utf8)
+        };
+        let (line, next) = rest.split_at(len + own);
+        rest = next;
+        Some(line)
+    })
 }
 
 /// Lex the whole input. Never fails: malformed input yields `Unknown` tokens
@@ -196,28 +246,9 @@ pub fn lex(src: &str) -> Vec<Token> {
             }
             TokenKind::Whitespace
         } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            i += 2;
-            if let Some(nl) = bytes[i..].iter().position(|&c| c == b'\n') {
-                i += nl;
-            } else {
-                i = bytes.len();
-            }
+            i += line_len(&src[i..]);
             TokenKind::Comment
-        } else if (b == b'`' && bytes.get(i..i + 3) == Some(b"```"))
-            || (b == b'~' && bytes.get(i..i + 3) == Some(b"~~~"))
-        {
-            let fence = &src[i..i + 3];
-            match src[i + 3..].find(fence) {
-                Some(rel) => {
-                    i += 3 + rel + 3;
-                    TokenKind::String
-                }
-                None => {
-                    i = bytes.len();
-                    TokenKind::Unknown
-                }
-            }
-        } else if matches!(b, b'"' | b'\'' | b'@' | b'h' | b'H')
+        } else if matches!(b, b'"' | b'\'' | b'@' | b'h' | b'H' | b'`' | b'~')
             && let Some(len) = string_literal_len(&src[i..])
         {
             match len {
@@ -230,6 +261,13 @@ pub fn lex(src: &str) -> Vec<Token> {
                     TokenKind::Unknown
                 }
             }
+        } else if let Some(len) = digit_name_len(&src[i..]) {
+            i += len;
+            TokenKind::Ident
+        } else if b == b'.' && digit_name_len(&src[i + 1..]).is_some() {
+            // `database('d').2024Sales`
+            i += 1;
+            TokenKind::Dot
         } else if b.is_ascii_digit() || (b == b'.' && next_is_digit(src, i + 1)) {
             i += number_len(&src[i..]);
             TokenKind::Number
@@ -406,20 +444,48 @@ fn next_is_digit(src: &str, i: usize) -> bool {
     src.as_bytes().get(i).is_some_and(u8::is_ascii_digit)
 }
 
+/// Length of a name that starts with digits (`2024Sales`) at the start of
+/// `s`. The service reads one where digits run into letters without being a
+/// number or a timespan.
+fn digit_name_len(s: &str) -> Option<usize> {
+    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+    let next = *s.as_bytes().get(digits)?;
+    if digits == 0 || !(next.is_ascii_alphabetic() || next == b'_') {
+        return None;
+    }
+    let number = number_len(s);
+    let bare_hex = number == 2 && matches!(next, b'x' | b'X') && s.starts_with('0');
+    (bare_hex || next_is_ident_char(s, number))
+        .then(|| s.find(|c: char| !is_ident_char(c)).unwrap_or(s.len()))
+}
+
 /// `Some(Ok(len))` for a terminated string literal at the start of `s`,
-/// `Some(Err(len))` for an unterminated one (runs to end of line), `None` when
-/// `s` does not start a string.
+/// `Some(Err(len))` for an unterminated one (a quoted one runs to the end of
+/// its line, a multi-line one to the end of `s`), `None` when `s` does not
+/// start a string.
 pub(crate) fn string_literal_len(s: &str) -> Option<Result<usize, usize>> {
     let b = s.as_bytes();
     let mut prefix = 0;
     let mut verbatim = false;
     // Obfuscated `h"…"` / `H'…'`, verbatim `@"…"`, and the combination `h@"…"`.
-    if matches!(b.first(), Some(b'h' | b'H')) && matches!(b.get(1), Some(b'"' | b'\'' | b'@')) {
+    if matches!(b.first(), Some(b'h' | b'H'))
+        && matches!(b.get(1), Some(b'"' | b'\'' | b'@' | b'`' | b'~'))
+    {
         prefix = 1;
     }
-    if b.get(prefix) == Some(&b'@') && matches!(b.get(prefix + 1), Some(b'"' | b'\'')) {
+    if b.get(prefix) == Some(&b'@') && matches!(b.get(prefix + 1), Some(b'"' | b'\'' | b'`' | b'~'))
+    {
         verbatim = true;
         prefix += 1;
+    }
+    for fence in ["```", "~~~"] {
+        if s[prefix..].starts_with(fence) {
+            let body = prefix + fence.len();
+            return Some(match s[body..].find(fence) {
+                Some(at) => Ok(body + at + fence.len()),
+                None => Err(s.len()),
+            });
+        }
     }
     let quote = *b.get(prefix)?;
     if quote != b'"' && quote != b'\'' {
@@ -428,7 +494,7 @@ pub(crate) fn string_literal_len(s: &str) -> Option<Result<usize, usize>> {
     let mut i = prefix + 1;
     while i < b.len() {
         let ch = b[i];
-        if ch == b'\n' {
+        if matches!(ch, b'\n' | b'\r') {
             return Some(Err(i));
         }
         if verbatim {
@@ -489,9 +555,7 @@ fn number_len(s: &str) -> usize {
     let rest = &s[i..];
     if rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
         for suffix in TIMESPAN_SUFFIXES {
-            if rest
-                .get(..suffix.len())
-                .is_some_and(|p| p.eq_ignore_ascii_case(suffix))
+            if rest.get(..suffix.len()).is_some_and(|p| p == *suffix)
                 && !next_is_ident_char(rest, suffix.len())
             {
                 return i + suffix.len();
@@ -604,6 +668,14 @@ mod tests {
     }
 
     #[test]
+    fn hyphenated_words_that_need_no_pipe_are_one_token() {
+        let k = kinds("macro-expand G as X (X.T | sort by a granny-asc, b granny-desc)");
+        for word in ["macro-expand", "granny-asc", "granny-desc"] {
+            assert!(k.contains(&(TokenKind::Ident, word)), "{word}");
+        }
+    }
+
+    #[test]
     fn invisible_characters_are_whitespace() {
         let k = kinds("\u{FEFF}\u{200B}.drop table T");
         assert_eq!(k[0], (TokenKind::Dot, "."));
@@ -626,8 +698,39 @@ mod tests {
         assert_eq!(kinds("10ms")[0], (TokenKind::Number, "10ms"));
         assert_eq!(kinds("0x1F")[0], (TokenKind::Number, "0x1F"));
         assert_eq!(kinds("1e5")[0], (TokenKind::Number, "1e5"));
-        // A trailing identifier is not a timespan suffix.
-        assert_eq!(kinds("5days_ago").len(), 2);
+        assert_eq!(kinds("5min")[0], (TokenKind::Number, "5min"));
+    }
+
+    #[test]
+    fn digits_that_run_into_letters_are_a_name() {
+        for name in ["2024Sales", "5days_ago", "5D", "1e5x", "0x", "7_"] {
+            assert_eq!(kinds(name), [(TokenKind::Ident, name)]);
+        }
+        let k = kinds("database('d').2024Sales | take 1");
+        assert_eq!(k[4], (TokenKind::Dot, "."));
+        assert_eq!(k[5], (TokenKind::Ident, "2024Sales"));
+        assert_eq!(kinds(".5")[0], (TokenKind::Number, ".5"));
+        assert_eq!(kinds(".5h")[0], (TokenKind::Number, ".5h"));
+    }
+
+    #[test]
+    fn a_comment_ends_at_every_line_break_of_the_service() {
+        for end in ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"] {
+            let src = format!("T // a{end}| take 1");
+            let k = kinds(&src);
+            assert_eq!(k[1], (TokenKind::Comment, "// a"), "{end:?}");
+            assert_eq!(k[2], (TokenKind::Pipe, "|"), "{end:?}");
+            let text = format!("a{end}{end}b{end}");
+            let lines: Vec<_> = lines_inclusive(&text).collect();
+            assert_eq!(lines, [format!("a{end}"), end.into(), format!("b{end}")]);
+        }
+    }
+
+    #[test]
+    fn a_quoted_string_ends_with_its_line_but_not_at_a_line_separator() {
+        assert_eq!(kinds("'a\u{2028}| b'")[0].0, TokenKind::String);
+        assert_eq!(kinds("'a\r| b'")[0], (TokenKind::Unknown, "'a"));
+        assert_eq!(kinds("@'a\r| b'")[0], (TokenKind::Unknown, "@'a"));
     }
 
     #[test]
@@ -636,6 +739,10 @@ mod tests {
         assert_eq!(kinds(r#"@'C:\path'"#)[0].0, TokenKind::String);
         assert_eq!(kinds(r#""esc\"aped""#)[0].0, TokenKind::String);
         assert_eq!(kinds("```multi\n|line```")[0].0, TokenKind::String);
+        for one in ["h```a\nb```", "@~~~a'b~~~", "H@```a```"] {
+            assert_eq!(kinds(one), [(TokenKind::String, one)]);
+        }
+        assert_eq!(kinds("h```open\nT").len(), 1);
         assert_eq!(kinds("\"open\nT")[0].0, TokenKind::Unknown);
     }
 

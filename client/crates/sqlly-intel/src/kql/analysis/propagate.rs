@@ -48,7 +48,9 @@ pub(super) fn table_scope(env: &Env<'_>, name: &str, source_expr: String) -> Opt
         };
     }
     let table = env.schema.table(name)?;
-    let exact = table.kind != KqlEntityKind::Function || !table.columns.is_empty();
+    // No columns means they are not loaded yet (a large schema arrives in
+    // parts) or not known (a function's output), never that there are none.
+    let exact = !table.columns.is_empty();
     Some(Scope {
         columns: Arc::new(
             table
@@ -127,7 +129,14 @@ pub(super) fn source_scope(env: &Env<'_>, first: usize, end: usize, nesting: usi
                 ..Scope::default()
             };
             let mut n = 0;
+            let origin = ColumnOrigin::Stage {
+                index: 0,
+                operator: "print".into(),
+            };
             for item in items(env, first + 1, end) {
+                if push_tuple(&item, &mut scope, &origin) {
+                    continue;
+                }
                 let ty = infer_type(env, item.expr.0, item.expr.1, &Scope::default());
                 let name = item.name.clone().unwrap_or_else(|| {
                     let name = format!("print_{n}");
@@ -137,10 +146,7 @@ pub(super) fn source_scope(env: &Env<'_>, first: usize, end: usize, nesting: usi
                 scope.push(ScopeColumn {
                     name,
                     ty,
-                    origin: ColumnOrigin::Stage {
-                        index: 0,
-                        operator: "print".into(),
-                    },
+                    origin: origin.clone(),
                 });
             }
             return scope;
@@ -221,10 +227,58 @@ pub(super) fn source_scope(env: &Env<'_>, first: usize, end: usize, nesting: usi
 #[derive(Debug, Clone)]
 pub struct Item {
     pub name: Option<String>,
+    /// The names of `(a, b) = expression`; empty for any other item.
+    pub tuple: Vec<String>,
     /// Token range of the name, when one is given.
     pub name_tokens: Option<(usize, usize)>,
     /// Token range of the expression.
     pub expr: (usize, usize),
+}
+
+/// The names of `(a, b) =` when that opens at `open`, and the index after
+/// the `=`.
+pub fn tuple_names(env: &Env<'_>, open: usize, end: usize) -> Option<(Vec<String>, usize)> {
+    if open >= end || !env.is(open, TokenKind::LParen) {
+        return None;
+    }
+    let mut names = Vec::new();
+    let mut i = open + 1;
+    loop {
+        let (name, next) = env.name_at(i, end)?;
+        names.push(name);
+        if env.is(next, TokenKind::Comma) {
+            i = next + 1;
+            continue;
+        }
+        return (next + 1 < end && env.is(next, TokenKind::RParen) && env.is_op(next + 1, "="))
+            .then_some((names, next + 2));
+    }
+}
+
+/// Adds the columns of `(a, b) = expression`, if `item` is one. The
+/// expression may return more columns than it has names.
+fn push_tuple(item: &Item, out: &mut Scope, origin: &ColumnOrigin) -> bool {
+    for name in &item.tuple {
+        out.push(ScopeColumn {
+            name: name.clone(),
+            ty: KqlType::Unknown,
+            origin: origin.clone(),
+        });
+        out.exact = false;
+    }
+    !item.tuple.is_empty()
+}
+
+/// Whether the automatic name of the expression `[s, e)` is certain to be
+/// `ColumnN`. The service names some calls after the column inside them:
+/// `tostring(d.x)` becomes `d_x`.
+fn numbered_name(env: &Env<'_>, s: usize, e: usize) -> bool {
+    !(s..e).any(|i| {
+        matches!(
+            env.toks[i].kind,
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace | TokenKind::Dot
+        )
+    })
 }
 
 /// Splits `[first, end)` at depth-0 commas into items.
@@ -242,16 +296,18 @@ pub fn items(env: &Env<'_>, first: usize, end: usize) -> Vec<Item> {
         {
             out.push(Item {
                 name: Some(name),
+                tuple: Vec::new(),
                 name_tokens: Some((b, next)),
                 expr: (next + 1, e),
             });
             return;
         }
-        // `(a, b) = expr` tuple naming: the expression's own names win.
+        let (tuple, expr) = tuple_names(env, b, e).unwrap_or((Vec::new(), b));
         out.push(Item {
             name: None,
+            tuple,
             name_tokens: None,
-            expr: (b, e),
+            expr: (expr, e),
         });
     };
     for i in first..end {
@@ -352,6 +408,9 @@ pub fn stage_output(env: &Env<'_>, stage: &StageSpan, input: &Scope, nesting: us
             out.columns = Arc::default();
             let mut n = 1;
             for item in items(env, first, end) {
+                if push_tuple(&item, &mut out, &origin) {
+                    continue;
+                }
                 if let Some(name) = item.name.clone() {
                     let ty = infer_type(env, item.expr.0, item.expr.1, input);
                     out.push(ScopeColumn {
@@ -365,7 +424,9 @@ pub fn stage_output(env: &Env<'_>, stage: &StageSpan, input: &Scope, nesting: us
                     // `project` takes no wildcards (those are for
                     // project-away / -keep / -reorder): `Width * Height`
                     // here is arithmetic and gets an automatic name.
-                    let name = auto_name(env, item.expr.0, item.expr.1).unwrap_or_else(|| {
+                    let auto = auto_name(env, item.expr.0, item.expr.1);
+                    out.exact &= auto.is_some() || numbered_name(env, item.expr.0, item.expr.1);
+                    let name = auto.unwrap_or_else(|| {
                         let name = format!("Column{n}");
                         n += 1;
                         name
@@ -441,6 +502,8 @@ pub fn stage_output(env: &Env<'_>, stage: &StageSpan, input: &Scope, nesting: us
                         ty,
                         origin: origin.clone(),
                     });
+                } else {
+                    out.exact = false;
                 }
             }
         }
@@ -482,6 +545,9 @@ pub fn stage_output(env: &Env<'_>, stage: &StageSpan, input: &Scope, nesting: us
                     let mut col = col.clone();
                     col.ty = ty;
                     out.push(col);
+                } else {
+                    // `mv-expand d.items` adds a column named after the path.
+                    out.exact = false;
                 }
             }
             if let Some((_, idx)) = params.iter().find(|(k, _)| k == "with_itemindex") {
@@ -542,6 +608,9 @@ pub(super) fn extend_items(
 ) {
     let mut n = 1;
     for item in items(env, first, end) {
+        if push_tuple(&item, out, origin) {
+            continue;
+        }
         // Earlier items of the same stage are in scope for later ones.
         let ty = infer_type(env, item.expr.0, item.expr.1, out);
         let name = match item.name.clone() {
@@ -549,6 +618,7 @@ pub(super) fn extend_items(
             None => match auto_name(env, item.expr.0, item.expr.1) {
                 Some(name) => name,
                 None => {
+                    out.exact &= numbered_name(env, item.expr.0, item.expr.1);
                     while input.column(&format!("Column{n}")).is_some() {
                         n += 1;
                     }
@@ -719,6 +789,9 @@ pub(super) fn group_column(
     out: &mut Scope,
     n: &mut usize,
 ) {
+    if push_tuple(item, out, origin) {
+        return;
+    }
     let (s, e) = item.expr;
     let ty = infer_type(env, s, e, input);
     if let Some(name) = item.name.clone() {
@@ -747,7 +820,9 @@ pub(super) fn group_column(
         });
         return;
     }
-    let name = auto_name(env, s, e).unwrap_or_else(|| {
+    let auto = auto_name(env, s, e);
+    out.exact &= auto.is_some() || numbered_name(env, s, e);
+    let name = auto.unwrap_or_else(|| {
         let name = format!("Column{n}");
         *n += 1;
         name
@@ -766,6 +841,9 @@ pub(super) fn aggregate_columns(
     origin: &ColumnOrigin,
     out: &mut Scope,
 ) {
+    if push_tuple(item, out, origin) {
+        return;
+    }
     let (s, e) = item.expr;
     let ty = infer_type(env, s, e, input);
     if let Some(name) = item.name.clone() {
@@ -774,6 +852,15 @@ pub(super) fn aggregate_columns(
             ty,
             origin: origin.clone(),
         });
+        // One name for a call that returns several columns: the others keep
+        // the names the service gives them.
+        let several = ["arg_max", "arg_min", "take_any", "any", "percentiles"]
+            .iter()
+            .any(|f| env.is_word(s, f))
+            && env.is(s + 1, TokenKind::LParen);
+        if several && items(env, s + 2, env.matching_close(s + 1, e)).len() > 1 {
+            out.exact = false;
+        }
         return;
     }
     let Some((f, next)) = env.name_at(s, e) else {
@@ -785,6 +872,10 @@ pub(super) fn aggregate_columns(
         return;
     }
     let close = env.matching_close(next, e);
+    // `sum(a) / count()` is no longer named after its function.
+    if close + 1 < e {
+        out.exact = false;
+    }
     let args = items(env, next + 1, close);
     let arg_col = |k: usize| -> Option<String> {
         args.get(k).and_then(|a| {
@@ -833,6 +924,7 @@ pub(super) fn aggregate_columns(
             }
         }
         "percentile" | "percentiles" | "percentilew" | "percentilesw" => {
+            out.exact &= arg_col(0).is_some();
             let col = arg_col(0).unwrap_or_default();
             let skip = if lower.ends_with('w') { 2 } else { 1 };
             let col_ty = input.column(&col).map_or(KqlType::Unknown, |c| c.ty);
@@ -850,6 +942,15 @@ pub(super) fn aggregate_columns(
                 "take_anyif" => "anyif",
                 other => other,
             };
+            // `dcount(tostring(d.x))` is named after `x`.
+            if !lower.starts_with("countif")
+                && arg_col(0).is_none()
+                && args
+                    .first()
+                    .is_some_and(|a| !numbered_name(env, a.expr.0, a.expr.1))
+            {
+                out.exact = false;
+            }
             let name = match arg_col(0) {
                 Some(col) if !matches!(lower.as_str(), "countif") => format!("{base}_{col}"),
                 _ => format!("{base}_"),
@@ -888,6 +989,7 @@ pub(super) fn make_series_output(
         }
         let trimmed = Item {
             name: item.name.clone(),
+            tuple: item.tuple.clone(),
             name_tokens: item.name_tokens,
             expr: (s, e),
         };
@@ -1024,8 +1126,12 @@ pub(super) fn union_output(
         legs += 1;
         out.exact &= leg.exact;
         for c in leg.columns.iter() {
-            if out.column(&c.name).is_none() {
-                out.columns_mut().push(c.clone());
+            match out.column(&c.name).map(|same| same.ty) {
+                None => out.columns_mut().push(c.clone()),
+                // Two types under one name become two columns, `a_long` and
+                // `a_string`.
+                Some(ty) if ty != c.ty || ty == KqlType::Unknown => out.exact = false,
+                Some(_) => {}
             }
         }
     }

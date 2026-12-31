@@ -163,6 +163,7 @@ pub fn register_keybindings(cx: &mut App) {
 
 mod bars;
 mod date_helper;
+pub(crate) mod dax;
 #[cfg(test)]
 mod dbt_tests;
 mod dialogs;
@@ -170,6 +171,7 @@ mod drag_select;
 #[cfg(test)]
 mod drag_select_tests;
 mod element;
+pub(crate) mod fabric_lint;
 mod format_decline;
 pub(crate) mod group_by_lint;
 mod identity_lint;
@@ -177,6 +179,7 @@ mod info_cards;
 mod input;
 mod insert_hints;
 pub(crate) mod kql;
+mod kql_symbols;
 mod markdown;
 mod markdown_syntax;
 pub(crate) mod oracle_lint;
@@ -194,6 +197,8 @@ pub mod statements;
 mod tests;
 mod text;
 mod types;
+#[cfg(test)]
+mod typing_tests;
 mod vim;
 
 pub use element::EditorElement;
@@ -432,6 +437,7 @@ pub struct SqlEditor {
     redis_completion: std::sync::Arc<crate::app::RedisCompletionContext>,
     /// Kusto tabs: schema, cluster and sampled values (see `kql`).
     kql: kql::KqlEditorState,
+    dax: dax::DaxEditorState,
     /// Where the last Redis completion ran, so a late lookup answer only
     /// refreshes a popup under the same caret.
     redis_completion_cursor: Option<usize>,
@@ -451,6 +457,8 @@ pub struct SqlEditor {
     /// The connection's property graphs, for graph IntelliSense, lint and
     /// snippets (`crate::graph::editor_intel`).
     graph_context: std::sync::Arc<crate::graph::editor_intel::GraphEditorContext>,
+    /// The Fabric item the connection talks to, when it is one.
+    fabric: Option<std::sync::Arc<crate::app::FabricConnection>>,
     /// Graph highlight overlay for the current content revision.
     graph_highlight_cache: crate::graph::highlight::GraphHighlightCache,
     completion_rules: std::sync::Arc<IntelliSenseRuleConfig>,
@@ -833,6 +841,8 @@ type GraphLintInput = (
     usize,
 );
 
+type FabricLintTarget = Option<std::sync::Arc<crate::app::FabricConnection>>;
+
 /// What the debounced lint pass computes for a buffer: SQL INSERT hints and
 /// lints, or the Redis command checks.
 enum LintWork {
@@ -845,7 +855,8 @@ enum LintWork {
             std::sync::Arc<sqlly_lang::sqlmodel::ModelSnapshot>,
             bool,
             GraphLintInput,
-            // Only the Oracle checks are wanted.
+            FabricLintTarget,
+            // Only the Oracle or Fabric checks are wanted.
             bool,
         ),
     ),
@@ -863,11 +874,12 @@ struct RedisLintWork {
 
 /// The lint half of a finished pass.
 enum Lints {
-    /// Finished diagnostics, and the Oracle findings still to be worded on
-    /// the main thread.
+    /// Finished diagnostics, and the Oracle and Fabric findings still to be
+    /// worded on the main thread.
     Sql(
         Vec<ValidationDiagnostic>,
         Vec<sqlly_intel::oracle::lint::OracleLintDiagnostic>,
+        Vec<sqlly_intel::fabric_tsql::FabricTsqlDiagnostic>,
     ),
     Redis(
         u64,
@@ -944,11 +956,13 @@ impl SqlEditor {
             completion_procedures: std::sync::Arc::new(Vec::new()),
             redis_completion: std::sync::Arc::new(crate::app::RedisCompletionContext::default()),
             kql: kql::KqlEditorState::default(),
+            dax: dax::DaxEditorState::default(),
             redis_completion_cursor: None,
             redis_lookup_dismissed: false,
             redis_lints: std::rc::Rc::new((0, Vec::new(), Vec::new())),
             redis_lint_caret_line: None,
             graph_context: crate::graph::editor_intel::empty_context(),
+            fabric: None,
             graph_highlight_cache: std::cell::RefCell::new(None),
             completion_rules: std::sync::Arc::new(IntelliSenseRuleConfig::default()),
             accept_history: std::sync::Arc::default(),
@@ -2266,6 +2280,29 @@ impl SqlEditor {
         });
     }
 
+    /// Say which Fabric item the connection talks to; completion, hover and
+    /// the live checks follow it.
+    pub(crate) fn set_fabric(
+        &mut self,
+        fabric: Option<std::sync::Arc<crate::app::FabricConnection>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.fabric == fabric {
+            return;
+        }
+        self.fabric = fabric.clone();
+        self.schedule_insert_hints(cx);
+        self.forward_to_shared_view(cx, move |view, cx| view.set_fabric(fabric, cx));
+    }
+
+    pub(crate) fn fabric(&self) -> Option<std::sync::Arc<crate::app::FabricConnection>> {
+        self.fabric.clone()
+    }
+
+    fn fabric_surface(&self) -> Option<sqlly_intel::fabric_tsql::FabricSurface> {
+        self.fabric.as_ref().map(|f| f.context.surface)
+    }
+
     /// Graph syntax overlay spans for the current content, rebuilt at most
     /// once per edit.
     pub(super) fn graph_highlights(
@@ -2481,6 +2518,9 @@ impl SqlEditor {
         if self.database_type.is_kql() {
             return self.kql_hover_at(offset);
         }
+        if self.database_type.is_dax() {
+            return self.dax_hover_at(offset);
+        }
         if self.is_markdown() {
             // Markdown cards are about notebook values only, never SQL.
             return self.markdown_hover(offset);
@@ -2511,6 +2551,9 @@ impl SqlEditor {
             database,
         )
         .or_else(|| {
+            sqlly_intel::fabric_tsql::fabric_hover_at(self.fabric_surface()?, stmt, rel_offset)
+        })
+        .or_else(|| {
             sqlly_intel::intellisense::builtin_hover_for(self.database_type, stmt, rel_offset)
         })
         .map(|(info, (start, end))| (info, (start + base, end + base)))
@@ -2529,6 +2572,8 @@ impl SqlEditor {
             self.apply_redis_lints(cx);
         } else if self.database_type.is_kql() {
             self.apply_kql_lints(cx);
+        } else if self.database_type.is_dax() {
+            self.apply_dax_lints(cx);
         }
     }
 
@@ -2570,8 +2615,13 @@ impl SqlEditor {
             }
             return;
         }
-        if self.database_type.is_kql() {
-            let next = match self.kql_signature_help() {
+        if self.database_type.is_kql() || self.database_type.is_dax() {
+            let help = if self.database_type.is_dax() {
+                self.dax_signature_help()
+            } else {
+                self.kql_signature_help()
+            };
+            let next = match help {
                 Some(help) if Some(help.open_paren) == self.signature_dismissed_at_paren => None,
                 Some(help) => {
                     self.signature_dismissed_at_paren = None;
@@ -2597,6 +2647,13 @@ impl SqlEditor {
             rel_cursor,
             &self.routine_signatures,
         )
+        .or_else(|| {
+            sqlly_intel::fabric_tsql::fabric_signature_help(
+                self.fabric_surface()?,
+                stmt,
+                rel_cursor,
+            )
+        })
         .map(|mut help| {
             help.open_paren += base;
             help
@@ -2696,6 +2753,10 @@ impl SqlEditor {
             self.trigger_kql_completions(trigger, manual, cx);
             return;
         }
+        if self.database_type.is_dax() {
+            self.trigger_dax_completions(trigger, manual, cx);
+            return;
+        }
         if self.is_markdown() {
             // Markdown help only; the SQL engine never sees a Markdown cell.
             let items = self.markdown_completions(manual).unwrap_or(
@@ -2765,6 +2826,7 @@ impl SqlEditor {
             let schema_snapshot = self.schema_snapshot.clone();
             let database_type = self.database_type;
             let graph_context = self.graph_context.clone();
+            let fabric = self.fabric_surface();
             let generation = self.completion_generation;
             let weak_self = cx.weak_entity();
             let async_cx = cx.to_async();
@@ -2795,6 +2857,7 @@ impl SqlEditor {
                             &req,
                             RankingHints {
                                 accept_history: history.as_deref(),
+                                fabric,
                             },
                         )
                     })
@@ -3005,16 +3068,17 @@ impl SqlEditor {
             // Everything a Markdown cell offers is written as offered.
             let notebook_item = self.is_markdown() || self.notebook_completions().is_some();
             let directive = self.directive_completions().is_some() || notebook_item;
-            let insert_text = if directive || self.database_type.is_kql() {
-                item.insert_text.clone()
-            } else {
-                accepted_completion_insert_text(
-                    &item,
-                    &self.editor_prefs,
-                    &self.content,
-                    self.cursor,
-                )
-            };
+            let insert_text =
+                if directive || self.database_type.is_kql() || self.database_type.is_dax() {
+                    item.insert_text.clone()
+                } else {
+                    accepted_completion_insert_text(
+                        &item,
+                        &self.editor_prefs,
+                        &self.content,
+                        self.cursor,
+                    )
+                };
             // Prefer per-item replace_span, then response-level
             // completion_replace_start, then fall back to word_start_before_cursor.
             let primary_replace_start = item
@@ -3104,7 +3168,8 @@ impl SqlEditor {
                         label: item.label.clone(),
                     });
                 }
-            } else if !multi_cursor && !self.database_type.is_kql() {
+            } else if !multi_cursor && !self.database_type.is_kql() && !self.database_type.is_dax()
+            {
                 self.suggest_table_alias_after_completion(
                     &item,
                     &sql_before_accept,
@@ -3126,6 +3191,7 @@ impl SqlEditor {
     ) -> String {
         if self.database_type.is_command_engine()
             || self.database_type.is_kql()
+            || self.database_type.is_dax()
             || self.is_markdown()
         {
             return insert;
@@ -3656,6 +3722,11 @@ impl SqlEditor {
                         editor.run_kql_lints(cx);
                         return None;
                     }
+                    if editor.database_type.is_dax() {
+                        editor.insert_hints_revision = Some(editor.content_revision);
+                        editor.run_dax_lints(cx);
+                        return None;
+                    }
                     if editor.database_type.is_command_engine() {
                         // Every line is checked, the caret's included:
                         // `apply_redis_lints` spares the caret's line, so
@@ -3670,12 +3741,17 @@ impl SqlEditor {
                     }
                     // Graph syntax (cached per edit by the highlighter).
                     let graph_text = !editor.graph_highlights().is_empty();
-                    // Oracle's own checks apply to any script; the rest of
+                    // Oracle's and Fabric's checks apply to any script; the rest of
                     // the pass has nothing to say about one without either.
-                    let oracle_only =
+                    let dialect_only =
                         !insert_hints::may_contain_insert(&editor.content) && !graph_text;
-                    if oracle_only
+                    if dialect_only
                         && editor.database_type != sqlly_lang::sqlmodel::DatabaseType::Oracle
+                        && !fabric_lint::wants_fabric_lint(
+                            &editor.content,
+                            editor.database_type,
+                            editor.fabric.as_deref(),
+                        )
                     {
                         let had = !editor.insert_hints.is_empty();
                         editor.insert_hints = std::rc::Rc::new(Vec::new());
@@ -3699,7 +3775,8 @@ impl SqlEditor {
                             editor.graph_context.clone(),
                             editor.cursor,
                         ),
-                        oracle_only,
+                        editor.fabric.clone(),
+                        dialect_only,
                     )))
                 })
                 .ok()
@@ -3717,14 +3794,21 @@ impl SqlEditor {
                         snapshot,
                         hints_enabled,
                         (database_type, graph_context, caret),
-                        oracle_only,
+                        fabric,
+                        dialect_only,
                     ) = work;
-                    let (hints, lints, oracle) = async_cx
+                    let (hints, lints, oracle, fabric) = async_cx
                         .background_executor()
                         .spawn(async move {
                             let oracle = oracle_lint::oracle_findings(&content, database_type);
-                            if oracle_only {
-                                return (Vec::new(), Vec::new(), oracle);
+                            let fabric = fabric_lint::fabric_findings(
+                                &content,
+                                database_type,
+                                fabric.as_deref(),
+                                &catalog,
+                            );
+                            if dialect_only {
+                                return (Vec::new(), Vec::new(), oracle, fabric);
                             }
                             // Graph grammar errors and pattern lint.
                             let graph_lints = crate::graph::editor_intel::diagnostics(
@@ -3759,10 +3843,10 @@ impl SqlEditor {
                                 !sqlserver_lints.iter().any(|s| diagnostics_overlap(d, s))
                             }));
                             lints.extend(sqlserver_lints);
-                            (hints, lints, oracle)
+                            (hints, lints, oracle, fabric)
                         })
                         .await;
-                    ((hints, Lints::Sql(lints, oracle)), revision)
+                    ((hints, Lints::Sql(lints, oracle, fabric)), revision)
                 }
                 LintWork::Redis(work) => {
                     async_cx
@@ -3812,7 +3896,8 @@ impl SqlEditor {
                     editor.insert_hints = std::rc::Rc::new(hints);
                     editor.insert_hints_version = editor.insert_hints_version.wrapping_add(1);
                     match lints {
-                        Lints::Sql(mut lints, oracle) => {
+                        Lints::Sql(mut lints, oracle, fabric) => {
+                            lints.extend(fabric_lint::fabric_lint_diagnostics(fabric));
                             // The same revision, so the offsets fit.
                             lints.extend(oracle_lint::oracle_lint_diagnostics(
                                 &editor.content,
@@ -5124,6 +5209,8 @@ impl SqlEditor {
             self.markdown_line_states()
         } else if self.database_type.is_kql() {
             kql::line_states(&self.content)
+        } else if self.database_type.is_dax() {
+            dax::line_states(&self.content)
         } else {
             crate::sql_syntax::comment_states(dialect, &self.content)
         });
@@ -5179,6 +5266,8 @@ impl SqlEditor {
         } else if database_type.is_kql() {
             // Kusto runs blank-line separated query blocks.
             kql::statement_spans(content)
+        } else if database_type.is_dax() {
+            dax::statement_spans(content)
         } else {
             statements::statement_spans_for(content, database_type.family())
         }
@@ -6778,6 +6867,9 @@ impl SqlEditor {
                 Self::redis_spans(line, vocabulary, bold),
             );
         }
+        if database_type.is_dax() {
+            return Self::runs_from_spans(line, base_font, dax::spans(line, entry, bold));
+        }
         if kql {
             return Self::runs_from_spans(line, base_font, kql::spans(line, entry, bold));
         }
@@ -7161,6 +7253,8 @@ impl SqlEditor {
             }
             let (text, status) = self.maybe_format_pasted(text);
             self.replace_selection_with_options(&text, false, cx);
+            // The call the caret was in may be gone.
+            self.refresh_signature_help(cx);
             if let Some((level, message)) = status {
                 cx.emit(SqlEditorEvent::Status { level, message });
             }
@@ -7185,6 +7279,7 @@ impl SqlEditor {
         if self.completions_suppressed
             || self.database_type.is_command_engine()
             || self.database_type.is_kql()
+            || self.database_type.is_dax()
             || self.is_markdown()
             || text.len() > FORMAT_ON_PASTE_MAX_BYTES
             || !looks_like_statement(&text)
@@ -7394,6 +7489,7 @@ impl SqlEditor {
                 .is_some_and(|v| v.mode != VimMode::Normal || v.has_pending())
             || self.snippet_session.is_some()
             || self.goto_line_bar.as_ref().is_some_and(|bar| bar.visible)
+            || self.kql.rename.is_some()
             || self.formatter_picker.is_some()
             || self.format_dialog.is_some()
             || self.convert_dialog.is_some()
@@ -7446,6 +7542,9 @@ impl SqlEditor {
         if self.snippet_session.is_some() {
             self.end_snippet_session();
             cx.notify();
+            return;
+        }
+        if self.close_kql_rename(cx) {
             return;
         }
         if self.goto_line_bar.as_ref().is_some_and(|bar| bar.visible) {
@@ -8033,6 +8132,7 @@ impl SqlEditor {
     /// warning already underlined there.
     fn context_actions_at(&self, offset: usize) -> Vec<EditorContextAction> {
         let mut actions = self.kql_error_fix_actions(offset);
+        actions.extend(self.kql_code_actions(offset));
         if let Some(fix) = identity_lint::identity_insert_fix_at(
             &self.content,
             self.database_type.family(),
@@ -8130,7 +8230,7 @@ impl SqlEditor {
         // editing commands every text editor has (the quick-fix menu that
         // shares this builder does not).
         let standard = if with_automagic {
-            self.standard_context_items()
+            self.with_kql_items(self.standard_context_items())
         } else {
             Vec::new()
         };
@@ -8218,7 +8318,9 @@ impl SqlEditor {
         let has_text = !self.content.is_empty();
         let sql_engine = !self.database_type.is_command_engine()
             && !self.database_type.is_kql()
+            && !self.database_type.is_dax()
             && !self.is_markdown();
+        let formattable = sql_engine || self.database_type.is_kql() || self.database_type.is_dax();
         let runnable = !self.is_markdown();
         let cmd = |label: &'static str, enabled: bool, run: ContextCommand| Command {
             label,
@@ -8323,13 +8425,13 @@ impl SqlEditor {
                 items: vec![
                     act(
                         "Format Document",
-                        sql_engine || self.database_type.is_kql(),
+                        formattable,
                         Box::new(FormatDocument),
                         |e, _w, cx| e.format_sql_document(cx),
                     ),
                     act(
                         "Format Selection",
-                        (sql_engine || self.database_type.is_kql()) && has_selection,
+                        formattable && has_selection,
                         Box::new(FormatSql),
                         |e, _w, cx| e.format_sql_buffer(cx),
                     ),
@@ -8484,6 +8586,8 @@ impl SqlEditor {
         if self.database_type.is_kql() {
             let (masked, revealed) = self.kql_feedback_contexts();
             snapshot.set_kql(masked, revealed);
+        } else {
+            snapshot.set_engine(self.database_type);
         }
         cx.emit(SqlEditorEvent::FeedbackRequested {
             snapshot: Box::new(snapshot),
@@ -8519,6 +8623,7 @@ impl SqlEditor {
     pub fn minify_sql_buffer(&mut self, cx: &mut Context<Self>) {
         if self.database_type.is_command_engine()
             || self.database_type.is_kql()
+            || self.database_type.is_dax()
             || self.is_markdown()
         {
             return;
@@ -8559,6 +8664,7 @@ impl SqlEditor {
     fn format_as_you_go(&mut self, cx: &mut Context<Self>) -> bool {
         if self.database_type.is_command_engine()
             || self.database_type.is_kql()
+            || self.database_type.is_dax()
             || self.is_markdown()
             || self.has_selection()
             || !self.extra_cursors.is_empty()
@@ -8668,6 +8774,10 @@ impl SqlEditor {
             self.format_kql_range(range, trigger, cx);
             return None;
         }
+        if self.database_type.is_dax() {
+            self.format_dax_range(range, trigger, cx);
+            return None;
+        }
         // The SQL formatter would mangle Redis command lines and Markdown.
         if self.database_type.is_command_engine() || self.is_markdown() {
             return None;
@@ -8720,6 +8830,10 @@ impl SqlEditor {
         if self.database_type.is_kql() {
             // KQL samples values itself when the caret is in a value slot.
             self.trigger_kql_completions(IntelliSenseTriggerKind::ManualValueLookup, true, cx);
+            return;
+        }
+        if self.database_type.is_dax() {
+            self.trigger_dax_completions(IntelliSenseTriggerKind::ManualValueLookup, true, cx);
             return;
         }
         let Some(intellisense) = self.services.as_ref().map(|s| s.intellisense.clone()) else {
@@ -9658,6 +9772,7 @@ impl SqlEditor {
             EditorContextAction::GraphConvert { sql, .. } => {
                 self.replace_text_with_history(sql, cx);
             }
+            EditorContextAction::KqlGoTo { offset, .. } => self.go_to_offset(offset, cx),
             EditorContextAction::GraphConvertNewTab { sql, .. } => {
                 cx.emit(SqlEditorEvent::OpenInNewTab { sql });
             }
@@ -9892,6 +10007,9 @@ impl SqlEditor {
             && let Some(offset) = self.byte_offset_for_position(event.position)
         {
             self.end_drag(cx);
+            if self.kql_go_to_local_definition(offset, cx) {
+                return;
+            }
             cx.emit(SqlEditorEvent::DdlNavigationRequested {
                 offset,
                 sql: self.content.clone(),

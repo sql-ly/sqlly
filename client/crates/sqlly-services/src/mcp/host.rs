@@ -215,6 +215,17 @@ mod imp {
         pub notes: Vec<String>,
     }
 
+    /// Masked rows, and what the server said about the run.
+    #[derive(Debug, Clone, Default)]
+    pub(in crate::mcp) struct CollectedRows {
+        pub columns: Vec<String>,
+        pub rows: Vec<Vec<String>>,
+        pub more: bool,
+        /// Missing when reading stopped at the row limit.
+        pub statistics: Option<ServerStatistics>,
+        pub messages: Vec<String>,
+    }
+
     impl Table {
         pub fn number(&self, row: usize, column: usize) -> Option<f64> {
             self.rows.get(row)?.get(column)?.parse().ok()
@@ -409,6 +420,9 @@ mod imp {
             profile: &ConnectionProfile,
             table: &str,
         ) -> Result<(), String> {
+            if profile.database_type.is_kql() {
+                return Box::pin(self.check_kusto_table(tp, profile, table)).await;
+            }
             self.lists.check_table(tp, profile, table).await
         }
 
@@ -419,6 +433,14 @@ mod imp {
             profile: &ConnectionProfile,
             sql: &str,
         ) -> Result<(), String> {
+            if profile.database_type.is_kql() {
+                // The tables of KQL are found with the server's own catalog.
+                let session = Session {
+                    tables: tp.clone(),
+                    ..self.session_for(profile, false)
+                };
+                return Box::pin(self.check_kusto_rules(&session, sql)).await;
+            }
             self.lists.check_sql(tp, profile, sql).await
         }
 
@@ -942,15 +964,12 @@ mod imp {
                         "refused: get_sample_rows is only supported on SQL connections".into(),
                     );
                 }
-                let tp = self.table_rules(&policy, &profile);
+                let tp = self.readable_tables(&profile).await?;
                 self.check_table_allowed(&tp, &profile, table).await?;
-                let sql = if profile.database_type.is_kql() {
-                    let kql = build_sample_rows_kql(profile.database.as_deref(), table, row_limit)?;
-                    self.check_sql_tables_allowed(&tp, &profile, &kql).await?;
-                    kql
-                } else {
-                    build_sample_rows_sql(profile.database_type, table, row_limit)?
-                };
+                let sql = build_sample_rows_sql(profile.database_type, table, row_limit)?;
+                if profile.database_type.is_kql() || profile.database_type.is_dax() {
+                    self.check_sql_tables_allowed(&tp, &profile, &sql).await?;
+                }
                 let (columns, mut rows, more) = self
                     .collect_readonly_rows(&profile, &sql, row_limit)
                     .await?;
@@ -1004,6 +1023,9 @@ mod imp {
                         self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
                     if profile.database_type.is_command_engine() {
                         return Err("refused: explain_query is not supported on this engine".into());
+                    }
+                    if profile.database_type.is_kql() {
+                        return Err("refused: use kusto_explain on a Kusto connection".into());
                     }
                     let tp = self.table_rules(&policy, &profile);
                     self.check_sql_tables_allowed(&tp, &profile, sql).await?;
@@ -1128,7 +1150,11 @@ mod imp {
                                 .into(),
                         );
                     }
-                    let tp = self.table_rules(&policy, &profile);
+                    if profile.database_type == DatabaseType::Kusto {
+                        return Err("refused: search_across_tables writes SQL; on Azure Data Explorer (Kusto) use kusto_query, with `where * has \"text\"` on one table at a time".into());
+                    }
+                    refuse_on_a_model("search_across_tables", &profile)?;
+                    let tp = self.readable_tables(&profile).await?;
                     let pii_policy = self.effective_pii_policy(&policy, bg.is_some());
                     if self.rules.tenant_scope(&profile.server, &db).fail_closed {
                         return Err(
@@ -1177,12 +1203,25 @@ mod imp {
                     });
 
                     let may_read = |schema: Option<&str>, table: &str| tp.allows_table(schema, table);
+                    let may_search = |column: &crate::metadata::BulkColumnRow| {
+                        !crate::mcp::rules::column_in_schema_is_masked(
+                            &masking,
+                            &profile,
+                            &column.schema,
+                            &column.object,
+                            &column.column,
+                        )
+                    };
+                    let scope = crate::database_search::SearchScope {
+                        may_read: &may_read,
+                        may_search: &may_search,
+                    };
                     let search_future = crate::database_search::run_search_in(
                         &self.services,
                         &profile,
                         &db,
                         &options,
-                        &may_read,
+                        &scope,
                         progress_tx,
                         cancel,
                     );
@@ -1223,15 +1262,6 @@ mod imp {
                         .hits
                         .into_iter()
                         .filter(|hit| tp.allows_table(Some(&hit.schema), &hit.table))
-                        // A match in a masked column would reveal its value.
-                        .filter(|hit| {
-                            !crate::mcp::rules::column_is_masked(
-                                &masking,
-                                &profile,
-                                &hit.table,
-                                &hit.column,
-                            )
-                        })
                         .collect();
                     let total_hits = allowed_hits.len();
                     let mut masked_cells = 0usize;
@@ -1244,13 +1274,7 @@ mod imp {
                         let raw_preview = col_idx
                             .and_then(|idx| hit.row.get(idx))
                             .map(cell_to_string)
-                            .unwrap_or_else(|| {
-                                hit.row
-                                    .iter()
-                                    .map(cell_to_string)
-                                    .collect::<Vec<_>>()
-                                    .join(" | ")
-                            });
+                            .unwrap_or_default();
                         let (masked_preview, was_masked) = crate::mcp::pii::mask_value(
                             &raw_preview,
                             Some(&hit.column),
@@ -1354,10 +1378,9 @@ mod imp {
         pub async fn read_resource_schema(&self, connection: &str) -> Result<String, String> {
             self.audited("resource:schema", Some(connection), None, None, async {
                 self.check_rate_limit(RateClass::Query)?;
-                let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, None, Purpose::Read)?;
-                let tp = self.table_rules(&policy, &profile);
+                let tp = self.readable_tables(&profile).await?;
                 let text = self
                     .build_schema_context(&profile, &db, None, 2_000, &tp)
                     .await?;
@@ -1373,10 +1396,9 @@ mod imp {
         ) -> Result<String, String> {
             self.audited("resource:table", Some(connection), None, None, async {
                 self.check_rate_limit(RateClass::Query)?;
-                let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, None, Purpose::Read)?;
-                let tp = self.table_rules(&policy, &profile);
+                let tp = self.readable_tables(&profile).await?;
                 self.check_table_allowed(&tp, &profile, table).await?;
                 let host = self.tool_host(profile.clone());
                 let columns = host.get_columns(table).await?;
@@ -1402,7 +1424,7 @@ mod imp {
                 let policy = self.policy.load();
                 let (profile, db, bg) =
                     self.resolve_runtime_profile_ex(connection, None, Purpose::Read)?;
-                let tp = self.table_rules(&policy, &profile);
+                let tp = self.readable_tables(&profile).await?;
                 self.check_table_allowed(&tp, &profile, table).await?;
                 let pii_policy = self.effective_pii_policy(&policy, bg.is_some());
                 let out = self
@@ -1428,10 +1450,9 @@ mod imp {
         ) -> Result<String, String> {
             self.audited("resource:ddl", Some(connection), None, None, async {
                 self.check_rate_limit(RateClass::Query)?;
-                let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, None, Purpose::Read)?;
-                let tp = self.table_rules(&policy, &profile);
+                let tp = self.readable_tables(&profile).await?;
                 self.check_table_allowed(&tp, &profile, object).await?;
                 let text = self.fetch_object_ddl(&profile, &db, object, None).await?;
                 Ok((text, None))
@@ -1498,7 +1519,6 @@ mod imp {
                         return Err("Request cancelled by client.".into());
                     }
                     self.check_rate_limit_n(RateClass::Query, 3)?;
-                    let policy = self.policy.load();
                     let (left_profile, left_db, _) = self.resolve_runtime_profile_ex(
                         left_connection,
                         left_database,
@@ -1509,8 +1529,8 @@ mod imp {
                         right_database,
                         Purpose::Read,
                     )?;
-                    let left_tp = self.table_rules(&policy, &left_profile);
-                    let right_tp = self.table_rules(&policy, &right_profile);
+                    let left_tp = self.readable_tables(&left_profile).await?;
+                    let right_tp = self.readable_tables(&right_profile).await?;
                     let left_label = format!("{left_connection}/{left_db}");
                     let right_label = format!("{right_connection}/{right_db}");
                     control.report(0, Some(3), format!("Snapshotting {left_label}"));
@@ -1648,8 +1668,10 @@ mod imp {
                         right_database,
                         Purpose::Read,
                     )?;
-                    let left_tp = self.table_rules(&policy, &left_profile);
-                    let right_tp = self.table_rules(&policy, &right_profile);
+                    refuse_on_a_model("compare_table_data", &left_profile)?;
+                    refuse_on_a_model("compare_table_data", &right_profile)?;
+                    let left_tp = self.readable_tables(&left_profile).await?;
+                    let right_tp = self.readable_tables(&right_profile).await?;
                     self.check_table_allowed(&left_tp, &left_profile, left_table)
                         .await?;
                     self.check_table_allowed(&right_tp, &right_profile, right_table)
@@ -1808,7 +1830,7 @@ mod imp {
                 let policy = self.policy.load();
                 let (profile, db, bg) =
                     self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                let tp = self.table_rules(&policy, &profile);
+                let tp = self.readable_tables(&profile).await?;
                 self.check_table_allowed(&tp, &profile, table).await?;
                 let pii_policy = self.effective_pii_policy(&policy, bg.is_some());
                 let limit = sample_limit.clamp(10, 2_000);
@@ -1858,6 +1880,12 @@ mod imp {
                     let policy = self.policy.load();
                     let (profile, _, _) =
                         self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
+                    if profile.database_type.is_kql() {
+                        return Err(
+                            "refused: use kusto_explain for each query on a Kusto connection"
+                                .into(),
+                        );
+                    }
                     let tp = self.table_rules(&policy, &profile);
                     self.check_sql_tables_allowed(&tp, &profile, baseline_sql).await?;
                     self.check_sql_tables_allowed(&tp, &profile, candidate_sql).await?;
@@ -2157,9 +2185,17 @@ mod imp {
                             .list_materialized_views(&profile, &db, None)
                             .await
                         {
+                            // A view shows what it is built on, so one that
+                            // reads a denied table stays out.
+                            let allowed = if profile.database_type.is_kql() {
+                                Some(self.readable_tables(&profile).await?)
+                            } else {
+                                None
+                            };
                             for v in mviews {
+                                let readable = allowed.as_ref().unwrap_or(&tp);
                                 if matches_schema(v.schema.as_deref())
-                                    && tp.allows_table(v.schema.as_deref(), &v.name)
+                                    && readable.allows_table(v.schema.as_deref(), &v.name)
                                 {
                                     lines.push(format!(
                                         "materialized_view | {}",
@@ -2234,10 +2270,9 @@ mod imp {
         ) -> Result<String, String> {
             self.audited("get_object_ddl", Some(connection), database, None, async {
                 self.check_rate_limit(RateClass::Query)?;
-                let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                let tp = self.table_rules(&policy, &profile);
+                let tp = self.readable_tables(&profile).await?;
                 self.check_table_allowed(&tp, &profile, object).await?;
                 let text = self.fetch_object_ddl(&profile, &db, object, kind).await?;
                 Ok((text, None))
@@ -2267,10 +2302,9 @@ mod imp {
         ) -> Result<ToolOutput, String> {
             self.audited("impact_analysis", Some(connection), database, None, async {
                 self.check_rate_limit_n(RateClass::Query, 3)?;
-                let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                let tp = self.table_rules(&policy, &profile);
+                let tp = self.readable_tables(&profile).await?;
                 self.check_table_allowed(&tp, &profile, table).await?;
                 let (schema_opt, bare_table) = split_schema_object(table);
                 let table_norm = bare_table.to_ascii_lowercase();
@@ -2457,10 +2491,9 @@ mod imp {
         ) -> Result<ToolOutput, String> {
             self.audited("list_tables", Some(connection), database, None, async {
                 self.check_rate_limit(RateClass::Query)?;
-                let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                let tp = self.table_rules(&policy, &profile);
+                let tp = self.readable_tables(&profile).await?;
                 let nodes: Vec<MetadataNode> = self
                     .services
                     .metadata
@@ -2528,10 +2561,9 @@ mod imp {
         ) -> Result<ToolOutput, String> {
             self.audited("describe_table", Some(connection), database, None, async {
                 self.check_rate_limit(RateClass::Query)?;
-                let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                let tp = self.table_rules(&policy, &profile);
+                let tp = self.readable_tables(&profile).await?;
                 self.check_table_allowed(&tp, &profile, table).await?;
                 let (schema_opt, bare) = split_schema_object(table);
                 let schema = schema_opt
@@ -2582,10 +2614,9 @@ mod imp {
                 None,
                 async {
                     self.check_rate_limit(RateClass::Query)?;
-                    let policy = self.policy.load();
                     let (profile, db, _) =
                         self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                    let tp = self.table_rules(&policy, &profile);
+                    let tp = self.readable_tables(&profile).await?;
                     let text = self
                         .build_schema_context(&profile, &db, schema, budget_tokens, &tp)
                         .await?;
@@ -2748,7 +2779,14 @@ mod imp {
                     if !profile.database_type.is_command_engine() {
                         self.check_sql_tables_allowed(&tp, &profile, sql).await?;
                     }
-                    let notes = self.tenant_notes(&profile, sql).await?;
+                    let mut notes = self.tenant_notes(&profile, sql).await?;
+                    let why = crate::masking::why_all_is_masked(
+                        profile.database_type,
+                        &self.rules.masking(),
+                        &profile.masking,
+                        sql,
+                    );
+                    notes.extend(why.map(str::to_string));
                     let (columns, mut rows, more, warehouse_stats) = self
                         .collect_readonly_rows_with_control(&profile, sql, row_limit, control)
                         .await?;
@@ -2936,7 +2974,7 @@ mod imp {
                     if let Ok(stored) = resolve_connection(&store, connection)
                         && let Some(reason) = store.write_refusal(stored)
                     {
-                        return Err(reason.into());
+                        return Err(reason);
                     }
                     if profile.database_type.is_command_engine() {
                         if sqlly_intel::query::safety::redis::first_write_command(sql).is_none() {
@@ -2953,7 +2991,11 @@ mod imp {
                             );
                         }
                         let tp = self.table_rules(&policy, &profile);
-                        self.check_sql_tables_allowed(&tp, &profile, sql).await?;
+                        if profile.database_type.is_kql() {
+                            crate::mcp::kusto::check_proposed_tables(&tp, &db, sql)?;
+                        } else {
+                            self.check_sql_tables_allowed(&tp, &profile, sql).await?;
+                        }
                     }
                     let proposal = crate::mcp::proposals::new_proposal_with_client(
                         kind.clone(),
@@ -3077,7 +3119,7 @@ mod imp {
                     if let Ok(stored) = resolve_connection(&store, connection)
                         && let Some(reason) = store.write_refusal(stored)
                     {
-                        return Err(reason.into());
+                        return Err(reason);
                     }
                     let tp = self.table_rules(&policy, &profile);
                     if !profile.database_type.is_command_engine() {
@@ -3147,7 +3189,6 @@ mod imp {
                 None,
                 async {
                     self.check_rate_limit_n(RateClass::Query, 3)?;
-                    let policy = self.policy.load();
                     let (left_profile, left_db, _) = self.resolve_runtime_profile_ex(
                         left_connection,
                         left_database,
@@ -3158,8 +3199,8 @@ mod imp {
                         right_database,
                         Purpose::Read,
                     )?;
-                    let left_tp = self.table_rules(&policy, &left_profile);
-                    let right_tp = self.table_rules(&policy, &right_profile);
+                    let left_tp = self.readable_tables(&left_profile).await?;
+                    let right_tp = self.readable_tables(&right_profile).await?;
                     let left_label = format!("{left_connection}/{left_db}");
                     let right_label = format!("{right_connection}/{right_db}");
                     let control = McpExecControl::default();
@@ -3275,7 +3316,8 @@ mod imp {
                                 .into(),
                         );
                     }
-                    let tp = self.table_rules(&policy, &profile);
+                    refuse_on_a_model("check_referential_integrity", &profile)?;
+                    let tp = self.readable_tables(&profile).await?;
                     if let Some(t) = table.map(str::trim).filter(|t| !t.is_empty()) {
                         self.check_table_allowed(&tp, &profile, t).await?;
                     }
@@ -3396,6 +3438,25 @@ mod imp {
                 },
             )
             .await
+        }
+
+        /// Whether an agent may see the text of a query that somebody ran on
+        /// this connection. `None` when no table list limits it. The closure
+        /// gets the database the query ran in, if that is known, and the text.
+        pub fn may_show_query_texts(
+            &self,
+            connection: &str,
+            database: Option<&str>,
+        ) -> Result<Option<impl Fn(Option<&str>, &str) -> bool + Send + use<>>, String> {
+            let (profile, _, _) =
+                self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
+            let rules = self.table_rules(&self.policy.load(), &profile);
+            let engine = profile.database_type;
+            let limited = !rules.is_empty();
+            let may_show = move |database: Option<&str>, sql: &str| {
+                TableLists::may_share(&rules.policy, engine, database, sql)
+            };
+            Ok(limited.then_some(may_show))
         }
 
         pub async fn inspect_server_activity(
@@ -3533,10 +3594,9 @@ mod imp {
                         ));
                     }
                 };
-                let policy = self.policy.load();
                 let (profile, db, _) =
                     self.resolve_runtime_profile_ex(connection, database, Purpose::Read)?;
-                let tp = self.table_rules(&policy, &profile);
+                let tp = self.readable_tables(&profile).await?;
                 if let Some(ft) = focus_table.map(str::trim).filter(|t| !t.is_empty()) {
                     self.check_table_allowed(&tp, &profile, ft).await?;
                 }
@@ -3602,10 +3662,9 @@ mod imp {
                     None => None,
                 };
                 let (resolved_dialect, catalog_tables) = if let Some(conn) = connection {
-                    let policy = self.policy.load();
                     let (profile, db, _) =
                         self.resolve_runtime_profile_ex(conn, database, Purpose::Read)?;
-                    let tp = self.table_rules(&policy, &profile);
+                    let tp = self.readable_tables(&profile).await?;
                     let bulk = self.load_bulk_columns(&profile, &db, &tp).await;
                     let mut grouped: std::collections::BTreeMap<(String, String), Vec<String>> =
                         std::collections::BTreeMap::new();
@@ -3745,7 +3804,7 @@ mod imp {
             })
         }
 
-        async fn load_bulk_columns(
+        pub(in crate::mcp) async fn load_bulk_columns(
             &self,
             profile: &ConnectionProfile,
             database: &str,
@@ -3853,6 +3912,12 @@ mod imp {
             self.effective_table_policy(&policy, id).readable()?;
             let rules = store.effective_rules(profile);
             let mut break_glass = None;
+            let unknown = store.unknown_group_refusal(profile);
+            if let Some(reason) = &unknown
+                && matches!(purpose, Purpose::Write | Purpose::Simulate)
+            {
+                return Err(reason.clone());
+            }
             if rules.production && purpose == Purpose::Simulate {
                 return Err(
                     "refused: this connection is marked Production; a write is never test-run there"
@@ -3862,7 +3927,7 @@ mod imp {
             if rules.production && !policy.allows_full_production_access(id) {
                 if purpose == Purpose::Write {
                     return Err(
-                        "refused: this connection is marked Production; changing it needs full access for this connection under Settings ▸ AI ▸ MCP"
+                        "refused: this connection is marked Production; changing it needs full access for this connection, which the user gives under Settings ▸ AI ▸ MCP, and then their approval of each change. Unlocking production writes in the SQLly window does not count for MCP clients"
                             .into(),
                     );
                 }
@@ -3871,6 +3936,9 @@ mod imp {
                     .then(|| self.active_break_glass_for(id))
                     .flatten();
                 let Some(grant) = grant else {
+                    if let Some(reason) = unknown {
+                        return Err(reason);
+                    }
                     let how = if policy.allow_break_glass {
                         "the user can grant break-glass access for a few minutes, or full access for this connection,"
                     } else {
@@ -3949,7 +4017,11 @@ mod imp {
             Ok(self.session_for(&profile, grant.is_some()))
         }
 
-        fn session_for(&self, profile: &ConnectionProfile, break_glass: bool) -> Session {
+        pub(in crate::mcp) fn session_for(
+            &self,
+            profile: &ConnectionProfile,
+            break_glass: bool,
+        ) -> Session {
             let policy = self.policy.load();
             let database = profile.database.clone().unwrap_or_default();
             Session {
@@ -3998,8 +4070,8 @@ mod imp {
             columns: &[String],
         ) -> Vec<bool> {
             let session = self.session_for(profile, false);
-            let traced = crate::masking::columns_for_ai_from(
-                Some(profile.database_type),
+            let traced = crate::masking::columns_for_ai_on(
+                profile.database_type,
                 &session.masking,
                 &profile.masking,
                 sql,
@@ -4113,6 +4185,25 @@ mod imp {
             ),
             String,
         > {
+            let read = self
+                .collect_readonly_with_statistics(profile, sql, limit, control)
+                .await?;
+            let warehouse_stats = read
+                .statistics
+                .as_ref()
+                .and_then(|stats| mcp_warehouse_stats(stats, profile));
+            Ok((read.columns, read.rows, read.more, warehouse_stats))
+        }
+
+        /// Runs a read with every rule but the table policy applied, masked,
+        /// with what the server reported about the run.
+        pub(in crate::mcp) async fn collect_readonly_with_statistics(
+            &self,
+            profile: &ConnectionProfile,
+            sql: &str,
+            limit: usize,
+            control: &McpExecControl,
+        ) -> Result<CollectedRows, String> {
             if control.is_cancelled() {
                 return Err("Request cancelled by client.".into());
             }
@@ -4144,6 +4235,7 @@ mod imp {
             let mut rows: Vec<Vec<String>> = Vec::new();
             let mut more = false;
             let mut server_stats: Option<ServerStatistics> = None;
+            let mut messages: Vec<String> = Vec::new();
             loop {
                 let next_event = tokio::select! {
                     biased;
@@ -4192,17 +4284,21 @@ mod imp {
                     QueryEvent::ServerStatistics { statistics } => {
                         merge_server_statistics(&mut server_stats, *statistics);
                     }
+                    QueryEvent::Message { text } => messages.push(explain(text)),
                     QueryEvent::Error { message } => return Err(explain(message)),
                     QueryEvent::Completed { .. } | QueryEvent::Cancelled => break,
                     _ => {}
                 }
             }
-            let warehouse_stats = server_stats
-                .as_ref()
-                .and_then(|stats| mcp_warehouse_stats(stats, &profile));
             let hidden = self.hidden_columns(&profile, sql, &columns).await;
             hide_columns(&mut rows, &hidden);
-            Ok((columns, rows, more, warehouse_stats))
+            Ok(CollectedRows {
+                columns,
+                rows,
+                more,
+                statistics: server_stats,
+                messages,
+            })
         }
 
         /// What a database said about running `sql`, without the masked values
@@ -4600,6 +4696,14 @@ mod imp {
             }
             control.report(0, Some(3), format!("Sampling {table}"));
             let sample_sql = build_sample_rows_sql(profile.database_type, table, sample_limit)?;
+            if profile.database_type.is_kql() {
+                let session = self.session_for(profile, false);
+                Box::pin(self.check_kusto_rules(&session, &sample_sql)).await?;
+            } else if profile.database_type.is_dax() {
+                let tp = self.table_rules(&self.policy.load(), profile);
+                self.check_sql_tables_allowed(&tp, profile, &sample_sql)
+                    .await?;
+            }
             let (cols, mut rows, truncated) = self
                 .collect_readonly_cells_with_control(profile, &sample_sql, sample_limit, control)
                 .await?;
@@ -4686,6 +4790,16 @@ mod imp {
             kind: Option<&str>,
         ) -> Result<String, String> {
             use sqlly_intel::intellisense::{ClickedRole, NavigationTarget, RoutineKind};
+            // Its measures come with their formulas, which can name any table.
+            if profile.database_type.is_dax()
+                && !self.table_rules(&self.policy.load(), profile).is_empty()
+            {
+                return Err(
+                    "refused: the MCP table policy limits this connection, and the definition of \
+                     a table of a semantic model can name tables that it hides"
+                        .into(),
+                );
+            }
             let (schema_opt, bare) = split_schema_object(object);
             let schema = schema_opt.unwrap_or("").to_string();
             let name = bare.to_string();
@@ -4797,25 +4911,14 @@ mod imp {
         }
     }
 
-    /// As [`build_sample_rows_sql`]. The table may have the connection's own
-    /// database in front.
-    fn build_sample_rows_kql(
-        database: Option<&str>,
-        table: &str,
-        limit: usize,
-    ) -> Result<String, String> {
-        let table = table.trim();
-        let own = database.and_then(|own| table.strip_prefix(own)?.strip_prefix('.'));
-        let bare = own.unwrap_or(table);
-        let bare = bare
-            .strip_prefix("['")
-            .and_then(|own| own.strip_suffix("']"))
-            .unwrap_or(bare);
-        let is_plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | ' ');
-        if bare.is_empty() || !bare.chars().all(is_plain) {
-            return Err("refused: give the plain name of a table in this database".into());
+    /// Refuse a tool that writes SQL of its own on a semantic model.
+    fn refuse_on_a_model(tool: &str, profile: &ConnectionProfile) -> Result<(), String> {
+        if profile.database_type.is_dax() {
+            return Err(format!(
+                "refused: {tool} writes SQL, and a semantic model takes DAX; use run_readonly_query"
+            ));
         }
-        Ok(format!("['{bare}'] | take {limit}"))
+        Ok(())
     }
 
     fn build_sample_rows_sql(
@@ -4826,6 +4929,13 @@ mod imp {
         let trimmed = table.trim();
         if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
             return Err("refused: invalid table name".into());
+        }
+        if db.is_kql() {
+            // A Kusto name may hold dots, so it is taken whole.
+            return Ok(crate::mcp::kusto::sample_kql(trimmed, limit));
+        }
+        if db.is_dax() {
+            return Ok(crate::agent_tools::sample_dax(trimmed, limit));
         }
         let parts: Vec<&str> = trimmed.split('.').collect();
         if parts.len() > 3 || parts.iter().any(|p| p.trim().is_empty()) {
@@ -4856,6 +4966,10 @@ mod imp {
         if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
             return Err("refused: invalid table name".into());
         }
+        if db.is_kql() {
+            // A Kusto name may hold dots, so it is taken whole.
+            return Ok(sqlly_intel::metadata::kusto_dialect::kql_name(trimmed));
+        }
         let parts: Vec<&str> = trimmed.split('.').collect();
         if parts.len() > 3 || parts.iter().any(|p| p.trim().is_empty()) {
             return Err("refused: invalid table name".into());
@@ -4873,6 +4987,10 @@ mod imp {
     }
 
     fn build_count_query(db: DatabaseType, table: &str) -> Result<String, String> {
+        if db.is_dax() {
+            let name = crate::agent_tools::model_table(table);
+            return Ok(sqlly_intel::semantic_model::answer::count_query(name));
+        }
         let quoted = quote_table_path(db, table)?;
         Ok(format!("SELECT COUNT(*) FROM {quoted}"))
     }
@@ -5033,6 +5151,8 @@ mod imp {
             DatabaseType::DuckDb => Some(PlanDialect::DuckDb),
             DatabaseType::ClickHouse => Some(PlanDialect::ClickHouse),
             DatabaseType::MariaDb => Some(PlanDialect::MariaDb),
+            // Its family is only that of its metadata types.
+            DatabaseType::AnalysisServices => None,
             _ => match db.family() {
                 Dialect::SqlServer => Some(PlanDialect::SqlServer),
                 Dialect::Postgres => Some(PlanDialect::Postgres),
@@ -5371,6 +5491,13 @@ mod imp {
             }
             return Ok(());
         }
+        if profile.database_type.is_kql() {
+            return crate::kusto_agent::check(
+                sql,
+                profile.database.as_deref(),
+                crate::kusto_agent::Commands::Show,
+            );
+        }
         // Judged as the connection's engine reads the SQL: every statement it
         // would run, under every lexical reading (sql_mode, executable
         // comments, …).
@@ -5431,7 +5558,7 @@ mod imp {
         }
     }
 
-    fn format_pii_note(summary: &MaskSummary) -> Option<String> {
+    pub(in crate::mcp) fn format_pii_note(summary: &MaskSummary) -> Option<String> {
         if summary.masked_cells == 0 {
             return None;
         }
@@ -5942,6 +6069,61 @@ mod imp {
             let two = host(&["id", "city"]);
             let hidden = two.hidden_columns(&profile, sql, &names(&["m", "j"])).await;
             assert_eq!(hidden, [false, false]);
+            // The masked column may be the key, read by its second name.
+            let mut sqlite = profile.clone();
+            sqlite.database_type = DatabaseType::Sqlite;
+            for (host, masked) in [(&one, true), (&two, false)] {
+                let sql = "SELECT rowid AS x FROM users";
+                let hidden = host.hidden_columns(&sqlite, sql, &names(&["x"])).await;
+                assert_eq!(hidden, [masked]);
+            }
+        }
+
+        /// The mask is saved under the name that the grid shows.
+        #[tokio::test]
+        async fn a_masked_column_of_a_semantic_model_is_not_returned() {
+            let mut profile = dev_profile();
+            profile.database_type = DatabaseType::AnalysisServices;
+            profile.masking.include.push(sqlly_core::MaskRule {
+                pattern: "Sales[Email]".into(),
+                scope: sqlly_core::RuleScope::ColumnName,
+            });
+            let metadata = FakeMetadata {
+                tables: vec![MetadataNode::new("Sales", ObjectKind::Table)],
+                columns: vec![MetadataNode::new("Email", ObjectKind::Column)],
+            };
+            let queries = Arc::new(CapturingQueries {
+                routes: vec![],
+                executed: Mutex::new(vec![]),
+                profiles: Mutex::new(vec![]),
+                row_count: 1,
+                long_cell: None,
+            });
+            let store = StoreView {
+                profiles: vec![profile.clone()],
+                ..Default::default()
+            };
+            let host = host_with(store, McpPolicy::default(), Arc::new(metadata), queries).0;
+            for (sql, column, masked) in [
+                ("EVALUATE Sales", "Sales[Email]", true),
+                (
+                    "EVALUATE SELECTCOLUMNS(Sales, \"x\", Sales[Email])",
+                    "[x]",
+                    true,
+                ),
+                ("EVALUATE ROW(\"x\", TOCSV(Sales))", "[x]", true),
+                ("SELECT * FROM $SYSTEM.DISCOVER_SESSIONS", "x", true),
+                ("EVALUATE Vendor", "Vendor[Email]", false),
+                (
+                    "EVALUATE SELECTCOLUMNS(Sales, \"x\", Sales[City])",
+                    "[x]",
+                    false,
+                ),
+            ] {
+                let columns = [column.to_string()];
+                let hidden = host.hidden_columns(&profile, sql, &columns).await;
+                assert_eq!(hidden, [masked], "{sql}");
+            }
         }
 
         /// Whether a client sees the one value of each query's column `c`,
@@ -7125,235 +7307,6 @@ mod imp {
             assert_eq!(queries.executed.lock().unwrap().len(), 1);
         }
 
-        fn kusto_host(tables: TablePolicy) -> (McpHost, Arc<CustomQueries>) {
-            let queries = Arc::new(CustomQueries {
-                columns: vec![sqlly_core::ResultColumn {
-                    name: "id".into(),
-                    data_type: "int".into(),
-                    nullable: false,
-                }],
-                rows: vec![vec![CellValue::I64(1)]],
-                executed: Mutex::new(vec![]),
-                cancelled: Mutex::new(vec![]),
-                delay_ms: 0,
-            });
-            let meta = Arc::new(RichMetadata {
-                schemas: vec![],
-                tables: vec![],
-                columns: vec![],
-                bulk_columns: vec![],
-                pks: vec![],
-                fks: vec![],
-            });
-            let mut profile = dev_profile();
-            profile.database_type = DatabaseType::Kusto;
-            let store = StoreView {
-                profiles: vec![profile],
-                ..Default::default()
-            };
-            let policy = McpPolicy {
-                mode: crate::mcp::policy::McpMode::ReadWriteConfirm,
-                global_table_policy: tables,
-                ..Default::default()
-            };
-            let (host, _) = host_with_custom(store, policy, meta, queries.clone());
-            (host, queries)
-        }
-
-        #[tokio::test]
-        async fn sample_rows_of_a_kusto_table_are_read_with_kql() {
-            let (host, queries) = kusto_host(TablePolicy {
-                allow: vec![],
-                deny: vec!["Secret".into()],
-                ..TablePolicy::default()
-            });
-            for table in ["T", "app.T", "['T']"] {
-                let ran = host
-                    .get_sample_rows("dev", Some("app"), table, Some(3))
-                    .await;
-                assert!(ran.is_ok(), "{table}: {:?}", ran.err());
-                let sent = std::mem::take(&mut *queries.executed.lock().unwrap());
-                assert_eq!(sent.len(), 1, "{table}");
-                assert!(format!("{sent:?}").contains("['T'] | take 3"), "{sent:?}");
-            }
-            for table in [
-                "Secret",
-                "app.Secret",
-                "['Secret']",
-                "T | union Secret",
-                "T'] | union ['Secret",
-                "other.T",
-                "S*",
-                "",
-            ] {
-                let ran = host
-                    .get_sample_rows("dev", Some("app"), table, Some(3))
-                    .await;
-                assert!(ran.is_err(), "{table}");
-                assert!(queries.executed.lock().unwrap().is_empty(), "{table}");
-            }
-            // Only the check of the KQL reads this rule from the right.
-            let (host, queries) = kusto_host(TablePolicy {
-                allow: vec![],
-                deny: vec!["app.Secret".into()],
-                ..TablePolicy::default()
-            });
-            let ran = host
-                .get_sample_rows("dev", Some("app"), "Secret", Some(3))
-                .await;
-            assert!(ran.is_err() && queries.executed.lock().unwrap().is_empty());
-        }
-
-        /// Each tool that takes a query checks the lists, also a workspace's.
-        #[tokio::test]
-        async fn every_tool_applies_the_table_policy_to_kusto() {
-            let deny = TablePolicy {
-                allow: vec![],
-                deny: vec!["Secret".into()],
-                ..TablePolicy::default()
-            };
-            let tmp = tempfile::tempdir().unwrap();
-            let file = tmp
-                .path()
-                .join(crate::mcp::workspace::WORKSPACE_CONFIG_FILENAME);
-            std::fs::write(file, r#"{ "table_policy": { "deny": ["Secret"] } }"#).unwrap();
-            for from_workspace in [false, true] {
-                let own = if from_workspace {
-                    TablePolicy::default()
-                } else {
-                    deny.clone()
-                };
-                let (host, queries) = kusto_host(own);
-                if from_workspace {
-                    host.set_workspace_roots(&[tmp.path().to_path_buf()]);
-                }
-                let (db, kql, fine) = (Some("app"), "Secret | take 5", "T | take 5");
-                let write = ".set-or-append T <| Secret";
-                let session = host.session("dev", db).unwrap();
-                let said = [
-                    host.run_readonly_query("dev", db, kql, None, None)
-                        .await
-                        .err(),
-                    host.run_readonly_query("dev", db, ".show table Secret details", None, None)
-                        .await
-                        .err(),
-                    host.explain_query("dev", db, kql, false).await.err(),
-                    host.compare_query_plans("dev", db, kql, fine).await.err(),
-                    host.compare_query_plans("dev", db, fine, kql).await.err(),
-                    host.estimate_query("dev", db, kql).await.err(),
-                    host.propose(ProposalKind::Write, "dev", db, Some(write))
-                        .await
-                        .err(),
-                    host.simulate_write("dev", db, write).await.err(),
-                    host.preflight_query("dev", db, kql).await.err(),
-                    host.open_result_window("dev", db, kql, &[], None)
-                        .await
-                        .err(),
-                    host.read(&session, kql, 5).await.err(),
-                    host.count(&session, kql).await.err(),
-                ];
-                for (at, said) in said.into_iter().enumerate() {
-                    let said = said.unwrap_or_else(|| panic!("tool {at} ran"));
-                    assert!(said.contains("MCP table policy"), "tool {at}: {said}");
-                }
-                assert!(queries.executed.lock().unwrap().is_empty());
-            }
-        }
-
-        /// KQL has no FROM in front of a table.
-        #[tokio::test]
-        async fn table_policy_covers_kusto_queries() {
-            let run = |allow: &[&str], deny: &[&str], sql: &'static str| {
-                let list = |own: &[&str]| own.iter().map(ToString::to_string).collect();
-                let (host, queries) = kusto_host(TablePolicy {
-                    allow: list(allow),
-                    deny: list(deny),
-                    ..TablePolicy::default()
-                });
-                async move {
-                    let ran = host
-                        .run_readonly_query("dev", Some("app"), sql, None, None)
-                        .await;
-                    let sent = !queries.executed.lock().unwrap().is_empty();
-                    (ran, sent)
-                }
-            };
-            for sql in [
-                "Secret",
-                "secret | take 5",
-                "['Secret'] | take 5",
-                "['Sec' 'ret'] | take 5",
-                "table('Secret') | take 5",
-                "database('app').Secret | take 5",
-                "T | union Secret",
-                "T | join kind=inner (Secret) on id",
-                "let s = Secret; s | take 5",
-                "union S* | take 5",
-                "union (union A | take 1), S*",
-                "union (union A | take 1), *",
-                "T | union (union A | take 1), S*",
-                "union (A | union B | take 1), S*",
-                "union (T | join (union A | take 1) on id), S*",
-                "search 'x'",
-                "find where id == 1",
-                "OwnFunction() | take 5",
-                "T | extend a = typeof(') | union Secret //')",
-                "SELECT * FROM Secret",
-                ".show tables details",
-                // It lists the denied names.
-                ".show tables",
-                "table(strcat('Sec', 'ret')) | take 5",
-                "let t = substring('xSecret', 1); table(t) | take 5",
-                "let t = 'Secret'; table(t) | take 5",
-                "T | union (table(tolower('SECRET')))",
-                "database(strcat('a', 'pp')).Other | take 5",
-                "union database('*').T",
-                "union (T | partition by id { union A | take 1 }), S*",
-                "union A, ['S*']",
-                "T | union ['S*']",
-                "database('app').* | take 5",
-            ] {
-                for deny in ["Secret", "app.Secret", "sec*", "c.other.Secret", "app.*"] {
-                    let (ran, sent) = run(&[], &[deny], sql).await;
-                    let said = ran.expect_err(sql);
-                    assert!(said.contains("MCP table policy"), "{deny} {sql}: {said}");
-                    assert!(!sent, "{deny} {sql}");
-                }
-            }
-            for sql in [
-                "database('People').T | take 5",
-                "cluster('app').database('app').T | take 5",
-            ] {
-                let (ran, sent) = run(&[], &["hr.*"], sql).await;
-                let said = ran.expect_err(sql);
-                assert!(said.contains("may be another name"), "{sql}: {said}");
-                assert!(!sent, "{sql}");
-            }
-            for deny in ["Secret", "other.*"] {
-                for sql in [
-                    "T",
-                    "T | summarize arg_max(Timestamp, *) by id",
-                    "T | partition by id { take 1 } | extend a = b * 2",
-                    "T | extend total = price * 2",
-                    "database('app').T | take 5",
-                    "table('T') | extend a = b * 2",
-                    "union (union A | take 1), B | extend a = b * 2",
-                    "T | where id > 1 | summarize count() by city",
-                ] {
-                    let (ran, sent) = run(&[], &[deny], sql).await;
-                    assert!(ran.is_ok() && sent, "{deny} {sql}: {:?}", ran.err());
-                }
-            }
-            let (ran, sent) = run(&["T"], &[], "T | take 5").await;
-            assert!(ran.is_err() && !sent, "an allow list cannot be checked");
-            let (ran, sent) = run(&["*"], &["Secret"], "T | take 5").await;
-            assert!(ran.is_ok() && sent, "{:?}", ran.err());
-            let (ran, sent) = run(&["*"], &["Secret"], "Secret | take 5").await;
-            assert!(ran.is_err() && !sent, "a denied table under `*`");
-            let (ran, _) = run(&[], &[], "OwnFunction() | take 5").await;
-            assert!(ran.is_ok(), "{:?}", ran.err());
-        }
-
         #[tokio::test]
         async fn break_glass_allows_prod_reads_with_forced_pii_and_audit_note_but_refuses_writes() {
             let tmp = tempfile::tempdir().unwrap();
@@ -8106,6 +8059,59 @@ mod imp {
             })
         }
 
+        #[tokio::test]
+        async fn plan_tools_for_sql_send_nothing_to_kusto() {
+            let queries = plan_server("");
+            let host = host_with_email_masked(DatabaseType::Kusto, &[], queries.clone());
+            let (db, kql) = (Some("main"), "users | take 5");
+            for refusal in [
+                host.explain_query("db", db, kql, false).await.unwrap_err(),
+                host.compare_query_plans("db", db, kql, kql)
+                    .await
+                    .unwrap_err(),
+            ] {
+                assert!(refusal.contains("kusto_explain"), "{refusal}");
+            }
+            assert!(queries.executed.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn tools_that_write_sql_send_none_to_a_semantic_model() {
+            let queries = plan_server("");
+            let model = DatabaseType::AnalysisServices;
+            let host = host_with_email_masked(model, &[], queries.clone());
+            let (db, dax) = (Some("main"), "EVALUATE people");
+            let keys = ["id".to_string()];
+            for refusal in [
+                host.explain_query("db", db, dax, false).await.unwrap_err(),
+                host.explain_query("db", db, dax, true).await.unwrap_err(),
+                host.compare_query_plans("db", db, dax, dax)
+                    .await
+                    .unwrap_err(),
+            ] {
+                assert!(refusal.contains("not supported"), "{refusal}");
+            }
+            for refusal in [
+                host.search_across_tables("db", db, "x", None, None, None)
+                    .await
+                    .unwrap_err(),
+                host.compare_table_data("db", "people", "db", "people", &keys, db, db, 5)
+                    .await
+                    .unwrap_err(),
+                host.check_referential_integrity("db", db, None, false, None)
+                    .await
+                    .unwrap_err(),
+            ] {
+                assert!(refusal.contains("takes DAX"), "{refusal}");
+            }
+            assert!(queries.executed.lock().unwrap().is_empty());
+            host.get_sample_rows("db", db, "Model.people", Some(3))
+                .await
+                .unwrap();
+            let sent = queries.executed.lock().unwrap().clone();
+            assert_eq!(sent, ["EVALUATE\nTOPN(3, 'people')\n"]);
+        }
+
         /// Every form in which the plan tools show the plan `doc` of `sql`.
         async fn shown_plans(host: &McpHost, sql: &str) -> Vec<String> {
             let db = Some("main");
@@ -8412,6 +8418,74 @@ mod imp {
                 ..Default::default()
             };
             host_with_executor(store, McpPolicy::default(), Arc::new(metadata), queries).0
+        }
+
+        /// A masked column takes no part in the search.
+        #[tokio::test]
+        async fn a_search_across_tables_leaves_out_masked_columns() {
+            for (rule, schema, name, searched) in [
+                ("customers.email", "dbo", "email", false),
+                ("dbo.customers.email", "dbo", "email", false),
+                ("shop.dbo.customers.email", "dbo", "email", false),
+                ("dbo.customers.email", "", "email", false),
+                ("dbo.customers.email", "sales", "email", true),
+                ("dbo.customers.email", "dbo", "contact", true),
+            ] {
+                for (pii, mode) in [(false, "contains"), (true, "contains"), (false, "exact")] {
+                    let mut table = MetadataNode::new("customers", ObjectKind::Table);
+                    table.schema = Some(schema.into());
+                    let metadata = RichMetadata {
+                        schemas: vec![schema.into()],
+                        tables: vec![table],
+                        columns: vec![],
+                        bulk_columns: vec![crate::metadata::BulkColumnRow {
+                            schema: schema.into(),
+                            object: "customers".into(),
+                            column: name.into(),
+                            type_name: Some("nvarchar".into()),
+                            nullable: None,
+                            is_identity: false,
+                        }],
+                        pks: vec![],
+                        fks: vec![],
+                    };
+                    let mut profile = dev_profile();
+                    profile.name = "db".into();
+                    profile.database_type = DatabaseType::SqlServer;
+                    profile.masking.include = vec![sqlly_core::MaskRule {
+                        pattern: rule.into(),
+                        scope: sqlly_core::RuleScope::TableDotColumn,
+                    }];
+                    let store = StoreView {
+                        profiles: vec![profile],
+                        ..Default::default()
+                    };
+                    let mut policy = McpPolicy::default();
+                    policy.pii_masking.enabled = pii;
+                    let server = plan_server("ann@example.com");
+                    let host =
+                        host_with_executor(store, policy, Arc::new(metadata), server.clone()).0;
+                    let out = host
+                        .search_across_tables_structured(
+                            "db",
+                            Some("main"),
+                            "ann@example.com",
+                            Some(mode),
+                            None,
+                            None,
+                        )
+                        .await
+                        .unwrap();
+                    let case = format!("{rule}: {schema}.customers.{name}, {pii}, {mode}");
+                    let hits = usize::from(searched);
+                    assert_eq!(out.structured["total_hits"], hits, "{case}: {}", out.text);
+                    // The other columns of the row are not shown instead.
+                    assert!(!out.text.contains("ann@"), "{case}: {}", out.text);
+                    let sent = server.executed.lock().unwrap().clone();
+                    let asked = sent.iter().any(|sql| sql.contains("customers"));
+                    assert_eq!(asked, searched, "{case}: {sent:?}");
+                }
+            }
         }
 
         #[tokio::test]

@@ -3,6 +3,8 @@
 pub(super) const SQLSERVER_FUNCTIONS: &[&str] = &[
     "ABS",
     "ACOS",
+    "AI_GENERATE_CHUNKS",
+    "AI_GENERATE_EMBEDDINGS",
     "APPLOCK_MODE",
     "APPLOCK_TEST",
     "APPROX_COUNT_DISTINCT",

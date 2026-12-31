@@ -12,7 +12,7 @@ use sqlly_core::ConnectionProfile;
 use crate::catalog::TenantScopePolicy;
 pub use crate::masking::MASKED;
 pub(in crate::mcp) use crate::masking::identifiers;
-use crate::masking::{MaskingRules, should_mask};
+use crate::masking::{MaskingRules, Names, should_mask_in, table_column_is_masked};
 
 /// Files older than this had tenant scoping reset by the app on load.
 const TENANT_SCOPE_RESET_VERSION: u32 = 2;
@@ -74,15 +74,24 @@ impl FileRules {
     /// The app's masking rules, or `None` when there is a file that cannot be
     /// read. [`RulesSource::masking`] takes that for "no rules".
     pub fn readable_masking() -> Option<MaskingRules> {
-        read_masking(&masking_rules_path())
+        read_masking_file(&masking_rules_path()).ok()
+    }
+
+    /// The saved masking rules, or why the file that holds them cannot be
+    /// read. [`RulesSource::masking`] takes the default rules in that case.
+    pub fn read_masking() -> Result<MaskingRules, String> {
+        read_masking_file(&masking_rules_path())
     }
 }
 
-fn read_masking(path: &std::path::Path) -> Option<MaskingRules> {
+/// The rules in `path`; the default ones when there is no such file.
+pub fn read_masking_file(path: &std::path::Path) -> Result<MaskingRules, String> {
     match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).ok(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(MaskingRules::default()),
-        Err(_) => None,
+        Ok(text) => {
+            serde_json::from_str(&text).map_err(|e| format!("masking-rules.json is damaged: {e}"))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(MaskingRules::default()),
+        Err(e) => Err(format!("masking-rules.json cannot be read: {e}")),
     }
 }
 
@@ -152,7 +161,24 @@ pub fn column_is_masked(
     table: &str,
     column: &str,
 ) -> bool {
-    should_mask(rules, &profile.masking, column, Some(table))
+    column_in_schema_is_masked(rules, profile, "", table, column)
+}
+
+/// [`column_is_masked`] where the schema is known. An empty one is not.
+pub fn column_in_schema_is_masked(
+    rules: &MaskingRules,
+    profile: &ConnectionProfile,
+    schema: &str,
+    table: &str,
+    column: &str,
+) -> bool {
+    let names = Names::of(profile.database_type);
+    if names == Names::Model {
+        // It has no schemas, and an exemption may be called `Sales[Email]`.
+        return should_mask_in(names, rules, &profile.masking, column, Some(table));
+    }
+    let schema = Some(schema).filter(|schema| !schema.is_empty());
+    table_column_is_masked(rules, &profile.masking, schema, table, column)
 }
 
 #[cfg(test)]
@@ -160,6 +186,17 @@ mod tests {
     use super::*;
     use crate::masking::columns_for_ai;
     use sqlly_core::{SecretProvider, SecretRef};
+
+    #[test]
+    fn a_damaged_masking_file_is_told_from_a_missing_one() {
+        let dir = tempfile::tempdir().expect("folder");
+        let path = dir.path().join("masking-rules.json");
+        assert_eq!(read_masking_file(&path), Ok(MaskingRules::default()));
+        std::fs::write(&path, r#"{"enabled": false, "patterns": []}"#).expect("written");
+        assert!(!read_masking_file(&path).expect("read").enabled);
+        std::fs::write(&path, "{\"enabled\": tr").expect("written");
+        assert!(read_masking_file(&path).is_err_and(|e| e.contains("damaged")));
+    }
 
     fn profile() -> ConnectionProfile {
         ConnectionProfile::sql_login(
@@ -182,14 +219,33 @@ mod tests {
     fn a_damaged_rules_file_is_not_the_same_as_none() {
         let folder = tempfile::tempdir().expect("folder");
         let path = folder.path().join("masking-rules.json");
-        assert_eq!(read_masking(&path), Some(MaskingRules::default()));
+        assert_eq!(read_masking_file(&path).ok(), Some(MaskingRules::default()));
         std::fs::write(&path, "{ \"include\": [").expect("write");
-        assert_eq!(read_masking(&path), None);
+        assert_eq!(read_masking_file(&path).ok(), None);
         std::fs::write(&path, [0xff, 0xfe, 0x00]).expect("write");
-        assert_eq!(read_masking(&path), None);
+        assert_eq!(read_masking_file(&path).ok(), None);
         let saved = serde_json::to_string(&MaskingRules::default()).expect("json");
         std::fs::write(&path, saved).expect("write");
-        assert_eq!(read_masking(&path), Some(MaskingRules::default()));
+        assert_eq!(read_masking_file(&path).ok(), Some(MaskingRules::default()));
+    }
+
+    #[test]
+    fn a_rule_that_names_the_schema_masks_the_column_of_a_known_table() {
+        let mut profile = profile();
+        profile.masking.include = vec![sqlly_core::MaskRule {
+            pattern: "dbo.customers.email".into(),
+            scope: sqlly_core::RuleScope::TableDotColumn,
+        }];
+        let masked = |schema: &str, table: &str, column: &str| {
+            column_in_schema_is_masked(&MaskingRules::default(), &profile, schema, table, column)
+        };
+        assert!(masked("dbo", "customers", "email"));
+        assert!(masked("", "customers", "email"));
+        let rules = MaskingRules::default();
+        assert!(column_is_masked(&rules, &profile, "customers", "email"));
+        assert!(!column_is_masked(&rules, &profile, "orders", "email"));
+        assert!(!masked("sales", "customers", "email"));
+        assert!(!masked("dbo", "customers", "city"));
     }
 
     #[test]
@@ -222,6 +278,48 @@ mod tests {
             ),
             [false]
         );
+    }
+
+    /// The grid saves the mask under the name it shows, `Sales[Email]`. An
+    /// agent reads the table and the column as two names, or renames it.
+    #[test]
+    fn a_mask_saved_on_a_semantic_model_counts_for_an_agent() {
+        let mut model = profile();
+        model.masking.include.push(sqlly_core::MaskRule {
+            pattern: "Sales[Email]".into(),
+            scope: sqlly_core::RuleScope::ColumnName,
+        });
+        let rules = MaskingRules::default();
+        assert!(column_is_masked(&rules, &model, "Sales", "Email"));
+        assert!(!column_is_masked(&rules, &model, "Vendor", "Email"));
+        let mut exempt = profile();
+        exempt.database_type = sqlly_core::DatabaseType::AnalysisServices;
+        exempt.masking.include.push(sqlly_core::MaskRule {
+            pattern: "email".into(),
+            scope: sqlly_core::RuleScope::ColumnName,
+        });
+        exempt.masking.exclude = model.masking.include.clone();
+        assert!(!column_is_masked(&rules, &exempt, "Sales", "Email"));
+        assert!(column_is_masked(&rules, &exempt, "Vendor", "Email"));
+        exempt.database_type = sqlly_core::DatabaseType::Databricks;
+        assert!(column_is_masked(&rules, &exempt, "Sales", "Email"));
+        let own = &model.masking;
+        let listed = |schema, table| {
+            crate::masking::table_column_is_masked(&rules, own, schema, table, "Email")
+        };
+        assert!(listed(Some("Model"), "Sales"));
+        assert!(!listed(Some("Model"), "Vendor"));
+        let hidden = |sql: &str, columns: &[&str]| {
+            let columns: Vec<String> = columns.iter().map(|c| c.to_string()).collect();
+            let engine = Some(sqlly_core::DatabaseType::AnalysisServices);
+            crate::masking::columns_for_ai_from(engine, &rules, own, sql, &columns).hide(true)
+        };
+        let all = hidden("EVALUATE Sales", &["Sales[Email]", "Sales[City]"]);
+        assert_eq!(all, [true, false]);
+        let renamed = "EVALUATE SELECTCOLUMNS('Sales', \"x\", 'Sales'[Email])";
+        assert_eq!(hidden(renamed, &["[x]"]), [true]);
+        let other = "EVALUATE SELECTCOLUMNS('Vendor', \"x\", 'Vendor'[Email])";
+        assert_eq!(hidden(other, &["[x]"]), [false]);
     }
 
     #[test]

@@ -182,7 +182,7 @@ fn same_engine_family(a: DatabaseType, b: DatabaseType) -> bool {
 /// (case-insensitive), and port (the engine default when either leaves it
 /// out); the same user when the URL names one; and the same database when
 /// both name one. A profile whose database matches exactly wins over one
-/// with none.
+/// with none. A semantic model must also be read as the same role and user.
 pub fn find_matching_profile<'a>(
     parsed: &ParsedConnectionUrl,
     profiles: &'a [ConnectionProfile],
@@ -208,6 +208,12 @@ pub fn find_matching_profile<'a>(
         };
         same_engine_family(profile.database_type, parsed.engine)
             && same_server
+            // The same model as another role shows other rows, and so does
+            // one the address names no role for.
+            && crate::SemanticModelSettings::same(
+                parsed.semantic_model.as_ref(),
+                profile.semantic_model.as_ref(),
+            )
             && profile_port == url_port
             && url_user.is_none_or(|user| profile.authentication.username() == Some(user))
             && match (url_database, profile_database) {

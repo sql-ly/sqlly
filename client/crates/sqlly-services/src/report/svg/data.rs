@@ -7,7 +7,9 @@ use std::collections::{BTreeSet, HashMap};
 
 use sqlly_core::CellValue;
 
-use crate::report::chart::{Aggregate, ChartSpec, ChartSpecError, Encoding, NullTreatment, SortBy};
+use crate::report::chart::{
+    Aggregate, ChartKind, ChartSpec, ChartSpecError, Encoding, NullTreatment, SortBy,
+};
 use crate::report::doc::TableBlock;
 use crate::report::format::{
     ColumnKind, ValueFormat, cell_instant, cell_number, cell_temporal, format_cell,
@@ -17,7 +19,8 @@ use crate::report::labels::ReportLabels;
 
 /// Most series a chart draws; the rest fold into "Other".
 pub const MAX_SERIES: usize = 24;
-/// Most categories a chart draws; the rest fold into "Other".
+/// Most categories a chart draws. The rest fold into "Other", except along a
+/// time or number axis, where points are left out (see `thin`).
 pub const MAX_CATEGORIES: usize = 2000;
 /// Most groups a box plot draws; the rest fold into "Other".
 pub const MAX_GROUPS: usize = 200;
@@ -134,6 +137,11 @@ pub struct Ctx<'a> {
     /// Categories (or groups, or matrix rows and columns) folded into
     /// "Other" because there were too many to draw.
     pub capped: std::cell::Cell<usize>,
+    /// Points, bars or tiles that are not drawn at all.
+    pub left_out: std::cell::Cell<usize>,
+    /// Rows at the same point of a series were summed without the chart asking
+    /// for a sum.
+    pub added_up: std::cell::Cell<bool>,
 }
 
 impl<'a> Ctx<'a> {
@@ -143,6 +151,8 @@ impl<'a> Ctx<'a> {
             table,
             labels,
             capped: std::cell::Cell::new(0),
+            left_out: std::cell::Cell::new(0),
+            added_up: std::cell::Cell::new(false),
         }
     }
 
@@ -361,6 +371,12 @@ impl<'a> Ctx<'a> {
                     .unwrap_or(spec.aggregate)
             })
             .collect();
+        if cells
+            .iter()
+            .any(|((_, s), acc)| aggregates[*s] == Aggregate::None && acc.values.len() > 1)
+        {
+            self.added_up.set(true);
+        }
         // Series past the cap fold into "Other" by merging their rows, so
         // its average or maximum is over those rows.
         if series_names.len() > MAX_SERIES {
@@ -456,6 +472,22 @@ impl<'a> Ctx<'a> {
             }
             order.retain(|c| keep.contains(c));
         }
+        // The newest points of a trend are not an "Other" to be summed up.
+        let trend = (temporal || numeric || x.is_none())
+            && spec.sort.by != SortBy::Value
+            && matches!(
+                spec.kind,
+                ChartKind::Line
+                    | ChartKind::Area
+                    | ChartKind::Bar
+                    | ChartKind::Sparkline
+                    | ChartKind::Kpi
+            );
+        if trend && order.len() > MAX_CATEGORIES {
+            let all = order.len();
+            order = thin(&data, &order);
+            self.left_out.set(all - order.len());
+        }
         if order.len() > MAX_CATEGORIES {
             let rest = order.split_off(MAX_CATEGORIES - 1);
             data.capped = rest.len();
@@ -498,6 +530,60 @@ impl<'a> Ctx<'a> {
         }
         data
     }
+}
+
+/// At most about [`MAX_CATEGORIES`] of `order`, spread evenly. Each stretch keeps
+/// its first and last point, every series' lowest and highest one, and one
+/// where a series has no value, so neither a spike nor a gap is lost.
+fn thin(data: &CategoryData, order: &[usize]) -> Vec<usize> {
+    let mut tracks: Vec<Vec<Option<f64>>> = data.series.iter().map(|s| s.values.clone()).collect();
+    if tracks.len() > 1 {
+        // The top of a stack peaks where no single series may.
+        tracks.push(data.totals().into_iter().map(Some).collect());
+    }
+    if let Some((lower, upper)) = &data.band {
+        tracks.extend([lower.clone(), upper.clone()]);
+    }
+    let share = 2 + 3 * tracks.len();
+    let stretch = order.len().div_ceil((MAX_CATEGORIES / share).max(1));
+    let mut out = Vec::with_capacity(MAX_CATEGORIES + 1);
+    for part in order.chunks(stretch) {
+        let mut keep = BTreeSet::from([0, part.len() - 1]);
+        for track in &tracks {
+            let valued: Vec<(f64, usize)> = part
+                .iter()
+                .enumerate()
+                .filter_map(|(i, at)| track[*at].map(|v| (v, i)))
+                .collect();
+            let lowest = valued.iter().min_by(|a, b| a.0.total_cmp(&b.0));
+            let highest = valued.iter().max_by(|a, b| a.0.total_cmp(&b.0));
+            keep.extend(lowest.map(|v| v.1));
+            keep.extend(highest.map(|v| v.1));
+            keep.extend(part.iter().position(|at| track[*at].is_none()));
+        }
+        // The same number from every stretch, or the axis would be uneven.
+        let share = share.min(part.len());
+        for i in (0..share).map(|n| n * part.len() / share) {
+            if keep.len() < share {
+                keep.insert(i);
+            }
+        }
+        for i in 0..part.len() {
+            if keep.len() < share {
+                keep.insert(i);
+            }
+        }
+        out.extend(keep.into_iter().map(|i| part[i]));
+    }
+    // A figure is compared with the point before the last one.
+    if let [.., before, last] = *order
+        && out.len() > 1
+        && out[out.len() - 2] != before
+    {
+        out.pop();
+        out.extend([before, last]);
+    }
+    out
 }
 
 fn reorder(data: CategoryData, order: &[usize]) -> CategoryData {
@@ -566,7 +652,8 @@ pub struct XyData {
     pub x_temporal: bool,
 }
 
-/// Most points a scatter draws.
+/// About the most points a scatter draws. Past it, every group keeps an even
+/// share of its own.
 pub const MAX_POINTS: usize = 20_000;
 
 impl Ctx<'_> {
@@ -621,13 +708,18 @@ impl Ctx<'_> {
                     size,
                     group: group.min(MAX_SERIES - 1),
                 });
-                if points.len() >= MAX_POINTS {
-                    break;
-                }
             }
-            if points.len() >= MAX_POINTS {
-                break;
-            }
+        }
+        if points.len() > MAX_POINTS {
+            let all = points.len();
+            let step = all.div_ceil(MAX_POINTS);
+            let mut seen = [0usize; MAX_SERIES];
+            points.retain(|p| {
+                let nth = seen[p.group];
+                seen[p.group] += 1;
+                nth.is_multiple_of(step)
+            });
+            self.left_out.set(all - points.len());
         }
         if groups.len() > MAX_SERIES {
             groups.truncate(MAX_SERIES - 1);
@@ -1067,6 +1159,94 @@ mod tests {
             Some(2_500 - (MAX_GROUPS - 1))
         );
         assert_eq!(ctx.capped.get(), 2_500 - (MAX_GROUPS - 1));
+    }
+
+    fn number_table(rows: usize, value: impl Fn(usize) -> Option<f64>) -> TableBlock {
+        let columns = vec![
+            TableColumn::new("n", "bigint"),
+            TableColumn::new("v", "double"),
+        ];
+        let rows = (0..rows)
+            .map(|i| {
+                let v = value(i).map_or(CellValue::Null, CellValue::F64);
+                vec![CellValue::I64(i as i64), v]
+            })
+            .collect();
+        TableBlock::new(columns, rows)
+    }
+
+    #[test]
+    fn a_long_trend_keeps_its_newest_point_its_spikes_and_its_gaps() {
+        let t = number_table(5_000, |i| match i {
+            3_333 => Some(900.0),
+            4_100 => None,
+            4_999 => Some(7.0),
+            _ => Some(1.0),
+        });
+        let labels = ReportLabels::default();
+        for kind in [
+            ChartKind::Line,
+            ChartKind::Area,
+            ChartKind::Bar,
+            ChartKind::Kpi,
+        ] {
+            let spec = ChartSpec::new(kind).x("n").y("v");
+            let ctx = Ctx::new(&spec, &t, &labels);
+            let data = ctx.categories();
+            let n = data.categories.len();
+            assert!(n <= MAX_CATEGORIES + 1, "{n}");
+            assert_eq!(ctx.left_out.get(), 5_000 - n);
+            assert_eq!(ctx.capped.get(), 0);
+            assert!(!ctx.added_up.get());
+            let values = &data.series[0].values;
+            assert_eq!(values.last(), Some(&Some(7.0)));
+            assert_eq!(values.iter().filter(|v| **v == Some(900.0)).count(), 1);
+            assert!(values.contains(&None));
+            assert!(!data.categories.contains(&labels.other));
+            // In their own order.
+            let key = |c: &String| c.replace(',', "").parse::<u64>().unwrap();
+            assert!(data.categories.windows(2).all(|w| key(&w[0]) < key(&w[1])));
+        }
+    }
+
+    #[test]
+    fn a_trend_at_the_cap_is_drawn_whole() {
+        let t = number_table(MAX_CATEGORIES, |i| Some(i as f64));
+        let labels = ReportLabels::default();
+        let spec = ChartSpec::new(ChartKind::Line).x("n").y("v");
+        let ctx = Ctx::new(&spec, &t, &labels);
+        assert_eq!(ctx.categories().categories.len(), MAX_CATEGORIES);
+        assert_eq!(ctx.left_out.get(), 0);
+    }
+
+    #[test]
+    fn a_large_scatter_says_how_many_points_it_leaves_out() {
+        let t = number_table(MAX_POINTS * 3, |i| Some(i as f64));
+        let labels = ReportLabels::default();
+        let spec = ChartSpec::new(ChartKind::Scatter).x("n").y("v");
+        let ctx = Ctx::new(&spec, &t, &labels);
+        let data = ctx.points();
+        assert_eq!(data.points.len(), MAX_POINTS);
+        assert_eq!(ctx.left_out.get(), MAX_POINTS * 2);
+        // From the whole range, not only its start.
+        assert!(
+            data.points
+                .last()
+                .is_some_and(|p| p.x > MAX_POINTS as f64 * 2.9)
+        );
+    }
+
+    #[test]
+    fn rows_summed_without_being_asked_are_told() {
+        let t = cat_table(&[("a", 1.0), ("a", 2.0)]);
+        let labels = ReportLabels::default();
+        for (aggregate, told) in [(Aggregate::None, true), (Aggregate::Sum, false)] {
+            let mut spec = ChartSpec::new(ChartKind::Bar).x("cat").y("v");
+            spec.aggregate = aggregate;
+            let ctx = Ctx::new(&spec, &t, &labels);
+            assert_eq!(ctx.categories().series[0].values, [Some(3.0)]);
+            assert_eq!(ctx.added_up.get(), told);
+        }
     }
 
     #[test]

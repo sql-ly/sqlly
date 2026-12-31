@@ -70,6 +70,12 @@ fn quoted_from(s: &str, from: usize) -> Option<String> {
     let rest = s.get(from..)?;
     let (open, quote) = rest.char_indices().find(|(_, c)| *c == '\'' || *c == '"')?;
     let body = &rest[open + 1..];
+    // The service shows a name that needs quoting as `'["my col"]'`.
+    if let Some(inner) = body.strip_prefix("[\"")
+        && let Some(close) = inner.find("\"]")
+    {
+        return Some(inner[..close].to_string());
+    }
     let close = body.find(quote)?;
     Some(body[..close].to_string())
 }
@@ -98,7 +104,23 @@ fn blamed_operator(s: &str) -> Option<String> {
         && word
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-    .then(|| word.to_ascii_lowercase())
+    .then(|| match word.to_ascii_lowercase().as_str() {
+        "mvexpand" => "mv-expand".to_string(),
+        "mvapply" => "mv-apply".to_string(),
+        word => word.to_string(),
+    })
+}
+
+/// Whether the service means the stage `written` when it blames `blamed`: it
+/// says `order` for a `sort`, too.
+fn same_operator(written: &str, blamed: &str) -> bool {
+    let one_name = |word: &str| match word {
+        "sort" => "order".to_string(),
+        "filter" => "where".to_string(),
+        "limit" => "take".to_string(),
+        word => word.to_string(),
+    };
+    one_name(written) == one_name(blamed)
 }
 
 fn numbers_after(s: &str, marker: &str) -> Option<(usize, usize)> {
@@ -112,6 +134,11 @@ fn numbers_after(s: &str, marker: &str) -> Option<(usize, usize)> {
     let line = nums.next()??;
     let col = nums.next()??;
     Some((line.max(1), col))
+}
+
+/// The service counts characters from 1.
+fn from_one((line, column): (usize, usize)) -> (usize, usize) {
+    (line, column.saturating_sub(1))
 }
 
 fn message_types(s: &str) -> Vec<KqlType> {
@@ -151,6 +178,8 @@ fn parse_text(s: &str) -> KustoError {
             "failed to resolve column or scalar expression named",
             NameCategory::Scalar,
         ),
+        ("failed to resolve column named", NameCategory::Scalar),
+        ("failed to resolve column reference", NameCategory::Scalar),
         (
             "failed to resolve table expression named",
             NameCategory::Table,
@@ -175,6 +204,18 @@ fn parse_text(s: &str) -> KustoError {
             };
             break;
         }
+    }
+    // `project-away` and `project-keep` give the name with no quotes.
+    const BARE_COLUMN: &str = "failed to resolve attribute as column entity:";
+    if kind == KustoErrorKind::Other
+        && let Some(at) = lower.find(BARE_COLUMN)
+        && let Some(name) = s[at + BARE_COLUMN.len()..].lines().next()
+        && !name.trim().is_empty()
+    {
+        kind = KustoErrorKind::UnresolvedName {
+            name: name.trim().to_string(),
+            category: NameCategory::Scalar,
+        };
     }
     if kind == KustoErrorKind::Other
         && let Some(at) = lower.find("does not refer to any known")
@@ -239,7 +280,9 @@ fn parse_text(s: &str) -> KustoError {
         code: error_code(s),
         operator: blamed_operator(s),
         message: s.trim().to_string(),
-        position: numbers_after(s, "line:position=").or_else(|| numbers_after(s, "on line [")),
+        position: numbers_after(s, "line:position=")
+            .map(from_one)
+            .or_else(|| numbers_after(s, "on line [")),
     }
 }
 
@@ -280,7 +323,7 @@ pub fn parse_kusto_error(raw: &str) -> KustoError {
             .or_else(|| err.get("@charPositionInLine"))
             .and_then(json_usize);
         if let (Some(line), Some(pos)) = (line, pos) {
-            parsed.position = Some((line.max(1), pos));
+            parsed.position = Some(from_one((line.max(1), pos)));
         }
         if let (KustoErrorKind::Syntax { token: None }, Some(tok)) = (&parsed.kind, field("@token"))
         {
@@ -511,7 +554,8 @@ fn offset_of(text: &str, (line, col): (usize, usize)) -> Option<usize> {
 }
 
 /// Occurrences of `name` as an identifier or bracketed name (not after a
-/// dot): `(token index, byte range)`.
+/// dot, other than that of `$left.` and `$right.`): `(token index, byte
+/// range)`.
 fn occurrences(
     text: &str,
     toks: &[Token],
@@ -521,7 +565,7 @@ fn occurrences(
     let mut out = Vec::new();
     for (i, t) in toks.iter().enumerate() {
         let after_dot = i > 0 && toks[i - 1].kind == TokenKind::Dot;
-        if after_dot {
+        if after_dot && !(i > 1 && matches!(toks[i - 2].text(text), "$left" | "$right")) {
             continue;
         }
         let hit = match t.kind {
@@ -606,9 +650,9 @@ fn pick(
             .copied();
     }
     if let Some(op) = operator
-        && let Some(h) = hits
-            .iter()
-            .find(|(_, (s, _))| stage_at(stages, *s).is_some_and(|st| st.operator == op))
+        && let Some(h) = hits.iter().find(|(_, (s, _))| {
+            stage_at(stages, *s).is_some_and(|st| same_operator(&st.operator, op))
+        })
     {
         return Some(*h);
     }
@@ -634,10 +678,11 @@ fn literal_type(text: &str, toks: &[Token], i: usize) -> Option<(KqlType, usize)
     }
 }
 
-/// Comparisons a cast can repair: all of them but `=~` / `!~`, which only
-/// compare strings.
+/// Comparisons a cast can repair. The service compares any two types with
+/// `==` and `!=`, so an error about types is never about those; `=~` and `!~`
+/// only compare strings.
 fn is_castable_comparison(op: &str) -> bool {
-    super::analysis::COMPARISONS.contains(&op) && !op.contains('~')
+    matches!(op, "<" | ">" | "<=" | ">=")
 }
 
 fn cast_fixes(
@@ -658,7 +703,7 @@ fn cast_fixes(
         };
         if at.is_none()
             && let Some(blamed) = &error.operator
-            && &stage.operator != blamed
+            && !same_operator(&stage.operator, blamed)
         {
             continue;
         }
@@ -693,7 +738,8 @@ fn cast_fixes(
         if compatible {
             continue;
         }
-        if !types.is_empty() && !(types.contains(&col_ty) || types.contains(&lit_ty)) {
+        let named = usize::from(types.contains(&col_ty)) + usize::from(types.contains(&lit_ty));
+        if named < types.len().min(2) {
             continue;
         }
         let col_range = (toks[col_start].start, col_tok.end);
@@ -754,9 +800,12 @@ pub fn map_kusto_error(text: &str, raw_error: &str, schema: &KqlSchema) -> Mappe
         KustoErrorKind::UnresolvedName { name, category } => {
             let call_only = *category == NameCategory::Function;
             let hits = occurrences(text, toks, name, call_only);
-            if let Some((_, r)) = pick(&hits, &stage_list, at, error.operator.as_deref()) {
+            if let Some((i, r)) = pick(&hits, &stage_list, at, error.operator.as_deref()) {
                 range = Some(r);
-                fixes = name_fixes(text, schema, &stage_list, &p, r, name, *category);
+                // The columns known here are those of the left side.
+                if i < 2 || toks[i - 2].text(text) != "$right" {
+                    fixes = name_fixes(text, schema, &stage_list, &p, r, name, *category);
+                }
             }
         }
         KustoErrorKind::TypeMismatch { types } => {
@@ -786,7 +835,7 @@ pub fn map_kusto_error(text: &str, raw_error: &str, schema: &KqlSchema) -> Mappe
     {
         range = stage_list
             .iter()
-            .find(|s| &s.operator == op && s.index > 0)
+            .find(|s| same_operator(&s.operator, op) && s.index > 0)
             .and_then(|s| {
                 toks.iter()
                     .find(|t| t.start >= s.region.0 && t.end <= s.region.1)
@@ -1036,7 +1085,7 @@ mod tests {
         assert_eq!(e.position, Some((2, 4)));
         let e = parse_kusto_error(&corpus_json_syntax());
         assert_eq!(e.code.as_deref(), Some("SYN0002"));
-        assert_eq!(e.position, Some((2, 9)));
+        assert_eq!(e.position, Some((2, 8)));
         assert_eq!(parse_kusto_error("").kind, KustoErrorKind::Other);
         assert_eq!(parse_kusto_error("{not json").kind, KustoErrorKind::Other);
     }
@@ -1179,13 +1228,24 @@ mod tests {
             fix_texts(&m),
             vec![("todatetime('2024-01-01')".into(), false)]
         );
-        let q = "StormEvents | where State == 5";
+        let q = "StormEvents | where State > 5";
         let m = map_kusto_error(
             q,
             "Cannot compare values of types string and long",
             &schema(),
         );
         assert_eq!(fix_texts(&m), vec![("tolong(State)".into(), true)]);
+        // `==` between two types is no error, so the other comparison is.
+        let q = "StormEvents | where DamageProperty == '5' and StartTime > '2024-01-01'";
+        let m = map_kusto_error(
+            q,
+            "Cannot compare values of types datetime and string. Try adding explicit casts",
+            &schema(),
+        );
+        assert_eq!(
+            fix_texts(&m),
+            vec![("todatetime('2024-01-01')".into(), false)]
+        );
         // Compatible comparisons are skipped in favor of the broken one.
         let q = "StormEvents | where DamageProperty > 1 | where Severity > 2";
         let m = map_kusto_error(
@@ -1209,7 +1269,7 @@ mod tests {
         assert!(m.fixes.is_empty());
         // Two occurrences: the position picks the second.
         let q = "StormEvents | where Sevrity == 'a'\n| where Sevrity == 'b'";
-        let raw = r#"{"error":{"@message":"Failed to resolve scalar expression named 'Sevrity'","@line":2,"@pos":8}}"#;
+        let raw = r#"{"error":{"@message":"Failed to resolve scalar expression named 'Sevrity'","@line":2,"@pos":9}}"#;
         let m = map_kusto_error(q, raw, &schema());
         assert_eq!(m.range.unwrap().0, q.rfind("Sevrity").unwrap());
         let m = map_kusto_error(
@@ -1227,6 +1287,80 @@ mod tests {
         assert_eq!(m.range, None);
         let m = map_kusto_error("T", "Query could not be parsed on line [1,99]", &schema());
         assert_eq!(m.range, Some((0, 1)));
+    }
+
+    /// Messages as an Azure Data Explorer cluster returned them.
+    #[test]
+    fn messages_of_a_live_cluster_find_their_name() {
+        let lead = "General_BadRequest: Request is invalid and cannot be processed: ";
+        for (q, message, start, fix) in [
+            (
+                "StormEvents | project-away Stat",
+                "Semantic error: SEM0719: project-away operator: Failed to resolve attribute as column entity: Stat",
+                27,
+                "State",
+            ),
+            (
+                "StormEvents | project-rename a=Stat",
+                "Semantic error: SEM0001: project-rename: Failed to resolve column reference 'Stat'",
+                31,
+                "State",
+            ),
+            (
+                "StormEvents | lookup Logs on $left.Stat==$right.Message",
+                "Semantic error: SEM0100: 'lookup' operator: Failed to resolve column named 'Stat'",
+                35,
+                "State",
+            ),
+            (
+                "StormEvents | project ['event id']",
+                "Semantic error: SEM0100: 'project' operator: Failed to resolve scalar expression named '[\"event id\"]'",
+                22,
+                "['event-id']",
+            ),
+            (
+                "StormEvents | extend Stat = 1 | project-away Stat | sort by Stat",
+                "Semantic error: SEM0100: 'order' operator: Failed to resolve scalar expression named 'Stat'",
+                60,
+                "State",
+            ),
+            (
+                "StormEvents | join Logz on State",
+                "Semantic error: SEM0100: 'join' operator: Failed to resolve table or column or scalar or graph expression named 'Logz'",
+                19,
+                "Logs",
+            ),
+        ] {
+            let m = map_kusto_error(q, &format!("{lead}{message}"), &schema());
+            assert_eq!(m.range.map(|r| r.0), Some(start), "{q}");
+            assert_eq!(m.fixes[0].edits[0].text, fix, "{q}");
+        }
+        assert_eq!(
+            parse_kusto_error("'mvexpand' operator: Failed to resolve scalar expression named 'x'")
+                .operator
+                .as_deref(),
+            Some("mv-expand")
+        );
+        // A column missing on the right gets no names from the left.
+        let m = map_kusto_error(
+            "StormEvents | lookup Logs on $left.State==$right.Stat",
+            "'lookup' operator: Failed to resolve column named 'Stat'",
+            &schema(),
+        );
+        assert_eq!(m.range, Some((49, 53)));
+        assert!(m.fixes.is_empty());
+    }
+
+    /// `Events || take 1` came back with 1:9, the second bar.
+    #[test]
+    fn positions_of_the_service_count_from_one() {
+        let q = "Events || take 1";
+        let m = map_kusto_error(
+            q,
+            "Syntax error: SYN0002: Query operator expected. [line:position=1:9]",
+            &schema(),
+        );
+        assert_eq!(m.range, Some((8, 9)));
     }
 
     #[test]

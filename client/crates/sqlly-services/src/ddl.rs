@@ -55,6 +55,7 @@ fn dialect_display(dialect: MetadataDialect) -> &'static str {
         MetadataDialect::ClickHouse => "ClickHouse",
         MetadataDialect::Oracle => "Oracle Database",
         MetadataDialect::Kusto => "Azure Data Explorer",
+        MetadataDialect::SemanticModel => "Analysis Services / Power BI",
         MetadataDialect::Snowflake => "Snowflake",
         MetadataDialect::BigQuery => "BigQuery",
         MetadataDialect::Databricks => "Databricks SQL",
@@ -309,6 +310,15 @@ async fn fetch_definition_document(
                             "No metadata found for {schema}.{name}. The object may have been \
                              dropped or you may lack permission to read its catalog entries."
                         ));
+                    } else if crate::fabric_host::is_warehouse(profile) {
+                        document.sources.push(DdlSource {
+                            kind: DdlSourceKind::Generated,
+                            label: "Generated from catalog metadata".to_string(),
+                            body: fabric_table_body(
+                                queries, profile, database, &schema, &name, &columns,
+                            )
+                            .await,
+                        });
                     } else {
                         let primary_key =
                             fetch_primary_key(queries, profile, database, &schema, &name).await?;
@@ -779,6 +789,51 @@ async fn fetch_external_table_options(
     }))
 }
 
+/// A Fabric warehouse table: `CREATE TABLE` with its clustering, then its
+/// keys as `NOT ENFORCED`. A part that cannot be read becomes a comment that
+/// says so.
+async fn fabric_table_body(
+    queries: &dyn QueryExecutor,
+    profile: &ConnectionProfile,
+    database: &str,
+    schema: &str,
+    name: &str,
+    columns: &[TableDdlColumn],
+) -> String {
+    let mut notes = String::new();
+    let cluster = ddl_sql::fabric_table_clustering_sql(schema, name);
+    let cluster_by = match fetch_ddl_statements(queries, profile, database, &cluster).await {
+        Ok(names) => names,
+        Err(error) => {
+            notes.push_str(&format!(
+                "\n\n-- Clustering columns unavailable: {}",
+                comment_safe(&error.to_string())
+            ));
+            Vec::new()
+        }
+    };
+    let mut body = ddl_sql::build_fabric_create_table_ddl(schema, name, columns, &cluster_by);
+    body.push(';');
+    body.push_str(&notes);
+    for (title, sql) in [
+        ("Keys", ddl_sql::fabric_table_keys_ddl_sql(schema, name)),
+        (
+            "Foreign Keys",
+            ddl_sql::fabric_table_foreign_keys_ddl_sql(schema, name),
+        ),
+    ] {
+        match fetch_ddl_statements(queries, profile, database, &sql).await {
+            Ok(rows) if rows.is_empty() => {}
+            Ok(rows) => body.push_str(&format!("\n\n-- {title}\n{}", rows.join("\n"))),
+            Err(error) => body.push_str(&format!(
+                "\n\n-- {title} unavailable: {}",
+                comment_safe(&error.to_string())
+            )),
+        }
+    }
+    body
+}
+
 /// `-- WARNING:` lines for the masks and SPARSE that the generated script of a
 /// SQL Server table does not have. The server's own tables have neither, and
 /// the query does not list them.
@@ -846,7 +901,11 @@ async fn fetch_table_columns(
     schema: &str,
     name: &str,
 ) -> StudioResult<Vec<TableDdlColumn>> {
-    let sql = ddl_sql::table_ddl_columns_sql(schema, name);
+    let sql = if crate::fabric_host::is_warehouse(profile) {
+        ddl_sql::fabric_table_columns_sql(schema, name)
+    } else {
+        ddl_sql::table_ddl_columns_sql(schema, name)
+    };
     let rows = collect_rows(queries, profile_with_db(profile, database), &sql).await?;
     Ok(rows
         .into_iter()
@@ -1425,6 +1484,43 @@ mod tests {
             name: name.into(),
             clicked,
         }
+    }
+
+    #[tokio::test]
+    async fn a_fabric_table_is_scripted_for_a_warehouse() {
+        let mut profile = profile();
+        profile.server = "x.datawarehouse.fabric.microsoft.com".into();
+        let queries = FakeQueries::new(vec![
+            (
+                "DATABASEPROPERTYEX",
+                Ok(vec![vec![
+                    s("At"),
+                    s("datetime2"),
+                    CellValue::I64(8),
+                    CellValue::I64(26),
+                    CellValue::I64(6),
+                    CellValue::Bool(true),
+                    CellValue::Bool(false),
+                ]]),
+            ),
+            ("data_clustering_ordinal", Ok(vec![vec![s("At")]])),
+            (
+                "key_constraints",
+                Ok(vec![vec![s("ALTER TABLE x NOT ENFORCED;")]]),
+            ),
+            ("foreign_keys", Err("denied".into())),
+        ]);
+        let target = table_target("T", ClickedRole::Table);
+        let doc = fetch_ddl_document(&queries, &profile, "wh", &target)
+            .await
+            .unwrap();
+        let body = &doc.sources[0].body;
+        assert!(body.contains("[At] datetime2(6) NULL"), "{body}");
+        assert!(body.contains("WITH (CLUSTER BY ([At]));"), "{body}");
+        assert!(body.contains("NOT ENFORCED"), "{body}");
+        assert!(body.contains("-- Foreign Keys unavailable"), "{body}");
+        let ran = queries.executed.lock().unwrap().join("\n");
+        assert!(!ran.contains("FOR XML"), "{ran}");
     }
 
     /// A stored procedure longer than the grid's 8 KiB cell preview must

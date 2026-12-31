@@ -56,7 +56,7 @@ pub fn markdown_view(
     text: impl Into<SharedString>,
     images: Option<Arc<MarkdownImages>>,
 ) -> TextView {
-    TextView::markdown(id, text).image_source(move |uri| {
+    crate::markdown_text::markdown_text(id, text).image_source(move |uri| {
         gpui::ImageSource::Image(markdown_image(uri.as_ref(), images.as_deref()))
     })
 }

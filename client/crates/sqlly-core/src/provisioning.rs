@@ -74,9 +74,17 @@ pub struct Provisioning {
     pub connections: Vec<ProvisionedConnection>,
     /// One line per skipped entry or ignored setting, saying where and why.
     pub warnings: Vec<String>,
+    /// Those of `warnings` that say a connection, or a whole file of them,
+    /// was not loaded.
+    pub not_loaded: Vec<String>,
 }
 
 impl Provisioning {
+    fn lose(&mut self, warning: String) {
+        self.warnings.push(warning.clone());
+        self.not_loaded.push(warning);
+    }
+
     pub fn profiles(&self) -> Vec<ConnectionProfile> {
         self.connections.iter().map(|c| c.profile.clone()).collect()
     }
@@ -130,7 +138,8 @@ pub fn load_provisioned_connections(default_file: Option<PathBuf>) -> Provisioni
     }
     let mut out = provision(file.as_ref().map(|(p, t)| (p.as_path(), t.as_str())), &vars);
     if let Some(warning) = read_warning {
-        out.warnings.insert(0, warning);
+        out.warnings.insert(0, warning.clone());
+        out.not_loaded.insert(0, warning);
     }
     out
 }
@@ -142,8 +151,13 @@ pub fn provision(file: Option<(&Path, &str)>, vars: &BTreeMap<String, String>) -
     let mut names = HashSet::new();
     if let Some((path, text)) = file {
         let label = path.display().to_string();
-        for (at, entry) in file_entries(&label, text, &mut out.warnings) {
-            add_entry(&at, entry, vars, &mut names, &mut out);
+        match file_entries(&label, text, &mut out.warnings) {
+            Ok(entries) => {
+                for (at, entry) in entries {
+                    add_entry(&at, entry, vars, &mut names, &mut out);
+                }
+            }
+            Err(problem) => out.lose(problem),
         }
     }
     for (key, value) in vars {
@@ -160,38 +174,38 @@ pub fn provision(file: Option<(&Path, &str)>, vars: &BTreeMap<String, String>) -
 }
 
 /// The connection entries of a provisioning file, each labelled for
-/// warnings. A file that cannot be read as a whole yields none.
-fn file_entries(label: &str, text: &str, warnings: &mut Vec<String>) -> Vec<(String, Value)> {
+/// warnings, or why the file cannot be read as a whole.
+fn file_entries(
+    label: &str,
+    text: &str,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<(String, Value)>, String> {
     let root: Value = match serde_json::from_str(text) {
         Ok(root) => root,
         Err(error) => {
-            warnings.push(format!("{label}: not valid JSON: {error}"));
-            return Vec::new();
+            return Err(format!("{label}: not valid JSON: {error}"));
         }
     };
     let Value::Object(mut root) = root else {
-        warnings.push(format!(
+        return Err(format!(
             "{label}: expected a JSON object with a \"connections\" list"
         ));
-        return Vec::new();
     };
     if let Some(format) = root.remove("format")
         && format.as_str() != Some(CREDENTIAL_FILE_FORMAT)
     {
-        warnings.push(format!(
+        return Err(format!(
             "{label}: format must be \"{CREDENTIAL_FILE_FORMAT}\" when given (found {format})"
         ));
-        return Vec::new();
     }
     if let Some(version) = root.remove("version")
         && !version
             .as_u64()
             .is_some_and(|v| v >= 1 && v <= u64::from(CREDENTIAL_FILE_VERSION))
     {
-        warnings.push(format!(
+        return Err(format!(
             "{label}: version {version} is not supported (expected {CREDENTIAL_FILE_VERSION})"
         ));
-        return Vec::new();
     }
     let connections = root.remove("connections");
     for key in root.keys() {
@@ -200,8 +214,8 @@ fn file_entries(label: &str, text: &str, warnings: &mut Vec<String>) -> Vec<(Str
         ));
     }
     match connections {
-        None => Vec::new(),
-        Some(Value::Array(items)) => items
+        None => Ok(Vec::new()),
+        Some(Value::Array(items)) => Ok(items
             .into_iter()
             .enumerate()
             .map(|(index, item)| {
@@ -216,11 +230,8 @@ fn file_entries(label: &str, text: &str, warnings: &mut Vec<String>) -> Vec<(Str
                 };
                 (at, item)
             })
-            .collect(),
-        Some(_) => {
-            warnings.push(format!("{label}: \"connections\" must be a list"));
-            Vec::new()
-        }
+            .collect()),
+        Some(_) => Err(format!("{label}: \"connections\" must be a list")),
     }
 }
 
@@ -236,13 +247,13 @@ fn add_entry(
             if names.insert(connection.profile.name.to_lowercase()) {
                 out.connections.push(connection);
             } else {
-                out.warnings.push(format!(
+                out.lose(format!(
                     "{at}: skipped, another provisioned connection is already named \"{}\"",
                     connection.profile.name
                 ));
             }
         }
-        Err(problem) => out.warnings.push(format!("{at}: skipped, {problem}")),
+        Err(problem) => out.lose(format!("{at}: skipped, {problem}")),
     }
 }
 
@@ -577,6 +588,51 @@ fn apply_url(
     )
 }
 
+/// Add the roles and user an entry's address names to the entry's own
+/// `semantic_model`. Either one alone narrows what the connection shows, so
+/// neither may drop the other, and two that differ are refused.
+fn join_semantic_model_view(
+    object: &mut Map<String, Value>,
+    from_url: &crate::SemanticModelSettings,
+) -> Result<(), String> {
+    let value = serde_json::to_value(from_url).map_err(|e| format!("url: {e}"))?;
+    let Value::Object(from_url) = value else {
+        return Ok(());
+    };
+    let entry = object
+        .entry("semantic_model".to_string())
+        .or_insert(Value::Null);
+    if entry.is_null() {
+        *entry = Value::Object(Map::new());
+    }
+    // Anything else is refused with the entry's other mistakes.
+    let Value::Object(entry) = entry else {
+        return Ok(());
+    };
+    let sorted = |value: &Value| {
+        let mut value = value.clone();
+        if let Value::Array(names) = &mut value {
+            names.sort_by_key(Value::to_string);
+        }
+        value
+    };
+    for (key, wanted) in from_url {
+        match entry.get(&key).filter(|own| !own.is_null()) {
+            Some(own) if sorted(own) != sorted(&wanted) => {
+                return Err(format!(
+                    "url and semantic_model name different {}; keep one of them",
+                    if key == "roles" { "roles" } else { "users" }
+                ));
+            }
+            Some(_) => {}
+            None => {
+                entry.insert(key, wanted);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Fill the entry's connection fields from a parsed URL whose secrets are
 /// already resolved, leaving any field the entry already sets alone.
 /// `env_refs` names the environment variables the password and Sentinel
@@ -615,6 +671,11 @@ fn fill_from_parsed(
             auth["secret"] = Value::String(secret.clone());
         }
         auth
+    } else if crate::semantic_model_token_scope(&parsed.server)
+        .is_some_and(|_| parsed.engine.is_dax())
+    {
+        // A workspace takes a Microsoft Entra account and nothing else.
+        serde_json::json!({ "type": "entra-browser" })
     } else if token_engine {
         let mut auth = serde_json::json!({ "type": "auth-token" });
         if let Some(token) = &password {
@@ -684,6 +745,9 @@ fn fill_from_parsed(
     {
         let value = serde_json::to_value(settings).map_err(|e| format!("url: {e}"))?;
         object.insert("warehouse".to_string(), value);
+    }
+    if let Some(settings) = &parsed.semantic_model {
+        join_semantic_model_view(object, settings)?;
     }
     if let Some(options) = &parsed.oracle_options
         && !object.contains_key("oracle_options")
@@ -901,6 +965,14 @@ mod tests {
             all.contains("URL option \"client_name\" is ignored"),
             "{all}"
         );
+        // Ignored settings lose no connection.
+        assert!(!out.not_loaded.is_empty());
+        for lost in &out.not_loaded {
+            assert!(lost.contains(": skipped") && out.warnings.contains(lost));
+        }
+        let fine = r#"{ "clients": [], "connections": [ { "name": "a", "url": "redis://h" } ] }"#;
+        let fine = file(fine, &vars(&[]));
+        assert_eq!((fine.warnings.len(), fine.not_loaded.len()), (1, 0));
     }
 
     #[test]
@@ -914,6 +986,7 @@ mod tests {
         ] {
             let out = file(text, &env);
             assert_eq!(out.warnings.len(), 1, "{text}: {:?}", out.warnings);
+            assert_eq!(out.not_loaded, out.warnings);
             assert_eq!(out.connections.len(), 1);
         }
     }
@@ -998,5 +1071,207 @@ mod tests {
             provisioned_file_path(&vars(&[]), Some(default.clone())),
             Some((default, false))
         );
+    }
+
+    /// A role that gets lost on the way shows every row it was meant to
+    /// hide, so each road a connection takes must keep it.
+    #[test]
+    fn the_view_of_a_semantic_model_survives_every_road() {
+        const PASTED: &str = "Data Source=https://bi.example/olap/msmdpump.dll;Initial Catalog=Sales;Roles=West;EffectiveUserName=ann@example.com;User ID=u;Password=p";
+        let wanted = crate::SemanticModelSettings::from_text("West", "ann@example.com");
+        assert!(wanted.is_some());
+        let kept = |road: &str, profile: &ConnectionProfile| {
+            assert_eq!(profile.semantic_model, wanted, "{road}");
+            assert_eq!(
+                profile.database_type,
+                DatabaseType::AnalysisServices,
+                "{road}"
+            );
+        };
+
+        let variable = provision(None, &vars(&[("SQLLY_CONNECTION_BI", PASTED)]));
+        assert!(variable.warnings.is_empty(), "{:?}", variable.warnings);
+        kept("environment variable", &variable.connections[0].profile);
+
+        let entry = serde_json::json!({ "connections": [{ "name": "BI", "url": PASTED }] });
+        let from_file = file(&entry.to_string(), &vars(&[]));
+        kept("provisioning file", &from_file.connections[0].profile);
+
+        // What the embedded bridge and the relay proxy are given.
+        let document = from_file.credential_document().unwrap().to_string();
+        let plan = parse_credential_file(&document, crate::credential_proxy::default_port).unwrap();
+        kept("credential document", &plan.connections[0].profile);
+
+        let parsed = parse_connection_url(PASTED).unwrap();
+        let profile = crate::connect_url::unsaved_profile(&parsed).unwrap();
+        kept("startup address", &profile);
+        kept("duplicate", &profile.duplicate().profile);
+        kept(
+            "proxied profile",
+            &crate::credential_proxy::redact_for_client(&profile),
+        );
+        let saved: ConnectionProfile =
+            serde_json::from_str(&serde_json::to_string(&profile).unwrap()).unwrap();
+        kept("saved profile", &saved);
+        assert_eq!(
+            crate::profile_store::export_profile(&profile).semantic_model,
+            wanted
+        );
+
+        // A saved connection to the same model with another view of it is
+        // not the one the address names.
+        let mut whole = profile.clone();
+        whole.semantic_model = None;
+        assert_eq!(
+            crate::connect_url::find_matching_profile(&parsed, &[whole.clone()]),
+            None
+        );
+        assert_eq!(
+            crate::connect_url::find_matching_profile(&parsed, &[whole, profile.clone()]),
+            Some(&profile)
+        );
+        // Nor the other way round: an address without roles does not open
+        // the connection that has them.
+        let bare = parse_connection_url(
+            &PASTED.replace(";Roles=West;EffectiveUserName=ann@example.com", ""),
+        )
+        .unwrap();
+        assert_eq!(bare.semantic_model, None);
+        assert_eq!(
+            crate::connect_url::find_matching_profile(&bare, std::slice::from_ref(&profile)),
+            None
+        );
+        let mut whole = profile.clone();
+        whole.semantic_model = Some(crate::SemanticModelSettings::default());
+        assert_eq!(
+            crate::connect_url::find_matching_profile(&bare, &[profile, whole.clone()]),
+            Some(&whole)
+        );
+    }
+
+    /// A workspace takes a Microsoft Entra account, whatever else the
+    /// address was pasted with.
+    #[test]
+    fn a_provisioned_workspace_signs_in_with_entra() {
+        let out = provision(
+            None,
+            &vars(&[(
+                "SQLLY_CONNECTION_BI",
+                "Data Source=powerbi://api.powerbi.com/v1.0/myorg/Sales;Roles=West",
+            )]),
+        );
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        let profile = &out.connections[0].profile;
+        assert_eq!(profile.authentication, AuthenticationType::EntraBrowser);
+        assert_eq!(
+            profile.semantic_model,
+            crate::SemanticModelSettings::from_text("West", "")
+        );
+    }
+
+    /// A variable or file entry whose view cannot be kept gives no
+    /// connection at all, and says why.
+    #[test]
+    fn a_view_that_cannot_be_kept_gives_no_connection() {
+        const BASE: &str = "Data Source=https://bi.example/olap/msmdpump.dll;Initial Catalog=M;User ID=u;Password=hunter2";
+        for (option, says) in [
+            ("Role=West", "did you mean Roles=?"),
+            ("CustomData=x", "CustomData="),
+        ] {
+            let text = format!("{BASE};{option}");
+            let entry = serde_json::json!({ "connections": [{ "name": "BI", "url": text }] });
+            for out in [
+                provision(None, &vars(&[("SQLLY_CONNECTION_BI", &text)])),
+                file(&entry.to_string(), &vars(&[])),
+            ] {
+                assert!(out.connections.is_empty(), "{option}");
+                let warnings = out.warnings.join("\n");
+                assert!(warnings.contains(says), "{warnings}");
+                assert!(!warnings.contains("hunter2"), "{warnings}");
+            }
+        }
+    }
+
+    /// The same for the settings a file spells out.
+    #[test]
+    fn a_misspelled_view_in_a_file_is_refused() {
+        let entry = |view: serde_json::Value| {
+            serde_json::json!({ "connections": [{
+                "name": "BI", "engine": "AnalysisServices",
+                "server": "https://bi.example/olap/msmdpump.dll", "database": "M",
+                "authentication": { "type": "sql-login", "username": "u", "password": "p" },
+                "semantic_model": view,
+            }] })
+            .to_string()
+        };
+        let read = |view| {
+            let mut document: Value = serde_json::from_str(&entry(view)).unwrap();
+            document["format"] = crate::credential_import::CREDENTIAL_FILE_FORMAT.into();
+            document["version"] = 1.into();
+            parse_credential_file(&document.to_string(), crate::credential_proxy::default_port)
+                .is_ok()
+        };
+        assert!(read(
+            serde_json::json!({ "roles": ["West"], "effective_user_name": "ann" })
+        ));
+        for bad in [
+            serde_json::json!({ "role": ["West"] }),
+            serde_json::json!({ "roles": ["West"], "custom_data": "x" }),
+            serde_json::json!({ "effectiveUserName": "ann" }),
+            serde_json::json!({ "roles": [] }),
+            serde_json::json!({ "roles": [" "] }),
+            serde_json::json!({ "effective_user_name": "" }),
+        ] {
+            assert!(!read(bad.clone()), "{bad}");
+            let out = file(&entry(bad.clone()), &vars(&[]));
+            assert!(out.connections.is_empty(), "{bad}");
+        }
+    }
+
+    /// A file entry can name its address and the view of the model apart.
+    /// Nothing it leaves out may drop what the address says.
+    #[test]
+    fn a_view_beside_an_address_joins_it() {
+        const URL: &str = "Data Source=https://bi.example/olap/msmdpump.dll;Initial Catalog=M;User ID=u;Password=p";
+        let read = |view: &str, beside: serde_json::Value| {
+            let entry = serde_json::json!({ "connections": [{
+                "name": "BI", "url": format!("{URL}{view}"), "semantic_model": beside,
+            }] });
+            let out = file(&entry.to_string(), &vars(&[]));
+            let view = out
+                .connections
+                .first()
+                .map(|c| c.profile.semantic_model.clone().unwrap_or_default());
+            (view, out.warnings.join("\n"))
+        };
+        let view = |roles: &str, user: &str| crate::SemanticModelSettings::from_text(roles, user);
+        for beside in [
+            serde_json::json!(null),
+            serde_json::json!({}),
+            serde_json::json!({ "roles": null }),
+            serde_json::json!({ "roles": ["West"] }),
+        ] {
+            let (kept, warnings) = read(";Roles=West", beside.clone());
+            assert_eq!(kept, view("West", ""), "{beside}: {warnings}");
+        }
+        let user = serde_json::json!({ "effective_user_name": "ann" });
+        assert_eq!(read(";Roles=West", user.clone()).0, view("West", "ann"));
+        assert_eq!(read("", user).0, view("", "ann"));
+        assert_eq!(
+            read(";Roles=A,B", serde_json::json!({ "roles": ["B", "A"] })).0,
+            view("B,A", "")
+        );
+        for conflict in [
+            serde_json::json!({ "roles": ["East"] }),
+            serde_json::json!({ "roles": [] }),
+            serde_json::json!({ "effective_user_name": "bob" }),
+        ] {
+            let (kept, warnings) = read(";Roles=West;EffectiveUserName=ann", conflict.clone());
+            assert_eq!(kept, None, "{conflict}");
+            assert!(warnings.contains("semantic_model"), "{warnings}");
+        }
+        let (kept, warnings) = read(";Roles=West", serde_json::json!({ "role": ["West"] }));
+        assert_eq!(kept, None);
+        assert!(warnings.contains("role"), "{warnings}");
     }
 }

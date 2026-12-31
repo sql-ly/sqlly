@@ -3,9 +3,15 @@
 use super::*;
 
 /// Binds every `let` statement that ends before `before` (byte offset), in
-/// order, so later statements see earlier names.
+/// order, so later statements see earlier names. Each query runs on its own,
+/// so only the names of the query around `before` count.
 pub fn bind_lets(env: &mut Env<'_>, parsed: &Parsed, before: usize) {
+    let mut query = 0;
     for st in &parsed.statements {
+        if st.region_start <= before && st.query != query {
+            env.lets.clear();
+            query = st.query;
+        }
         if st.region_end > before {
             continue;
         }

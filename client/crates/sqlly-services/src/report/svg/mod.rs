@@ -58,6 +58,10 @@ pub struct RenderedChart {
     /// Categories (or groups, or heatmap rows and columns) folded into
     /// "Other" because there were too many to draw.
     pub capped_categories: usize,
+    /// Points, bars or tiles that are not drawn because there were too many.
+    pub left_out: usize,
+    /// Rows at the same point were summed though no sum was asked for.
+    pub added_up: bool,
 }
 
 /// The incomplete-data badge a chart over `table` carries, `None` when the
@@ -84,6 +88,8 @@ pub fn render_chart(spec: &ChartSpec, table: &TableBlock, options: ChartOptions)
             scene: parts::placeholder(spec, options, &error),
             error: Some(error),
             capped_categories: 0,
+            left_out: 0,
+            added_up: false,
         };
     }
     let result = match spec.kind {
@@ -114,12 +120,16 @@ pub fn render_chart(spec: &ChartSpec, table: &TableBlock, options: ChartOptions)
                 scene,
                 error: None,
                 capped_categories: ctx.capped.get(),
+                left_out: ctx.left_out.get(),
+                added_up: ctx.added_up.get(),
             }
         }
         Err(error) => RenderedChart {
             scene: parts::placeholder(spec, options, &error),
             error: Some(error),
             capped_categories: 0,
+            left_out: 0,
+            added_up: false,
         },
     }
 }

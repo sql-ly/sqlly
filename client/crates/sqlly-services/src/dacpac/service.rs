@@ -615,7 +615,8 @@ pub(super) async fn endpoint(target: DatabaseRef<'_>) -> Result<Endpoint, Dacpac
         password,
         access_token,
         encrypt: profile.encrypt,
-        trust_server_certificate: profile.trust_server_certificate,
+        trust_server_certificate: profile.trust_server_certificate && !profile.uses_strict_tds(),
+        strict: profile.uses_strict_tds(),
         connect_timeout_seconds: profile.timeout_seconds.clamp(5, 300),
         application_name: profile.application_name.clone(),
     })

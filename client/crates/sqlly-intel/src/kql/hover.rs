@@ -6,6 +6,7 @@
 //! onto the editor's existing `HoverInfo` cards, so no new card renderer is
 //! needed to show it.
 
+use sqlly_lang::kql::dialect::{Construct, KqlDialect, Support};
 use sqlly_lang::kql::lexer::TokenKind;
 
 use super::analysis::{ColumnOrigin, Env, ScopeColumn, all_pipelines, parsed};
@@ -37,6 +38,8 @@ pub enum KqlHover {
     Word {
         word: KeywordDoc,
         context: &'static str,
+        /// Why it will not run on the connected service, when that is known.
+        note: Option<String>,
     },
 }
 
@@ -94,10 +97,14 @@ impl KqlHover {
                     more_columns: more,
                 }
             }
-            KqlHover::Word { word, context } => HoverInfo::Constant {
+            KqlHover::Word {
+                word,
+                context,
+                note,
+            } => HoverInfo::Constant {
                 doc: WordDoc {
                     name: word.name.to_string(),
-                    doc: word.doc.to_string(),
+                    doc: with_note(word.doc, note.as_deref()),
                     syntax: None,
                 },
                 slot: Some(context.to_string()),
@@ -126,13 +133,71 @@ fn find_word(list: &'static [KeywordDoc], word: &str) -> Option<KeywordDoc> {
         .copied()
 }
 
-/// The hover for the word at `offset`, with the byte span it covers.
+fn with_note(text: &str, note: Option<&str>) -> String {
+    match note {
+        Some(note) => format!("{text} {note}"),
+        None => text.to_string(),
+    }
+}
+
+/// One sentence on why `name` may not run on the connected service.
+pub(super) fn support_note(
+    dialect: KqlDialect,
+    construct: Construct,
+    name: &str,
+) -> Option<String> {
+    match dialect.support(construct, name) {
+        Support::Accepted => None,
+        Support::NotListed { .. } => Some(format!(
+            "Microsoft's page for it does not name {}.",
+            dialect.label()
+        )),
+        Support::Unsupported { .. } => Some(format!("Not supported in {}.", dialect.label())),
+    }
+}
+
+/// The hover for the word at `offset`, with the byte span it covers. It says
+/// so when the service the schema belongs to does not run the word.
 pub fn hover_at(
     text: &str,
     offset: usize,
     schema: &KqlSchema,
 ) -> Option<(KqlHover, (usize, usize))> {
-    let text = &*super::mask_sqlly_directives(text);
+    let (mut hover, span) = plain_hover_at(text, offset, schema)?;
+    let note_for = |construct, name: &str| support_note(schema.dialect, construct, name);
+    match &mut hover {
+        KqlHover::Operator(op) => {
+            let note = note_for(Construct::Operator, &op.name);
+            op.summary = with_note(&op.summary, note.as_deref());
+        }
+        KqlHover::Function(f) => {
+            let note = note_for(Construct::Function, &f.name);
+            f.summary = with_note(&f.summary, note.as_deref());
+        }
+        KqlHover::Word {
+            word,
+            context,
+            note,
+        } => {
+            let construct = match *context {
+                "join kind" => Some(Construct::JoinKind),
+                "visualization" => Some(Construct::Visualization),
+                "plugin" => Some(Construct::Plugin),
+                _ => None,
+            };
+            *note = construct.and_then(|c| note_for(c, word.name));
+        }
+        KqlHover::Column { .. } | KqlHover::Table(_) => {}
+    }
+    Some((hover, span))
+}
+
+fn plain_hover_at(
+    text: &str,
+    offset: usize,
+    schema: &KqlSchema,
+) -> Option<(KqlHover, (usize, usize))> {
+    let text = &*super::kql_text(text);
     let p = parsed(text);
     let pos = p.toks.partition_point(|t| t.start <= offset);
     let idx = pos.checked_sub(1)?;
@@ -177,6 +242,7 @@ pub fn hover_at(
                     KqlHover::Word {
                         word: w,
                         context: ctx,
+                        note: None,
                     },
                     span,
                 ));
@@ -191,6 +257,7 @@ pub fn hover_at(
             KqlHover::Word {
                 word: w,
                 context: "bag expansion",
+                note: None,
             },
             span,
         ));
@@ -202,6 +269,7 @@ pub fn hover_at(
             KqlHover::Word {
                 word: w,
                 context: "visualization",
+                note: None,
             },
             span,
         ));
@@ -213,6 +281,7 @@ pub fn hover_at(
             KqlHover::Word {
                 word: w,
                 context: "plugin",
+                note: None,
             },
             span,
         ));
@@ -229,6 +298,7 @@ pub fn hover_at(
             KqlHover::Word {
                 word: w,
                 context: "render property",
+                note: None,
             },
             span,
         ));
@@ -289,7 +359,7 @@ pub fn hover_at(
 
 /// Signature help for the function call the caret is inside.
 pub fn signature_help_at(text: &str, cursor: usize, schema: &KqlSchema) -> Option<SignatureHelp> {
-    let text = &*super::mask_sqlly_directives(text);
+    let text = &*super::kql_text(text);
     let p = parsed(text);
     let env = Env::new(text, &p, schema);
     // Walk back from the caret to the innermost unclosed `(`.

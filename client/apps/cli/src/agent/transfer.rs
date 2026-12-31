@@ -485,6 +485,7 @@ mod tests {
         let store = crate::agent::connections::StoreFile {
             tunnel_profiles: Vec::new(),
             version: 1,
+            groups_checked: false,
             profiles: vec![profile.clone()],
             environments: vec![],
             clients: Vec::new(),

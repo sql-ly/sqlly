@@ -19,7 +19,8 @@ use uuid::Uuid;
 
 use crate::azure_registry::EntraAccountRegistryStore;
 use crate::connection::{
-    ClientEntity, ConnectionStore, EnvironmentEntity, ProjectEntity, SafetyFeatures, SqlAuthAccount,
+    ClientEntity, ConnectionStore, EnvironmentEntity, GroupRefusal, ProjectEntity, SafetyFeatures,
+    SqlAuthAccount,
 };
 use crate::dialog::{Dialog, DialogFrame};
 use crate::entity_management::{EntityKind, SafetyField};
@@ -173,10 +174,13 @@ pub enum AuthMode {
     /// Snowflake, BigQuery, Databricks and Redshift: every sign-in they have
     /// is chosen inside [`crate::connection_editor_warehouse`].
     Warehouse,
+    /// Azure Data Explorer with the Azure CLI, a managed identity or a service
+    /// principal, chosen inside [`crate::connection_editor_kusto`].
+    AzureIdentity,
 }
 
 impl AuthMode {
-    pub const ALL: [AuthMode; 9] = [
+    pub const ALL: [AuthMode; 10] = [
         AuthMode::SqlLogin,
         AuthMode::Integrated,
         AuthMode::EntraBrowser,
@@ -186,6 +190,7 @@ impl AuthMode {
         AuthMode::PgOAuth,
         AuthMode::PgOAuthToken,
         AuthMode::Warehouse,
+        AuthMode::AzureIdentity,
     ];
 
     pub fn label(self) -> String {
@@ -199,14 +204,24 @@ impl AuthMode {
             AuthMode::PgOAuth => "connections.auth.pg_oauth",
             AuthMode::PgOAuthToken => "connections.auth.pg_oauth_token",
             AuthMode::Warehouse => "connections.auth.warehouse",
+            AuthMode::AzureIdentity => "connections.auth.azure_identity",
         })
+    }
+
+    /// [`Self::label`], in the words `engine` uses for it.
+    pub fn label_for(self, engine: DatabaseType) -> String {
+        if engine.is_dax() && self == AuthMode::SqlLogin {
+            return crate::localization::text("semantic_model.form.user_and_password");
+        }
+        self.label()
     }
 
     /// The mode a freshly chosen engine starts in.
     pub fn default_for(engine: DatabaseType) -> AuthMode {
         // Azure Data Explorer signs in with an Entra account first; a pasted
         // token is the fallback.
-        if engine.is_kql() {
+        // So does a semantic model, until its address says otherwise.
+        if engine.is_kql() || engine.is_dax() {
             AuthMode::EntraBrowser
         } else if crate::engine_form::is_warehouse(engine) {
             AuthMode::Warehouse
@@ -238,7 +253,7 @@ impl AuthMode {
             engine,
             DatabaseType::SqlServer | DatabaseType::AzureSqlDatabase
         );
-        if sql_server_family && self.supported_for(engine) && !old.is_kql() {
+        if sql_server_family && self.supported_for(engine) && !old.is_kql() && !old.is_dax() {
             return self;
         }
         AuthMode::default_for(engine)
@@ -252,6 +267,10 @@ impl AuthMode {
                     && !crate::engine_form::is_warehouse(engine)
             }
             AuthMode::Warehouse => crate::engine_form::is_warehouse(engine),
+            // None of them can run in a browser tab.
+            AuthMode::AzureIdentity => {
+                cfg!(not(target_arch = "wasm32")) && engine == DatabaseType::Kusto
+            }
             AuthMode::AuthToken => crate::engine_form::uses_auth_token(engine),
             // Self-managed PostgreSQL 18+ with an OAuth validator installed;
             // the browser build has no PostgreSQL OAuth sign-in.
@@ -267,6 +286,7 @@ impl AuthMode {
                     | DatabaseType::AzureSqlDatabase
                     | DatabaseType::Redis
                     | DatabaseType::Kusto
+                    | DatabaseType::AnalysisServices
             ),
             AuthMode::AwsRdsIam => {
                 matches!(
@@ -480,6 +500,9 @@ pub struct ConnectionManagement {
     /// Settings and sign-in for the cloud warehouses (empty for every other
     /// engine).
     warehouse_form: Entity<crate::connection_editor_warehouse::WarehouseForm>,
+    /// Azure identity sign-ins, the proxy and the cluster note for Azure Data
+    /// Explorer (empty for every other engine).
+    kusto_form: Entity<crate::connection_editor_kusto::KustoForm>,
     oracle_form: Entity<crate::connection_editor_oracle::OracleForm>,
     _subscriptions: Vec<Subscription>,
     environment: ConnectionEnvironment,
@@ -490,6 +513,9 @@ pub struct ConnectionManagement {
     /// mode (never `Legacy`); `encrypt`/`trust` are kept in sync so older
     /// readers of a saved profile behave the same.
     tls_mode: TlsMode,
+    /// Direct or strict TLS as a pasted connection string asked for it, and the
+    /// kind of engine it was for. `None` keeps the saved connection's setting.
+    pasted_tls_direct: Option<(sqlly_core::ConnectionKind, bool)>,
     tls_ca_file: String,
     tls_client_cert_file: String,
     tls_client_key_file: String,
@@ -501,6 +527,10 @@ pub struct ConnectionManagement {
     approved_changes: bool,
     rollback: bool,
     editing_id: Option<Uuid>,
+    /// The connection's edit count when the form was filled.
+    editing_edit: u64,
+    /// The client and project the form was filled with.
+    opened_groups: (String, String),
     /// Set while the form holds an unsaved copy of a saved connection (the
     /// list footer's duplicate button). Save inserts the copy beside its
     /// source and copies the source's keyring secrets into the copy's own
@@ -837,8 +867,25 @@ mod tests {
                 "Auth token",
                 "OAuth (PostgreSQL 18+)",
                 "OAuth token",
-                "Warehouse sign-in"
+                "Warehouse sign-in",
+                "Azure identity"
             ]
+        );
+    }
+
+    #[test]
+    fn only_azure_data_explorer_offers_an_azure_identity() {
+        for engine in DatabaseType::ALL {
+            assert_eq!(
+                AuthMode::AzureIdentity.supported_for(engine),
+                engine == DatabaseType::Kusto,
+                "{engine:?}"
+            );
+        }
+        assert_eq!(
+            AuthMode::AzureIdentity
+                .after_engine_change(DatabaseType::Kusto, DatabaseType::SqlServer),
+            AuthMode::default_for(DatabaseType::SqlServer)
         );
     }
 
@@ -1301,6 +1348,40 @@ mod tests {
         assert_eq!(w, 250.0);
     }
 
+    #[gpui::test]
+    fn an_entity_in_use_is_kept_and_its_connections_named(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConnectionStore::from_path(dir.path().join("connections.json"));
+        let id = Uuid::new_v4();
+        store.upsert_project(ProjectEntity {
+            id,
+            name: "Billing".into(),
+            color_hex: None,
+            image_path: None,
+            safety: SafetyFeatures::default(),
+        });
+        let mut profile = sql_server_profile();
+        profile.project = Some("Billing".into());
+        store.add(profile.clone());
+        let _store = crate::connection::TestStoreGuard::with(store);
+        let (view, cx, _temp) = make_management(cx);
+        let kind = EntityKind::Project;
+        view.update_in(cx, |view, window, cx| {
+            view.project = "Billing".into();
+            view.select_entity(kind, id, window, cx);
+            view.remove_entity(kind, window, cx);
+            assert!(view.entity_status.contains(&profile.name));
+            assert_eq!(view.entity_selected, Some(id));
+
+            // The connection in the form next to it follows a new name.
+            view.entity_name = "Invoices".into();
+            view.save_entity(kind, window, cx);
+            assert_eq!(view.project, "Invoices");
+        });
+        let saved = ConnectionStore::global().get(profile.id.0).unwrap();
+        assert_eq!(saved.project.as_deref(), Some("Invoices"));
+    }
+
     fn make_management(
         cx: &mut gpui::TestAppContext,
     ) -> (
@@ -1404,6 +1485,44 @@ mod tests {
                 "{what}: the {field} field {bounds:?} is squeezed below its minimum"
             );
         }
+    }
+
+    #[gpui::test]
+    fn a_pasted_strict_connection_string_stays_strict(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::localization::test_language(crate::localization::Language::English);
+        keyring::mock::install();
+        let (view, cx, _temp) = make_management(cx);
+        view.update_in(cx, |form, window, cx| {
+            for (encrypt, strict) in [("Strict", true), ("True", false)] {
+                form.load_profile(sql_server_profile(), window, cx);
+                let text = format!(
+                    "Server=sql.example;Database=Sales;User Id=app;Password=x;Encrypt={encrypt}"
+                );
+                form.url_paste_input
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+                form.apply_pasted_url(window, cx);
+                let built = form.build_profile(cx).unwrap();
+                assert_eq!(built.uses_strict_tds(), strict, "{encrypt}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_pasted_strict_setting_wins_over_the_saved_connection() {
+        use sqlly_core::ConnectionKind;
+        let saved = sql_server_profile();
+        let built = |pasted, encrypt| {
+            let mut profile = sql_server_profile();
+            profile.encrypt = encrypt;
+            form::carry_unexposed_fields(&mut profile, &saved);
+            form::apply_pasted_tls_direct(&mut profile, pasted);
+            profile.tls_direct
+        };
+        assert!(!built(None, true));
+        assert!(built(Some((ConnectionKind::Tds, true)), true));
+        assert!(!built(Some((ConnectionKind::Tds, true)), false));
+        // Pasted for another engine, which was then changed by hand.
+        assert!(!built(Some((ConnectionKind::PostgresWire, true)), true));
     }
 
     // Regression (KC-N7): with a Kusto connection loaded, the form ran past
@@ -1570,6 +1689,151 @@ mod tests {
         });
     }
 
+    /// A pasted role that cannot be kept fills in nothing.
+    #[gpui::test]
+    fn a_pasted_model_with_a_misspelled_role_fills_nothing(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let registry = EntraAccountRegistryStore::from_path(temp.path().join("accounts.json"))
+            .expect("registry opens on a temp path");
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ConnectionManagement::new(
+                crate::service_router::ServiceRouter::new(sqlly_services::Services::new()),
+                crate::log_console::DiagnosticLog::new(
+                    crate::log_console::DiagnosticLogLevel::Error,
+                ),
+                registry,
+                window,
+                cx,
+            )
+        });
+        view.update_in(cx, |form, window, cx| {
+            let before = form.server.clone();
+            for option in ["Role=West", "CustomData=ann"] {
+                let text = format!("Data Source=https://bi.example/olap/msmdpump.dll;{option}");
+                form.url_paste_input
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+                form.apply_pasted_url(window, cx);
+                assert_eq!(form.server, before);
+                let name = option.split_once('=').unwrap().0;
+                assert!(
+                    form.status_message.contains(name),
+                    "{}",
+                    form.status_message
+                );
+            }
+        });
+    }
+
+    /// The form was filled before another window saved the same connection.
+    /// Saving it as it stands would bring the old roles back.
+    #[gpui::test]
+    fn a_form_from_before_another_save_asks_first(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let registry = EntraAccountRegistryStore::from_path(temp.path().join("accounts.json"))
+            .expect("registry opens on a temp path");
+        let mut old = ConnectionProfile::sql_login(
+            "Two windows",
+            "https://bi.example/olap/msmdpump.dll",
+            "",
+            sqlly_core::SecretRef::empty_in_memory(),
+        );
+        old.database_type = sqlly_core::DatabaseType::AnalysisServices;
+        let store = ConnectionStore::global();
+        store.add_unsaved(old.clone());
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ConnectionManagement::new(
+                crate::service_router::ServiceRouter::new(sqlly_services::Services::new()),
+                crate::log_console::DiagnosticLog::new(
+                    crate::log_console::DiagnosticLogLevel::Error,
+                ),
+                registry,
+                window,
+                cx,
+            )
+        });
+        view.update_in(cx, |form, window, cx| {
+            form.load_profile(old.clone(), window, cx)
+        });
+        let mut newer = old.clone();
+        newer.semantic_model = sqlly_core::SemanticModelSettings::from_text("West", "");
+        newer.server = "https://new.example/olap/msmdpump.dll".into();
+        store.update(old.id.0, newer.clone());
+        view.update_in(cx, |form, _, cx| {
+            assert!(!form.save_profile(cx), "saved over the newer edit");
+            assert!(
+                form.status_message.contains("changed"),
+                "{}",
+                form.status_message
+            );
+        });
+        assert_eq!(store.get(old.id.0).unwrap().server, newer.server);
+        // Saving again after being told is a decision.
+        view.update_in(cx, |form, _, cx| {
+            assert!(form.save_profile(cx), "{}", form.status_message);
+        });
+        // The short form has no role fields, so it leaves the role alone.
+        let now = store.get(old.id.0).unwrap();
+        assert_eq!(now.server, old.server);
+        assert_eq!(now.semantic_model, newer.semantic_model);
+        // Its own save is not another window's.
+        view.update_in(cx, |form, _, cx| {
+            assert!(form.save_profile(cx), "{}", form.status_message);
+        });
+        store.remove(old.id.0);
+    }
+
+    /// The short form takes a password too, so it warns like the full editor.
+    #[gpui::test]
+    fn the_short_form_warns_about_a_readable_password(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let registry = EntraAccountRegistryStore::from_path(temp.path().join("accounts.json"))
+            .expect("registry opens on a temp path");
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ConnectionManagement::new(
+                crate::service_router::ServiceRouter::new(sqlly_services::Services::new()),
+                crate::log_console::DiagnosticLog::new(
+                    crate::log_console::DiagnosticLogLevel::Error,
+                ),
+                registry,
+                window,
+                cx,
+            )
+        });
+        let mut shown = |server: &str| {
+            let mut profile =
+                ConnectionProfile::sql_login("Model", server, "ann", in_memory_secret());
+            profile.database_type = DatabaseType::AnalysisServices;
+            view.update_in(cx, |form, window, cx| {
+                form.load_profile(profile, window, cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            (
+                cx.debug_bounds("model-address-warning").is_some(),
+                cx.debug_bounds("model-address-hint").is_some(),
+            )
+        };
+        assert_eq!(shown("http://bi.example/olap/msmdpump.dll"), (true, false));
+        assert_eq!(shown("https://bi.example/olap/msmdpump.dll"), (false, true));
+        assert_eq!(shown("http://127.0.0.1/olap/msmdpump.dll"), (false, true));
+        assert_eq!(shown("bi.example"), (false, false), "its error says why");
+    }
+
     #[gpui::test]
     fn management_lance_engine_switch_matches_modal_safe_profile(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
@@ -1667,6 +1931,27 @@ mod tests {
                     .any(|error| error.contains(".lance"))
             );
         });
+    }
+
+    #[test]
+    fn carry_unexposed_fields_keeps_the_roles_of_a_semantic_model() {
+        let mut source =
+            ConnectionStore::create_sql_login("m", "s", 443, None, "u", "", true, false);
+        source.database_type = DatabaseType::AnalysisServices;
+        source.semantic_model = Some(sqlly_core::SemanticModelSettings {
+            roles: vec!["West".into()],
+            ..Default::default()
+        });
+        let mut rebuilt =
+            ConnectionStore::create_sql_login("m", "s", 443, None, "u", "", true, false);
+        rebuilt.database_type = DatabaseType::AnalysisServices;
+        form::carry_unexposed_fields(&mut rebuilt, &source);
+        assert_eq!(rebuilt.semantic_model, source.semantic_model);
+
+        rebuilt.database_type = DatabaseType::Postgres;
+        rebuilt.semantic_model = None;
+        form::carry_unexposed_fields(&mut rebuilt, &source);
+        assert_eq!(rebuilt.semantic_model, None);
     }
 
     #[test]

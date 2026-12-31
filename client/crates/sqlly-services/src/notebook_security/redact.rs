@@ -829,7 +829,13 @@ mod tests {
     #[test]
     fn a_listed_column_is_left_out_in_any_case() {
         let doc = NotebookDoc::new("x", &mut SeededIds(2));
-        for (listed, name) in [("contraseña", "CONTRASEÑA"), ("ПАРОЛЬ", "Пароль")] {
+        for (listed, name) in [
+            ("contraseña", "CONTRASEÑA"),
+            ("ПАРОЛЬ", "Пароль"),
+            // An accent can be a character of its own.
+            ("contraseña", "contrasen\u{303}a"),
+            ("contrasen\u{303}a", "CONTRASEÑA"),
+        ] {
             let rows = vec![vec![CellValue::I64(1), CellValue::String("planted".into())]];
             let out = output(&["id", name], rows, Completeness::Complete);
             let outputs: BTreeMap<String, CellOutput> = [("c1".to_string(), out)].into();

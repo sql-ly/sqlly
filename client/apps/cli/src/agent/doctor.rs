@@ -253,6 +253,10 @@ fn driver_rows() -> Vec<DriverInfo> {
         built_in("Redis", "sqlly-engines::redis"),
         built_in("Lance / LanceDB", "sqlly-engines::lance"),
         built_in("Azure Data Explorer (Kusto)", "sqlly-engines::kusto"),
+        built_in(
+            "Analysis Services / Power BI (semantic models)",
+            "sqlly-engines::ssas",
+        ),
         built_in("Snowflake", "sqlly-engines::snowflake"),
         built_in("Google BigQuery", "sqlly-engines::bigquery"),
         built_in("Databricks SQL", "sqlly-engines::databricks"),
@@ -302,6 +306,7 @@ mod tests {
                 "Redis",
                 "Lance / LanceDB",
                 "Azure Data Explorer (Kusto)",
+                "Analysis Services / Power BI (semantic models)",
                 "Snowflake",
                 "Google BigQuery",
                 "Databricks SQL",
@@ -382,6 +387,7 @@ mod tests {
         let store = StoreFile {
             tunnel_profiles: Vec::new(),
             version: 1,
+            groups_checked: false,
             profiles: vec![profile],
             environments: vec![],
             clients: Vec::new(),

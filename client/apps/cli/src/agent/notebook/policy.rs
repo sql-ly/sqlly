@@ -206,6 +206,7 @@ mod tests {
         let store = StoreFile {
             tunnel_profiles: Vec::new(),
             version: 1,
+            groups_checked: false,
             profiles: vec![saved],
             environments: vec![],
             clients: Vec::new(),

@@ -3,6 +3,7 @@
 //! Port of `QueryAISummaryState.swift` + `QueryAISummaryMetadata.swift`.
 //! Pure, UI-free, serde-serializable. No I/O except the `MetadataStore`.
 
+use sqlly_ai::catalog::WrittenLanguage;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
@@ -534,7 +535,8 @@ pub async fn generate_summary(
     base_url: &str,
     model: &str,
 ) -> Result<String, SummaryError> {
-    generate_summary_with_budget(sql, kind, base_url, model, None).await
+    let language = WrittenLanguage::default();
+    generate_summary_with_budget(sql, language, kind, base_url, model, None).await
 }
 
 /// Like [`generate_summary`], but sizes the long summary to an explicit word
@@ -542,6 +544,7 @@ pub async fn generate_summary(
 /// summary ignores the budget and stays at its fixed 15-word cap.
 pub async fn generate_summary_with_budget(
     sql: &str,
+    language: WrittenLanguage,
     kind: QueryAISummaryKind,
     base_url: &str,
     model: &str,
@@ -551,6 +554,8 @@ pub async fn generate_summary_with_budget(
         return Err(SummaryError::InvalidRequest);
     }
 
+    #[cfg(target_arch = "wasm32")]
+    let _ = language;
     #[cfg(target_arch = "wasm32")]
     return Err(SummaryError::HttpFailed(
         crate::browser_preview::unavailable(&crate::localization::text(
@@ -564,11 +569,9 @@ pub async fn generate_summary_with_budget(
         let base = effective_base_url(base_url);
         let url = format!("{base}/api/generate");
 
-        let prompt = format!(
-            "{}\n\nSQL:\n```sql\n{}\n```\n",
-            kind.instructions_for_budget(long_word_budget),
-            sql
-        );
+        let instructions = kind.instructions_for_budget(long_word_budget);
+        let (name, fence) = (language.name(), language.fence());
+        let prompt = format!("{instructions}\n\n{name}:\n```{fence}\n{sql}\n```\n");
 
         let body = serde_json::to_string(&SummaryGenerateRequest {
             model: model.to_string(),

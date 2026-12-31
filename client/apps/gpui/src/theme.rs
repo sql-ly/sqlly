@@ -1072,25 +1072,26 @@ impl Theme {
         // Base hue per family (0.0–1.0 around the wheel), chosen to evoke each
         // engine's brand while staying distinguishable side by side.
         let hue = match kind {
-            ConnectionKind::Tds => 0.99,            // SQL Server red
-            ConnectionKind::PostgresWire => 0.58,   // Postgres blue
-            ConnectionKind::MySqlWire => 0.09,      // MySQL amber
-            ConnectionKind::SqliteFile => 0.66,     // SQLite indigo
-            ConnectionKind::HranaHttp => 0.47,      // libSQL / Turso teal
-            ConnectionKind::DuckDbFile => 0.13,     // DuckDB gold
-            ConnectionKind::LanceLocal => 0.72,     // Lance violet
-            ConnectionKind::ClickHouseHttp => 0.16, // ClickHouse yellow
-            ConnectionKind::Resp => 0.97,           // Redis crimson
-            ConnectionKind::OracleNet => 0.03,      // Oracle red-orange
-            ConnectionKind::Drda => 0.62,           // Db2 deep blue
-            ConnectionKind::Odbc => 0.83,           // Access magenta
-            ConnectionKind::HttpApi => 0.52,        // cloud cyan
-            ConnectionKind::KustoHttp => 0.55,      // Azure Data Explorer azure
-            ConnectionKind::SnowflakeHttp => 0.54,  // Snowflake ice blue
-            ConnectionKind::BigQueryHttp => 0.60,   // BigQuery blue
-            ConnectionKind::DatabricksHttp => 0.02, // Databricks orange-red
-            ConnectionKind::RedshiftWire => 0.75,   // Redshift purple
-            ConnectionKind::Proprietary => 0.45,    // teal-green
+            ConnectionKind::Tds => 0.99,                  // SQL Server red
+            ConnectionKind::PostgresWire => 0.58,         // Postgres blue
+            ConnectionKind::MySqlWire => 0.09,            // MySQL amber
+            ConnectionKind::SqliteFile => 0.66,           // SQLite indigo
+            ConnectionKind::HranaHttp => 0.47,            // libSQL / Turso teal
+            ConnectionKind::DuckDbFile => 0.13,           // DuckDB gold
+            ConnectionKind::LanceLocal => 0.72,           // Lance violet
+            ConnectionKind::ClickHouseHttp => 0.16,       // ClickHouse yellow
+            ConnectionKind::Resp => 0.97,                 // Redis crimson
+            ConnectionKind::OracleNet => 0.03,            // Oracle red-orange
+            ConnectionKind::Drda => 0.62,                 // Db2 deep blue
+            ConnectionKind::Odbc => 0.83,                 // Access magenta
+            ConnectionKind::HttpApi => 0.52,              // cloud cyan
+            ConnectionKind::KustoHttp => 0.55,            // Azure Data Explorer azure
+            ConnectionKind::AnalysisServicesHttp => 0.14, // Power BI yellow
+            ConnectionKind::SnowflakeHttp => 0.54,        // Snowflake ice blue
+            ConnectionKind::BigQueryHttp => 0.60,         // BigQuery blue
+            ConnectionKind::DatabricksHttp => 0.02,       // Databricks orange-red
+            ConnectionKind::RedshiftWire => 0.75,         // Redshift purple
+            ConnectionKind::Proprietary => 0.45,          // teal-green
         };
         let sat = if dark { 0.62 } else { 0.66 };
         let light = if dark { 0.66 } else { 0.44 };

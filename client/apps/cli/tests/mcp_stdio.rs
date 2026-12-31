@@ -1536,7 +1536,7 @@ fn http_sse_transport_auth_and_tools_work() {
             .await
             .unwrap();
         let tools = list_resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 82);
+        assert_eq!(tools.len(), 124);
 
         // Every listed tool can be called. The arguments are malformed so that
         // tools which take any stop before doing something.

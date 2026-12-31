@@ -18,7 +18,338 @@ const SENSITIVE_KEYWORDS: &[&str] = &["IDENTITY_VALUE", "KEY_SOURCE", "PASSWORD"
 /// Identifiers, keywords, numbers, and structure are preserved so reviewers
 /// can still reproduce the completion context. Comment delimiters stay; bodies
 /// become `<redacted comment>`.
+///
+/// Text that reads like DAX or KQL is redacted by those rules, under which a
+/// double-quoted text is a value too. A caller that knows the database should
+/// use [`redact_query`], which need not guess.
 pub fn redact_sql(sql: &str) -> String {
+    if looks_like_dax(sql) {
+        return redact_statement(&redact_dax(sql, false), Quoting::UNKNOWN);
+    }
+    if looks_like_kql(sql) {
+        return redact_statement(&redact_kql(sql, false), Quoting::UNKNOWN);
+    }
+    redact_statement(sql, Quoting::UNKNOWN)
+}
+
+/// [`redact_sql`] by the quoting rules of the database the text was written
+/// for. DAX writes its values as `"text"` and its tables as `'Table'`, and
+/// KQL takes both quotes for values; read as SQL, the values would stay and
+/// the names would go.
+pub fn redact_query(text: &str, engine: Option<DatabaseType>) -> String {
+    match engine {
+        // MDX and `$SYSTEM` queries put values in single quotes.
+        Some(engine) if engine.is_dax() => {
+            redact_dax(text, !matches!(first_word(text), "SELECT" | "WITH"))
+        }
+        // A cluster also takes T-SQL.
+        Some(engine) if engine.is_kql() && !sqlly_lang::kql::request::is_tsql(text) => {
+            redact_kql(text, true)
+        }
+        Some(engine) => redact_statement(text, Quoting::of(engine)),
+        None => redact_sql(text),
+    }
+}
+
+/// [`redact_query`] for a text in two parts, as around a cursor. Each part on
+/// its own could start or end inside a value, so the whole is redacted and
+/// then divided. Where the two do not line up, the second part is left out.
+pub fn redact_query_split(text: &str, at: usize, engine: Option<DatabaseType>) -> (String, String) {
+    let before = redact_query(&text[..at], engine);
+    let whole = redact_query(text, engine);
+    match whole.strip_prefix(&before) {
+        Some(after) => {
+            let after = after.to_string();
+            (before, after)
+        }
+        None => (before, REDACTED_TOKEN.to_string()),
+    }
+}
+
+/// How a database reads the quotes in a statement.
+#[derive(Clone, Copy)]
+struct Quoting {
+    /// `"…"` is a value and not a name.
+    double_is_value: bool,
+    /// Whether a backslash escapes a quote; `None` when not known.
+    backslash: Option<bool>,
+}
+
+impl Quoting {
+    /// The database is not known: `"…"` counts as a value.
+    const UNKNOWN: Quoting = Quoting {
+        double_is_value: true,
+        backslash: None,
+    };
+
+    fn of(engine: DatabaseType) -> Quoting {
+        use LexEngine::{BigQuery, ClickHouse, Databricks, MySql, Snowflake};
+        let engine = LexEngine::for_database(engine);
+        Quoting {
+            double_is_value: matches!(engine, Some(MySql | BigQuery | Databricks)),
+            backslash: Some(matches!(
+                engine,
+                Some(MySql | BigQuery | Databricks | ClickHouse | Snowflake)
+            )),
+        }
+    }
+
+    /// Where the value that starts at `at` with a quote ends, and whether the
+    /// text after it can be read. It cannot when a backslash stands before
+    /// the closing quote and nobody knows whether it escapes it.
+    fn value_end(self, bytes: &[u8], at: usize) -> (usize, bool) {
+        let quote = bytes[at];
+        let mut i = at + 1;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' && self.backslash != Some(false) {
+                if self.backslash.is_none() && bytes.get(i + 1) == Some(&quote) {
+                    return (bytes.len(), false);
+                }
+                i += 2;
+            } else if bytes[i] != quote {
+                i += 1;
+            } else if bytes.get(i + 1) == Some(&quote) {
+                i += 2;
+            } else {
+                return (i + 1, true);
+            }
+        }
+        (bytes.len(), true)
+    }
+}
+
+/// The first word of a query in upper case, past spaces and comments, when it
+/// is one of the words told apart here; empty otherwise.
+fn first_word(text: &str) -> &'static str {
+    let mut rest = text;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}' || c == ';');
+        if rest.starts_with("--") || rest.starts_with("//") {
+            rest = rest.find('\n').map_or("", |end| &rest[end..]);
+        } else if let Some(body) = rest.strip_prefix("/*") {
+            rest = body.find("*/").map_or("", |end| &body[end + 2..]);
+        } else {
+            break;
+        }
+    }
+    let end = rest
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    ["EVALUATE", "DEFINE", "SELECT", "WITH"]
+        .into_iter()
+        .find(|word| rest[..end].eq_ignore_ascii_case(word))
+        .unwrap_or("")
+}
+
+fn looks_like_dax(text: &str) -> bool {
+    match first_word(text) {
+        "EVALUATE" => true,
+        // SQL*Plus has a DEFINE as well.
+        "DEFINE" => text
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|word| word.eq_ignore_ascii_case("EVALUATE")),
+        _ => false,
+    }
+}
+
+/// Whether a pipe leads to a KQL operator, or the text starts as KQL or as a
+/// management command does. SQL that also fits (a bitwise `|` before a column
+/// with such a name, `PRINT` in T-SQL) only loses more.
+fn looks_like_kql(text: &str) -> bool {
+    const OPERATORS: &[&str] = &[
+        "as",
+        "consume",
+        "count",
+        "distinct",
+        "evaluate",
+        "extend",
+        "filter",
+        "invoke",
+        "join",
+        "limit",
+        "lookup",
+        "make-series",
+        "mv-apply",
+        "mv-expand",
+        "order",
+        "parse",
+        "parse-kv",
+        "parse-where",
+        "partition",
+        "project",
+        "project-away",
+        "project-keep",
+        "project-rename",
+        "project-reorder",
+        "render",
+        "sample",
+        "sample-distinct",
+        "scan",
+        "search",
+        "serialize",
+        "sort",
+        "summarize",
+        "take",
+        "top",
+        "top-nested",
+        "union",
+        "where",
+    ];
+    let start = text.trim_start();
+    let command = start
+        .strip_prefix('.')
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_alphabetic()));
+    let opening = start.split_whitespace().next().unwrap_or("");
+    if command
+        || ["let", "print"]
+            .iter()
+            .any(|word| opening.eq_ignore_ascii_case(word))
+    {
+        return true;
+    }
+    text.split('|').skip(1).any(|part| {
+        let part = part.trim_start();
+        let end = part
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .unwrap_or(part.len());
+        OPERATORS
+            .iter()
+            .any(|operator| part[..end].eq_ignore_ascii_case(operator))
+    })
+}
+
+/// Hides `"values"` and comments, and `'names'` too unless `keep_names`.
+/// Also reads prose, as in a chat: an apostrophe that closes nothing on its
+/// line is only an apostrophe.
+fn redact_dax(text: &str, keep_names: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let taken = if rest.starts_with("--") || rest.starts_with("//") {
+            out.push_str(&rest[..2]);
+            out.push_str(REDACTED_COMMENT);
+            line_end(rest)
+        } else if let Some(body) = rest.strip_prefix("/*") {
+            out.push_str("/*");
+            out.push_str(REDACTED_COMMENT);
+            match body.find("*/") {
+                Some(end) => {
+                    out.push_str("*/");
+                    end + 4
+                }
+                None => rest.len(),
+            }
+        } else if c == '"' {
+            out.push_str("\"<redacted>\"");
+            quoted_end(rest, '"').unwrap_or_else(|| line_end(rest))
+        } else if c == '\'' {
+            match quoted_end(rest, '\'') {
+                Some(end) if !keep_names => {
+                    out.push_str(REDACTED_STRING_LITERAL);
+                    end
+                }
+                // `it's "x", isn't it` holds a value, not a name.
+                Some(end) if !rest[..end].contains('"') => {
+                    out.push_str(&rest[..end]);
+                    end
+                }
+                _ => {
+                    out.push('\'');
+                    1
+                }
+            }
+        } else {
+            out.push(c);
+            c.len_utf8()
+        };
+        rest = &rest[taken..];
+    }
+    out
+}
+
+fn line_end(text: &str) -> usize {
+    text.find(['\n', '\r']).unwrap_or(text.len())
+}
+
+/// Where the quoted text at the start of `text` ends, on the same line, with
+/// a doubled quote inside it for the quote itself.
+fn quoted_end(text: &str, quote: char) -> Option<usize> {
+    let mut chars = text.char_indices().skip(1).peekable();
+    while let Some((at, c)) = chars.next() {
+        if c == quote {
+            if chars.peek().is_some_and(|(_, next)| *next == quote) {
+                chars.next();
+            } else {
+                return Some(at + 1);
+            }
+        } else if matches!(c, '\n' | '\r') {
+            return None;
+        }
+    }
+    None
+}
+
+/// Hides strings of every kind and comments. With `keep_names`, a column or
+/// table written as `["Name"]` stays, except inside `dynamic(…)`, where it is
+/// a list of values.
+fn redact_kql(text: &str, keep_names: bool) -> String {
+    let tokens = kql::lex(text);
+    let is = |at: Option<usize>, sign: &str| {
+        at.and_then(|at| tokens.get(at))
+            .is_some_and(|token| &text[token.start..token.end] == sign)
+    };
+    let ingests = text
+        .trim_start()
+        .get(..7)
+        .is_some_and(|start| start.eq_ignore_ascii_case(".ingest"));
+    let mut out = String::with_capacity(text.len());
+    // Open brackets since `dynamic(`, or 0 outside of it.
+    let mut in_dynamic = 0usize;
+    let mut last_word_is_dynamic = false;
+    for (at, token) in tokens.iter().enumerate() {
+        let part = &text[token.start..token.end];
+        // What follows here are rows, not a query.
+        if ingests && token.kind != kql::TokenKind::String && text[token.start..].starts_with("<|")
+        {
+            out.push_str("<| ");
+            out.push_str(REDACTED_TOKEN);
+            break;
+        }
+        match token.kind {
+            kql::TokenKind::Whitespace => {
+                out.push_str(part);
+                continue;
+            }
+            kql::TokenKind::LParen if in_dynamic > 0 || last_word_is_dynamic => in_dynamic += 1,
+            kql::TokenKind::RParen => in_dynamic = in_dynamic.saturating_sub(1),
+            _ => {}
+        }
+        last_word_is_dynamic =
+            token.kind == kql::TokenKind::Ident && part.eq_ignore_ascii_case("dynamic");
+        match token.kind {
+            kql::TokenKind::String
+                if keep_names
+                    && in_dynamic == 0
+                    && part.starts_with(['"', '\''])
+                    && is(at.checked_sub(1), "[")
+                    && is(Some(at + 1), "]") =>
+            {
+                out.push_str(part);
+            }
+            kql::TokenKind::String => out.push_str("\"<redacted>\""),
+            // A string with no end.
+            kql::TokenKind::Unknown if part.len() > 1 => out.push_str("\"<redacted>\""),
+            kql::TokenKind::Comment => {
+                out.push_str("//");
+                out.push_str(REDACTED_COMMENT);
+            }
+            _ => out.push_str(part),
+        }
+    }
+    out
+}
+
+fn redact_statement(sql: &str, quoting: Quoting) -> String {
     let bytes = sql.as_bytes();
     let mut out = String::with_capacity(sql.len());
     let mut i = 0;
@@ -46,21 +377,18 @@ pub fn redact_sql(sql: &str) -> String {
             }
             continue;
         }
-        if bytes[i] == b'\'' {
-            out.push_str(REDACTED_STRING_LITERAL);
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\'' {
-                    if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-                        i += 2;
-                    } else {
-                        i += 1;
-                        break;
-                    }
-                } else {
-                    i += 1;
-                }
+        if bytes[i] == b'\'' || (bytes[i] == b'"' && quoting.double_is_value) {
+            out.push_str(if bytes[i] == b'"' {
+                "\"<redacted>\""
+            } else {
+                REDACTED_STRING_LITERAL
+            });
+            let (end, readable) = quoting.value_end(bytes, i);
+            if !readable {
+                out.push(' ');
+                out.push_str(REDACTED_TOKEN);
             }
+            i = end;
             continue;
         }
         if bytes[i] == b'[' {
@@ -112,21 +440,9 @@ pub fn redact_sql(sql: &str) -> String {
                     out.push(bytes[i] as char);
                     i += 1;
                 }
-                if i < bytes.len() && bytes[i] == b'\'' {
-                    out.push_str(REDACTED_STRING_LITERAL);
-                    i += 1;
-                    while i < bytes.len() {
-                        if bytes[i] == b'\'' {
-                            if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-                                i += 2;
-                            } else {
-                                i += 1;
-                                break;
-                            }
-                        } else {
-                            i += 1;
-                        }
-                    }
+                if i < bytes.len() && (bytes[i] == b'\'' || bytes[i] == b'"') {
+                    // Read as any other value or name.
+                    continue;
                 } else {
                     out.push_str(REDACTED_TOKEN);
                     while i < bytes.len() && is_unquoted_secret_char(bytes[i]) {
@@ -511,7 +827,7 @@ impl Reader {
                     let (start, end) = (token.start, token.end);
                     let kind = kql_part(&text[start..end], start, token.kind);
                     clean &= !(token.kind == kql::TokenKind::Unknown
-                        && text[start..end].contains(['\'', '"', '`']));
+                        && text[start..end].contains(['\'', '"', '`', '~']));
                     part(start, end, kind);
                 }
                 clean
@@ -560,8 +876,8 @@ fn kql_part(text: &str, start: usize, kind: kql::TokenKind) -> Part {
         kql::TokenKind::Comment => Part::Comment,
         kql::TokenKind::Whitespace => Part::Space,
         kql::TokenKind::String => {
-            let prefix = text.find(['\'', '"', '`']).unwrap_or(0);
-            let quote = if text[prefix..].starts_with("```") {
+            let prefix = text.find(['\'', '"', '`', '~']).unwrap_or(0);
+            let quote = if text[prefix..].starts_with("```") || text[prefix..].starts_with("~~~") {
                 3
             } else {
                 1
@@ -2017,6 +2333,154 @@ mod tests {
         assert_eq!(
             m("HELLO 3 AUTH u p SETNAME x"),
             "HELLO 3 AUTH *** *** SETNAME x"
+        );
+    }
+
+    #[test]
+    fn dax_values_are_hidden_and_table_names_stay() {
+        let dax = Some(DatabaseType::AnalysisServices);
+        let query =
+            "EVALUATE FILTER('Sales Orders', 'Sales Orders'[Mail] = \"ann \"\"x\"\" b\") // Ann";
+        assert_eq!(
+            redact_query(query, dax),
+            "EVALUATE FILTER('Sales Orders', 'Sales Orders'[Mail] = \"<redacted>\") //<redacted comment>"
+        );
+        // MDX and $SYSTEM queries hold values in single quotes.
+        let dmv = "SELECT * FROM $SYSTEM.TMSCHEMA_TABLES WHERE [Name] = 'Ann'";
+        assert!(!redact_query(dmv, dax).contains("Ann"));
+        // Without the database: the values are hidden all the same.
+        for query in [query, "-- x\nDEFINE VAR a = \"ann\" EVALUATE {a}"] {
+            let out = redact_sql(query);
+            assert!(!out.to_lowercase().contains("ann"), "{out}");
+        }
+    }
+
+    #[test]
+    fn dax_in_a_chat_message_is_hidden_past_an_apostrophe() {
+        let dax = Some(DatabaseType::AnalysisServices);
+        for text in [
+            "What's in \"Secret\"?",
+            "it's \"Secret\", isn't it",
+            "Run EVALUATE FILTER('T', [a] = \"Secret\")",
+            "an open \"Secret",
+        ] {
+            let out = redact_query(text, dax);
+            assert!(!out.contains("Secret"), "{out}");
+        }
+        assert_eq!(
+            redact_query("What's in 'Sales'?", dax),
+            "What's in 'Sales'?"
+        );
+    }
+
+    #[test]
+    fn kql_values_in_either_quote_are_hidden() {
+        let query =
+            "Logins | where User == \"ann\" or Mail in ('ann@x', @\"c:\\ann\", h\"ann\") // ann";
+        for out in [
+            redact_query(query, Some(DatabaseType::Kusto)),
+            redact_sql(query),
+        ] {
+            assert!(!out.contains("ann"), "{out}");
+            assert!(out.starts_with("Logins | where User == "), "{out}");
+        }
+    }
+
+    #[test]
+    fn kql_names_stay_and_ingested_rows_go() {
+        let kusto = Some(DatabaseType::Kusto);
+        assert_eq!(
+            redact_query(
+                "T | where [\"First Name\"] == 'x' and k in (dynamic([\"ann\"])) | project [\"B\"]",
+                kusto
+            ),
+            "T | where [\"First Name\"] == \"<redacted>\" and k in (dynamic([\"<redacted>\"])) | project [\"B\"]"
+        );
+        assert_eq!(
+            redact_query(".ingest inline into table T <|\nann,4711\n\"bob\",3", kusto),
+            ".ingest inline into table T <| <redacted>"
+        );
+        let copy = redact_query(".set-or-append T <| S | where a == 'ann'", kusto);
+        assert_eq!(copy, ".set-or-append T <| S | where a == \"<redacted>\"");
+        for open in [
+            "T | where a == \"ann",
+            "print ```ann\nann```",
+            "print h'ann'",
+        ] {
+            assert!(!redact_query(open, kusto).contains("ann"), "{open}");
+        }
+    }
+
+    #[test]
+    fn a_double_quoted_text_is_a_name_or_a_value_by_database() {
+        use DatabaseType::{BigQuery, Databricks, MySql, Postgres, SqlServer};
+        let sql = "SELECT \"First Name\" FROM t WHERE a = 'x'";
+        for engine in [Postgres, SqlServer] {
+            assert_eq!(
+                redact_query(sql, Some(engine)),
+                "SELECT \"First Name\" FROM t WHERE a = '<redacted>'"
+            );
+        }
+        let hidden = "SELECT \"<redacted>\" FROM t WHERE a = '<redacted>'";
+        for engine in [MySql, BigQuery, Databricks] {
+            assert_eq!(redact_query(sql, Some(engine)), hidden);
+        }
+        // Not known: rather too much than too little.
+        assert_eq!(redact_sql(sql), hidden);
+        assert_eq!(redact_query(sql, None), hidden);
+        assert_eq!(
+            redact_sql("DEFINE who = 'ann'"),
+            "DEFINE who = '<redacted>'"
+        );
+    }
+
+    #[test]
+    fn a_backslash_before_a_quote_is_read_by_database() {
+        use DatabaseType::{MySql, Postgres};
+        let sql = r"SELECT 'a\' , 'ann', b";
+        assert_eq!(
+            redact_query(sql, Some(Postgres)),
+            "SELECT '<redacted>' , '<redacted>', b"
+        );
+        for out in [redact_query(sql, Some(MySql)), redact_sql(sql)] {
+            assert!(!out.contains(", b"), "{out}");
+        }
+        let escaped = r"SELECT 'a\'ann', b";
+        assert_eq!(redact_query(escaped, Some(MySql)), "SELECT '<redacted>', b");
+        assert!(!redact_sql(escaped).contains("ann"));
+    }
+
+    #[test]
+    fn a_text_divided_at_any_place_keeps_no_part_of_a_value() {
+        use DatabaseType::{AnalysisServices, Kusto, MySql, Postgres};
+        for (text, engine) in [
+            (
+                "SELECT a FROM t WHERE x = 'ännü' AND y = 'nnn' -- nn\nORDER BY a",
+                Some(Postgres),
+            ),
+            (
+                "SELECT a FROM t WHERE x = \"nnn\" /* nn */ AND y = 'it''s nn'",
+                Some(MySql),
+            ),
+            (
+                "EVALUATE FILTER('Sales', 'Sales'[a] = \"nnn\") // nn",
+                Some(AnalysisServices),
+            ),
+            ("T | where a == \"nnn\" and b == 'nn' // nn", Some(Kusto)),
+            ("SELECT \"nn\" FROM t WHERE x = 'nn'", None),
+        ] {
+            for at in (0..=text.len()).filter(|at| text.is_char_boundary(*at)) {
+                let (before, after) = redact_query_split(text, at, engine);
+                assert!(
+                    !before.contains("nn") && !after.contains("nn"),
+                    "at {at}: {before} | {after}"
+                );
+            }
+        }
+        // Between two words both parts stay whole.
+        assert_eq!(
+            redact_query_split("SELECT a FROM t", 9, Some(Postgres)),
+            ("SELECT a ".to_string(), "FROM t".to_string())
         );
     }
 

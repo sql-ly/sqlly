@@ -477,12 +477,21 @@ fn emit_order_projection_limit(
     let limit = q.top.or(q.limit);
     let mut limit_emitted = false;
     // Without DISTINCT, sort before the projection so ORDER BY can use any
-    // input column; `project` keeps the sorted order. ORDER BY with TOP is
-    // KQL's one `top N by …` operator, not `sort by …` then `take N`.
+    // input column; `project` keeps the sorted order. ORDER BY one term with
+    // TOP is KQL's `top N by …`, which takes no second term.
     if !q.distinct
         && let (Some(terms), Some(span)) = (&order, order_span)
     {
         match limit {
+            Some((n, limit_span)) if terms.len() > 1 => {
+                b.stage(
+                    MappingKind::Sort,
+                    span,
+                    &format!("sort by {}", terms.join(", ")),
+                );
+                b.stage(MappingKind::Limit, limit_span, &format!("take {n}"));
+                limit_emitted = true;
+            }
             Some((n, limit_span)) => {
                 b.stage(
                     MappingKind::Sort,

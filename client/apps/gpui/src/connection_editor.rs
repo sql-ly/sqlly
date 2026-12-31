@@ -1,3 +1,4 @@
+use crate::chosen_button::ChosenButton as _;
 use crate::tooltip::AppTooltip;
 use std::collections::BTreeMap;
 
@@ -29,7 +30,6 @@ use crate::scrollbars::DraggableScrollbar;
 use crate::service_router::ServiceRouter;
 use crate::theme::Theme;
 use gpui_component::Disableable;
-use gpui_component::Selectable as _;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
@@ -242,6 +242,15 @@ pub(crate) fn cluster_uri_error() -> String {
 /// several seed hosts (`h1:7000, h2:7001`), each validated on its own;
 /// every other engine validates the field as one host.
 pub(crate) fn validate_server_text(engine: DatabaseType, text: &str) -> HostValidationResult {
+    if engine.is_dax() {
+        return if text.trim().is_empty() {
+            HostValidationResult::Empty
+        } else if sqlly_core::SemanticModelEndpoint::parse(text).is_ok() {
+            HostValidationResult::Valid
+        } else {
+            HostValidationResult::InvalidModelAddress
+        };
+    }
     if crate::engine_form::uses_cluster_uri(engine) {
         return if text.trim().is_empty() {
             HostValidationResult::Empty
@@ -418,6 +427,9 @@ pub struct ConnectionEditor {
     /// shared with the placeholder's language-change closure.
     notes_placeholder_lance: std::rc::Rc<std::cell::Cell<bool>>,
     redis_delimiter_input: Entity<InputState>,
+    /// Whose view of a semantic model to read.
+    model_roles_input: Entity<InputState>,
+    model_user_input: Entity<InputState>,
     redis_cluster_select: Entity<SelectState<Vec<String>>>,
     /// "Display time zone" for this connection's result grids.
     display_zone_select: Entity<SelectState<Vec<String>>>,
@@ -425,6 +437,8 @@ pub struct ConnectionEditor {
     clickhouse_native_port_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
     editing_id: Option<Uuid>,
+    /// The connection's edit count when the form was filled.
+    editing_edit: u64,
     name: String,
     server: String,
     port: String,
@@ -477,6 +491,9 @@ pub struct ConnectionEditor {
     /// Settings and sign-in for the cloud warehouses (empty for every other
     /// engine).
     warehouse_form: Entity<crate::connection_editor_warehouse::WarehouseForm>,
+    /// Azure identity sign-ins, the proxy and the cluster note for Azure Data
+    /// Explorer (empty for every other engine).
+    kusto_form: Entity<crate::connection_editor_kusto::KustoForm>,
     oracle_form: Entity<crate::connection_editor_oracle::OracleForm>,
     /// ClickHouse native-protocol port for Open in Terminal (blank = the
     /// conventional mapping from the HTTP port).
@@ -912,6 +929,16 @@ impl ConnectionEditor {
             ))
         });
         let timeout_input = cx.new(|cx| InputState::new(window, cx).default_value("30"));
+        let model_roles_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::text(
+                "semantic_model.form.roles_placeholder",
+            ))
+        });
+        let model_user_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::localization::text(
+                "semantic_model.form.effective_user_placeholder",
+            ))
+        });
         let redis_delimiter_input = cx.new(|cx| InputState::new(window, cx).placeholder(":"));
         let sentinel_fields = sentinel::SentinelFields::new(window, cx);
         let redis_cluster_select =
@@ -992,6 +1019,15 @@ impl ConnectionEditor {
              cx| {
                 this.clear_test_outcome();
                 this.error = None;
+                cx.notify();
+            },
+        ));
+        let kusto_form = cx.new(|cx| crate::connection_editor_kusto::KustoForm::new(window, cx));
+        subscriptions.push(cx.subscribe(
+            &kusto_form,
+            |this: &mut Self, _, _: &crate::connection_editor_kusto::KustoFormChanged, cx| {
+                this.error = None;
+                this.clear_test_outcome();
                 cx.notify();
             },
         ));
@@ -1092,6 +1128,12 @@ impl ConnectionEditor {
                     };
                     if this.environment == ConnectionEnvironment::Unset && server_is_local(&text) {
                         this.set_environment(ConnectionEnvironment::Local, cx);
+                    }
+                    if this.database_type.is_dax()
+                        && let Some(mode) =
+                            crate::semantic_model::form::sign_in_change(&text, this.auth_mode)
+                    {
+                        this.set_auth_mode(mode, window, cx);
                     }
                     this.maybe_prefill_aws_region_from_server(window, cx);
                     if this.database_type == DatabaseType::ClickHouse
@@ -1819,6 +1861,8 @@ impl ConnectionEditor {
             notes_input,
             notes_placeholder_lance,
             redis_delimiter_input,
+            model_roles_input,
+            model_user_input,
             sentinel: sentinel_fields,
             redis_cluster_select,
             display_zone_select,
@@ -1826,6 +1870,7 @@ impl ConnectionEditor {
             clickhouse_native_port_input,
             _subscriptions: subscriptions,
             editing_id: None,
+            editing_edit: 0,
             name: String::new(),
             server: String::new(),
             port: "1433".to_string(),
@@ -1850,6 +1895,7 @@ impl ConnectionEditor {
             display_time_zone: None,
             lance_cloud,
             warehouse_form,
+            kusto_form,
             oracle_form,
             clickhouse_native_port: String::new(),
             environment: ConnectionEnvironment::Unset,
@@ -2023,6 +2069,7 @@ impl ConnectionEditor {
         let saved_tunnel_profile = profile.tunnel_profile;
         let mut editor = Self::new(router, log, entra_accounts_registry, window, cx);
         editor.editing_id = Some(id);
+        editor.editing_edit = ConnectionStore::global().edit_count(id);
         editor.loaded = Some(profile.clone());
         editor
             .lance_cloud
@@ -2030,6 +2077,9 @@ impl ConnectionEditor {
         editor
             .warehouse_form
             .update(cx, |form, cx| form.load(&profile, window, cx));
+        editor
+            .kusto_form
+            .update(cx, |form, cx| form.load(&profile, cx));
         editor.oracle_form.update(cx, |form, cx| {
             form.fill(
                 profile.database_type,
@@ -2079,6 +2129,9 @@ impl ConnectionEditor {
         editor.production_override = profile.production_override;
         editor.auth_mode = match &profile.authentication {
             _ if crate::engine_form::is_warehouse(profile.database_type) => AuthMode::Warehouse,
+            AuthenticationType::Warehouse(auth) if auth.azure_identity().is_some() => {
+                AuthMode::AzureIdentity
+            }
             // A warehouse sign-in on another engine cannot be used; the form
             // asks for that engine's own.
             AuthenticationType::Warehouse(_) => AuthMode::default_for(profile.database_type),
@@ -2100,6 +2153,7 @@ impl ConnectionEditor {
         };
         editor.apply_iam_auth_mode_side_effects(editor.auth_mode, window, cx);
 
+        let profile_model = profile.semantic_model.clone();
         editor.name = profile.name;
         editor.server = profile.server.clone();
         editor.host_validation = if crate::engine_form::is_file_engine(profile.database_type) {
@@ -2417,6 +2471,13 @@ impl ConnectionEditor {
             .notes_input
             .update(cx, |state, cx| state.set_value(notes, window, cx));
         let redis_key_delimiter = editor.redis_key_delimiter.clone();
+        let model = profile_model.unwrap_or_default();
+        editor.model_roles_input.update(cx, |state, cx| {
+            state.set_value(model.roles.join(", "), window, cx)
+        });
+        editor.model_user_input.update(cx, |state, cx| {
+            state.set_value(model.effective_user_name.unwrap_or_default(), window, cx)
+        });
         editor.redis_delimiter_input.update(cx, |state, cx| {
             state.set_value(redis_key_delimiter, window, cx)
         });
@@ -2580,6 +2641,13 @@ impl ConnectionEditor {
             editor
                 .warehouse_form
                 .update(cx, |form, cx| form.mark_duplicate(window, cx));
+            editor.sql_account = None;
+        }
+
+        editor
+            .kusto_form
+            .update(cx, |form, cx| form.mark_duplicate(cx));
+        if editor.auth_mode == AuthMode::AzureIdentity {
             editor.sql_account = None;
         }
 
@@ -3045,6 +3113,7 @@ impl ConnectionEditor {
                 .read(cx)
                 .remote_config(LanceSecretMode::Save),
             redis_key_delimiter: self.redis_key_delimiter.clone(),
+            semantic_model: self.semantic_model_settings(cx),
             redis_cluster_mode: self.redis_cluster_mode,
             redis_node_map: self.redis_node_map.clone(),
             clickhouse_native_port: self.clickhouse_native_port.clone(),
@@ -3086,6 +3155,9 @@ impl ConnectionEditor {
         self.warehouse_form
             .read(cx)
             .apply(&mut profile, LanceSecretMode::Save)?;
+        self.kusto_form
+            .read(cx)
+            .apply(&mut profile, self.auth_mode, LanceSecretMode::Save)?;
         self.oracle_form.read(cx).apply(&mut profile);
         self.carry_hidden_fields(&mut profile);
         self.with_sentinel(profile, true, cx)
@@ -3222,6 +3294,7 @@ impl ConnectionEditor {
                 .read(cx)
                 .remote_config(LanceSecretMode::Test),
             redis_key_delimiter: self.redis_key_delimiter.clone(),
+            semantic_model: self.semantic_model_settings(cx),
             redis_cluster_mode: self.redis_cluster_mode,
             redis_node_map: self.redis_node_map.clone(),
             clickhouse_native_port: self.clickhouse_native_port.clone(),
@@ -3267,6 +3340,9 @@ impl ConnectionEditor {
         self.warehouse_form
             .read(cx)
             .apply(&mut profile, LanceSecretMode::Test)?;
+        self.kusto_form
+            .read(cx)
+            .apply(&mut profile, self.auth_mode, LanceSecretMode::Test)?;
         self.oracle_form.read(cx).apply(&mut profile);
         self.carry_hidden_fields(&mut profile);
         self.with_sentinel(profile, false, cx)
@@ -3329,7 +3405,7 @@ impl ConnectionEditor {
     }
 
     /// Plain-value view of the form for section openness and summaries.
-    fn section_signals(&self) -> SectionSignals {
+    fn section_signals(&self, cx: &gpui::App) -> SectionSignals {
         let opt = |enabled: bool, v: &str| {
             (enabled && !v.trim().is_empty()).then(|| v.trim().to_string())
         };
@@ -3373,6 +3449,7 @@ impl ConnectionEditor {
             redis_cluster: self.redis_cluster_mode
                 != sqlly_core::redis_cluster::RedisClusterMode::default(),
             redis_node_map: !self.redis_node_map.trim().is_empty(),
+            semantic_model: self.semantic_model_settings(cx).is_some(),
             redis_delimiter: !self.redis_key_delimiter.trim().is_empty(),
             clickhouse_native_port: !self.clickhouse_native_port.trim().is_empty(),
             client: self.client.clone(),
@@ -3459,7 +3536,7 @@ impl ConnectionEditor {
             );
             return;
         }
-        let profile = match self.build_profile(cx) {
+        let mut profile = match self.build_profile(cx) {
             Ok(profile) => profile,
             Err(e) => {
                 self.show_error(e, cx);
@@ -3467,7 +3544,26 @@ impl ConnectionEditor {
             }
         };
 
+        // Edited in another window since this form was filled: saving would
+        // undo that. Said once; Save again goes ahead.
+        if let Some(id) = self.editing_id {
+            let edit = ConnectionStore::global().edit_count(id);
+            if std::mem::replace(&mut self.editing_edit, edit) != edit {
+                self.show_error(
+                    crate::localization::text("connections.editor.edited_elsewhere"),
+                    cx,
+                );
+                return;
+            }
+        }
+
         let store = ConnectionStore::global();
+        if let Some(opened) = &self.loaded
+            && let Some(id) = self.editing_id.or(self.duplicate_of)
+        {
+            let groups = (opened.client.as_deref(), opened.project.as_deref());
+            store.keep_groups(&mut profile, groups, id);
+        }
         let previous_profile = self.editing_id.and_then(|id| store.get(id));
         if !may_reconnect
             && let Some(previous) = &previous_profile
@@ -3495,8 +3591,14 @@ impl ConnectionEditor {
 
         // The warehouse section stores its own secret; the password field
         // below is hidden for those engines and may hold another's text.
-        let warehouse = self.warehouse_form.read(cx).is_active();
-        if let Err(e) = self.warehouse_form.read(cx).persist_secret() {
+        let warehouse =
+            self.warehouse_form.read(cx).is_active() || self.auth_mode == AuthMode::AzureIdentity;
+        if let Err(e) = self
+            .warehouse_form
+            .read(cx)
+            .persist_secret()
+            .and_then(|()| self.kusto_form.read(cx).persist_secrets(self.auth_mode))
+        {
             self.show_error(e, cx);
             return;
         }
@@ -3558,6 +3660,7 @@ impl ConnectionEditor {
         }
         if let Some(id) = self.editing_id {
             store.update(id, profile.clone());
+            self.editing_edit = store.edit_count(id);
             // Saving a session-only connection (one opened from a URL) keeps
             // it; its password just went to the keyring above.
             store.keep_unsaved(id);
@@ -3580,6 +3683,9 @@ impl ConnectionEditor {
         }
         self.warehouse_form
             .update(cx, |form, cx| form.finish_save(cx));
+        let auth_mode = self.auth_mode;
+        self.kusto_form
+            .update(cx, |form, cx| form.finish_save(auth_mode, cx));
         Self::register_entities(&profile, store);
         cx.emit(ConnectionEditorEvent::Saved(Box::new(profile)));
     }
@@ -3881,7 +3987,12 @@ impl ConnectionEditor {
             let token_env = (profile.database_type.is_kql()
                 && profile.route == ConnectionRoute::Direct)
                 .then(|| sqlly_engines::kusto::token_env_fallback(&profile))
-                .flatten();
+                .flatten()
+                .or_else(|| {
+                    (profile.database_type.is_dax() && profile.route == ConnectionRoute::Direct)
+                        .then(|| sqlly_engines::ssas::token_env_fallback(&profile))
+                        .flatten()
+                });
             #[cfg(target_arch = "wasm32")]
             let token_env: Option<String> = None;
             let started = Instant::now();
@@ -4198,6 +4309,8 @@ impl ConnectionEditor {
         self.auth_mode = self.auth_mode.after_engine_change(old, engine);
         self.warehouse_form
             .update(cx, |form, cx| form.set_engine(engine, window, cx));
+        self.kusto_form
+            .update(cx, |form, cx| form.set_engine(engine, cx));
         self.oracle_form
             .update(cx, |form, cx| form.set_engine(engine, window, cx));
         if let Some(server) = crate::engine_form::server_after_engine_change(&self.server, engine) {
@@ -4611,10 +4724,7 @@ impl ConnectionEditor {
     /// the same client, not a second one.
     fn register_entities(profile: &ConnectionProfile, store: &ConnectionStore) {
         if let Some(name) = profile.client.as_deref()
-            && !store
-                .clients()
-                .iter()
-                .any(|c| c.name.eq_ignore_ascii_case(name))
+            && store.client_called(name).is_none()
         {
             store.upsert_client(ClientEntity {
                 id: Uuid::new_v4(),
@@ -4625,10 +4735,7 @@ impl ConnectionEditor {
             });
         }
         if let Some(name) = profile.project.as_deref()
-            && !store
-                .projects()
-                .iter()
-                .any(|p| p.name.eq_ignore_ascii_case(name))
+            && store.project_called(name).is_none()
         {
             store.upsert_project(ProjectEntity {
                 id: Uuid::new_v4(),
@@ -5019,6 +5126,19 @@ impl ConnectionEditor {
         } else if crate::engine_form::uses_auth_token(parsed.engine) {
             // A libsql:// URL's authToken lands in the token field below.
             self.set_auth_mode(AuthMode::AuthToken, window, cx);
+            self.sql_account = None;
+        } else if parsed.engine.is_dax() {
+            // The address decides the sign-in: Entra for Power BI, a name and password for a server.
+            let mode = crate::semantic_model::form::sign_in_for(&self.server)
+                .unwrap_or(AuthMode::SqlLogin);
+            self.set_auth_mode(mode, window, cx);
+            let settings = parsed.semantic_model.take().unwrap_or_default();
+            let user = settings.effective_user_name.unwrap_or_default();
+            self.model_roles_input.update(cx, |s, cx| {
+                s.set_value(settings.roles.join(", "), window, cx)
+            });
+            self.model_user_input
+                .update(cx, |s, cx| s.set_value(user, window, cx));
             self.sql_account = None;
         } else if parsed.username.is_some()
             || parsed.password.is_some()
@@ -6417,6 +6537,9 @@ impl ConnectionEditor {
             HostValidationResult::InvalidInstance => Some(crate::localization::text(
                 "connections.editor.host_validation_invalid_instance",
             )),
+            HostValidationResult::InvalidModelAddress => {
+                crate::semantic_model::form::address_error(&self.server)
+            }
             HostValidationResult::InvalidClusterUri => Some(cluster_uri_error()),
         }
     }
@@ -6484,7 +6607,7 @@ impl ConnectionEditor {
                     .cursor(gpui::CursorStyle::PointingHand)
                     .hover(|st| st.bg(Theme::row_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let signals = this.section_signals();
+                        let signals = this.section_signals(cx);
                         this.sections.toggle(section, &signals);
                         cx.notify();
                     }))
@@ -6725,7 +6848,7 @@ impl ConnectionEditor {
                                         .map(|icon| img(icon).w(px(s(14.0))).h(px(s(14.0)))),
                                     )
                                 })
-                                .child(mode.label().to_string()),
+                                .child(mode.label_for(engine)),
                         )
                         .on_mouse_down(
                             MouseButton::Left,
@@ -7299,6 +7422,9 @@ fn entra_env_token_names(engine: DatabaseType, server: &str) -> Vec<String> {
     if engine.is_kql() {
         names.push("SQLLY_KUSTO_TOKEN".to_string());
     }
+    if engine.is_dax() {
+        names.push("SQLLY_POWERBI_TOKEN".to_string());
+    }
     names
 }
 
@@ -7354,6 +7480,13 @@ fn server_is_local(server: &str) -> bool {
 }
 
 impl ConnectionEditor {
+    fn semantic_model_settings(&self, cx: &gpui::App) -> Option<sqlly_core::SemanticModelSettings> {
+        sqlly_core::SemanticModelSettings::from_text(
+            &self.model_roles_input.read(cx).value(),
+            &self.model_user_input.read(cx).value(),
+        )
+    }
+
     /// Every user-editable field, flattened for change detection. Lists,
     /// probe results, and other machinery the user does not edit are
     /// deliberately excluded so async loads can't fake an edit.
@@ -7382,7 +7515,10 @@ impl ConnectionEditor {
                 self.redis_cluster_mode,
                 &self.redis_node_map
             ),
-            self.clickhouse_native_port,
+            (
+                &self.clickhouse_native_port,
+                self.semantic_model_settings(cx)
+            ),
             self.environment,
             self.auth_mode,
             self.entra_account,
@@ -7442,7 +7578,10 @@ impl ConnectionEditor {
                 self.tls_trust_os_roots,
                 self.tls_direct,
                 self.lance_cloud.read(cx).fingerprint(),
-                self.warehouse_form.read(cx).fingerprint(),
+                (
+                    self.warehouse_form.read(cx).fingerprint(),
+                    self.kusto_form.read(cx).fingerprint()
+                ),
                 self.oracle_form.read(cx).fingerprint()
             ),
         )
@@ -7517,6 +7656,8 @@ impl Render for ConnectionEditor {
         let tls_section = tls_engine.then(|| self.render_tls_section(cx));
         let encrypt = self.encrypt || tls_required;
         let trust = self.trust_certificate;
+        let tds_engine = self.database_type.connection_kind() == sqlly_core::ConnectionKind::Tds;
+        let strict_tds = tds_engine && encrypt && self.tls_direct;
         let block_select = self.block_select;
         let approved_changes = self.approved_changes;
         let ai_files = self.ai_files;
@@ -7727,6 +7868,12 @@ impl Render for ConnectionEditor {
                 crate::localization::text("connections.editor.integrated_auth_hint")
             }
             AuthMode::EntraBrowser if redis_entra => redis_entra_hint.unwrap_or_default(),
+            AuthMode::EntraBrowser if database_type.is_dax() => {
+                crate::localization::text("semantic_model.form.entra_hint")
+            }
+            AuthMode::SqlLogin if database_type.is_dax() => {
+                crate::localization::text("semantic_model.form.login_hint")
+            }
             AuthMode::EntraBrowser if cluster_uri => {
                 crate::localization::text("connections.editor.kusto_entra_hint")
             }
@@ -7736,6 +7883,7 @@ impl Render for ConnectionEditor {
             AuthMode::SqlLogin
             | AuthMode::AwsRdsIam
             | AuthMode::GcpCloudSqlIam
+            | AuthMode::AzureIdentity
             | AuthMode::Warehouse => String::new(),
             AuthMode::AuthToken if cluster_uri => {
                 crate::localization::text("connections.editor.kusto_auth_token_hint")
@@ -7795,7 +7943,7 @@ impl Render for ConnectionEditor {
         // scroll edge above the footer, so the last visible label reads as
         // scrolled, not clipped.
         let more_below = scrollable && -offset_y < max_scroll - 1.0;
-        let signals = self.section_signals();
+        let signals = self.section_signals(cx);
         let name_suggestion = self.name.trim().is_empty().then(|| {
             sections::suggested_name(
                 &self.server,
@@ -7909,10 +8057,23 @@ impl Render for ConnectionEditor {
                                 "connections.editor.trust_certificate_label",
                             ),
                             trust,
-                            false,
+                            // Strict encryption always checks the certificate.
+                            strict_tds,
                             cx,
                             Self::toggle_trust,
                         ))
+                        .when(tds_engine, |d| {
+                            d.child(Self::render_checkbox(
+                                "ce-cb-tds-strict",
+                                &crate::localization::text(
+                                    "connections.editor.strict_encryption_label",
+                                ),
+                                strict_tds,
+                                !encrypt,
+                                cx,
+                                Self::toggle_tls_direct,
+                            ))
+                        })
                     })
                     .when_some(tls_section, |d, section| d.child(section))
                     .when(iam_tls, |d| {
@@ -7929,10 +8090,12 @@ impl Render for ConnectionEditor {
             .into_any_element();
         // SQLite and DuckDB open a local file: there is nothing to encrypt.
         // Oracle's TLS settings are in its own section; these two boxes never
-        // reached its driver.
-        let security_section =
-            (!file_engine && !lance_engine && database_type != DatabaseType::Oracle)
-                .then(|| self.render_section(EditorSection::Security, &signals, security_body, cx));
+        // reached its driver. A semantic model's address says http or https.
+        let security_section = (!file_engine
+            && !lance_engine
+            && database_type != DatabaseType::Oracle
+            && !database_type.is_dax())
+        .then(|| self.render_section(EditorSection::Security, &signals, security_body, cx));
         let network_present = routing_section.is_some() || ssh_section.is_some();
         let network_body = div()
             .flex()
@@ -7957,9 +8120,31 @@ impl Render for ConnectionEditor {
                     cx,
                 ))
             })
+            .when(database_type.is_dax(), |d| {
+                d.child(Self::labeled_field(
+                    &crate::localization::text("semantic_model.form.roles_label"),
+                    Input::new(&self.model_roles_input),
+                    cx,
+                ))
+                .child(Self::labeled_field(
+                    &crate::localization::text("semantic_model.form.effective_user_label"),
+                    Input::new(&self.model_user_input),
+                    cx,
+                ))
+                .child(
+                    div()
+                        .px(px(s(4.0)))
+                        .whitespace_normal()
+                        .text_size(px(Theme::font_size()))
+                        .text_color(Theme::text_dim())
+                        .child(crate::localization::text(
+                            "semantic_model.form.view_as_hint",
+                        )),
+                )
+            })
             // KQL users read "timeout" as the query's servertimeout; this one
             // only covers reaching the cluster.
-            .when(cluster_uri, |d| {
+            .when(database_type.is_kql(), |d| {
                 d.child(
                     div()
                         .px(px(s(4.0)))
@@ -7970,7 +8155,8 @@ impl Render for ConnectionEditor {
                         )),
                 )
             })
-            .when(!lance_engine, |d| {
+            // A semantic model runs queries only; nothing could go here.
+            .when(!lance_engine && !database_type.is_dax(), |d| {
                 d.child(Self::labeled_field(
                     &crate::localization::text("connections.editor.startup_sql_label"),
                     startup_sql,
@@ -8150,7 +8336,7 @@ impl Render for ConnectionEditor {
                                         // Outlined: as a ghost it read as a stray label.
                                         .outline()
                                         .small()
-                                        .label(if cluster_uri {
+                                        .label(if database_type.is_kql() {
                                             crate::localization::text(
                                                 "connections.editor.kusto_paste_url_button",
                                             )
@@ -8213,8 +8399,7 @@ impl Render for ConnectionEditor {
                                 .child(
                                     Button::new("ce-ch-preset-cloud")
                                         .small()
-                                        .outline()
-                                        .selected(cloud_active)
+                                        .chosen(cloud_active)
                                         .label(crate::localization::text(
                                             "connections.editor.clickhouse_preset_cloud",
                                         ))
@@ -8225,8 +8410,7 @@ impl Render for ConnectionEditor {
                                 .child(
                                     Button::new("ce-ch-preset-self")
                                         .small()
-                                        .outline()
-                                        .selected(self_hosted_active)
+                                        .chosen(self_hosted_active)
                                         .label(crate::localization::text(
                                             "connections.editor.clickhouse_preset_self_hosted",
                                         ))
@@ -8257,6 +8441,8 @@ impl Render for ConnectionEditor {
                                             crate::localization::text(
                                                 "connections.editor.database_file_label",
                                             )
+                                        } else if database_type.is_dax() {
+                                            crate::localization::text("semantic_model.form.address_label")
                                         } else if cluster_uri {
                                             crate::localization::text(
                                                 "connections.editor.cluster_uri_label",
@@ -8341,7 +8527,15 @@ impl Render for ConnectionEditor {
                             // discovery can't list them: say where Fabric
                             // shows the URI to paste.
                             .when(
-                                cluster_uri && self.host_validation_message().is_none(),
+                                database_type.is_dax() && self.host_validation_message().is_none(),
+                                |d| {
+                                    d.child(crate::semantic_model::form::render_address_hint(
+                                        &self.server,
+                                    ))
+                                },
+                            )
+                            .when(
+                                database_type.is_kql() && self.host_validation_message().is_none(),
                                 |d| {
                                     d.child(
                                         div()
@@ -8542,6 +8736,12 @@ impl Render for ConnectionEditor {
                                 .child(auth_hint.to_string()),
                         )
                         .child(Self::render_entra_account_picker(self, cx))
+                    })
+                    .when(database_type == DatabaseType::Kusto, |d| {
+                        let server = self.server.clone();
+                        self.kusto_form
+                            .update(cx, |form, _| form.sync(&server, auth_mode));
+                        d.child(self.kusto_form.clone())
                     })
                     .when(!file_engine && auth_mode == AuthMode::AwsRdsIam, |d| {
                         let iam_user = Input::new(&self.username_input)
@@ -9130,6 +9330,7 @@ struct ProfileInputs {
     display_time_zone: Option<sqlly_core::DisplayTimeZone>,
     /// Cloud Lance settings carried over from the loaded profile.
     lance_remote: Option<sqlly_core::lance_remote::LanceRemoteConfig>,
+    semantic_model: Option<sqlly_core::SemanticModelSettings>,
     redis_key_delimiter: String,
     redis_cluster_mode: sqlly_core::redis_cluster::RedisClusterMode,
     redis_node_map: String,
@@ -9409,6 +9610,11 @@ fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
                     "connections.editor.host_validation_invalid_instance",
                 ));
             }
+            HostValidationResult::InvalidModelAddress => {
+                return Err(
+                    crate::semantic_model::form::address_error(&input.server).unwrap_or_default()
+                );
+            }
             HostValidationResult::InvalidClusterUri => return Err(cluster_uri_error()),
         }
     }
@@ -9487,6 +9693,10 @@ fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
         let text = input.notes.trim();
         (!text.is_empty()).then(|| text.to_string())
     };
+    profile.semantic_model = input
+        .semantic_model
+        .clone()
+        .filter(|_| input.database_type.is_dax());
     profile.redis_key_delimiter = {
         let text = input.redis_key_delimiter.trim();
         if text.is_empty() {
@@ -9560,7 +9770,12 @@ fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
     profile.tls_ca_file = tls_path(&input.tls_ca_file);
     profile.tls_trust_os_roots = input.tls_trust_os_roots;
     profile.tls_direct = input.tls_direct
-        && input.database_type.connection_kind() == sqlly_core::ConnectionKind::PostgresWire;
+        && match input.database_type.connection_kind() {
+            sqlly_core::ConnectionKind::PostgresWire => true,
+            // TDS 8.0 has no unencrypted form.
+            sqlly_core::ConnectionKind::Tds => profile.encrypt,
+            _ => false,
+        };
     profile.tls_client_cert_file = tls_path(&input.tls_client_cert_file);
     profile.tls_client_key_file = tls_path(&input.tls_client_key_file);
     if profile.tls_client_cert_file.is_some() != profile.tls_client_key_file.is_some() {
@@ -9630,9 +9845,9 @@ fn assemble_profile(input: ProfileInputs) -> Result<ConnectionProfile, String> {
                 },
             }
         }
-        // A placeholder: `WarehouseForm::apply` sets the real sign-in on the
-        // assembled profile, or refuses it.
-        AuthMode::Warehouse => AuthenticationType::AuthToken {
+        // A placeholder: `WarehouseForm::apply` or `KustoForm::apply` sets the
+        // real sign-in on the assembled profile, or refuses it.
+        AuthMode::Warehouse | AuthMode::AzureIdentity => AuthenticationType::AuthToken {
             secret_ref: SecretRef::empty_in_memory(),
         },
         AuthMode::Integrated => AuthenticationType::Integrated,
@@ -10853,6 +11068,7 @@ mod tests {
             notes: String::new(),
             display_time_zone: None,
             lance_remote: None,
+            semantic_model: None,
             redis_key_delimiter: String::new(),
             redis_cluster_mode: sqlly_core::redis_cluster::RedisClusterMode::Auto,
             redis_node_map: String::new(),
@@ -12070,6 +12286,17 @@ mod tests {
         assert!(!assemble_profile(input).unwrap().tls_direct);
     }
 
+    #[test]
+    fn assemble_profile_keeps_strict_encryption_only_while_encrypted() {
+        for encrypt in [true, false] {
+            let mut input = inputs();
+            input.database_type = DatabaseType::SqlServer;
+            input.encrypt = encrypt;
+            input.tls_direct = true;
+            assert_eq!(assemble_profile(input).unwrap().tls_direct, encrypt);
+        }
+    }
+
     /// TablePlus-Windows #826: a server that needs no sign-in (Redis with
     /// no AUTH/ACL, ClickHouse's `default` user) saves with a blank user.
     #[test]
@@ -12610,6 +12837,114 @@ mod tests {
             )
         });
         (view, cx, temp)
+    }
+
+    /// The editor was opened before another window saved the same
+    /// connection: saving would undo that edit, on any engine.
+    #[gpui::test]
+    fn an_editor_from_before_another_save_asks_first(cx: &mut gpui::TestAppContext) {
+        keyring::mock::install();
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let registry = EntraAccountRegistryStore::from_path(temp.path().join("accounts.json"))
+            .expect("registry opens on a temp path");
+        // Saved by a form before: with a password behind its reference and the
+        // TLS mode written out. Otherwise the first save repairs those too.
+        let account = Uuid::new_v4();
+        crate::sql_credentials::store_password(account, "secret").unwrap();
+        let mut old = keychain_login_profile("Two editors", account);
+        old.tls_mode = old.effective_tls_mode();
+        let _store = crate::connection::TestStoreGuard::with(ConnectionStore::from_path(
+            temp.path().join("connections.json"),
+        ));
+        let store = ConnectionStore::global();
+        store.add_unsaved(old.clone());
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ConnectionEditor::from_profile(
+                ServiceRouter::new(sqlly_services::Services::new()),
+                crate::log_console::DiagnosticLog::new(
+                    crate::log_console::DiagnosticLogLevel::Error,
+                ),
+                registry,
+                old.clone(),
+                window,
+                cx,
+            )
+        });
+        let mut newer = old.clone();
+        newer.server = "replica.example.com".into();
+        store.update(old.id.0, newer);
+        view.update(cx, |editor, cx| {
+            editor.handle_save(cx);
+            let error = editor.error.clone().unwrap_or_default();
+            assert!(error.contains("changed"), "{error}");
+        });
+        assert_eq!(store.get(old.id.0).unwrap().server, "replica.example.com");
+        // The server is another one, so the app is asked before this saves.
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = asked.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &ConnectionEditorEvent, _| {
+                if matches!(event, ConnectionEditorEvent::ReconnectNeeded(id) if *id == old.id.0) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+            .detach();
+        });
+        let before = store.get(old.id.0).unwrap();
+        view.update(cx, |editor, cx| editor.handle_save(cx));
+        cx.run_until_parked();
+        assert_eq!(asked.get(), 1);
+        assert_eq!(store.get(old.id.0).unwrap(), before, "nothing is saved yet");
+        view.update(cx, |editor, cx| editor.save_and_reconnect(cx));
+        let after = store.get(old.id.0).unwrap();
+        assert_eq!(after.server, "db.example.com");
+        let fields = |profile: &ConnectionProfile| {
+            let own = serde_json::to_value(profile).unwrap();
+            own.as_object().unwrap().clone()
+        };
+        let (was, is) = (fields(&before), fields(&after));
+        let names: std::collections::BTreeSet<_> = was.keys().chain(is.keys()).collect();
+        let changed: Vec<_> = names
+            .into_iter()
+            .filter(|name| was.get(*name) != is.get(*name))
+            .collect();
+        assert_eq!(changed, ["server"]);
+
+        // What the explorer sets never gets in the way.
+        store.record_connected(old.id.0, chrono::Utc::now());
+        view.update(cx, |editor, cx| editor.handle_save(cx));
+
+        // A mask alone does not ask. An edit asks, also when masks changed
+        // before it, with it and after it, and no mask is lost. The dialog
+        // closes when it saves, so its earlier message is still there.
+        store.override_masking(old.id.0, "email", true).unwrap();
+        view.update(cx, |editor, cx| {
+            editor.error = None;
+            editor.handle_save(cx);
+            assert_eq!(editor.error, None);
+        });
+        store.override_masking(old.id.0, "phone", true).unwrap();
+        let mut newer = store.get(old.id.0).unwrap();
+        newer.server = "replica.example.com".into();
+        crate::connection::override_masking(&mut newer.masking, "city", true);
+        store.update(old.id.0, newer);
+        store.override_masking(old.id.0, "zip", true).unwrap();
+        view.update(cx, |editor, cx| {
+            editor.handle_save(cx);
+            let error = editor.error.clone().unwrap_or_default();
+            assert!(error.contains("changed"), "{error}");
+        });
+        assert_eq!(store.get(old.id.0).unwrap().server, "replica.example.com");
+        view.update(cx, |editor, cx| editor.save_and_reconnect(cx));
+        let saved = store.get(old.id.0).unwrap();
+        assert_eq!(saved.server, "db.example.com");
+        assert_eq!(saved.masking.include.len(), 4);
+        store.remove(old.id.0);
     }
 
     fn keychain_login_profile(name: &str, account: Uuid) -> ConnectionProfile {

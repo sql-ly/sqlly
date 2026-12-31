@@ -110,7 +110,7 @@ pub fn run_pass(input: &PassInput<'_>) -> Result<PassReport, PassError> {
     let (merged, after) = if applied.conflicted_copies.is_empty() {
         (merged, after)
     } else {
-        let next = next_state(&state, &after, &merged, &applied.failed);
+        let next = next_state(&state, &after, &merged, &applied.failed, &applied.followed);
         let extra = local_entries(&after, &next, &remote_ids, input.now);
         let mut merged = merged;
         for (id, item) in extra {
@@ -130,7 +130,7 @@ pub fn run_pass(input: &PassInput<'_>) -> Result<PassReport, PassError> {
         report.wrote_device_file = true;
     }
 
-    let next = next_state(&state, &after, &merged, &applied.failed);
+    let next = next_state(&state, &after, &merged, &applied.failed, &applied.followed);
     if next != state {
         let bytes = serde_json::to_vec_pretty(&next).map_err(|error| PassError::WriteFailed {
             path: input.state_path.clone(),

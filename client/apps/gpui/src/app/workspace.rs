@@ -875,6 +875,18 @@ impl AppView {
                 .named_workspace_store
                 .delete(&mut self.named_workspace_index, id)
                 .map(|_| crate::localization::text("workspace.status.deleted")),
+            #[cfg(not(target_arch = "wasm32"))]
+            WorkspaceDialogEvent::ExportFile => {
+                self.overlays.workspace_dialog = None;
+                self.export_workspace_file(None, cx);
+                return;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            WorkspaceDialogEvent::ImportFile => {
+                self.overlays.workspace_dialog = None;
+                self.import_workspace_file(cx);
+                return;
+            }
             WorkspaceDialogEvent::Close => {
                 self.overlays.workspace_dialog = None;
                 cx.notify();

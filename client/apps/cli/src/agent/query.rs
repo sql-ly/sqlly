@@ -166,6 +166,9 @@ pub fn format_warehouse_summary(stats: &WarehouseStats) -> Option<String> {
     }
     if parts.is_empty() {
         None
+    } else if let ([id], Some(_)) = (parts.as_slice(), &stats.query_id) {
+        // Engines that are not warehouses report nothing but the request's id.
+        Some(format!("query {id}"))
     } else {
         Some(format!("warehouse: {}", parts.join(" · ")))
     }
@@ -572,10 +575,9 @@ pub fn apply_policy_gate(
         let reason = class
             .reason
             .unwrap_or_else(|| "statement is not read-only".to_string());
-        return Err(CliError::policy(
-            format!("refused: {reason}"),
-            Some("re-run with --allow-writes".into()),
-        ));
+        // A semantic model is never written to, so the flag would not help.
+        let hint = (!profile.database_type.is_dax()).then(|| "re-run with --allow-writes".into());
+        return Err(CliError::policy(format!("refused: {reason}"), hint));
     }
     if allow_writes && !class.select_only && is_production(store, profile) {
         return Err(CliError::policy(
@@ -863,6 +865,7 @@ mod tests {
         crate::agent::connections::StoreFile {
             tunnel_profiles: Vec::new(),
             version: 1,
+            groups_checked: false,
             profiles: vec![profile],
             environments: vec![],
             clients: Vec::new(),
@@ -933,6 +936,23 @@ mod tests {
             false,
         )
         .expect("a leading comment keeps a SELECT read-only");
+    }
+
+    #[test]
+    fn a_lone_request_id_is_not_called_a_warehouse() {
+        let mut stats = WarehouseStats {
+            query_id: Some("abc".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_warehouse_summary(&stats).as_deref(),
+            Some("query id abc")
+        );
+        stats.slot_ms = Some(5);
+        assert_eq!(
+            format_warehouse_summary(&stats).as_deref(),
+            Some("warehouse: slot 5 ms · id abc")
+        );
     }
 
     #[test]

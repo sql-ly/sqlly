@@ -268,18 +268,17 @@ pub fn tool_dialects(db: DatabaseType) -> ToolDialects {
         },
         // Kusto: SQLLY has no KQL plan, activity or security tooling yet
         // (the Kusto Studio surfaces arrive separately).
-        Db2 | Access | Spanner | Teradata | Informix | SapHana | Kusto | Lance | LanceDb => {
-            ToolDialects {
-                plan: None,
-                index: None,
-                disk: None,
-                activity: None,
-                dashboard: None,
-                proc: ProcToolDialect::TSql,
-                security: None,
-                maintenance: None,
-            }
-        }
+        Db2 | Access | Spanner | Teradata | Informix | SapHana | Kusto | Lance | LanceDb
+        | AnalysisServices => ToolDialects {
+            plan: None,
+            index: None,
+            disk: None,
+            activity: None,
+            dashboard: None,
+            proc: ProcToolDialect::TSql,
+            security: None,
+            maintenance: None,
+        },
     }
 }
 

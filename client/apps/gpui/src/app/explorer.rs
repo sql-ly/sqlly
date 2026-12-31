@@ -155,7 +155,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overlays.query_builder.is_some() {
+        if self.overlays.query_builder.is_some() || self.refuse_sql_tool_on_model(cx) {
             return;
         }
         let Some(profile) = self.active_profile.clone() else {
@@ -182,11 +182,12 @@ impl AppView {
         let snapshot = self.completion_snapshot.clone();
         // What the run path will apply: the profile's own rollback wrap
         // plus any inherited from its folder or environment.
+        let unlock = self.production_unlock(&profile);
         let mut effective = profile;
         crate::mutation_review::apply_inherited_execution_policy(
             &mut effective,
             crate::connection::ConnectionStore::global(),
-            self.production_unlock.as_ref(),
+            unlock,
             sqlly_intel::query::safety::Instant::now(),
         );
         let wrapped = effective.auto_wrap_rollback;
@@ -336,6 +337,9 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuse_sql_tool_on_model(cx) {
+            return;
+        }
         self.overlays.er_diagram = None;
         let Some(profile) = self.active_profile.clone() else {
             self.set_status(
@@ -749,6 +753,11 @@ impl AppView {
         cx.notify();
     }
 
+    pub(super) fn say_connected(&mut self, name: &str) {
+        let text = crate::localization::format("shell.explorer.connected", &[("name", name)]);
+        self.set_status(StatusLevel::Success, text);
+    }
+
     pub(super) fn handle_sidebar_event(
         &mut self,
         _sidebar: &Entity<Sidebar>,
@@ -781,7 +790,10 @@ impl AppView {
                 }
             }
             SidebarEvent::DisconnectRequested => {
-                if let Some(id) = self.active_profile.as_ref().map(|p| p.id.0) {
+                // An edited model that is signing in again counts too.
+                let waiting = self.model_signing_in.take();
+                let ended = self.active_profile.as_ref().or(waiting.as_ref());
+                if let Some(id) = ended.map(|p| p.id.0) {
                     self.connection_ended(id, cx);
                 }
                 self.active_profile = None;
@@ -1335,13 +1347,7 @@ impl AppView {
                         // now verified, so confirm it (settling the "Connecting…"
                         // status) instead of having claimed success up front.
                         if let Some(name) = self.active_profile.as_ref().map(|p| p.name.clone()) {
-                            self.set_status(
-                                StatusLevel::Success,
-                                crate::localization::format(
-                                    "shell.explorer.connected",
-                                    &[("name", &name)],
-                                ),
-                            );
+                            self.say_connected(&name);
                         }
                         // The database listing replaced the server node's
                         // children wholesale, dropping any subtree hydrated
@@ -2057,12 +2063,27 @@ impl AppView {
                     self.open_relationship_graph_focused(Some((schema, table)), window, cx);
                 }
             }
+            ExplorerMenuAction::ModelExplorer => {
+                self.open_model_explorer(Some(&context), window, cx)
+            }
             #[cfg(not(target_arch = "wasm32"))]
             ExplorerMenuAction::ExtentXray => {
                 self.open_extent_xray_for_context(&context, cx);
             }
             #[cfg(target_arch = "wasm32")]
             ExplorerMenuAction::ExtentXray => {}
+            ExplorerMenuAction::InsertKqlReference => {
+                self.insert_kql_reference(&context, false, cx);
+            }
+            ExplorerMenuAction::InsertKqlDatatable => {
+                self.insert_kql_reference(&context, true, cx);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ExplorerMenuAction::KustoStudio(page) => {
+                self.open_kusto_studio_for_context(&context, *page, cx);
+            }
+            #[cfg(target_arch = "wasm32")]
+            ExplorerMenuAction::KustoStudio(_) => {}
             ExplorerMenuAction::ExploreInGraphStudio => {
                 let schema = context.schema.clone().unwrap_or_default();
                 let table = context.name.clone().unwrap_or_default();
@@ -2642,6 +2663,7 @@ impl AppView {
             | ExplorerMenuAction::DesignQuery
             | ExplorerMenuAction::ViewData
             | ExplorerMenuAction::CountRows
+            | ExplorerMenuAction::KustoRows
             | ExplorerMenuAction::ScriptInsert
             | ExplorerMenuAction::ScriptMerge
             | ExplorerMenuAction::DeleteAllRows

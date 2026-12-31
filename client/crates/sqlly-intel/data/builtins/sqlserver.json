@@ -3535,6 +3535,69 @@
       ]
     },
     {
+      "name": "AI_GENERATE_CHUNKS",
+      "category": "AI",
+      "summary": "Table function that splits text into chunks inside the engine. No data leaves the database. (SQL Server 2025+ and Azure SQL)",
+      "example": "AI_GENERATE_CHUNKS(SOURCE = d.body, CHUNK_TYPE = FIXED, CHUNK_SIZE = 500)",
+      "niladic": false,
+      "signatures": [
+        {
+          "returns": "table",
+          "variadic": false,
+          "params": [
+            {
+              "name": "SOURCE = text",
+              "type": "string",
+              "doc": "The text to split."
+            },
+            {
+              "name": "CHUNK_TYPE = FIXED",
+              "type": "keyword",
+              "doc": "How to split; FIXED is the only type."
+            },
+            {
+              "name": "CHUNK_SIZE = size",
+              "type": "int",
+              "doc": "Characters per chunk.",
+              "optional": true
+            },
+            {
+              "name": "OVERLAP = percent",
+              "type": "int",
+              "doc": "Overlap with the previous chunk.",
+              "optional": true
+            },
+            {
+              "name": "ENABLE_CHUNK_SET_ID = flag",
+              "type": "int",
+              "doc": "1 adds a chunk set id column.",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "AI_GENERATE_EMBEDDINGS",
+      "category": "AI",
+      "summary": "Returns an embedding for a text. Sends the text to the external model you name. (SQL Server 2025+ and Azure SQL)",
+      "example": "AI_GENERATE_EMBEDDINGS(d.body USE MODEL MyEmbeddingModel)",
+      "niladic": false,
+      "signatures": [
+        {
+          "returns": "json",
+          "variadic": false,
+          "params": [
+            {
+              "name": "source USE MODEL model_name",
+              "type": "string",
+              "doc": "The text to embed and the external model that embeds it."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "VECTOR_NORM",
       "category": "Vector",
       "summary": "Returns the norm (length) of a vector using the given norm type. (SQL Server 2025+ and Azure SQL)",

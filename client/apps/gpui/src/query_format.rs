@@ -562,8 +562,11 @@ pub fn display_format_for_column(
     hints.iter().find_map(|hint| {
         // A mask hides in any case; `Ñ` and `ñ` can be two columns to format.
         let applies = match &hint.format {
+            // A model's column is `Sales[Email]` in the grid and `Email` or
+            // `[Email]` to whoever writes the mask.
             QueryColumnFormat::Mask { .. } => {
                 sqlly_services::masking::same_name(&hint.column, &column.name)
+                    || sqlly_services::masking::names_model_column(&hint.column, &column.name)
             }
             _ => hint.column.eq_ignore_ascii_case(&column.name),
         };
@@ -902,6 +905,57 @@ mod tests {
                 thousands: true,
             }
         );
+    }
+
+    #[test]
+    fn a_mask_written_for_a_model_column_covers_it() {
+        let masked = |written: &str, name: &str| {
+            let hints = parse(&format!(
+                "-- sqlly format: column={written}; mask=0/0\nEVALUATE Sales"
+            ));
+            let column = ResultColumn {
+                name: name.into(),
+                data_type: "string".into(),
+                nullable: true,
+            };
+            display_format_for_column(&column, &hints)
+                .is_some_and(|format| format.kind == crate::preferences::ResultKind::Mask)
+        };
+        for written in ["Email", "[email]", "Sales[Email]", "'Sales'[Email]"] {
+            assert!(masked(written, "Sales[Email]"), "{written}");
+        }
+        assert!(masked("Email", "[Email]"));
+        assert!(masked("имя", "Клиенты[ИМЯ]"));
+        assert!(masked("клиенты[имя]", "Клиенты[ИМЯ]"));
+        for (written, name) in [
+            ("ñ", "n\u{303}"),
+            ("n\u{303}", "Ñ"),
+            ("ñ", "Años[N\u{303}]"),
+            ("An\u{303}os[ñ]", "Años[ñ]"),
+        ] {
+            assert!(masked(written, name), "{written} {name}");
+        }
+        assert!(!masked("Vendor[Email]", "Sales[Email]"));
+        assert!(!masked("City", "Sales[Email]"));
+        assert!(!masked("Sales", "Sales[Email]"));
+    }
+
+    /// Another format for `ñ` must not take the place of the mask on `Ñ`.
+    #[test]
+    fn a_format_for_one_column_leaves_the_mask_on_another() {
+        let hints = parse(
+            "-- sqlly format: column=ñ; json=$.a\n\
+             -- sqlly format: column=ñ; mask=0/0\nSELECT 1",
+        );
+        for name in ["Ñ", "n\u{303}", "Años[ñ]"] {
+            let column = ResultColumn {
+                name: name.into(),
+                data_type: "nvarchar".into(),
+                nullable: true,
+            };
+            let format = display_format_for_column(&column, &hints).expect(name);
+            assert_eq!(format.kind, crate::preferences::ResultKind::Mask, "{name}");
+        }
     }
 
     #[test]

@@ -562,6 +562,7 @@ impl RowEditEngine for LibSqlEngine {
                         source_schema: Some(table.schema.clone()),
                         source_table: Some(table.table.clone()),
                         source_column: Some(column),
+                        ..DescribeColumn::default()
                     },
                     None => DescribeColumn {
                         name: label.clone(),

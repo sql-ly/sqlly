@@ -575,7 +575,7 @@ impl FabricStudioView {
     }
 
     /// Reads the selected pipeline's stage items and history once.
-    fn load_selected_detail(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_selected_detail(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.state.mode, Mode::Live { .. }) {
             return;
         }
@@ -620,7 +620,7 @@ impl FabricStudioView {
         let _ = (cx, stages);
     }
 
-    fn pick_pipeline(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(super) fn pick_pipeline(&mut self, id: String, cx: &mut Context<Self>) {
         self.state.envs.select_pipeline(id);
         self.state.recompute_stage_comparison();
         self.load_selected_detail(cx);

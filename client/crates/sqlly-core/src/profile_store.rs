@@ -324,6 +324,8 @@ pub struct ExportedProfile {
     /// Cloud warehouse settings, which hold no secrets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warehouse: Option<crate::warehouse::WarehouseSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic_model: Option<crate::semantic_model_endpoint::SemanticModelSettings>,
     /// Oracle Database enterprise options (secret-free).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oracle_options: Option<crate::oracle_tns::OracleConnectionOptions>,
@@ -621,6 +623,7 @@ pub fn export_profile(profile: &ConnectionProfile) -> ExportedProfile {
             .as_ref()
             .map(crate::lance_remote::LanceRemoteConfig::without_secrets),
         warehouse: profile.warehouse.clone(),
+        semantic_model: profile.semantic_model.clone(),
         oracle_options: profile.oracle_options.clone(),
     }
 }
@@ -750,6 +753,7 @@ impl ExportedProfile {
                 .as_ref()
                 .map(crate::lance_remote::LanceRemoteConfig::without_secrets),
             warehouse: self.warehouse.clone(),
+            semantic_model: self.semantic_model.clone(),
             oracle_options: self.oracle_options.clone(),
             masking: self.masking.clone(),
             tls_mode: self.tls_mode,

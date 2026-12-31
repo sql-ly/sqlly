@@ -33,6 +33,8 @@ fn one() -> u32 {
 /// One completed run handed to the history writer.
 pub struct HistoryRecord<'a> {
     pub sql: &'a str,
+    /// What the text is written for: decides which quotes hold a value.
+    pub engine: Option<sqlly_core::DatabaseType>,
     pub server: &'a str,
     pub database: Option<&'a str>,
     pub duration_ms: Option<u64>,
@@ -239,6 +241,7 @@ pub(crate) fn newest_first(mut entries: Vec<HistoryEntry>, limit: usize) -> Vec<
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) fn format_completed_entry(
     sql: &str,
+    engine: Option<sqlly_core::DatabaseType>,
     server: &str,
     database: Option<&str>,
     duration_ms: Option<u64>,
@@ -249,7 +252,7 @@ pub(crate) fn format_completed_entry(
     let timestamp = chrono::Utc::now().format(TIMESTAMP_FORMAT);
     let db = database.unwrap_or("");
     let server = server.trim();
-    let clean_sql = redact_sql(sql.trim());
+    let clean_sql = sqlly_core::redact_query(sql.trim(), engine);
     let duration = duration_ms.map_or_else(String::new, |value| value.to_string());
     let rollback_field = rollback_sql
         .map(redact_sql)
@@ -299,6 +302,7 @@ impl QueryHistory {
         rollback_sql: Option<&str>,
     ) {
         Self::new().log(&HistoryRecord {
+            engine: None,
             sql,
             server,
             database,
@@ -716,6 +720,7 @@ mod tests {
     fn format_entry_includes_timestamp_server_db_and_sql() {
         let entry = format_completed_entry(
             "SELECT 1",
+            None,
             "localhost",
             Some("master"),
             None,
@@ -729,8 +734,15 @@ mod tests {
 
     #[test]
     fn format_entry_handles_no_database() {
-        let entry =
-            format_completed_entry("SELECT 1", "srv", None, None, HistoryOutcome::Unknown, None);
+        let entry = format_completed_entry(
+            "SELECT 1",
+            None,
+            "srv",
+            None,
+            None,
+            HistoryOutcome::Unknown,
+            None,
+        );
         assert!(entry.contains("srv/"));
         assert!(entry.contains("SELECT 1"));
     }
@@ -743,6 +755,7 @@ mod tests {
         crate::query_history_store::set_store_path_override(Some(db_path.clone()));
         let history = QueryHistory::with_store_path(db_path.clone());
         history.log(&HistoryRecord {
+            engine: None,
             sql: "SELECT 42",
             server: "testserver",
             database: Some("testdb"),
@@ -767,6 +780,7 @@ mod tests {
         crate::query_history_store::set_store_path_override(Some(db_path.clone()));
         let history = QueryHistory::with_store_path(db_path.clone());
         history.log(&HistoryRecord {
+            engine: None,
             sql: "CREATE LOGIN x WITH PASSWORD = 'secret'",
             server: "prod",
             database: Some("sales"),
@@ -790,6 +804,7 @@ mod tests {
         crate::query_history_store::set_store_path_override(Some(db_path.clone()));
         let history = QueryHistory::with_store_path(db_path.clone());
         history.log(&HistoryRecord {
+            engine: None,
             sql: "SELECT 42",
             server: "prod",
             database: Some("sales"),
@@ -933,6 +948,7 @@ mod tests {
         crate::query_history_store::set_store_path_override(Some(db_path.clone()));
         let history = QueryHistory::with_store_path(db_path.clone());
         history.log(&HistoryRecord {
+            engine: None,
             sql: "SELECT 1",
             server: "alpha",
             database: Some("db1"),
@@ -943,6 +959,7 @@ mod tests {
             rollback_sql: None,
         });
         history.log(&HistoryRecord {
+            engine: None,
             sql: "SELECT 2\nFROM t",
             server: "beta",
             database: None,
@@ -953,6 +970,7 @@ mod tests {
             rollback_sql: None,
         });
         history.log(&HistoryRecord {
+            engine: None,
             sql: "SELECT 3",
             server: "gamma",
             database: Some("db3"),
@@ -986,6 +1004,7 @@ mod tests {
         let history = QueryHistory::with_store_path(db_path.clone());
         for i in 0..5 {
             history.log(&HistoryRecord {
+                engine: None,
                 sql: &format!("SELECT {i}"),
                 server: "srv",
                 database: None,
@@ -1100,6 +1119,7 @@ mod tests {
         for (day, sql) in [(1, "old"), (20, "middle"), (24, "newest")] {
             history.insert_at(
                 &HistoryRecord {
+                    engine: None,
                     sql,
                     server: "srv",
                     database: Some("db"),
@@ -1182,6 +1202,7 @@ mod tests {
         let rollback = "BEGIN;\nUPDATE t SET x = 1;\nCOMMIT;";
         let line = format_completed_entry(
             "SELECT 1",
+            None,
             "srv",
             Some("db"),
             Some(10),

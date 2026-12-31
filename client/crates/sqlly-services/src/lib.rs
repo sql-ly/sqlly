@@ -46,6 +46,7 @@ pub mod data_change;
 pub mod database_search;
 pub mod datacompare;
 pub mod datamodel_cache;
+pub mod dax_validation;
 pub mod ddl;
 pub mod deploy_cart;
 #[cfg(not(target_arch = "wasm32"))]
@@ -58,6 +59,8 @@ pub mod dump_render;
 pub mod embedding_lab;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod embedding_profiles;
+pub mod fabric_ai;
+pub mod fabric_host;
 pub mod fakedb;
 pub mod graph_catalog;
 pub mod identifier_quoting;
@@ -68,6 +71,9 @@ pub mod index_lab_queries;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ingestion;
 pub mod intellisense;
+pub mod kql_validation;
+pub mod kusto_agent;
+pub mod kusto_link;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lance_util;
 pub mod local_analytics;
@@ -139,6 +145,8 @@ pub mod tool_dialects;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tool_discovery;
 pub mod transfer;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod vpax_package;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowserCapability {

@@ -154,6 +154,9 @@ pub fn authorize(
     }
     let rules = store.effective_rules(profile);
     if rules.production && !production_open(policy, request.connection) {
+        if let Some(reason) = store.unknown_group_refusal(profile) {
+            return Err(reason);
+        }
         return Err("refused: this connection is marked Production".into());
     }
     if rules.touch_id_to_connect {

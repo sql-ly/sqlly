@@ -124,6 +124,7 @@ fn fixture(extra_cells: Vec<serde_json::Value>) -> Fixture {
         store: StoreFile {
             tunnel_profiles: Vec::new(),
             version: 1,
+            groups_checked: false,
             profiles: vec![sales, crm],
             environments: vec![],
             clients: Vec::new(),
@@ -335,6 +336,7 @@ async fn dry_runs_and_selections_touch_nothing_extra() {
         store: StoreFile {
             tunnel_profiles: Vec::new(),
             version: 1,
+            groups_checked: false,
             profiles: vec![],
             environments: vec![],
             clients: Vec::new(),

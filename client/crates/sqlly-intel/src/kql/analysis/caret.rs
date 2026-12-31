@@ -258,7 +258,7 @@ pub(super) fn serialized_at(stages: &[StageSpan], stage: usize, operator: &str) 
 }
 
 pub fn cursor_context(text: &str, cursor: usize, schema: &KqlSchema) -> CursorContext {
-    let text = &*crate::kql::mask_sqlly_directives(text);
+    let text = &*crate::kql::kql_text(text);
     let cursor = floor_char_boundary(text, cursor);
     let parsed = parsed(text);
     let mut env = Env::new(text, &parsed, schema);

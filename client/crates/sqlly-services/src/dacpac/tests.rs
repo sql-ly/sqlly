@@ -217,6 +217,30 @@ async fn extract_sends_the_saved_connection_and_the_options() {
 }
 
 #[tokio::test]
+async fn strict_encryption_is_sent_and_never_trusts_the_certificate() {
+    for strict in [false, true] {
+        let files = Files::new();
+        let host = FakeHost::answering(&[result(json!({}))]);
+        let mut profile = profile();
+        profile.encrypt = true;
+        profile.trust_server_certificate = true;
+        profile.tls_direct = strict;
+        // Only the request matters here.
+        let _ = service(&host)
+            .extract(
+                shop(&profile),
+                &ExtractOptions::to_file(files.path("shop.dacpac")),
+                &no_cancel(),
+                &mut ignore(),
+            )
+            .await;
+        let request = host.request();
+        assert_eq!(request["database"]["strict"], strict);
+        assert_eq!(request["database"]["trustServerCertificate"], !strict);
+    }
+}
+
+#[tokio::test]
 async fn extract_sends_the_tables_whose_rows_it_keeps() {
     let files = Files::new();
     let output = files.path("shop.dacpac");

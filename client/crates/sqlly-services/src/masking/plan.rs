@@ -4,7 +4,7 @@
 //! (MySQL reads a one-row table while it plans), the filter of a view or of a
 //! row policy, the values a parameter had.
 
-use super::{MASKED, MaskingRules, contains_term, identifiers, mentions_masked_column};
+use super::{MASKED, MaskingRules, Names, contains_term, identifiers, mentions_masked_column};
 use serde_json::Value;
 use sqlly_core::MaskingOverrides;
 use sqlly_intel::plans::{ExecutionPlan, PlanDialect};
@@ -40,7 +40,7 @@ pub fn plan_names_masked_column(
         });
     }
     let words: Vec<String> = words.into_iter().collect();
-    mentions_masked_column(rules, overrides, &words)
+    mentions_masked_column(Names::Other, rules, overrides, &words)
 }
 
 /// `plan` without the strings and numbers in its texts that `sql` does not say

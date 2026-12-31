@@ -175,6 +175,10 @@ fn push(
         // TLS, so a missing flag means on.
         encrypt: encrypt_flag(options.get("encrypt"))
             .or((entra || engine == DatabaseType::SqlServer).then_some(true)),
+        // Strict is TDS 8.0, which never starts in the clear.
+        tls_direct: str_field(options, "encrypt")
+            .is_some_and(|v| v.eq_ignore_ascii_case("strict"))
+            .then_some(true),
         trust_server_certificate: encrypt_flag(options.get("trustServerCertificate")),
         tls_mode: str_field(options, "sslmode")
             .as_deref()
@@ -486,6 +490,20 @@ mod tests {
         assert_eq!(parsed.port, Some(443));
         assert_eq!(parsed.database.as_deref(), Some("Samples"));
         assert_eq!(preview.skipped.len(), 1);
+    }
+
+    #[test]
+    fn strict_encryption_stays_strict() {
+        for (encrypt, strict) in [("Strict", true), ("Mandatory", false)] {
+            let text = format!(
+                r#"{{"datasource.connections":[{{"providerName":"MSSQL","options":{{"connectionName":"a","server":"sql.example","authenticationType":"SqlLogin","user":"u","encrypt":"{encrypt}"}}}}]}}"#
+            );
+            let preview = parse(&text).unwrap();
+            let (bundle, _) =
+                super::super::preview_to_bundle(&preview, &std::collections::HashSet::new());
+            assert!(bundle.profiles[0].encrypt);
+            assert_eq!(bundle.profiles[0].tls_direct, strict, "{encrypt}");
+        }
     }
 
     fn folders(json: &str) -> HashMap<String, GroupFolder> {

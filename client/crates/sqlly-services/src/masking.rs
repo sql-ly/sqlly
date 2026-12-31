@@ -8,9 +8,14 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
+
 use sqlly_core::{ConnectionKind, DatabaseType};
 use sqlly_intel::query::safety::duckdb_file_reads;
 
+mod code;
+mod dax;
 mod plan;
 mod trace;
 #[cfg(test)]
@@ -21,12 +26,14 @@ mod trace_name_tests;
 mod trace_scope_tests;
 #[cfg(test)]
 pub(crate) mod trace_tests;
+pub use code::CodeMasks;
 pub use plan::{plan_names_masked_column, plan_without_values};
 pub use sqlly_core::{MaskRule, MaskingOverrides, RuleScope};
 pub(crate) use trace::is_followed_function;
 pub use trace::{
     KqlNames, Reads, Traced, columns_for_ai, columns_for_ai_by_name, columns_for_ai_from,
-    columns_for_people_from, names_in_kql, settings_columns, table_column_is_masked, what_it_reads,
+    columns_for_ai_on, columns_for_people_from, names_in_kql, settings_columns,
+    table_column_is_masked, what_it_reads,
 };
 
 /// What a masked cell reads as when it leaves the app.
@@ -102,12 +109,38 @@ fn lower(text: &str) -> impl Iterator<Item = char> + '_ {
 /// Whether two names are one name in any case, for lists of columns to hide.
 pub fn same_name(a: &str, b: &str) -> bool {
     lower(a).eq(lower(b))
+        || !(is_composed(a) && is_composed(b)) && composed_lower(a) == composed_lower(b)
+}
+
+/// Whether [`composed`] would change nothing: no accent in `text` may be a
+/// character of its own (`n` and U+0303 for `ñ`).
+fn is_composed(text: &str) -> bool {
+    text.is_ascii() || is_nfc_quick(text.chars()) == IsNormalized::Yes
+}
+
+/// `text` in Unicode's NFC, where a letter and its accent are one character.
+fn composed(text: &str) -> String {
+    text.nfc().collect()
+}
+
+/// [`lower`] for the [`composed`] text. `J̌` has only a small letter in one
+/// character, so it is put together again.
+fn composed_lower(text: &str) -> Vec<char> {
+    lower(&composed(text)).nfc().collect()
+}
+
+/// Whether `test` holds for the two as they are written, or [`composed`]. Only
+/// for a rule that hides a column: an exemption counts as it is written.
+fn in_either_form(a: &str, b: &str, test: impl Fn(&str, &str) -> bool) -> bool {
+    test(a, b) || !(is_composed(a) && is_composed(b)) && test(&composed(a), &composed(b))
 }
 
 fn glob_match(pattern: &str, text: &str) -> bool {
     let pat: Vec<char> = lower(pattern).collect();
     let txt: Vec<char> = lower(text).collect();
     glob_match_chars(&pat, &txt)
+        || !(is_composed(pattern) && is_composed(text))
+            && glob_match_chars(&composed_lower(pattern), &composed_lower(text))
 }
 
 /// Goes back only to the last `*`, and takes no stack for a long `txt`.
@@ -185,25 +218,126 @@ fn with_regex<T>(
 }
 
 fn pattern_matches(pattern: &str, candidate: &str) -> bool {
-    if let Some(inner) = regex_inner(pattern) {
-        return with_regex(inner.to_string(), true, |regex| {
-            regex.is_some_and(|regex| regex.is_match(candidate))
-        });
+    match regex_inner(pattern) {
+        Some(inner) => in_either_form(inner, candidate, regex_matches),
+        None => glob_match(pattern, candidate),
     }
-    glob_match(pattern, candidate)
+}
+
+fn regex_matches(inner: &str, candidate: &str) -> bool {
+    with_regex(inner.to_string(), true, |regex| {
+        regex.is_some_and(|regex| regex.is_match(candidate))
+    })
 }
 
 /// [`pattern_matches`] with only `A` to `Z` in any case, outside a regular
-/// expression.
+/// expression, and accents as they are written.
 fn pattern_matches_ascii_case(pattern: &str, candidate: &str) -> bool {
-    if regex_inner(pattern).is_some() {
-        return pattern_matches(pattern, candidate);
+    if let Some(inner) = regex_inner(pattern) {
+        return regex_matches(inner, candidate);
     }
     let letters = |text: &str| -> Vec<char> {
         let letters = text.chars().map(|c| c.to_ascii_lowercase());
         letters.collect()
     };
     glob_match_chars(&letters(pattern), &letters(candidate))
+}
+
+/// The table and column of a DAX result column: `Table[Column]`, or `[Column]`
+/// with no table.
+pub(crate) fn dax_column_parts(column: &str) -> Option<(String, String)> {
+    if mdx_parts(column).is_some() {
+        return None;
+    }
+    let inner = column.strip_suffix(']')?;
+    let (table, name) = match inner.strip_prefix('\'') {
+        Some(quoted) => quoted.split_once("'[")?,
+        None => inner.split_once('[')?,
+    };
+    // `Price [USD]` is one name; no table's name ends in a space.
+    (!table.ends_with(' ')).then(|| (table.replace("''", "'"), name.replace("]]", "]")))
+}
+
+/// Whether `written` (`Email`, `[Email]` or `Sales[Email]`) names the DAX result
+/// column `column`.
+pub fn names_model_column(written: &str, column: &str) -> bool {
+    let Some((table, name)) = dax_column_parts(column) else {
+        return false;
+    };
+    match dax_column_parts(written) {
+        Some((own, written)) => {
+            same_name(&written, &name) && (own.is_empty() || same_name(&own, &table))
+        }
+        None => same_name(written, &name),
+    }
+}
+
+/// The parts of an MDX result column: `[Customer].[Email].[Email]`, its
+/// dimension first.
+fn mdx_parts(column: &str) -> Option<Vec<String>> {
+    let inner = column.strip_prefix('[')?.strip_suffix(']')?;
+    let inner = inner.replace("].&[", "].[");
+    inner.contains("].[").then(|| {
+        let parts = inner.split("].[");
+        parts.map(|part| part.replace("]]", "]")).collect()
+    })
+}
+
+/// The tables and columns that the name of a semantic model's result column
+/// may stand for. Empty for the columns of any other engine.
+fn model_names(column: &str) -> Vec<(String, String)> {
+    if let Some(parts) = mdx_parts(column) {
+        let dimension = parts[0].clone();
+        return parts
+            .into_iter()
+            .map(|part| (dimension.clone(), part))
+            .collect();
+    }
+    dax_column_parts(column).into_iter().collect()
+}
+
+/// A rule saved under the name of a model's result column (`Sales[Email]`,
+/// from "Always mask" in the grid), as rules for that column wherever it is
+/// read: over MCP the table and the column are two names. The first is the
+/// column itself. `dbo.Sales[Email]` is also a column of `Sales`, and
+/// `[Geography].[Geo].[City]` may show the column of any of its levels.
+fn model_rules(rule: &MaskRule) -> Vec<MaskRule> {
+    if regex_inner(&rule.pattern).is_some() || !rule.pattern.ends_with(']') {
+        return Vec::new();
+    }
+    let own = |table: &str, column: &str| {
+        if table.is_empty() || table.eq_ignore_ascii_case("Measures") {
+            MaskRule {
+                pattern: column.to_string(),
+                scope: RuleScope::ColumnName,
+            }
+        } else {
+            MaskRule {
+                pattern: format!("{table}.{column}"),
+                scope: RuleScope::TableDotColumn,
+            }
+        }
+    };
+    if let Some(parts) = mdx_parts(&rule.pattern) {
+        let levels = parts[1..].iter().filter(|part| {
+            // `MEMBER_CAPTION` and the like say what is shown of a member.
+            !part.starts_with("MEMBER_")
+        });
+        return levels.map(|level| own(&parts[0], level)).collect();
+    }
+    let Some((table, column)) = dax_column_parts(&rule.pattern) else {
+        return Vec::new();
+    };
+    let mut rules = vec![own(&table, &column)];
+    if let Some((_, last)) = table.rsplit_once('.') {
+        rules.push(own(last, &column));
+    }
+    rules
+}
+
+/// A regular expression that may be written for names like `Sales[Email]`.
+fn is_model_regex(rule: &MaskRule) -> bool {
+    regex_inner(&rule.pattern).is_some_and(|inner| inner.contains("\\["))
 }
 
 /// The names a rule that hides a column is checked against: the whole name
@@ -215,8 +349,15 @@ fn readings(column: &str) -> [&str; 2] {
 /// Whether a rule that hides a column applies. `users.email` may be the
 /// `email` of `users` or one name with a dot in it, so both readings count.
 pub fn rule_matches(rule: &MaskRule, column: &str, table: Option<&str>) -> bool {
+    matches_as_written(rule, column, table)
+        || model_rules(rule)
+            .iter()
+            .any(|plain| matches_as_written(plain, column, table))
+}
+
+fn matches_as_written(rule: &MaskRule, column: &str, table: Option<&str>) -> bool {
     let names = readings(column);
-    match rule.scope {
+    let matches = match rule.scope {
         RuleScope::ColumnName => names
             .iter()
             .any(|name| pattern_matches(&rule.pattern, name)),
@@ -229,31 +370,107 @@ pub fn rule_matches(rule: &MaskRule, column: &str, table: Option<&str>) -> bool 
                         .any(|name| pattern_matches(&rule.pattern, &format!("{table}.{name}")))
                 })
         }
+    };
+    matches
+        || model_names(column).iter().any(|(own, name)| {
+            let in_table = |table: &str| pattern_matches(&rule.pattern, &format!("{table}.{name}"));
+            match rule.scope {
+                RuleScope::ColumnName => pattern_matches(&rule.pattern, name),
+                RuleScope::TableDotColumn => in_table(own) || table.is_some_and(in_table),
+            }
+        })
+        || table.is_some_and(|table| {
+            is_model_regex(rule) && pattern_matches(&rule.pattern, &format!("{table}[{column}]"))
+        })
+}
+
+/// What an exemption takes a name such as `a[b]` for. A rule that hides goes
+/// by both, so only what shows a value has to know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Names {
+    /// The column `b` of the table `a`, as in a semantic model.
+    Model,
+    /// One name, as Databricks calls an entry of the map `a`. Also when the
+    /// engine is not known.
+    Other,
+}
+
+impl Names {
+    pub fn of(engine: sqlly_core::DatabaseType) -> Self {
+        if engine.is_dax() {
+            Self::Model
+        } else {
+            Self::Other
+        }
+    }
+
+    /// Those in the result of `sql`, which ran on `engine`, if that is known.
+    pub fn in_result(engine: Option<DatabaseType>, sql: &str) -> Self {
+        let other = engine.is_some_and(|engine| !engine.is_dax());
+        if !other && dax::Dax::read(sql).is_some_and(|dax| dax.certain) {
+            Self::Model
+        } else {
+            Self::Other
+        }
     }
 }
 
 /// Whether a rule that shows a column applies. Stricter than
 /// [`rule_matches`]: `user*` shows `user_id`, not `users.password`.
-fn exemption_matches(rule: &MaskRule, column: &str, table: Option<&str>) -> bool {
+fn exemption_matches(rule: &MaskRule, column: &str, table: Option<&str>, names: Names) -> bool {
     // Only a rule that hides a column takes letters like `Ñ` and `ñ` for one.
     let pattern_matches = pattern_matches_ascii_case;
-    let bare = bare_column_name(column);
-    match rule.scope {
+    let dax = match names {
+        Names::Model => dax_column_parts(column),
+        Names::Other => None,
+    };
+    let (table, bare) = match &dax {
+        Some((own, name)) if own.is_empty() => (table, name.as_str()),
+        Some((own, name)) => (Some(own.as_str()), name.as_str()),
+        None => (table, bare_column_name(column)),
+    };
+    let matches = match rule.scope {
         RuleScope::ColumnName => {
             pattern_matches(&rule.pattern, bare) || rule.pattern.eq_ignore_ascii_case(column)
         }
         RuleScope::TableDotColumn => {
             table.is_some_and(|table| pattern_matches(&rule.pattern, &format!("{table}.{bare}")))
         }
-    }
+    };
+    // `[Total]` shows only what is called that, not every column `Total`.
+    matches
+        || names == Names::Model
+            && model_rules(rule).first().is_some_and(|plain| {
+                plain.scope == RuleScope::TableDotColumn
+                    && exemption_matches(plain, column, table, names)
+            })
 }
 
 /// Whether a `table.column` rule could apply to `column`, whose table is not
 /// known. `words` are the names in the statement, `None` when that is not known
 /// either: a rule for every column of a table counts only when it names it.
 fn could_apply(rule: &MaskRule, column: &str, words: Option<&[String]>) -> bool {
+    let could = |rule: &MaskRule| could_apply_as_written(rule, column, words);
+    could(rule) || model_rules(rule).iter().any(could)
+}
+
+fn could_apply_as_written(rule: &MaskRule, column: &str, words: Option<&[String]>) -> bool {
     if rule.scope != RuleScope::TableDotColumn {
         return false;
+    }
+    if let Some((own, name)) = dax_column_parts(column) {
+        // A DAX column says its table, but a table defined in the query
+        // (`TABLE t = Customer`) gives its own name to what it copies.
+        let applies = match words {
+            Some(words) if !own.is_empty() => words
+                .iter()
+                .any(|table| matches_as_written(rule, &name, Some(table))),
+            _ => could_apply_as_written(rule, &name, words),
+        };
+        // `emails[0]` can also be an element of the column `emails`.
+        if applies {
+            return true;
+        }
     }
     let every_column = hides_every_column(rule);
     if !every_column && column_half_matches(rule, column) {
@@ -308,9 +525,14 @@ fn column_half_matches(rule: &MaskRule, column: &str) -> bool {
             None => inner.trim_start_matches('^'),
         };
         // Half of a pattern that does not stand alone could match.
-        return with_regex(format!("^(?:{column_half})"), true, |half| {
-            half.is_none_or(|half| names.iter().any(|name| half.is_match(name)))
-        });
+        let matches = |half: &str, name: &str| {
+            with_regex(format!("^(?:{half})"), true, |half| {
+                half.is_none_or(|half| half.is_match(name))
+            })
+        };
+        return names
+            .iter()
+            .any(|name| in_either_form(column_half, name, matches));
     }
     let halves = rule
         .pattern
@@ -328,15 +550,27 @@ pub fn should_mask(
     column: &str,
     table: Option<&str>,
 ) -> bool {
-    masks(global, overrides, column, table, |rule| {
+    should_mask_in(Names::Other, global, overrides, column, table)
+}
+
+/// [`should_mask`] where it is known what the names are.
+pub fn should_mask_in(
+    names: Names,
+    global: &MaskingRules,
+    overrides: &MaskingOverrides,
+    column: &str,
+    table: Option<&str>,
+) -> bool {
+    masks(names, global, overrides, column, table, |rule| {
         rule_matches(rule, column, table)
     })
 }
 
 /// [`should_mask`] for a result column. Without a known table (a join, a
 /// restored result), a `table.column` rule for that column name applies:
-/// hiding a harmless value is better than showing a secret one. `words` are the
-/// [`identifiers`] of the statement, `None` when it is not known.
+/// hiding a harmless value is better than showing a secret one. For the same
+/// reason the schema in a rule is not compared with that of a known table.
+/// `words` are the [`identifiers`] of the statement, `None` when it is not known.
 pub fn should_mask_result(
     global: &MaskingRules,
     overrides: &MaskingOverrides,
@@ -344,12 +578,29 @@ pub fn should_mask_result(
     table: Option<&str>,
     words: Option<&[String]>,
 ) -> bool {
-    masks(global, overrides, column, table, |rule| {
-        rule_matches(rule, column, table) || (table.is_none() && could_apply(rule, column, words))
+    should_mask_result_in(Names::Other, global, overrides, column, table, words)
+}
+
+/// [`should_mask_result`] where it is known what the names are.
+pub fn should_mask_result_in(
+    names: Names,
+    global: &MaskingRules,
+    overrides: &MaskingOverrides,
+    column: &str,
+    table: Option<&str>,
+    words: Option<&[String]>,
+) -> bool {
+    masks(names, global, overrides, column, table, |rule| {
+        rule_matches(rule, column, table)
+            || match table {
+                Some(_) => matches_without_schema(rule, column, table),
+                None => could_apply(rule, column, words),
+            }
     })
 }
 
 fn masks(
+    names: Names,
     global: &MaskingRules,
     overrides: &MaskingOverrides,
     column: &str,
@@ -360,14 +611,58 @@ fn masks(
         && !overrides
             .exclude
             .iter()
-            .any(|rule| exemption_matches(rule, column, table))
+            .any(|rule| exemption_matches(rule, column, table, names))
         && overrides.include.iter().chain(&global.patterns).any(hides)
+}
+
+/// [`rule_matches`] for a rule that names the schema of a table, which is not
+/// known here.
+fn matches_without_schema(rule: &MaskRule, column: &str, table: Option<&str>) -> bool {
+    let scope = rule.scope;
+    scope == RuleScope::TableDotColumn
+        && without_schema(&rule.pattern)
+            .into_iter()
+            .any(|pattern| rule_matches(&MaskRule { pattern, scope }, column, table))
+}
+
+/// `public.users.email` as `users.email`, for a table whose schema is not
+/// known. `public.*.*` is left out: without its schema it would cover every
+/// column of every table.
+fn without_schema(pattern: &str) -> Vec<String> {
+    let Some(inner) = regex_inner(pattern) else {
+        let rests = pattern.match_indices('.').map(|(at, _)| &pattern[at + 1..]);
+        return rests
+            .filter(|rest| rest.contains('.'))
+            .filter(|rest| !rest.chars().all(|c| matches!(c, '*' | '?' | '.')))
+            .map(str::to_string)
+            .collect();
+    };
+    // A half that does not stand alone could match anything.
+    let half = |half: &str| match with_regex(half.to_string(), false, |half| half.is_some()) {
+        true => format!("(?:{half})"),
+        false => "(?:.*)".to_string(),
+    };
+    let covers_all = |half: &str| {
+        with_regex(format!("^{half}"), false, |half| {
+            half.is_some_and(|half| half.is_match("zq7") && half.is_match("no_such_name"))
+        })
+    };
+    let one = |inner: &str| {
+        let mut halves = inner.rsplitn(3, "\\.");
+        let (own, table, _) = (halves.next()?, halves.next()?, halves.next()?);
+        let (own, table) = (half(own), half(table));
+        let every_column = covers_all(&own) && covers_all(&format!("{table}$"));
+        (!every_column).then(|| format!("/^{table}\\.{own}/"))
+    };
+    // `^a$|^b$` is two patterns.
+    inner.split("|^").filter_map(one).collect()
 }
 
 /// Whether any of `words` names a masked column. A `table.column` rule counts
 /// when both of its names appear, wherever they are. With more words than can
 /// be paired in good time, it counts in any case.
 fn mentions_masked_column(
+    names: Names,
     rules: &MaskingRules,
     overrides: &MaskingOverrides,
     words: &[String],
@@ -377,45 +672,105 @@ fn mentions_masked_column(
     }
     if words
         .iter()
-        .any(|name| should_mask(rules, overrides, name, None))
+        .any(|name| should_mask_in(names, rules, overrides, name, None))
     {
         return true;
     }
     if !has_table_rule(rules, overrides) {
         return false;
     }
-    let patterns: Vec<Pattern> = overrides
+    let table_rules: Vec<MaskRule> = overrides
         .include
         .iter()
         .chain(&rules.patterns)
+        .flat_map(|rule| {
+            let mut all = model_rules(rule);
+            all.push(rule.clone());
+            all
+        })
         .filter(|rule| rule.scope == RuleScope::TableDotColumn)
-        .filter_map(|rule| Pattern::new(&rule.pattern))
+        .flat_map(|rule| {
+            let scope = rule.scope;
+            let rests = without_schema(&rule.pattern).into_iter();
+            let rests = rests.map(move |pattern| MaskRule { pattern, scope });
+            std::iter::once(rule).chain(rests)
+        })
         .collect();
     let words: std::collections::BTreeSet<&String> = words.iter().collect();
     if words.len() > MAX_PAIRED_WORDS {
         return true;
     }
-    let mut full = String::new();
-    let mut letters = Vec::new();
-    words.iter().any(|name| {
-        words.iter().any(|table| {
-            readings(name).iter().any(|name| {
-                full.clear();
-                full.extend([table.as_str(), ".", name]);
-                letters.clear();
-                letters.extend(lower(&full));
-                patterns.iter().any(|pattern| match pattern {
-                    Pattern::Regex(regex) => regex.is_match(&full),
-                    Pattern::Glob(glob) => glob_match_chars(glob, &letters),
-                })
-            }) && should_mask(rules, overrides, name, Some(table))
+    let patterns: Vec<Pattern> = table_rules
+        .iter()
+        .filter_map(|rule| Pattern::new(&rule.pattern))
+        .collect();
+    let mut texts = table_rules.iter().map(|rule| &rule.pattern);
+    let composed_patterns: Vec<Pattern> =
+        if texts.all(|text| is_composed(text)) && words.iter().all(|word| is_composed(word)) {
+            Vec::new()
+        } else {
+            let all = table_rules.iter();
+            all.filter_map(|rule| Pattern::composed(&rule.pattern))
+                .collect()
+        };
+    // Each word is prepared once, not again for each of its pairs.
+    let named_by = |patterns: &[Pattern], form: fn(&str) -> Form| {
+        let words: Vec<(&str, Form, [Form; 2])> = words
+            .iter()
+            .map(|word| (word.as_str(), form(word), readings(word).map(form)))
+            .collect();
+        let mut full = Form::default();
+        words.iter().any(|(name, _, columns)| {
+            words.iter().any(|(table, own, _)| {
+                columns.iter().any(|column| {
+                    full.join(own, column);
+                    patterns.iter().any(|pattern| pattern.matches(&full))
+                }) && should_mask_result_in(names, rules, overrides, name, Some(table), None)
+            })
         })
-    })
+    };
+    named_by(&patterns, Form::written)
+        || !composed_patterns.is_empty() && named_by(&composed_patterns, Form::composed)
+}
+
+/// A name, ready to be matched many times.
+#[derive(Default)]
+struct Form {
+    text: String,
+    /// In lower case.
+    letters: Vec<char>,
+}
+
+impl Form {
+    fn written(text: &str) -> Self {
+        Self {
+            text: text.to_string(),
+            letters: lower(text).collect(),
+        }
+    }
+
+    fn composed(text: &str) -> Self {
+        Self {
+            text: composed(text),
+            letters: composed_lower(text),
+        }
+    }
+
+    /// Become `table.column`. No accent joins a dot, so the two halves of a
+    /// composed name are composed, too.
+    fn join(&mut self, table: &Self, column: &Self) {
+        self.text.clear();
+        self.text.extend([table.text.as_str(), ".", &column.text]);
+        self.letters.clear();
+        self.letters.extend_from_slice(&table.letters);
+        self.letters.push('.');
+        self.letters.extend_from_slice(&column.letters);
+    }
 }
 
 /// Whether `sql` names a masked column. A `*` names none.
 pub fn names_masked_column(rules: &MaskingRules, overrides: &MaskingOverrides, sql: &str) -> bool {
-    mentions_masked_column(rules, overrides, &identifiers(sql))
+    mentions_masked_column(Names::Other, rules, overrides, &identifiers(sql))
 }
 
 /// A rule's pattern, ready to be matched many times.
@@ -434,11 +789,30 @@ impl Pattern {
             None => Some(Self::Glob(lower(pattern).collect())),
         }
     }
+
+    /// [`Self::new`] for names that are [`composed`].
+    fn composed(pattern: &str) -> Option<Self> {
+        match regex_inner(pattern) {
+            Some(_) => Self::new(&composed(pattern)),
+            None => Some(Self::Glob(composed_lower(pattern))),
+        }
+    }
+
+    fn matches(&self, name: &Form) -> bool {
+        match self {
+            Self::Regex(regex) => regex.is_match(&name.text),
+            Self::Glob(glob) => glob_match_chars(glob, &name.letters),
+        }
+    }
 }
 
 fn has_table_rule(rules: &MaskingRules, overrides: &MaskingOverrides) -> bool {
     let mut all = overrides.include.iter().chain(&rules.patterns);
-    rules.enabled && all.any(|rule| rule.scope == RuleScope::TableDotColumn)
+    let of_a_table = |rule: &MaskRule| {
+        let of_a_table = |rule: &MaskRule| rule.scope == RuleScope::TableDotColumn;
+        of_a_table(rule) || model_rules(rule).iter().any(of_a_table)
+    };
+    rules.enabled && all.any(of_a_table)
 }
 
 /// Why every column of `sql`'s result is masked, in the words for an AI tool.
@@ -450,7 +824,9 @@ pub fn why_all_is_masked(
     sql: &str,
 ) -> Option<&'static str> {
     // Without rules, `what_it_reads` does not answer `Unknown`.
-    let unknown = engine.is_kql() && what_it_reads(engine, rules, overrides, sql) == Reads::Unknown;
+    let followed_by_name = engine.is_kql() || engine.is_dax();
+    let unknown =
+        followed_by_name && what_it_reads(engine, rules, overrides, sql) == Reads::Unknown;
     unknown.then_some(
         "SQLly could not follow this query, so it masked every column of the result. \
          A simpler query may show more: plain names, common operators and built-in functions.",
@@ -600,9 +976,11 @@ pub fn reads_a_file(engine: Option<DatabaseType>, sql: &str) -> bool {
 
 /// Whether what `reads` says can have a masked column in it.
 fn may_read_masked(rules: &MaskingRules, overrides: &MaskingOverrides, reads: &str) -> bool {
+    // DAX and KQL read whole tables without a `*`.
     reads.contains('*')
         || trace::may_be_kql(reads)
-        || mentions_masked_column(rules, overrides, &identifiers(reads))
+        || dax::Dax::read(reads).is_some()
+        || mentions_masked_column(Names::Other, rules, overrides, &identifiers(reads))
 }
 
 /// Whether `message` is one of those that quote a row or a key. The columns in
@@ -1184,16 +1562,23 @@ fn first_close(message: &str, start: usize, quote: &str) -> Option<usize> {
 
 /// `text` without the `values`, wherever it says one as a term of its own.
 pub fn without_values(text: &str, values: &[&str]) -> String {
-    let mut out = text.to_string();
-    for value in values.iter().filter(|value| !value.is_empty()) {
-        let mut from = 0;
-        while let Some(at) = out[from..].find(value).map(|at| from + at) {
-            let end = at + value.len();
-            if is_term(&out, at, end) {
-                out.replace_range(at..end, MASKED);
-                from = at + MASKED.len();
-            } else {
-                from = end;
+    // The longest first: `ann` must not leave the rest of `ann smith`.
+    let mut values: Vec<&str> = values.iter().copied().filter(|v| !v.is_empty()).collect();
+    values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        let found = values
+            .iter()
+            .find(|value| text[at..].starts_with(**value) && is_term(text, at, at + value.len()));
+        match found {
+            Some(value) => {
+                out.push_str(MASKED);
+                at += value.len();
+            }
+            None => {
+                out.push(c);
+                at += c.len_utf8();
             }
         }
     }
@@ -1239,18 +1624,26 @@ struct Reading {
     hash_comments: bool,
     /// `\'` and `\"` do not end a string (MySQL, ClickHouse, BigQuery).
     backslash: bool,
+    /// `\'` does not end `E'…'`, whatever other strings do (PostgreSQL).
+    escape_strings: bool,
+    /// `$q$…$q$` is a string (PostgreSQL).
+    tagged_dollars: bool,
+    /// `/* /* */ */` is one comment (PostgreSQL, SQL Server).
+    nested_comments: bool,
+    /// `'''…'''` and `"""…"""` are strings (BigQuery).
+    triple_quotes: bool,
+    /// What is in `/*! … */` runs (MySQL).
+    runs_comments: bool,
     /// `[` starts an array or an index, not a name (all but SQL Server and
     /// SQLite). It matters where the two end differently.
     arrays: bool,
     /// `//` starts a comment (Snowflake). Not among [`Reading::all`].
     slash_comments: bool,
-    /// `/* /* */ */` is one comment (PostgreSQL, SQL Server). Not among
-    /// [`Reading::all`].
-    nested_comments: bool,
 }
 
 impl Reading {
-    /// The ways in which engines could read `sql`, the plain one first.
+    /// The ways in which engines could read `sql`, the plain one first. Each
+    /// is there only when `sql` has something it reads differently.
     /// `arrays`: whether a `[` could start an array.
     fn all(sql: &str, arrays: bool) -> Vec<Self> {
         let both = |differs: bool| {
@@ -1276,8 +1669,84 @@ impl Reading {
                 }
             }
         }
+        // One reading for each engine from here on: every mix of these with
+        // the ones above would be too many.
+        let nested_comments = sql.matches("/*").nth(1).is_some();
+        let escape_strings = sql.contains("E'") || sql.contains("e'");
+        if nested_comments || escape_strings && sql.contains('\\') || has_tagged_dollar(sql) {
+            all.push(Self {
+                escape_strings: true,
+                tagged_dollars: true,
+                nested_comments: true,
+                arrays,
+                ..Self::default()
+            });
+        }
+        // SQL Server, where `$q$` and `E'\'` are nothing special.
+        if nested_comments {
+            all.push(Self {
+                nested_comments,
+                ..Self::default()
+            });
+        }
+        if sql.contains("'''") || sql.contains("\"\"\"") {
+            all.push(Self {
+                hash_comments: true,
+                backslash: true,
+                triple_quotes: true,
+                arrays,
+                ..Self::default()
+            });
+        }
+        if runs_comments(sql) {
+            all.push(Self {
+                dash_needs_space: true,
+                hash_comments: true,
+                backslash: true,
+                runs_comments: true,
+                arrays,
+                ..Self::default()
+            });
+        }
         all
     }
+}
+
+/// Whether MySQL, MariaDB or TiDB runs a comment of `sql`.
+fn runs_comments(sql: &str) -> bool {
+    sql.match_indices("/*")
+        .any(|(at, _)| code_marker(&sql[at + 2..]).is_some())
+}
+
+/// How long the `!50100` is that makes MySQL, MariaDB or TiDB run the comment
+/// whose text this is.
+fn code_marker(comment: &str) -> Option<usize> {
+    let marker = ["!", "m!", "M!", "t!", "T!"]
+        .iter()
+        .find(|marker| comment.starts_with(**marker))?;
+    let version = comment[marker.len()..].bytes();
+    Some(marker.len() + version.take_while(u8::is_ascii_digit).count())
+}
+
+/// Whether `sql` has a `$q$`. `$1` is a parameter, and `$$` is a string in
+/// every reading.
+fn has_tagged_dollar(sql: &str) -> bool {
+    let mut parts = sql.split('$').skip(1).peekable();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_some() && is_dollar_tag(part.chars()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_dollar_tag(tag: impl Iterator<Item = char>) -> bool {
+    let mut tag = tag.peekable();
+    tag.peek().is_some_and(|c| c.is_alphabetic() || *c == '_') && tag.all(is_tag)
+}
+
+fn is_tag(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || is_combining_mark(c)
 }
 
 /// What follows each `[` of `sql`, up to the next bracket.
@@ -1310,14 +1779,24 @@ fn brackets_differ(sql: &str) -> bool {
 }
 
 /// The names in `sql`, as [`names_in_sql`] finds them, and those that a KQL
-/// query has in quotes.
+/// query has in quotes. In a DAX query, which has one reading, `'Sales Orders'`
+/// is a table and `"a"` a string.
 pub fn identifiers(sql: &str) -> Vec<String> {
     identifiers_on(None, sql)
 }
 
 /// As [`identifiers`], for a query that ran on `engine`, if that is known.
-pub fn identifiers_on(engine: Option<sqlly_core::DatabaseType>, sql: &str) -> Vec<String> {
-    let mut words = names_in_sql(sql);
+pub fn identifiers_on(engine: Option<DatabaseType>, sql: &str) -> Vec<String> {
+    let dax = match engine {
+        Some(engine) if !engine.is_dax() => None,
+        _ => dax::Dax::read(sql),
+    };
+    let certain = dax.as_ref().is_some_and(|dax| dax.certain);
+    let mut words = dax.map(|dax| dax.names).unwrap_or_default();
+    if certain {
+        return words;
+    }
+    words.extend(names_in_sql(sql));
     let mut seen: std::collections::HashSet<String> = words.iter().cloned().collect();
     for name in trace::quoted_kql_names(engine.map(|own| own.is_kql()), sql) {
         if seen.insert(name.clone()) {
@@ -1347,20 +1826,45 @@ fn names_in_sql(sql: &str) -> Vec<String> {
     words
 }
 
+/// The `$q$` that `chars` start with.
+fn dollar_tag(chars: &[char]) -> Option<&[char]> {
+    let length = chars
+        .iter()
+        .skip(1)
+        .position(|c| *c == '$' || !is_tag(*c))?;
+    let tag = &chars[..length + 2];
+    (tag.ends_with(&['$']) && is_dollar_tag(tag[1..=length].iter().copied())).then_some(tag)
+}
+
 fn lexemes(sql: &str) -> Vec<Lexeme> {
     lexemes_as(sql, Reading::default())
 }
 
 fn lexemes_as(sql: &str, reading: Reading) -> Vec<Lexeme> {
     let chars: Vec<char> = sql.chars().collect();
+    let starts = |at: usize, text: &[char]| chars[at..].starts_with(text);
+    // An accent can be a character of its own.
+    let goes_on = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$') || is_combining_mark(c);
+    let mut runs = false;
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        if c == '\'' {
+        if reading.triple_quotes && matches!(c, '\'' | '"') && starts(i, &[c; 3]) {
+            i += 3;
+            while i < chars.len() && !starts(i, &[c; 3]) {
+                i += if chars[i] == '\\' { 2 } else { 1 };
+            }
+            i += 3;
+            out.push(Lexeme::Mark('\''));
+        } else if c == '\'' {
+            let escapes = reading.escape_strings
+                && i > 0
+                && matches!(chars[i - 1], 'e' | 'E')
+                && (i < 2 || !goes_on(chars[i - 2]));
             i += 1;
             while i < chars.len() {
-                if reading.backslash && chars[i] == '\\' {
+                if (reading.backslash || escapes) && chars[i] == '\\' {
                     i += 2;
                     continue;
                 }
@@ -1380,20 +1884,33 @@ fn lexemes_as(sql: &str, reading: Reading) -> Vec<Lexeme> {
             && !(reading.dash_needs_space
                 && chars.get(i + 2).is_some_and(|&c| c > ' ' && c != '\x7f')))
             || (c == '#' && reading.hash_comments)
-            || (c == '/' && chars.get(i + 1) == Some(&'/') && reading.slash_comments)
+            || (reading.slash_comments && starts(i, &['/', '/']))
         {
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
-        } else if c == '/' && chars.get(i + 1) == Some(&'*') {
+        } else if runs && starts(i, &['*', '/']) {
+            runs = false;
             i += 2;
+        } else if starts(i, &['/', '*']) {
+            i += 2;
+            if reading.runs_comments {
+                let marker: String = chars[i..].iter().take(2).collect();
+                if let Some(length) = code_marker(&marker) {
+                    runs = true;
+                    i += length;
+                    while i < chars.len() && chars[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    continue;
+                }
+            }
             let mut open = 1;
             while i < chars.len() && open > 0 {
-                let pair = (chars[i], chars.get(i + 1));
-                if pair == ('*', Some(&'/')) {
+                if starts(i, &['*', '/']) {
                     open -= 1;
                     i += 2;
-                } else if reading.nested_comments && pair == ('/', Some(&'*')) {
+                } else if reading.nested_comments && starts(i, &['/', '*']) {
                     open += 1;
                     i += 2;
                 } else {
@@ -1409,6 +1926,16 @@ fn lexemes_as(sql: &str, reading: Reading) -> Vec<Lexeme> {
                 }
                 i += 1;
             }
+        } else if let Some(tag) = (reading.tagged_dollars && c == '$')
+            .then(|| dollar_tag(&chars[i..]))
+            .flatten()
+        {
+            i += tag.len();
+            while i < chars.len() && !starts(i, tag) {
+                i += 1;
+            }
+            i += tag.len();
+            out.push(Lexeme::Mark('\''));
         } else if let Some(close) = match c {
             '[' if !reading.arrays => Some(']'),
             '"' => Some('"'),
@@ -1438,7 +1965,7 @@ fn lexemes_as(sql: &str, reading: Reading) -> Vec<Lexeme> {
             i += 1;
         } else if c.is_alphabetic() || c == '_' {
             let start = i;
-            while i < chars.len() && (chars[i].is_alphanumeric() || matches!(chars[i], '_' | '$')) {
+            while i < chars.len() && goes_on(chars[i]) {
                 i += 1;
             }
             out.push(Lexeme::Name(chars[start..i].iter().collect(), false));
@@ -1557,6 +2084,100 @@ mod tests {
         let start = std::time::Instant::now();
         assert!(identifiers(&long).iter().any(|word| word == "t59999"));
         assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        // Nor does a comment or a string without an end take a pass of its own.
+        let many = |open: &dyn Fn(usize) -> String| (0..60_000).map(open).collect::<String>();
+        let long_tag = format!("${}$ ", "a".repeat(30_000));
+        for open in [
+            many(&|_| "/* ".into()),
+            many(&|_| "/*! ".into()),
+            many(&|_| "$a$ $b$ ".into()),
+            many(&|n| format!("$a{n}$ ")),
+            many(&|_| "$a".into()),
+            many(&|_| "\"\"\" ".into()),
+            many(&|_| "''' ".into()),
+            many(&|_| "''' \"\"\" $a$ /* /*! E'\\' ".into()),
+            format!("{long_tag}{}", "$aaaa ".repeat(60_000)),
+            format!("{long_tag}{}", "a".repeat(300_000)),
+        ] {
+            let sql = format!("SELECT email FROM users {open}");
+            let start = std::time::Instant::now();
+            assert!(identifiers(&sql).iter().any(|word| word == "users"));
+            let opener: String = open.chars().take(12).collect();
+            let took = start.elapsed();
+            assert!(took.as_secs() < 20, "{opener}: {took:?}");
+        }
+    }
+
+    #[test]
+    fn the_names_after_a_string_or_comment_of_one_engine_are_found() {
+        for sql in [
+            // PostgreSQL.
+            "SELECT $q$it's$q$ AS n, email FROM users",
+            "SELECT $q$ $r$ it's $q$ AS n, email FROM users",
+            r"SELECT E'it\'s', 'C:\' AS n, email FROM users",
+            r"SELECT e'\\', E'it\'s', 'C:\' AS n, email FROM users",
+            "SELECT 1 /* /* */ don't */, email FROM users",
+            "SELECT $q$/*$q$, E'\\'' /* /* */ don't */, email FROM users",
+            // SQL Server.
+            "SELECT $q$ /* /* */ don't */, email FROM users",
+            // BigQuery.
+            "SELECT '''it's''' AS n, email FROM users",
+            "SELECT \"\"\"6\" it's\"\"\" AS n, email FROM users",
+            r"SELECT '''\'''it's''' AS n, email FROM users",
+            // MySQL, MariaDB and TiDB.
+            "SELECT email FROM /*! users */",
+            "SELECT email FROM /*!50100 users*/ WHERE 1",
+            "SELECT /*M!100100 5--1, */ email /*! FROM */ /*!users*/",
+            "SELECT email /*T! FROM users */",
+            "SELECT email /*! AS n */* 2 FROM /*! users */",
+        ] {
+            let words = identifiers(sql);
+            for word in ["SELECT", "email", "users"] {
+                assert!(words.iter().any(|w| w == word), "{word}: {sql}: {words:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn another_reading_only_adds_names() {
+        for sql in [
+            "SELECT a, $q$b$q$, c /* /* d */ e */ FROM t",
+            "SELECT '''a''' AS b, 'it''s', \"c\" /*! , d */ FROM t",
+            r"SELECT E'a\' AS b, c FROM t WHERE d = 'x'",
+        ] {
+            let plain: Vec<String> = lexemes(sql)
+                .into_iter()
+                .filter_map(|token| match token {
+                    Lexeme::Name(name, _) => Some(name),
+                    Lexeme::Mark(_) => None,
+                })
+                .collect();
+            let words = identifiers(sql);
+            assert!(words.starts_with(&plain), "{sql}: {words:?}");
+            let more = &words[plain.len()..];
+            let once: std::collections::BTreeSet<&String> = more.iter().collect();
+            assert_eq!(once.len(), more.len(), "{sql}: {words:?}");
+            assert!(!more.iter().any(|word| plain.contains(word)), "{sql}");
+        }
+        // Nothing in these is read in another way.
+        for sql in [
+            "SELECT $1, $2 FROM t /* a */",
+            "SELECT $$a b$$, a$b FROM t",
+            "SELECT 'it''s', E'a' FROM t",
+        ] {
+            assert_eq!(Reading::all(sql, false), [Reading::default()], "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_name_with_an_accent_is_whole_in_every_reading_but_dax_has_one() {
+        let name = "contrasen\u{303}a";
+        for start in ["5--1 AS n", r"'it\'s' AS n", "5 # don't\n"] {
+            let words = identifiers(&format!("SELECT {start}, {name} FROM users"));
+            assert!(words.iter().any(|word| word == name), "{start}: {words:?}");
+        }
+        let sql = "EVALUATE FILTER(Sales, Sales[City] = \"it\\'s #1\") --Email";
+        assert_eq!(identifiers(sql), ["Sales", "Sales", "City"]);
     }
 
     /// The plain definition of a glob.
@@ -1619,6 +2240,101 @@ mod tests {
         assert!(!masked("/contraseña/", "CONTRASEÑA"));
     }
 
+    /// `ñ` can be stored as an `n` and an accent.
+    #[test]
+    fn a_rule_covers_an_accent_that_is_a_character_of_its_own() {
+        let rules = MaskingRules::default();
+        let include = |rule: MaskRule| MaskingOverrides {
+            include: vec![rule],
+            exclude: vec![],
+        };
+        for (one, other) in [
+            ("contraseña", "contrasen\u{303}a"),
+            ("contraseña", "CONTRASEN\u{303}A"),
+            ("πελάτης", "ΠΕΛΑ\u{301}ΤΗΣ"),
+            ("ǰ", "J\u{30c}"),
+        ] {
+            for (rule, name) in [(one, other), (other, one)] {
+                assert!(same_name(rule, name), "{rule} {name}");
+                let column = format!("Sales[{name}]");
+                assert!(names_model_column(rule, &column), "{rule} {name}");
+                let hash = format!("{name}_hash");
+                for (rule, name) in [
+                    (rule.to_string(), name),
+                    (format!("*{rule}*"), hash.as_str()),
+                    (rule.to_string(), column.as_str()),
+                    (format!("sales[{rule}]"), column.as_str()),
+                ] {
+                    let own = include(col(&rule));
+                    assert!(should_mask(&rules, &own, name, None), "{rule} {name}");
+                }
+                for schema in ["", "dbo."] {
+                    let own = include(table_rule(&format!("{schema}users.{rule}")));
+                    let masked = table_column_is_masked(&rules, &own, None, "users", name);
+                    assert!(masked, "{schema} {rule} {name}");
+                }
+            }
+        }
+        let (one, other) = ("contraseña", "contrasen\u{303}a");
+        for (rule, name) in [(one, other), (other, one)] {
+            for own in [
+                include(col(&format!("/^{rule}$/"))),
+                include(table_rule(&format!("/^users\\.{rule}$/"))),
+                include(table_rule(&format!("/^dbo\\.users\\.{rule}$/"))),
+            ] {
+                let masked = table_column_is_masked(&rules, &own, None, "users", name);
+                assert!(masked, "{own:?} {name}");
+                assert!(should_mask_result(&rules, &own, name, None, Some(&[])));
+            }
+            // Each of the two is looked for on its own.
+            for pattern in [
+                format!("users.{rule}"),
+                format!("/^users\\.{rule}$/"),
+                format!("Users[{rule}]"),
+            ] {
+                let own = include(table_rule(&pattern));
+                for sql in [
+                    format!("users | project x = {name}"),
+                    format!("SELECT {name} + 1 FROM users"),
+                ] {
+                    let words = identifiers(&sql);
+                    let found = mentions_masked_column(Names::Other, &rules, &own, &words);
+                    assert!(found, "{pattern}: {sql}");
+                }
+            }
+        }
+        // What matched as it is written still does.
+        for pattern in ["contrasen?a", "/^contrasen.a$/", "contrasen*"] {
+            assert!(should_mask(&rules, &include(col(pattern)), other, None));
+        }
+        assert!(!same_name("contrasena", other));
+        assert!(!should_mask(&rules, &include(col("contrasena")), one, None));
+    }
+
+    #[test]
+    fn an_exemption_is_for_accents_as_they_are_written() {
+        let masked = |exclude: MaskRule, name: &str| {
+            let own = MaskingOverrides {
+                include: vec![col("*")],
+                exclude: vec![exclude],
+            };
+            should_mask(&MaskingRules::default(), &own, name, Some("t"))
+        };
+        for (one, other) in [("año", "an\u{303}o"), ("an\u{303}o", "año")] {
+            for exclude in [
+                col(one),
+                col(&format!("/^{one}$/")),
+                table_rule(&format!("t.{one}")),
+            ] {
+                assert!(!masked(exclude.clone(), one), "{exclude:?}");
+                assert!(masked(exclude.clone(), other), "{exclude:?}");
+            }
+            let exclude = col(&format!("Sales[{one}]"));
+            assert!(!masked(exclude.clone(), &format!("Sales[{one}]")));
+            assert!(masked(exclude, &format!("Sales[{other}]")));
+        }
+    }
+
     /// The grid asks this for every column of a result.
     #[test]
     fn a_pattern_is_compiled_once() {
@@ -1643,7 +2359,12 @@ mod tests {
                 None,
                 Some(&words)
             ));
-            assert!(!mentions_masked_column(&rules, &overrides, &words));
+            assert!(!mentions_masked_column(
+                Names::Other,
+                &rules,
+                &overrides,
+                &words
+            ));
             COMPILED.get()
         };
         let once = check(0..1);
@@ -1763,6 +2484,358 @@ mod tests {
     }
 
     #[test]
+    fn semantic_model_columns_are_masked_by_column_and_by_table() {
+        let rule = |pattern: &str, scope| MaskRule {
+            pattern: pattern.into(),
+            scope,
+        };
+        let by_name = rule("ssn", RuleScope::ColumnName);
+        let by_table = rule("customer.ssn", RuleScope::TableDotColumn);
+        for column in [
+            "Customer[SSN]",
+            "'Customer'[SSN]",
+            "[Customer].[SSN].[SSN].[MEMBER_CAPTION]",
+            "[Customer].[SSN].&[123]",
+        ] {
+            assert!(rule_matches(&by_name, column, None), "{column}");
+            assert!(rule_matches(&by_table, column, None), "{column}");
+        }
+        assert!(rule_matches(&by_name, "[SSN]", None));
+        assert!(!rule_matches(&by_table, "Vendor[SSN]", None));
+        assert!(!rule_matches(&by_name, "Customer[Name]", None));
+        // Doubled quotes and brackets are one character of the name.
+        for (written, table, name) in [
+            ("'Ann''s list'[a]]b]", "Ann's list", "a]b"),
+            ("Sales Orders[Price [USD]]]", "Sales Orders", "Price [USD]"),
+        ] {
+            let parts = dax_column_parts(written);
+            assert_eq!(parts, Some((table.into(), name.into())), "{written}");
+        }
+        for other in ["Price [USD]", "[a].[b]", "email", "users.email"] {
+            assert_eq!(dax_column_parts(other), None, "{other}");
+        }
+    }
+
+    /// "Always mask" saves the name the grid shows.
+    #[test]
+    fn a_rule_named_after_a_model_column_covers_it_wherever_it_is_read() {
+        let global = MaskingRules::default();
+        for pattern in [
+            "Sales[Email]",
+            "'Sales'[Email]",
+            "sales[e*]",
+            "[Sales].[Email].[Email].[MEMBER_CAPTION]",
+            r"/^Sales\[Email\]$/",
+        ] {
+            let own = MaskingOverrides {
+                include: vec![col(pattern)],
+                exclude: vec![],
+            };
+            let masked = |name, table| should_mask(&global, &own, name, table);
+            assert!(masked("Email", Some("Sales")), "{pattern}");
+            assert!(!masked("Email", Some("Vendor")), "{pattern}");
+            assert!(!masked("City", Some("Sales")), "{pattern}");
+        }
+        let own = MaskingOverrides {
+            include: vec![col("Sales[Email]"), col("[Top Buyer]")],
+            exclude: vec![],
+        };
+        let words = |sql: &str| identifiers(sql);
+        let shown = |name: &str, sql: &str| {
+            !should_mask_result(&global, &own, name, None, Some(&words(sql)))
+        };
+        assert!(!shown("Sales[Email]", "EVALUATE Sales"));
+        assert!(!shown("[Email]", "EVALUATE SELECTCOLUMNS(Sales, [Email])"));
+        assert!(!shown("[Top Buyer]", "EVALUATE ROW(\"Top Buyer\", 1)"));
+        assert!(shown("Vendor[Email]", "EVALUATE Vendor"));
+        // The copy goes by its own name, so its source counts.
+        assert!(!shown("t[Email]", "DEFINE TABLE t = 'Sales' EVALUATE t"));
+    }
+
+    #[test]
+    fn unmasking_a_model_column_shows_that_column_only() {
+        let global = MaskingRules {
+            enabled: true,
+            patterns: vec![col("*email*")],
+        };
+        let own = MaskingOverrides {
+            include: vec![],
+            exclude: vec![col("Sales[Email]"), col("[Email Count]")],
+        };
+        let masked = |name, table| should_mask_in(Names::Model, &global, &own, name, table);
+        assert!(!masked("Sales[Email]", None));
+        assert!(!masked("Email", Some("Sales")));
+        assert!(!masked("[Email Count]", None));
+        assert!(masked("Vendor[Email]", None));
+        assert!(masked("Email", Some("Vendor")));
+        assert!(masked("Email", None));
+        assert!(masked("Email Count", Some("Sales")));
+        let table = MaskingOverrides {
+            include: vec![],
+            exclude: vec![col("Sales*")],
+        };
+        let masked = |names| should_mask_in(names, &global, &table, "Sales[Email]", None);
+        assert!(masked(Names::Model));
+        // One name in another engine.
+        assert!(!masked(Names::Other));
+    }
+
+    #[test]
+    fn a_model_rule_covers_every_name_it_can_stand_for() {
+        let rules = MaskingRules::default();
+        let own = |pattern: &str, scope| MaskingOverrides {
+            include: vec![MaskRule {
+                pattern: pattern.into(),
+                scope,
+            }],
+            exclude: vec![],
+        };
+        // Typed in Settings as a `table.column` rule.
+        for (pattern, column) in [
+            ("Sales[No. of kids]", "No. of kids"),
+            ("dbo.Sales[Email]", "Email"),
+        ] {
+            let own = own(pattern, RuleScope::TableDotColumn);
+            let masked =
+                |table, column| table_column_is_masked(&rules, &own, Some("Model"), table, column);
+            assert!(masked("Sales", column), "{pattern}");
+            assert!(!masked("Vendor", column), "{pattern}");
+            assert!(!masked("Sales", "City"), "{pattern}");
+        }
+        // The hierarchy `Geo` shows its level `City`.
+        let level = own(
+            "[Geography].[Geo].[City].[MEMBER_CAPTION]",
+            RuleScope::ColumnName,
+        );
+        for column in ["Geography[Geo]", "Geography[City]"] {
+            assert!(should_mask(&rules, &level, column, None), "{column}");
+        }
+        for column in ["Geography[Country]", "Store[City]"] {
+            assert!(!should_mask(&rules, &level, column, None), "{column}");
+        }
+        let cyrillic = own("Клиенты[Имя]", RuleScope::ColumnName);
+        assert!(should_mask(&rules, &cyrillic, "клиенты[ИМЯ]", None));
+        assert!(should_mask(&rules, &cyrillic, "ИМЯ", Some("КЛИЕНТЫ")));
+        for (pattern, column) in [
+            // One character of the name for each `?`.
+            ("?sim", "Kişi[İSIM]"),
+            ("Kişi[?sim]", "KİŞİ[İSIM]"),
+            ("πελάτησ", "Sales[ΠΕΛΆΤΗΣ]"),
+            ("Sales[πελάτησ]", "Sales[πελάτης]"),
+        ] {
+            let own = own(pattern, RuleScope::ColumnName);
+            assert!(should_mask(&rules, &own, column, None), "{pattern}");
+        }
+        for (written, column) in [
+            ("[имя]", "Клиенты[ИМЯ]"),
+            ("клиенты[имя]", "Клиенты[ИМЯ]"),
+            ("isim", "Kişi[İSİM]"),
+            ("πελάτησ", "Sales[πελάτης]"),
+        ] {
+            assert!(names_model_column(written, column), "{written}");
+        }
+    }
+
+    /// `Имя` and `ИМЯ` can be two columns, in a model and in an array, too.
+    #[test]
+    fn an_exempt_model_column_does_not_show_one_in_another_case() {
+        let masked_in = |names, exclude: MaskRule, column: &str, table| {
+            let own = MaskingOverrides {
+                include: vec![col("*")],
+                exclude: vec![exclude],
+            };
+            should_mask_in(names, &MaskingRules::default(), &own, column, table)
+        };
+        let masked = |exclude, column, table| masked_in(Names::Model, exclude, column, table);
+        for exclude in [
+            col("Имя"),
+            col("Клиенты[Имя]"),
+            table_rule("Клиенты[Имя]"),
+            table_rule("Клиенты.Имя"),
+        ] {
+            let masked = |column, table| masked(exclude.clone(), column, table);
+            assert!(!masked("Клиенты[Имя]", None), "{exclude:?}");
+            assert!(!masked("Имя", Some("Клиенты")), "{exclude:?}");
+            assert!(masked("Клиенты[ИМЯ]", None), "{exclude:?}");
+            assert!(masked("ИМЯ", Some("Клиенты")), "{exclude:?}");
+        }
+        assert!(masked(col("Клиенты[Имя]"), "КЛИЕНТЫ[Имя]", None));
+        assert!(!masked(col("Sales[Email]"), "SALES[EMAIL]", None));
+        let element = |column| masked_in(Names::Other, col("имена*"), column, None);
+        assert!(!element("имена[0]"));
+        assert!(element("ИМЕНА[0]"));
+        let rule = table_rule("t.имена*");
+        let element = |column| masked_in(Names::Other, rule.clone(), column, Some("t"));
+        assert!(!element("имена[0]"));
+        assert!(element("ИМЕНА[0]"));
+    }
+
+    /// DuckDB, Snowflake and Databricks name an array's element `emails[0]`.
+    #[test]
+    fn an_element_of_a_masked_array_is_masked() {
+        let rules = MaskingRules::default();
+        let table = |pattern: &str| MaskRule {
+            pattern: pattern.into(),
+            scope: RuleScope::TableDotColumn,
+        };
+        let sql = "SELECT u.emails[0], o.id FROM users u JOIN orders o ON o.uid = u.id";
+        let words = identifiers(sql);
+        for (pattern, column) in [
+            ("users.email*", "emails[0]"),
+            ("users.data*", "data['email']"),
+            ("users.emails[0]", "emails[0]"),
+        ] {
+            let own = MaskingOverrides {
+                include: vec![table(pattern)],
+                exclude: vec![],
+            };
+            let masked = |table| should_mask_result(&rules, &own, column, table, Some(&words));
+            assert!(masked(None), "{pattern}");
+            assert!(masked(Some("users")), "{pattern}");
+        }
+        for (rule, table) in [
+            (col("emails*"), None),
+            (table("users.emails*"), Some("users")),
+        ] {
+            let own = MaskingOverrides {
+                include: vec![col("*mail*")],
+                exclude: vec![rule],
+            };
+            // Also a slice, and a key that Databricks writes without quotes.
+            for column in ["emails[0]", "emails[1:3]", "emails[home]", "emails['a b']"] {
+                assert!(!should_mask(&rules, &own, column, table), "{column}");
+            }
+            let in_model = should_mask_in(Names::Model, &rules, &own, "Emails[Email]", table);
+            assert!(in_model);
+        }
+    }
+
+    /// Databricks names `secrets['city']` so. That is no column `city`.
+    #[test]
+    fn an_exemption_does_not_show_an_entry_of_a_masked_map() {
+        let rules = MaskingRules::default();
+        for exclude in [col("city"), table_rule("secrets.city")] {
+            let own = MaskingOverrides {
+                include: vec![col("secret*")],
+                exclude: vec![exclude],
+            };
+            let sql = "SELECT secrets['city'] FROM t";
+            let words = identifiers(sql);
+            for table in [None, Some("t")] {
+                assert!(should_mask(&rules, &own, "secrets[city]", table));
+                let words = Some(words.as_slice());
+                let masked = should_mask_result(&rules, &own, "secrets[city]", table, words);
+                assert!(masked);
+            }
+            // In a model it is the column `city` of the table `secrets`.
+            assert!(!should_mask_in(
+                Names::Model,
+                &rules,
+                &own,
+                "secrets[city]",
+                None
+            ));
+            assert_eq!(Names::in_result(None, sql), Names::Other);
+        }
+        let (model, server) = (DatabaseType::AnalysisServices, DatabaseType::SqlServer);
+        for (engine, sql, names) in [
+            (None, "EVALUATE secrets", Names::Model),
+            (Some(model), "EVALUATE secrets", Names::Model),
+            // It may call a procedure of that name.
+            (Some(server), "EVALUATE secrets", Names::Other),
+            (None, "DEFINE city = 10", Names::Other),
+            (None, "", Names::Other),
+        ] {
+            assert_eq!(Names::in_result(engine, sql), names, "{engine:?} {sql}");
+        }
+    }
+
+    /// The most words that are paired, each with an accent of its own. Prints
+    /// the time: `cargo test -- --ignored --nocapture many_words`.
+    #[test]
+    #[ignore = "measures time"]
+    fn many_words_with_accents_of_their_own_are_paired_in_good_time() {
+        let words: Vec<String> = (0..MAX_PAIRED_WORDS)
+            .map(|n| format!("an\u{303}o_{n}"))
+            .collect();
+        let own = MaskingOverrides {
+            include: (0..5)
+                .map(|n| table_rule(&format!("table{n}.*ñ{n}")))
+                .collect(),
+            exclude: vec![],
+        };
+        let start = std::time::Instant::now();
+        let rules = MaskingRules::default();
+        assert!(!mentions_masked_column(Names::Other, &rules, &own, &words));
+        println!("{:?}", start.elapsed());
+    }
+
+    /// `DEFINE x = 10` is also a line of an Oracle script.
+    #[test]
+    fn an_oracle_script_is_not_read_as_dax() {
+        let rules = MaskingRules::default();
+        let own = MaskingOverrides {
+            include: vec![MaskRule {
+                pattern: "users.*".into(),
+                scope: RuleScope::TableDotColumn,
+            }],
+            exclude: vec![],
+        };
+        for start in [
+            "DEFINE d = 1",
+            "DEFINE table = 1",
+            "DEFINE table = evaluate",
+        ] {
+            let sql = format!(
+                "{start}\nSELECT u.phone, o.id FROM \"USERS\" u JOIN orders o ON o.uid = u.id"
+            );
+            let words = identifiers(&sql);
+            assert!(words.contains(&"USERS".to_string()), "{sql}");
+            let masked = should_mask_result(&rules, &own, "phone", None, Some(&words));
+            assert!(masked, "{sql}");
+        }
+        for sql in [
+            "DEFINE d = 1\nUPDATE \"USERS\" SET a = 1 RETURNING phone",
+            "DEFINE table = 1\nSELECT u.phone, evaluate FROM \"USERS\" u",
+        ] {
+            assert!(identifiers(sql).contains(&"USERS".to_string()), "{sql}");
+        }
+    }
+
+    /// Only DAX has tables in single quotes and strings in double ones.
+    #[test]
+    fn the_names_in_a_dax_query() {
+        let sql = "// a\n/* b */ ; EVALUATE FILTER('Sales Orders', [E]]mail] = \"Oslo\" && Region[City] <> \"\") -- c";
+        assert_eq!(
+            identifiers(sql),
+            ["Sales Orders", "E]mail", "Region", "City"]
+        );
+        assert_eq!(
+            identifiers("SELECT evaluate FROM \"t\" WHERE a = 'define'"),
+            ["SELECT", "evaluate", "FROM", "t", "WHERE", "a"]
+        );
+    }
+
+    #[test]
+    fn a_model_does_not_quote_a_masked_value_in_an_error() {
+        let rules = MaskingRules::default();
+        let own = MaskingOverrides {
+            include: vec![col("Sales[Email]")],
+            exclude: vec![],
+        };
+        // Nothing here names the column.
+        let sql = "EVALUATE FILTER(Sales, VALUE(SELECTEDVALUE(Sales[City])) > 1)";
+        let message = "Cannot convert value 'ann@x.org' of type Text to type Number.";
+        let out = mask_error_values(&rules, &own, sql, message);
+        assert_eq!(
+            out,
+            "Cannot convert value '[masked]' of type Text to type Number."
+        );
+        let message = "Column 'City' in table 'Sales' cannot be found.";
+        assert_eq!(mask_error_values(&rules, &own, sql, message), message);
+    }
+
+    #[test]
     fn a_name_with_a_dot_in_it_is_matched_whole() {
         for name in ["Customer No.", "Customer No. (email)", "No.of kids"] {
             assert!(rule_matches(&col(name), name, None), "{name}");
@@ -1838,6 +2911,181 @@ mod tests {
             columns_for_ai(&global, &overrides, join, &columns).hidden,
             [false, true]
         );
+    }
+
+    /// The same table with and without its schema and its database.
+    const CUSTOMERS_EMAIL: [&str; 8] = [
+        "customers.email",
+        "dbo.customers.email",
+        "shop.dbo.customers.email",
+        "DBO.Customers.Email",
+        "*.customers.email",
+        "dbo.customers.*mail",
+        r"/^dbo\.customers\.email$/",
+        r"/^shop\.(dbo|sales)\.customers\.e-?mail$/",
+    ];
+
+    #[test]
+    fn a_table_rule_applies_with_and_without_its_schema() {
+        let rules = MaskingRules::default();
+        for pattern in CUSTOMERS_EMAIL {
+            let own = MaskingOverrides {
+                include: vec![table_rule(pattern)],
+                exclude: vec![],
+            };
+            let in_result =
+                |table, column| should_mask_result(&rules, &own, column, Some(table), None);
+            assert!(in_result("customers", "email"), "{pattern}");
+            assert!(in_result("Customers", "EMAIL"), "{pattern}");
+            assert!(!in_result("customers", "city"), "{pattern}");
+            assert!(!in_result("orders", "email"), "{pattern}");
+
+            let in_table =
+                |schema, table| table_column_is_masked(&rules, &own, schema, table, "email");
+            assert!(in_table(None, "customers"), "{pattern}");
+            assert!(in_table(Some("dbo"), "customers"), "{pattern}");
+            assert!(!in_table(Some("dbo"), "orders"), "{pattern}");
+        }
+        let own = MaskingOverrides {
+            include: vec![table_rule("dbo.customers.email")],
+            exclude: vec![],
+        };
+        // Where the schema is known, another one is another table.
+        assert!(!table_column_is_masked(
+            &rules,
+            &own,
+            Some("sales"),
+            "customers",
+            "email"
+        ));
+        // A rule for a column name does not know tables.
+        let own = MaskingOverrides {
+            include: vec![col("dbo.customers.email")],
+            exclude: vec![],
+        };
+        assert!(!should_mask_result(
+            &rules,
+            &own,
+            "email",
+            Some("customers"),
+            None
+        ));
+    }
+
+    #[test]
+    fn a_regular_expression_ends_where_it_says() {
+        let rules = MaskingRules::default();
+        for (pattern, longer) in [
+            (r"/dbo\.customers\.email/", true),
+            (r"/dbo\.customers\.email$/", false),
+            (r"/^dbo\.orders\.total$|^dbo\.customers\.email$/", false),
+            (r"/^dbo\.customers\.email$|^dbo\.orders\.total$/", false),
+        ] {
+            let own = MaskingOverrides {
+                include: vec![table_rule(pattern)],
+                exclude: vec![],
+            };
+            for (table, column, masked) in [
+                ("customers", "email", true),
+                ("customers", "email_address", longer),
+                ("customers", "city", false),
+                ("customers", "home_email", false),
+                ("old_customers", "email", false),
+                ("orders", "email", false),
+            ] {
+                let case = format!("{pattern}: {table}.{column}");
+                let in_result = should_mask_result(&rules, &own, column, Some(table), None);
+                assert_eq!(in_result, masked, "{case}");
+                let in_table = table_column_is_masked(&rules, &own, None, table, column);
+                assert_eq!(in_table, masked, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rule_for_every_table_of_a_schema_covers_a_column_but_not_all() {
+        let rules = MaskingRules::default();
+        let message = "Conversion failed when converting the varchar value \
+            'Trondheim' to data type int.";
+        for (pattern, one_column) in [
+            ("sales.*.city", true),
+            ("*.*.city", true),
+            ("shop.sales.*.city", true),
+            (r"/^sales\.\w+\.city$/", true),
+            ("sales.*.*", false),
+            ("shop.sales.*.*", false),
+            (r"/^sales\..*\..*$/", false),
+        ] {
+            let own = MaskingOverrides {
+                include: vec![table_rule(pattern)],
+                exclude: vec![],
+            };
+            // The schema of a table in the grid is not known.
+            let in_result =
+                |column| should_mask_result(&rules, &own, column, Some("products"), None);
+            assert_eq!(in_result("city"), one_column, "{pattern}");
+            assert!(!in_result("total"), "{pattern}");
+            for schema in ["sales", "dbo"] {
+                let sql = format!("SELECT CAST(city AS int) FROM {schema}.products");
+                let told =
+                    mask_error_values_on(DatabaseType::SqlServer, &rules, &own, &sql, message);
+                if one_column {
+                    assert!(!told.contains("Trondheim"), "{pattern}: {sql}: {told}");
+                }
+            }
+            let in_table =
+                |schema| table_column_is_masked(&rules, &own, Some(schema), "products", "city");
+            assert!(in_table("sales"), "{pattern}");
+            assert_eq!(in_table("dbo"), pattern == "*.*.city", "{pattern}");
+        }
+    }
+
+    #[test]
+    fn a_group_with_schema_and_table_covers_the_column() {
+        let rules = MaskingRules::default();
+        let own = MaskingOverrides {
+            include: vec![table_rule(r"/^(dbo\.customers|sales\.clients)\.email$/")],
+            exclude: vec![],
+        };
+        for (table, column, masked) in [
+            ("customers", "email", true),
+            ("clients", "email", true),
+            ("customers", "city", false),
+            ("clients", "email_address", false),
+        ] {
+            let in_result = should_mask_result(&rules, &own, column, Some(table), None);
+            assert_eq!(in_result, masked, "{table}.{column}");
+        }
+    }
+
+    #[test]
+    fn an_error_hides_the_value_of_a_column_whose_rule_names_the_schema() {
+        let rules = MaskingRules::default();
+        let message = "Conversion failed when converting the varchar value \
+            'ann@example.com' to data type int.";
+        for pattern in CUSTOMERS_EMAIL {
+            let own = MaskingOverrides {
+                include: vec![table_rule(pattern)],
+                exclude: vec![],
+            };
+            let told = |sql: &str| {
+                mask_error_values_on(DatabaseType::SqlServer, &rules, &own, sql, message)
+            };
+            for sql in [
+                "SELECT CAST(email AS int) FROM dbo.customers",
+                "SELECT CAST(email AS int) FROM customers",
+                "SELECT CAST([email] AS int) FROM [shop].[dbo].[customers]",
+            ] {
+                let told = told(sql);
+                assert!(!told.contains("ann@"), "{pattern}: {sql}: {told}");
+            }
+            for sql in [
+                "SELECT CAST(city AS int) FROM dbo.customers",
+                "SELECT CAST(email AS int) FROM dbo.orders",
+            ] {
+                assert_eq!(told(sql), message, "{pattern}: {sql}");
+            }
+        }
     }
 
     #[test]
@@ -3154,6 +4402,15 @@ mod tests {
             assert!(!out.contains("4711"), "{out}");
             assert!(out.contains(MASKED), "{out}");
         }
+    }
+
+    #[test]
+    fn values_are_taken_out_in_one_go() {
+        let text = "masked = ann smith, Ann, a = 1, é, 12";
+        assert_eq!(
+            without_values(text, &["ann", "masked", "ann smith", "1", "é", ""]),
+            "[masked] = [masked], Ann, a = [masked], [masked], 12"
+        );
     }
 
     #[test]

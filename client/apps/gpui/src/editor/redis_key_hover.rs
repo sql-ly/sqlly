@@ -323,4 +323,40 @@ mod tests {
             assert_eq!(labels, ["name"]);
         });
     }
+
+    #[gpui::test]
+    fn feedback_leaves_out_hash_fields_and_set_members(cx: &mut gpui::TestAppContext) {
+        use sqlly_intel::redis_complete::{ContentKind, ValueCatalog};
+        use sqlly_lang::sqlmodel::DatabaseType;
+
+        let (view, cx) = cx.add_window_view(|_window, cx| SqlEditor::new(cx));
+        let catalog = Arc::new(ValueCatalog::new());
+        let context = Arc::new(crate::app::RedisCompletionContext {
+            values: catalog.clone(),
+            ..Default::default()
+        });
+        for (line, key, kind, value) in [
+            (
+                "HGET user:1 ",
+                "user:1",
+                ContentKind::HashField,
+                "nick-of-ann",
+            ),
+            ("SREM team:1 ", "team:1", ContentKind::SetMember, "ann@home"),
+        ] {
+            catalog.set_contents("0", key, kind, vec![value.into()]);
+            view.update(cx, |editor, cx| {
+                editor.set_database_type(DatabaseType::Redis, cx);
+                editor.set_redis_completion(context.clone(), cx);
+                editor.set_text(line, cx);
+                editor.place_cursor(editor.content.len(), cx);
+                editor.trigger_completions_with_kind(
+                    super::super::IntelliSenseTriggerKind::AutomaticTyping,
+                    false,
+                    cx,
+                );
+            });
+            super::super::tests::feedback_without_values(&view, cx, &[value]);
+        }
+    }
 }

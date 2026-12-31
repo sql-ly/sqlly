@@ -565,6 +565,8 @@ impl Render for SqlEditor {
                     .into_any_element()
             });
 
+        let kql_rename_overlay = self.kql_rename_overlay(cx);
+
         let find_bar_overlay = self.find_bar.as_ref().filter(|bar| bar.visible).map(|bar| {
             let s = Theme::scaled;
             let count = find_replace::count_label(bar.current, bar.matches.len(), bar.truncated);
@@ -770,6 +772,9 @@ impl Render for SqlEditor {
                 container.child(overlay)
             })
             .when_some(goto_line_overlay, |container, overlay| {
+                container.child(overlay)
+            })
+            .when_some(kql_rename_overlay, |container, overlay| {
                 container.child(overlay)
             })
             .when_some(context_overlay, |container, overlay| {

@@ -260,6 +260,14 @@ impl ConnectionManagement {
                             this.lance_cloud
                                 .update(cx, |form, cx| form.set_location(&server, cx));
                             this.clear_test_outcome();
+                            if this.database_type.is_dax()
+                                && let Some(mode) = crate::semantic_model::form::sign_in_change(
+                                    &this.server,
+                                    this.auth_mode,
+                                )
+                            {
+                                this.set_auth_mode(mode, window, cx);
+                            }
                             this.maybe_prefill_aws_region_from_server(window, cx);
                             if this.engine_auto_detect {
                                 let engine = crate::engine_form::auto_detect_engine(
@@ -550,6 +558,15 @@ impl ConnectionManagement {
                 cx.notify();
             },
         ));
+        let kusto_form = cx.new(|cx| crate::connection_editor_kusto::KustoForm::new(window, cx));
+        subscriptions.push(cx.subscribe(
+            &kusto_form,
+            |this: &mut Self, _, _: &crate::connection_editor_kusto::KustoFormChanged, cx| {
+                this.mark_dirty();
+                this.clear_test_outcome();
+                cx.notify();
+            },
+        ));
         let oracle_form = cx.new(|cx| crate::connection_editor_oracle::OracleForm::new(window, cx));
         subscriptions.push(cx.subscribe_in(
             &oracle_form,
@@ -633,6 +650,7 @@ impl ConnectionManagement {
             encrypt: true,
             trust: false,
             tls_mode: TlsMode::VerifyFull,
+            pasted_tls_direct: None,
             tls_ca_file: String::new(),
             tls_client_cert_file: String::new(),
             tls_client_key_file: String::new(),
@@ -644,6 +662,8 @@ impl ConnectionManagement {
             approved_changes: false,
             rollback: false,
             editing_id: None,
+            editing_edit: 0,
+            opened_groups: Default::default(),
             duplicate_of: None,
             expanded: HashSet::new(),
             selected: None,
@@ -703,6 +723,7 @@ impl ConnectionManagement {
             project_select,
             lance_cloud,
             warehouse_form,
+            kusto_form,
             oracle_form,
             _subscriptions: subscriptions,
         }

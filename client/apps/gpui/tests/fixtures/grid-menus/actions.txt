@@ -239,10 +239,19 @@ export_results_dialog :: Export…
 filter_builder :: Filter Rows…
 find_in_grid :: Find & Replace in Grid…
 format_column :: Set Column Formatting Override…
+kql_copy_as_datatable :: Copy
 kql_distinct_values :: Distinct Values
 kql_exclude_value :: Exclude This Value
 kql_filter_to_value :: Filter to This Value
 kql_group_by_column :: Group by This Column
+kql_insert_as_datatable :: Insert into Query
+kusto_copy_link_query_results :: Copy Link, Query and Results
+kusto_copy_power_query :: Copy Query for Excel or Power BI
+kusto_open_chart :: Kusto Chart
+kusto_open_groups :: Group Totals
+kusto_open_timeline :: Timeline
+kusto_save_bundle :: Save Result File…
+kusto_save_script :: Save as KQL Script…
 layout_canvas :: Canvas Layout
 layout_stacked :: Stacked Layout
 layout_tabbed :: Tabbed Layout

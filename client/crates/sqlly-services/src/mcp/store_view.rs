@@ -69,13 +69,13 @@ pub struct StoreView {
     pub projects: Vec<EnvironmentView>,
     #[serde(default)]
     pub tunnel_profiles: Vec<TunnelProfile>,
+    /// Set by the app once every client and project in use has an entry.
+    #[serde(default)]
+    pub groups_checked: bool,
 }
 
-fn named<'a>(entities: &'a [EnvironmentView], name: Option<&str>) -> Option<&'a EnvironmentView> {
-    let name = name.map(str::trim).filter(|name| !name.is_empty())?;
-    entities
-        .iter()
-        .find(|entity| entity.name.eq_ignore_ascii_case(name))
+fn named<'a>(entities: &'a [EnvironmentView], name: Option<&str>) -> Vec<&'a EnvironmentView> {
+    sqlly_core::groups_named(entities, name, |entity| &entity.name)
 }
 
 impl StoreView {
@@ -100,7 +100,9 @@ impl StoreView {
         let path = Self::default_path();
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
-        Self::parse(&text)
+        let mut store = Self::parse(&text)?;
+        store.groups_checked |= sqlly_core::groups_checked_file(&path).exists();
+        Ok(store)
     }
 
     pub fn profile(&self, id: Uuid) -> Option<&ConnectionProfile> {
@@ -124,17 +126,16 @@ impl StoreView {
         env.entity_name()
     }
 
-    fn environment_entity(&self, profile: &ConnectionProfile) -> Option<&EnvironmentView> {
+    fn environment_entities(&self, profile: &ConnectionProfile) -> Vec<&EnvironmentView> {
         profile
             .environment
-            .find_entity(&self.environments, |entity| &entity.name)
+            .find_entities(&self.environments, |entity| &entity.name)
     }
 
     /// The rules in force on `profile`, with every group it belongs to folded
     /// in. The app resolves the same way (`SafetyFeatures::effective_for_profile`).
     pub fn effective_rules(&self, profile: &ConnectionProfile) -> EffectiveRules {
         let mut rules = EffectiveRules {
-            production: profile.environment == ConnectionEnvironment::Production,
             select_only: profile.block_all_but_select,
             approved_changes_only: profile.require_approved_changes,
             rollback_wrap: profile.auto_wrap_rollback,
@@ -144,7 +145,7 @@ impl StoreView {
         let groups = [
             named(&self.clients, profile.client.as_deref()),
             named(&self.projects, profile.project.as_deref()),
-            self.environment_entity(profile),
+            self.environment_entities(profile),
         ];
         for group in groups.into_iter().flatten() {
             let safety = &group.safety;
@@ -157,9 +158,33 @@ impl StoreView {
             rules.touch_id_to_connect |= safety.require_touch_id_to_connect;
             rules.touch_id_for_changes |= safety.require_touch_id_for_non_select;
         }
-        rules.production =
-            ProductionGuard::resolve(rules.production, profile.production_override).is_production;
+        // Rules that are unknown may be any.
+        let unknown = !self.unknown_groups(profile).is_empty();
+        rules.select_only |= unknown;
+        rules.production |= unknown;
+        rules.production = profile.counts_as_production(rules.production);
         rules
+    }
+
+    /// The client and project names of `profile` without an entry, whose rules
+    /// are therefore unknown.
+    fn unknown_groups(&self, profile: &ConnectionProfile) -> Vec<String> {
+        if !self.groups_checked || profile.provenance.is_managed() {
+            return Vec::new();
+        }
+        sqlly_core::names_without_entry(
+            profile,
+            &self.clients,
+            |entity| &entity.name,
+            &self.projects,
+            |entity| &entity.name,
+        )
+    }
+
+    /// Why the connection is protected if its client or project has no entry.
+    pub fn unknown_group_refusal(&self, profile: &ConnectionProfile) -> Option<String> {
+        let names = self.unknown_groups(profile);
+        (!names.is_empty()).then(|| format!("refused: {}", sqlly_core::no_entry_reason(&names)))
     }
 
     pub fn production_guard(&self, profile: &ConnectionProfile) -> ProductionGuard {
@@ -174,13 +199,16 @@ impl StoreView {
 
     /// Why an agent may not change data on `profile` because of the
     /// connection's own rules, if it may not.
-    pub fn write_refusal(&self, profile: &ConnectionProfile) -> Option<&'static str> {
+    pub fn write_refusal(&self, profile: &ConnectionProfile) -> Option<String> {
         let rules = self.effective_rules(profile);
-        if rules.select_only {
-            Some("refused: this connection is configured as SELECT-only in SQLLY")
+        if let Some(unknown) = self.unknown_group_refusal(profile) {
+            Some(unknown)
+        } else if rules.select_only {
+            Some("refused: this connection is configured as SELECT-only in SQLLY".into())
         } else if rules.approved_changes_only {
             Some(
-                "refused: this connection only accepts data changes through an approved change request in SQLLY",
+                "refused: this connection only accepts data changes through an approved change request in SQLLY"
+                    .into(),
             )
         } else {
             None
@@ -280,6 +308,65 @@ mod tests {
     fn parse_fixture() {
         let store = StoreView::parse(FIXTURE).unwrap();
         assert_eq!(store.profiles.len(), 2);
+    }
+
+    #[test]
+    fn a_name_without_an_entry_allows_select_only_once_all_were_given_one() {
+        let mut store = StoreView::parse(FIXTURE).unwrap();
+        let plain = store.profiles[1].clone();
+        let mut profile = plain.clone();
+        profile.project = Some("Billing".into());
+        assert!(!store.forces_select_only(&profile), "not before the app");
+
+        store.groups_checked = true;
+        assert!(store.write_refusal(&plain).is_none());
+        let refusal = store.write_refusal(&profile).expect("refused");
+        assert!(refusal.contains("\"Billing\"") && refusal.contains("create"));
+        assert!(store.effective_rules(&profile).select_only);
+
+        let mut managed = profile.clone();
+        managed.provenance = sqlly_core::ConnectionProvenance::Provisioned;
+        assert!(store.write_refusal(&managed).is_none());
+        store.projects = vec![EnvironmentView {
+            name: "billing".into(),
+            safety: SafetyView::default(),
+        }];
+        assert!(store.write_refusal(&profile).is_none());
+    }
+
+    /// The app and the CLI answer the same cases.
+    #[test]
+    fn production_is_decided_as_in_the_app() {
+        let table = include_str!("../../../sqlly-core/tests/fixtures/production_cases.json");
+        let mut table: serde_json::Value = serde_json::from_str(table).unwrap();
+        let store: StoreView = serde_json::from_value(table["store"].take()).unwrap();
+        for case in table["cases"].as_array().unwrap() {
+            let name = case["connection"].as_str().unwrap();
+            let profile = store.profile_by_name(name).unwrap();
+            let production = store.effective_rules(profile).production;
+            assert_eq!(production, case["production"].as_bool().unwrap(), "{name}");
+        }
+    }
+
+    #[test]
+    fn groups_of_the_same_name_all_count() {
+        let mut store = StoreView::parse(FIXTURE).unwrap();
+        let group = |name: &str, only_allow_select| EnvironmentView {
+            name: name.into(),
+            safety: SafetyView {
+                only_allow_select,
+                ..Default::default()
+            },
+        };
+        let mut profile = store.profiles[1].clone();
+        profile.client = Some("Billing".into());
+        store.clients = vec![group("Billing", false)];
+        assert!(!store.forces_select_only(&profile));
+        store.clients.push(group(" billing", true));
+        assert!(store.forces_select_only(&profile));
+        store.clients.clear();
+        store.environments = vec![group("Dev", false), group("DEV", true)];
+        assert!(store.forces_select_only(&profile));
     }
 
     #[test]

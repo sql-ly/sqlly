@@ -129,10 +129,14 @@ impl AppView {
                 "report-servers"
             } else if tab.fabric_studio.is_some() {
                 "fabric-studio"
+            } else if tab.model_explorer.is_some() {
+                "model-explorer"
             } else if tab.sql_to_kql.is_some() {
                 "sql-to-kql"
             } else if tab.is_extent_xray() {
                 "extent-xray"
+            } else if tab.is_kusto_studio() {
+                "kusto-studio"
             } else if tab.snapshot_only {
                 "result-snapshot"
             } else {

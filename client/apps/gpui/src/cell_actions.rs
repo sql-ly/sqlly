@@ -20,7 +20,12 @@ pub enum CellAction {
     LoadFromFile(std::path::PathBuf),
     /// Stage exact bytes (the value viewer's edited, re-compressed value).
     SetBytes(Vec<u8>),
-    SaveToFile(std::path::PathBuf),
+    /// The value is read again first, so whether it is masked is asked only
+    /// right before it is written.
+    SaveToFile {
+        path: std::path::PathBuf,
+        cell: crate::results::staging::CellPlace,
+    },
     /// Rewrite the cell's current text (staged value if any, else the
     /// original) through a transform macro.
     Transform(CellTransform),
@@ -101,6 +106,16 @@ pub fn text_cell_edit(
     ))
 }
 
+impl CellAction {
+    /// What the person reads if the query has run again before this was done.
+    pub fn results_changed_text(&self) -> String {
+        crate::localization::text(match self {
+            CellAction::SaveToFile { .. } => "shell.cells.results_changed_before_saving_file",
+            _ => "shell.cells.results_changed_before_staging",
+        })
+    }
+}
+
 /// Whether `action` applies to a column offering `actions`. `SaveToFile`
 /// and `SetText` are always accepted here (the host checks them itself).
 pub fn action_allowed(actions: &CellActionSet, action: &CellAction) -> bool {
@@ -111,7 +126,7 @@ pub fn action_allowed(actions: &CellActionSet, action: &CellAction) -> bool {
         CellAction::SetBool(_) => actions.bool_choices,
         CellAction::SetEnum(value) => actions.enum_choices.iter().any(|choice| choice == value),
         CellAction::LoadFromFile(_) | CellAction::SetBytes(_) => actions.binary,
-        CellAction::SaveToFile(_) => true,
+        CellAction::SaveToFile { .. } => true,
         CellAction::Transform(_) => actions.transforms,
         CellAction::NewUuid => actions.new_uuid,
         CellAction::LocalTimestamp => actions.server_time,
@@ -480,6 +495,7 @@ mod tests {
                 fk_lead: false,
                 fk_label: None,
                 for_insert: false,
+                masked: false,
             };
             assert!(
                 field.validation_error().is_none(),

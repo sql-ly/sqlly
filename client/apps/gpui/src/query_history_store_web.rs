@@ -28,6 +28,7 @@ impl QueryHistory {
     pub fn log(&self, record: &HistoryRecord<'_>) {
         let entry = format_completed_entry(
             record.sql,
+            record.engine,
             record.server,
             record.database,
             record.duration_ms,

@@ -115,10 +115,14 @@ pub enum DatabaseType {
     /// descendant reached over the PostgreSQL protocol, with its own catalog
     /// and no PostgreSQL tooling, so it is not a `PostgresWire` engine.
     Redshift,
+    /// Power BI / Fabric semantic models and SQL Server Analysis Services
+    /// published over HTTP. Not SQL: queries are DAX (or MDX and `$SYSTEM`
+    /// metadata queries on Analysis Services), and always read-only.
+    AnalysisServices,
 }
 
 impl DatabaseType {
-    pub const ALL: [DatabaseType; 44] = [
+    pub const ALL: [DatabaseType; 45] = [
         DatabaseType::SqlServer,
         DatabaseType::AzureSqlDatabase,
         DatabaseType::Postgres,
@@ -163,6 +167,7 @@ impl DatabaseType {
         DatabaseType::Kusto,
         DatabaseType::BigQuery,
         DatabaseType::Redshift,
+        DatabaseType::AnalysisServices,
     ];
 
     pub fn display_name(self) -> &'static str {
@@ -210,6 +215,7 @@ impl DatabaseType {
             Lance => "Lance",
             LanceDb => "LanceDB",
             Kusto => "Azure Data Explorer (Kusto)",
+            AnalysisServices => "Analysis Services / Power BI",
             BigQuery => "Google BigQuery",
             Redshift => "Amazon Redshift",
         }
@@ -273,6 +279,9 @@ impl DatabaseType {
             // SQL Server is the least-wrong fallback for code that still asks
             // for a SQL grammar, because Kusto's own SQL surface is T-SQL.
             Kusto => Dialect::SqlServer,
+            // DAX tabs go through `sqlly_lang::dax`; the fallback shares
+            // `[bracketed]` names, `--` and `/* */` comments with DAX.
+            AnalysisServices => Dialect::SqlServer,
         }
     }
 
@@ -315,11 +324,36 @@ impl DatabaseType {
         self.connection_kind() == ConnectionKind::KustoHttp
     }
 
+    /// The least a server can be asked to run, to see that it answers and how
+    /// fast.
+    pub fn trivial_query(self) -> &'static str {
+        if self.is_kql() {
+            "print 1"
+        } else if self.is_command_engine() {
+            "PING"
+        } else if self.is_dax() {
+            "EVALUATE { 1 }"
+        } else if self == DatabaseType::Oracle {
+            "SELECT 1 FROM DUAL"
+        } else {
+            "SELECT 1"
+        }
+    }
+
+    /// True for semantic models, which are queried in DAX: the SQL parser,
+    /// splitter, formatter and SQL IntelliSense do not apply, and nothing
+    /// that could change the model is ever sent.
+    pub fn is_dax(self) -> bool {
+        self.connection_kind() == ConnectionKind::AnalysisServicesHttp
+    }
+
     /// How the engine quotes identifiers that need quoting.
     pub fn identifier_quoting(self) -> IdentifierQuoting {
         use DatabaseType::*;
         match self {
-            SqlServer | AzureSqlDatabase | Access => IdentifierQuoting::Brackets,
+            // DAX brackets columns and measures; tables take single quotes
+            // (`sqlly_lang::dax::quote_table`).
+            SqlServer | AzureSqlDatabase | Access | AnalysisServices => IdentifierQuoting::Brackets,
             MySql | MariaDb | AmazonAurora | AmazonRds | AzureMySqlFlexible | CloudSqlMySql
             | PlanetScale | TiDb | Spanner | Databricks | ClickHouse | BigQuery => {
                 IdentifierQuoting::Backticks
@@ -388,6 +422,7 @@ impl DatabaseType {
             Teradata | SapHana => ConnectionKind::Proprietary,
             ClickHouse => ConnectionKind::ClickHouseHttp,
             Kusto => ConnectionKind::KustoHttp,
+            AnalysisServices => ConnectionKind::AnalysisServicesHttp,
             Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
                 ConnectionKind::Resp
             }
@@ -426,6 +461,7 @@ impl DatabaseType {
                 | ConnectionKind::LanceLocal
                 | ConnectionKind::ClickHouseHttp
                 | ConnectionKind::KustoHttp
+                | ConnectionKind::AnalysisServicesHttp
                 | ConnectionKind::OracleNet
                 | ConnectionKind::Resp
                 | ConnectionKind::SnowflakeHttp
@@ -536,6 +572,10 @@ impl DatabaseType {
         // answer is SQLite's.
         if self == LibSql {
             return Sqlite.supports_operation(op);
+        }
+        // A semantic model is read in DAX, which has no SQL query shapes.
+        if self == AnalysisServices {
+            return false;
         }
         match op {
             // The relational baseline every reference engine shares.
@@ -721,7 +761,8 @@ impl DatabaseType {
         }
         // The local DataFusion adapter is read-only and exposes datasets, not
         // relational schema objects or server-side session features.
-        if self.is_lance() {
+        // A semantic model has no SQL schema objects either.
+        if self.is_lance() || self == AnalysisServices {
             return false;
         }
         match feature {
@@ -833,7 +874,7 @@ impl DatabaseType {
             // Kusto tables are append-only: an upsert is a read followed by
             // an ingest.
             Access | ClickHouse | Kusto => UpsertPattern::SelectThenInsertOrUpdate,
-            Lance | LanceDb => UpsertPattern::Unsupported,
+            Lance | LanceDb | AnalysisServices => UpsertPattern::Unsupported,
             // Redis has no rows: every write is a key set. The closest shape
             // is a read followed by a write.
             Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
@@ -1049,6 +1090,7 @@ impl DatabaseType {
                 Access => m("yesno", Native),
                 ClickHouse => m("Bool", Native),
                 Kusto | BigQuery => m("bool", Native),
+                AnalysisServices => m("boolean", Native),
                 _ => m("boolean", Native),
             },
             Integer => match self {
@@ -1060,6 +1102,7 @@ impl DatabaseType {
                 Databricks => m("int", Native),
                 ClickHouse => m("Int32", Native),
                 Kusto => m("int", Native),
+                AnalysisServices => m("int64", Native),
                 _ => m("integer", Native),
             },
             BigInt => match self {
@@ -1069,6 +1112,7 @@ impl DatabaseType {
                 Spanner | BigQuery => m("int64", Native),
                 ClickHouse => m("Int64", Native),
                 Kusto => m("long", Native),
+                AnalysisServices => m("int64", Native),
                 _ => m("bigint", Native),
             },
             Decimal => match self {
@@ -1077,6 +1121,7 @@ impl DatabaseType {
                 Access => m("currency", Native),
                 ClickHouse => m("Decimal(38, 10)", Native),
                 Kusto => m("decimal", Native),
+                AnalysisServices => m("decimal", Native),
                 BigQuery => m("numeric", Native),
                 _ => m("decimal", Native),
             },
@@ -1088,6 +1133,7 @@ impl DatabaseType {
                 Databricks => m("double", Native),
                 ClickHouse => m("Float64", Native),
                 Kusto => m("real", Native),
+                AnalysisServices => m("double", Native),
                 _ => m("double precision", Native),
             },
             Text => match self {
@@ -1105,6 +1151,7 @@ impl DatabaseType {
                 Teradata | Informix | SapHana => m("clob", Native),
                 ClickHouse => m("String", Native),
                 Kusto => m("string", Native),
+                AnalysisServices => m("string", Native),
                 _ => m("text", Native),
             },
             VarChar => match self {
@@ -1115,6 +1162,7 @@ impl DatabaseType {
                 SapHana => m("nvarchar", Native),
                 ClickHouse => m("String", Native),
                 Kusto => m("string", Native),
+                AnalysisServices => m("string", Native),
                 _ => m("varchar", Native),
             },
             Binary => match self {
@@ -1142,6 +1190,7 @@ impl DatabaseType {
                 Redshift => m("varbyte(16777216)", Native),
                 ClickHouse => m("String", BinaryEncoded),
                 Kusto => m("string", BinaryEncoded),
+                AnalysisServices => m("binary", Native),
                 // Redis values are binary-safe strings; every logical type
                 // below is stored as its text form in one.
                 Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
@@ -1154,6 +1203,7 @@ impl DatabaseType {
                 Access => m("datetime", DateTimeEncoded),
                 ClickHouse => m("Date32", Native),
                 Kusto => m("datetime", DateTimeEncoded),
+                AnalysisServices => m("dateTime", DateTimeEncoded),
                 _ => m("date", Native),
             },
             Time => match self {
@@ -1162,6 +1212,7 @@ impl DatabaseType {
                 Access => m("datetime", DateTimeEncoded),
                 Spanner | Databricks | ClickHouse => m("string", TextEncoded),
                 Kusto => m("timespan", TextEncoded),
+                AnalysisServices => m("string", TextEncoded),
                 _ => m("time", Native),
             },
             DateTime => match self {
@@ -1195,6 +1246,7 @@ impl DatabaseType {
                 Databricks => m("timestamp_ntz", Native),
                 ClickHouse => m("DateTime64(3)", Native),
                 Kusto => m("datetime", Native),
+                AnalysisServices => m("dateTime", Native),
                 Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
                     m("string", TextEncoded)
                 }
@@ -1228,6 +1280,7 @@ impl DatabaseType {
                 ClickHouse => m("DateTime64(3, 'UTC')", DateTimeEncoded),
                 // Kusto datetimes are always UTC; the offset is not kept.
                 Kusto => m("datetime", DateTimeEncoded),
+                AnalysisServices => m("dateTime", DateTimeEncoded),
                 Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
                     m("string", TextEncoded)
                 }
@@ -1256,6 +1309,7 @@ impl DatabaseType {
                 Redshift => m("varchar(36)", TextEncoded),
                 ClickHouse => m("UUID", Native),
                 Kusto => m("guid", Native),
+                AnalysisServices => m("string", TextEncoded),
                 Redis | Valkey | KeyDb | DragonflyDb | AmazonElastiCache | AmazonMemoryDb => {
                     m("string", TextEncoded)
                 }
@@ -1279,6 +1333,7 @@ impl DatabaseType {
                 Redshift => m("super", Native),
                 ClickHouse => m("JSON", Native),
                 Kusto => m("dynamic", Native),
+                AnalysisServices => m("variant", TextEncoded),
                 Db2 | SapHana | Teradata | Informix => m("clob", TextEncoded),
                 SqlServer | AzureSqlDatabase => m("nvarchar(max)", TextEncoded),
                 Sqlite | LibSql | Access => m("text", TextEncoded),
@@ -1370,6 +1425,9 @@ pub enum ConnectionKind {
     /// Azure Data Explorer / Fabric KQL over the Kusto REST API
     /// (`/v2/rest/query`, `/v1/rest/mgmt`), HTTPS with an Entra bearer token.
     KustoHttp,
+    /// Semantic models over HTTP: the Power BI REST query API with an Entra
+    /// bearer token, or XMLA (SOAP) to an Analysis Services HTTP endpoint.
+    AnalysisServicesHttp,
     /// RESP, the Redis serialization protocol (port 6379): Redis, Valkey,
     /// KeyDB, DragonflyDB, Amazon ElastiCache and MemoryDB. Not SQL.
     Resp,
@@ -1916,8 +1974,12 @@ mod tests {
         assert!(DatabaseType::Postgres.supports_feature(DbFeature::MaterializedViews));
         assert!(!DatabaseType::Access.supports_operation(SqlOperation::Cte));
         for db in DatabaseType::ALL {
-            assert_eq!(db.supports_feature(DbFeature::Views), !db.is_lance());
-            assert!(db.supports_operation(SqlOperation::WhereIn));
+            // Neither Lance datasets nor semantic models hold SQL objects.
+            assert_eq!(
+                db.supports_feature(DbFeature::Views),
+                !db.is_lance() && !db.is_dax()
+            );
+            assert_eq!(db.supports_operation(SqlOperation::WhereIn), !db.is_dax());
         }
     }
 
@@ -1937,7 +1999,7 @@ mod tests {
         for db in DatabaseType::ALL {
             let meta = db.metadata();
             assert_eq!(meta.type_map.len(), LogicalType::ALL.len());
-            assert_eq!(meta.features.is_empty(), db.is_lance());
+            assert_eq!(meta.features.is_empty(), db.is_lance() || db.is_dax());
             let json = serde_json::to_string(&meta).expect("metadata serializes");
             assert!(json.contains(&meta.display_name));
         }
@@ -1998,7 +2060,7 @@ mod tests {
 
     #[test]
     fn all_registry_is_complete_and_unique() {
-        assert_eq!(DatabaseType::ALL.len(), 44);
+        assert_eq!(DatabaseType::ALL.len(), 45);
         let mut seen = std::collections::BTreeSet::new();
         for db in DatabaseType::ALL {
             assert!(seen.insert(db), "duplicate {db:?}");
@@ -2302,6 +2364,18 @@ mod tests {
         ] {
             assert!(db.has_native_driver(), "{db:?} should have a native driver");
         }
+    }
+
+    #[test]
+    fn the_trivial_query_is_in_the_language_of_the_engine() {
+        assert_eq!(DatabaseType::Kusto.trivial_query(), "print 1");
+        assert_eq!(
+            DatabaseType::AnalysisServices.trivial_query(),
+            "EVALUATE { 1 }"
+        );
+        assert_eq!(DatabaseType::Redis.trivial_query(), "PING");
+        assert_eq!(DatabaseType::Oracle.trivial_query(), "SELECT 1 FROM DUAL");
+        assert_eq!(DatabaseType::Postgres.trivial_query(), "SELECT 1");
     }
 
     #[test]

@@ -10,11 +10,14 @@ impl ConnectionManagement {
         cx: &mut Context<Self>,
     ) {
         self.editing_id = Some(profile.id.0);
+        self.editing_edit = ConnectionStore::global().edit_count(profile.id.0);
         self.duplicate_of = None;
         self.lance_cloud
             .update(cx, |form, cx| form.load(&profile, window, cx));
         self.warehouse_form
             .update(cx, |form, cx| form.load(&profile, window, cx));
+        self.kusto_form
+            .update(cx, |form, cx| form.load(&profile, cx));
         self.oracle_form.update(cx, |form, cx| {
             form.fill(
                 profile.database_type,
@@ -33,6 +36,7 @@ impl ConnectionManagement {
         // The form always holds a resolved mode; a `Legacy` profile shows the
         // mode its booleans have always meant.
         self.tls_mode = profile.effective_tls_mode();
+        self.pasted_tls_direct = None;
         self.tls_ca_file = profile
             .tls_ca_file
             .as_deref()
@@ -66,6 +70,9 @@ impl ConnectionManagement {
 
         self.auth_mode = match &profile.authentication {
             _ if crate::engine_form::is_warehouse(profile.database_type) => AuthMode::Warehouse,
+            AuthenticationType::Warehouse(auth) if auth.azure_identity().is_some() => {
+                AuthMode::AzureIdentity
+            }
             // A warehouse sign-in on another engine cannot be used; the form
             // asks for that engine's own.
             AuthenticationType::Warehouse(_) => AuthMode::default_for(profile.database_type),
@@ -103,6 +110,7 @@ impl ConnectionManagement {
         self.database = profile.database.unwrap_or_default();
         self.client = profile.client.unwrap_or_default();
         self.project = profile.project.unwrap_or_default();
+        self.opened_groups = (self.client.clone(), self.project.clone());
         self.timeout = profile.timeout_seconds.to_string();
         self.statement_timeout = profile
             .statement_timeout_seconds
@@ -284,6 +292,7 @@ impl ConnectionManagement {
         self.encrypt = true;
         self.trust = false;
         self.tls_mode = TlsMode::VerifyFull;
+        self.pasted_tls_direct = None;
         self.tls_ca_file = String::new();
         self.tls_client_cert_file = String::new();
         self.tls_client_key_file = String::new();
@@ -312,6 +321,9 @@ impl ConnectionManagement {
         });
         self.warehouse_form.update(cx, |form, cx| {
             form.set_engine(DatabaseType::SqlServer, window, cx);
+        });
+        self.kusto_form.update(cx, |form, cx| {
+            form.set_engine(DatabaseType::SqlServer, cx);
         });
         self.oracle_form.update(cx, |form, cx| {
             form.set_engine(DatabaseType::SqlServer, window, cx);
@@ -560,8 +572,8 @@ impl ConnectionManagement {
                     key: password.trim().to_string(),
                 },
             ),
-            // Checked by the warehouse section when the profile is built.
-            AuthMode::Warehouse => AuthenticationType::AuthToken {
+            // Checked by their own sections when the profile is built.
+            AuthMode::Warehouse | AuthMode::AzureIdentity => AuthenticationType::AuthToken {
                 secret_ref: SecretRef::empty_in_memory(),
             },
         };
@@ -847,6 +859,8 @@ impl ConnectionManagement {
                     .read(cx)
                     .apply(&mut profile, SecretMode::Save)?;
             }
+            // `KustoForm::apply` below.
+            AuthMode::AzureIdentity => {}
         }
 
         self.oracle_form.read(cx).apply(&mut profile);
@@ -876,6 +890,11 @@ impl ConnectionManagement {
             profile.id = pending.copy.profile.id;
             carry_unexposed_fields(&mut profile, &pending.copy.profile);
         }
+        apply_pasted_tls_direct(&mut profile, self.pasted_tls_direct);
+        // After the carry-over: this form has its own proxy field.
+        self.kusto_form
+            .read(cx)
+            .apply(&mut profile, self.auth_mode, SecretMode::Save)?;
         Ok(profile)
     }
 
@@ -990,6 +1009,8 @@ impl ConnectionManagement {
         self.auth_mode = self.auth_mode.after_engine_change(old, engine);
         self.warehouse_form
             .update(cx, |form, cx| form.set_engine(engine, window, cx));
+        self.kusto_form
+            .update(cx, |form, cx| form.set_engine(engine, cx));
         self.oracle_form
             .update(cx, |form, cx| form.set_engine(engine, window, cx));
         if let Some(server) = crate::engine_form::server_after_engine_change(&self.server, engine) {
@@ -1197,6 +1218,14 @@ impl ConnectionManagement {
                     cx.notify();
                     return;
                 }
+                // This short form has no fields for roles, and filling in the
+                // rest without them would show the whole model.
+                if parsed.semantic_model.is_some() {
+                    self.status_message =
+                        crate::localization::text("semantic_model.form.paste_needs_editor");
+                    cx.notify();
+                    return;
+                }
                 // A generic `redis://` paste keeps Auto-detect; a flavored
                 // scheme (`valkey://`) or any other engine is an explicit choice.
                 self.engine_auto_detect &= parsed.engine == DatabaseType::Redis;
@@ -1242,6 +1271,9 @@ impl ConnectionManagement {
                 self.tls_mode = mode;
                 self.encrypt = encrypt;
                 self.trust = trust;
+                if let Some(direct) = parsed.tls_direct {
+                    self.pasted_tls_direct = Some((parsed.engine.connection_kind(), direct));
+                }
                 if let Some(path) = &parsed.tls_ca_file {
                     self.tls_ca_file = path.to_string_lossy().to_string();
                 }
@@ -1275,6 +1307,11 @@ impl ConnectionManagement {
                     self.set_auth_mode(AuthMode::Warehouse, window, cx);
                 } else if crate::engine_form::uses_auth_token(parsed.engine) {
                     self.set_auth_mode(AuthMode::AuthToken, window, cx);
+                } else if parsed.engine.is_dax() {
+                    // The address decides the sign-in: Entra for Power BI, a name and password for a server.
+                    let mode = crate::semantic_model::form::sign_in_for(&self.server)
+                        .unwrap_or(AuthMode::SqlLogin);
+                    self.set_auth_mode(mode, window, cx);
                 } else if parsed.username.is_some()
                     || parsed.password.is_some()
                     || parsed.oracle_options.is_some()
@@ -1362,6 +1399,26 @@ pub(super) fn lance_profile_shape(
         .filter(|config| config.provider == provider)
         .unwrap_or_else(|| LanceRemoteConfig::for_provider(provider));
     ConnectionProfile::lance_remote(name, server, database_type, config)
+}
+
+/// Direct or strict TLS from a pasted connection string. Runs after
+/// [`carry_unexposed_fields`], which brings the saved setting back.
+pub(super) fn apply_pasted_tls_direct(
+    profile: &mut ConnectionProfile,
+    pasted: Option<(sqlly_core::ConnectionKind, bool)>,
+) {
+    use sqlly_core::ConnectionKind;
+    let kind = profile.database_type.connection_kind();
+    let Some((_, direct)) = pasted.filter(|(pasted_for, _)| *pasted_for == kind) else {
+        return;
+    };
+    profile.tls_direct = direct
+        && match kind {
+            ConnectionKind::PostgresWire => true,
+            // TDS 8.0 has no unencrypted form.
+            ConnectionKind::Tds => profile.encrypt,
+            _ => false,
+        };
 }
 
 pub(super) fn carry_unexposed_fields(profile: &mut ConnectionProfile, source: &ConnectionProfile) {

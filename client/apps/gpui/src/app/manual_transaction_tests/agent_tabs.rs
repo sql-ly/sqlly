@@ -18,8 +18,6 @@ pub(super) struct Desk<'a> {
     _store: TestStoreGuard,
     _files: SessionFileGuard,
     _proposals: mcp_files::TestFiles,
-    /// An agent's change is looked at in the background.
-    _runtime: tokio::runtime::EnterGuard<'static>,
     _dir: tempfile::TempDir,
 }
 
@@ -51,13 +49,14 @@ impl<'a> Desk<'a> {
             app.stamp_active_tab_connection();
             app.mcp_write_ends = Some(Vec::new());
         });
+        // An agent's change is looked at in the background.
+        enter_runtime();
         Self {
             tab,
             other,
             _store: store,
             _files: files,
             _proposals: mcp_files::TestFiles::new(),
-            _runtime: Box::leak(Box::new(crate::tokio_handle())).enter(),
             _dir: dir,
         }
     }
@@ -200,11 +199,11 @@ fn tabs_that_follow_the_window_stay_on_its_server_too(cx: &mut TestAppContext) {
     assert_eq!(desk.active(), own);
 }
 
-/// Restored with a pin that waits for the person, who then connected.
+/// Restored with a pin that waits for the person, who then connected. One whose
+/// connection is not there any more is not given another.
 #[gpui::test]
 fn a_restored_tab_in_front_goes_back_to_its_own(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx);
-    let own = pin(&desk.tab.profile);
     let target = desk.other.clone();
     let idle = uuid::Uuid::new_v4();
     desk.tab.with(|app, _| {
@@ -216,13 +215,17 @@ fn a_restored_tab_in_front_goes_back_to_its_own(cx: &mut TestAppContext) {
     });
     desk.ask("open", &target);
     desk.select(0);
-    assert_eq!(desk.active(), own);
+    assert_eq!(desk.pin(0), Some((idle, None)));
+    assert_eq!(desk.runs_on("SELECT a0"), None);
+    let status = desk.tab.status();
+    assert!(status.contains("no longer exists"), "{status}");
 
     // Nothing was connected: it keeps its own pin and waits for the person.
     let new = desk.front();
     let shop = desk.tab.profile.clone();
     desk.tab.with(|app, _| {
         app.active_profile = None;
+        app.tabs[new].connection_target = Some(crate::tabs::TabConnectionTarget::of(&shop));
         app.tabs[new].restored_connection_inert = true;
     });
     desk.ask("open", &target);

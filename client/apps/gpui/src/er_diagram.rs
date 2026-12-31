@@ -40,8 +40,8 @@ use crate::app::StatusLevel;
 use crate::dialog::{Dialog, DialogFrame};
 use crate::er_export::{ErSvgStyle, er_dbml, er_mermaid, er_svg};
 use crate::er_layout::{
-    ZOOM_STEP, clamp_zoom, fit_to_view, layout_layered, layout_subset, neighbourhood, subgraph,
-    zoom_about,
+    ZOOM_STEP, clamp_zoom, extra_gap_for_label, fit_to_view, layout_layered, layout_subset,
+    neighbourhood, subgraph, widen_columns, zoom_about,
 };
 use crate::theme::Theme;
 use crate::tool_dialog::ToolDialogContext;
@@ -87,7 +87,19 @@ pub struct ErEmbedded {
     pub legend: String,
     /// Canvas text when the graph has no nodes.
     pub empty_text: String,
+    /// The boxes are objects of any kind joined by named links, not tables
+    /// joined by foreign keys: the footer counts objects and links, the
+    /// Nulls and FKs switches are left out, and the columns stand far enough
+    /// apart for the longest link name.
+    pub objects: bool,
 }
+
+/// Size of an arrow's label against the diagram's font.
+const EDGE_LABEL_RATIO: f32 = 0.72;
+/// Characters of an arrow's label that are drawn.
+const EDGE_LABEL_CHARS: usize = 28;
+/// The same where the columns make room for the label.
+const FITTED_EDGE_LABEL_CHARS: usize = 60;
 
 /// Default node box size in abstract canvas units (the paint pass treats them
 /// as px). The width is a view setting the user can widen or narrow —
@@ -752,6 +764,8 @@ pub struct ErDiagramView {
     /// Host-supplied graph mode (see [`ErEmbedded`]); `None` = the
     /// database's foreign keys.
     embedded: Option<ErEmbedded>,
+    /// Room added between columns for the arrows' labels, canvas units.
+    label_gap: f32,
     /// Node the host marks as selected (embedded mode), painted like the
     /// focus without hiding unrelated nodes.
     highlight: Option<usize>,
@@ -916,7 +930,11 @@ impl ErDiagramView {
             InputState::new(window, cx).placeholder(crate::localization::input_placeholder(
                 window,
                 cx,
-                "explorer.er_diagram.filter.placeholder",
+                if embedded.as_ref().is_some_and(|e| e.objects) {
+                    "explorer.er_diagram.filter.objects_placeholder"
+                } else {
+                    "explorer.er_diagram.filter.placeholder"
+                },
             ))
         });
         // List selection stays off: multi-select lives on the per-row
@@ -1020,6 +1038,7 @@ impl ErDiagramView {
             refresh_generation: 0,
             scripting: false,
             embedded,
+            label_gap: 0.0,
             highlight: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![filter_subscription, layout_subscription],
@@ -1203,7 +1222,7 @@ impl ErDiagramView {
     fn compute_layout(&self, graph: &ErGraph) -> ErLayout {
         let node_h = node_height_for(graph, self.show_columns);
         let node_w = self.node_w;
-        if let Some(visible) = &self.visible {
+        let mut layout = if let Some(visible) = &self.visible {
             let (sub, map) = subgraph(graph, visible);
             let packed = match self.layout_kind {
                 LayoutKind::Grid => layout_grid(sub.nodes.len(), node_w, node_h),
@@ -1219,7 +1238,63 @@ impl ErDiagramView {
                 LayoutKind::Grid => layout_grid(graph.nodes.len(), node_w, node_h),
                 LayoutKind::Layered => layout_layered(graph, node_w, node_h),
             }
+        };
+        widen_columns(&mut layout, node_w, self.label_gap);
+        layout
+    }
+
+    /// Whether this diagram shows objects and links (see
+    /// [`ErEmbedded::objects`]).
+    fn shows_objects(&self) -> bool {
+        self.embedded.as_ref().is_some_and(|e| e.objects)
+    }
+
+    fn edge_label_chars(&self) -> usize {
+        if self.shows_objects() {
+            FITTED_EDGE_LABEL_CHARS
+        } else {
+            EDGE_LABEL_CHARS
         }
+    }
+
+    /// Make room between the columns for the longest arrow label, measured
+    /// with the font of this frame: language and font size can change.
+    fn fit_label_gap(&mut self, window: &Window) {
+        if !self.shows_objects() {
+            return;
+        }
+        let Some(graph) = &self.graph else {
+            return;
+        };
+        let labels: HashSet<&str> = graph.edges.iter().map(|e| e.label.as_str()).collect();
+        let widest = labels
+            .into_iter()
+            .map(|label| {
+                let text = truncate_label(label, self.edge_label_chars());
+                let run = TextRun {
+                    len: text.len(),
+                    color: Theme::text(),
+                    font: Theme::ui_font(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window.text_system().shape_line(
+                    text.into(),
+                    px(Theme::font_size() * EDGE_LABEL_RATIO),
+                    &[run],
+                    None,
+                );
+                f32::from(line.width)
+            })
+            .fold(0.0, f32::max);
+        let gap = extra_gap_for_label(widest);
+        if (gap - self.label_gap).abs() < 0.5 {
+            return;
+        }
+        self.label_gap = gap;
+        self.layout = self.compute_layout(graph);
+        self.clamp_pan();
     }
 
     fn relayout(&mut self) {
@@ -1781,7 +1856,7 @@ impl ErDiagramView {
                     let label = self
                         .embedded
                         .is_some()
-                        .then(|| truncate_label(&edge.label, 28));
+                        .then(|| truncate_label(&edge.label, self.edge_label_chars()));
                     let lane = edges
                         .iter()
                         .filter(|e| {
@@ -2515,14 +2590,26 @@ impl ErDiagramView {
                 } else {
                     "Ctrl-scroll".to_string()
                 };
-                footer = footer.child(div().flex_1()).child(localized_format(
-                    "explorer.er_diagram.footer.navigation_help",
-                    &[
-                        ("tables", &tables),
-                        ("relationships", &relationships),
-                        ("zoom_shortcut", &zoom_shortcut),
-                    ],
-                ));
+                let help = if self.shows_objects() {
+                    localized_format(
+                        "explorer.er_diagram.footer.objects_navigation_help",
+                        &[
+                            ("objects", &tables),
+                            ("links", &relationships),
+                            ("zoom_shortcut", &zoom_shortcut),
+                        ],
+                    )
+                } else {
+                    localized_format(
+                        "explorer.er_diagram.footer.navigation_help",
+                        &[
+                            ("tables", &tables),
+                            ("relationships", &relationships),
+                            ("zoom_shortcut", &zoom_shortcut),
+                        ],
+                    )
+                };
+                footer = footer.child(div().flex_1()).child(help);
             }
         }
         footer.into_any_element()
@@ -2632,27 +2719,29 @@ impl ErDiagramView {
                         cx.notify();
                     })),
             )
-            .child(
-                Checkbox::new("er-nulls")
-                    .label(crate::localization::text("explorer.er_diagram.view.nulls"))
-                    .checked(self.show_nulls)
-                    .disabled(!columns_on)
-                    .on_click(cx.listener(|this, _new: &bool, _window, cx| {
-                        this.show_nulls = !this.show_nulls;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Checkbox::new("er-fks")
-                    .label(crate::localization::text(
-                        "explorer.er_diagram.view.foreign_keys",
-                    ))
-                    .checked(self.show_fks)
-                    .on_click(cx.listener(|this, _new: &bool, _window, cx| {
-                        this.show_fks = !this.show_fks;
-                        cx.notify();
-                    })),
-            )
+            .when(!self.shows_objects(), |row| {
+                row.child(
+                    Checkbox::new("er-nulls")
+                        .label(crate::localization::text("explorer.er_diagram.view.nulls"))
+                        .checked(self.show_nulls)
+                        .disabled(!columns_on)
+                        .on_click(cx.listener(|this, _new: &bool, _window, cx| {
+                            this.show_nulls = !this.show_nulls;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Checkbox::new("er-fks")
+                        .label(crate::localization::text(
+                            "explorer.er_diagram.view.foreign_keys",
+                        ))
+                        .checked(self.show_fks)
+                        .on_click(cx.listener(|this, _new: &bool, _window, cx| {
+                            this.show_fks = !this.show_fks;
+                            cx.notify();
+                        })),
+                )
+            })
             // Only databases with partitioned tables have anything to hide.
             .when(!self.partitions.is_empty(), |row| {
                 row.child(
@@ -3033,6 +3122,7 @@ pub fn open_er_diagram_window(
 impl Render for ErDiagramView {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let s = Theme::scaled;
+        self.fit_label_gap(window);
         let pane = self.render_pane_inner(cx);
         match self.presentation {
             ErPresentation::Embedded => div()
@@ -3196,7 +3286,7 @@ fn paint_er(p: &ErPaint, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut A
     let pad_y = (8.0 * p.zoom).max(2.0);
     let radius = (6.0 * p.zoom).max(2.0);
 
-    let label_fs = p.font_size * 0.72;
+    let label_fs = p.font_size * EDGE_LABEL_RATIO;
     // Edge labels sit on a small plate of the canvas color so they stay
     // readable where they cross a line.
     let paint_label =
@@ -4761,6 +4851,7 @@ mod tests {
                     title: "Graph schema: social".into(),
                     legend: "legend".into(),
                     empty_text: "empty".into(),
+                    objects: false,
                 },
                 embedded_graph(&["Person", "Company"]),
                 window,
@@ -4776,6 +4867,8 @@ mod tests {
             assert_eq!(view.layout_kind, LayoutKind::Layered);
             let paint = view.build_paint();
             assert_eq!(paint.edges[0].label.as_deref(), Some("Knows"));
+            assert!(!view.shows_objects());
+            assert_eq!(view.label_gap, 0.0, "other diagrams keep their gap");
 
             view.overrides.insert(1, (500.0, 40.0));
             view.set_embedded_graph(embedded_graph(&["Tag", "Company", "Person"]), cx);

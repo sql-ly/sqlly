@@ -848,6 +848,7 @@ impl GraphDesignerView {
             title: String::new(),
             legend: crate::localization::text("graph.designer.legend"),
             empty_text: crate::localization::text("graph.designer.empty"),
+            objects: false,
         };
         let diagram =
             cx.new(|cx| ErDiagramView::new_embedded(context.clone(), embedded, er, window, cx));

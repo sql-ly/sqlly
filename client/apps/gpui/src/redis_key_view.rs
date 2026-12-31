@@ -749,14 +749,19 @@ impl RedisKeyViewPane {
 
     /// Point an open view at another key (or connection): drop the old
     /// value and reload. A load still in flight for the old key is dropped
-    /// by the generation bump.
+    /// by the generation bump. `production` and `production_check` are those
+    /// of the new connection, as in [`Self::new`].
     pub fn retarget(
         &mut self,
         context: ToolDialogContext,
         key: Option<Vec<u8>>,
+        production: ProductionDecision,
+        production_check: crate::tool_dialog::ProductionCheck,
         cx: &mut gpui::Context<Self>,
     ) {
         self.context = context;
+        self.production = production;
+        self.production_check = production_check;
         self.write_block = write_block_for(&self.context.profile, self.production);
         self.form = None;
         self.armed = false;
@@ -3700,6 +3705,50 @@ mod tests {
             ProductionDecision::NotProduction,
             "SQLLY.KEYINFO k"
         ));
+    }
+
+    /// An open view that shows another connection goes by the production lock
+    /// of that connection, both at once and right before a write.
+    #[gpui::test]
+    fn redis_key_view_goes_by_the_lock_of_the_connection_it_shows(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            if cx.try_global::<gpui_component::Theme>().is_none() {
+                gpui_component::init(cx);
+            }
+        });
+        let context =
+            || crate::tool_dialog::unreachable_tool_context(sqlly_core::DatabaseType::Redis);
+        let check = |decision: ProductionDecision| -> crate::tool_dialog::ProductionCheck {
+            std::rc::Rc::new(move |_| decision)
+        };
+        let unlocked = ProductionDecision::WritesUnlocked;
+        let locked = ProductionDecision::ReadOnly;
+        let (view, cx) = cx.add_window_view(|_window, cx| {
+            RedisKeyViewPane::new(context(), None, unlocked, check(unlocked), cx)
+        });
+        view.update(cx, |pane, cx| {
+            assert!(pane.write_block.is_none());
+            pane.retarget(context(), None, locked, check(locked), cx);
+            assert!(pane.write_block.is_some());
+            pane.run_edit(cx);
+            assert_eq!(pane.error, pane.write_block);
+            assert!(!pane.running && pane.error.is_some());
+
+            // Unlocked production asks once more; another connection does not.
+            pane.test_safety = Some(crate::mutation_review::SafetyFeatures::default());
+            let elsewhere = ProductionDecision::NotProduction;
+            for (now, asks) in [(unlocked, true), (elsewhere, false), (unlocked, true)] {
+                let key = Some(b"k".to_vec());
+                pane.running = false;
+                pane.retarget(context(), key, now, check(now), cx);
+                assert!(pane.write_block.is_none());
+                pane.form = Some(EditForm::SetRemove {
+                    member: b"m".to_vec(),
+                });
+                pane.run_edit(cx);
+                assert_eq!((pane.armed, pane.running), (asks, !asks), "{now:?}");
+            }
+        });
     }
 
     /// The grid is drawn inside the real pane (inline card and popped-out

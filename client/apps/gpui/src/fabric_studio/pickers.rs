@@ -13,6 +13,18 @@ pub(super) struct PickerOption<V> {
     glyph: Option<AppIcon>,
 }
 
+impl<V> PickerOption<V> {
+    /// A name and a muted detail, without a glyph.
+    pub(super) fn plain(value: V, title: String, detail: String) -> Self {
+        Self {
+            value,
+            title: title.into(),
+            detail: detail.into(),
+            glyph: None,
+        }
+    }
+}
+
 impl<V: Clone + PartialEq + 'static> SelectItem for PickerOption<V> {
     type Value = V;
 

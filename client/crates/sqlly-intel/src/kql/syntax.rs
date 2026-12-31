@@ -172,9 +172,9 @@ pub fn classify_line(line: &str, entry: KqlLineState) -> (Vec<KqlToken>, KqlLine
             TokenKind::String => Some(KqlTokenKind::String),
             TokenKind::Number => Some(KqlTokenKind::Number),
             TokenKind::Unknown => {
-                if text.starts_with("```") || text.starts_with("~~~") {
+                if let Some(fence) = open_fence(text) {
                     // An unterminated fence runs into the next line.
-                    exit.fence = Some(text.as_bytes()[0]);
+                    exit.fence = Some(fence);
                     Some(KqlTokenKind::String)
                 } else if text.starts_with(['"', '\'', '@', 'h', 'H']) && text.len() > 1 {
                     Some(KqlTokenKind::String)
@@ -264,10 +264,19 @@ pub fn classify_line(line: &str, entry: KqlLineState) -> (Vec<KqlToken>, KqlLine
         && lexed[first].end == lexed[second].start
         && entry.fence.is_none()
     {
-        tokens.retain(|t| t.start != offset + lexed[second].start);
+        // `.create-or-alter` is one word: its parts touch.
+        let mut end = lexed[second].end;
+        for t in significant[2..].iter().map(|&i| &lexed[i]) {
+            let part = t.kind == TokenKind::Ident || t.text(rest) == "-";
+            if t.start != end || !part {
+                break;
+            }
+            end = t.end;
+        }
+        tokens.retain(|t| !(offset + lexed[second].start..offset + end).contains(&t.start));
         tokens.push(KqlToken {
             start: offset + lexed[first].start,
-            end: offset + lexed[second].end,
+            end: offset + end,
             kind: KqlTokenKind::Command,
         });
     }
@@ -287,6 +296,12 @@ pub fn line_states(text: &str) -> Vec<KqlLineState> {
     states
 }
 
+/// The fence byte of a multi-line string that `text` opens, past its prefix.
+fn open_fence(text: &str) -> Option<u8> {
+    let text = text.trim_start_matches(['h', 'H', '@']);
+    (text.starts_with("```") || text.starts_with("~~~")).then(|| text.as_bytes()[0])
+}
+
 /// The state after `line`, without classifying it.
 fn next_state(line: &str, entry: KqlLineState) -> KqlLineState {
     let mut rest = line;
@@ -301,11 +316,10 @@ fn next_state(line: &str, entry: KqlLineState) -> KqlLineState {
     }
     let mut exit = KqlLineState::default();
     for t in lex(rest) {
-        if t.kind == TokenKind::Unknown {
-            let text = t.text(rest);
-            if text.starts_with("```") || text.starts_with("~~~") {
-                exit.fence = Some(text.as_bytes()[0]);
-            }
+        if t.kind == TokenKind::Unknown
+            && let Some(fence) = open_fence(t.text(rest))
+        {
+            exit.fence = Some(fence);
         }
     }
     exit
@@ -388,6 +402,10 @@ mod tests {
             kind_of(".show tables", ".show"),
             Some(KqlTokenKind::Command)
         );
+        assert_eq!(
+            kind_of(".create-or-alter function F() { T }", ".create-or-alter"),
+            Some(KqlTokenKind::Command)
+        );
         assert_eq!(kind_of("let x = 1;", "let"), Some(KqlTokenKind::Operator));
         assert_eq!(
             kind_of("T | where ok == true", "true"),
@@ -400,6 +418,14 @@ mod tests {
             kind_of("T | where a == \"open", "\"open"),
             Some(KqlTokenKind::String)
         );
+    }
+
+    #[test]
+    fn a_multi_line_string_may_have_a_prefix() {
+        for open in ["```", "h```", "@~~~"] {
+            let states = line_states(&format!("print {open}a\nb"));
+            assert!(states[1].fence.is_some(), "{open}");
+        }
     }
 
     #[test]

@@ -83,6 +83,8 @@ pub(super) fn catalog_context_label(id: &str) -> Option<String> {
     Some(match id {
         "Go to Definition" => crate::localization::text("editor.context_menu.go_to_definition"),
         "Run Statement" => crate::localization::text("editor.context_menu.run_statement"),
+        "Find All References" => crate::localization::text("kql_editor.menu.find_references"),
+        "Rename Symbol…" => crate::localization::text("kql_editor.menu.rename_symbol"),
         "Change Data Safely…" => {
             crate::localization::text("editor.context_menu.change_data_safely")
         }
@@ -193,6 +195,11 @@ pub(super) enum EditorContextAction {
         sql: String,
         cursor: usize,
     },
+    /// One use of a name in a Kusto script; picking it goes there.
+    KqlGoTo {
+        label: String,
+        offset: usize,
+    },
 }
 
 #[derive(Clone)]
@@ -264,7 +271,8 @@ pub(super) fn editor_context_action_label(action: &EditorContextAction) -> Strin
         }
         EditorContextAction::GraphConvert { label, .. }
         | EditorContextAction::GraphConvertNewTab { label, .. }
-        | EditorContextAction::KqlErrorFix { label, .. } => label.clone(),
+        | EditorContextAction::KqlErrorFix { label, .. }
+        | EditorContextAction::KqlGoTo { label, .. } => label.clone(),
     }
 }
 

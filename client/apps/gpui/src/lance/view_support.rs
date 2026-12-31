@@ -1056,7 +1056,7 @@ pub(super) fn score_columns(grid: &Entity<SqllyDataTable>, columns: &[usize], cx
 
 /// Shows the given source columns with exactly `decimals` digits after the
 /// point (recall to 3, milliseconds to 2), instead of the grid's default.
-pub(super) fn decimal_columns(
+pub(crate) fn decimal_columns(
     grid: &Entity<SqllyDataTable>,
     columns: &[usize],
     decimals: usize,

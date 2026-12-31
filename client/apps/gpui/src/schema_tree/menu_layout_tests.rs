@@ -730,3 +730,51 @@ fn kusto_tables_offer_extent_xray_after_count_rows() {
         ));
     }
 }
+
+/// Kusto objects open in Kusto Studio, and the kinds whose shared menu is SQL
+/// that Kusto refuses do not offer it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn kusto_menus_open_the_studio_instead_of_sql() {
+    use super::ExplorerMenuAction as A;
+    use super::kusto::KustoStudioPage as Page;
+    let kusto = availability(DatabaseType::Kusto);
+    let object = A::KustoStudio(Page::Object);
+    let kinds = [
+        NodeKind::Table {
+            schema: s("d"),
+            name: s("T"),
+        },
+        NodeKind::Function {
+            schema: s("d"),
+            name: s("F"),
+        },
+        NodeKind::MaterializedView {
+            schema: s("d"),
+            name: s("V"),
+        },
+        NodeKind::ExternalTable {
+            schema: s("d"),
+            name: s("X"),
+        },
+        NodeKind::Event {
+            schema: s("d"),
+            name: s("E"),
+        },
+        NodeKind::Database(s("d")),
+    ];
+    for kind in kinds {
+        let ctx = ctx(kind);
+        let entries = menu_entries_for_context(&ctx, &kusto);
+        assert!(has_action(&entries, &object), "{:?}", ctx.kind);
+        for sql in [A::RefreshMaterializedView, A::EditEvent] {
+            assert!(!has_action(&entries, &sql), "{:?}", ctx.kind);
+        }
+        for db in ENGINES {
+            assert!(!has_action(
+                &menu_entries_for_context(&ctx, &availability(*db)),
+                &object
+            ));
+        }
+    }
+}

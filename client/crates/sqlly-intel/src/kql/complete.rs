@@ -5,6 +5,8 @@
 
 use std::collections::HashSet;
 
+use sqlly_lang::kql::dialect::{Construct, KqlDialect};
+
 use super::analysis::{
     ColumnOrigin, CursorContext, ExprSlot, LetBinding, Scope, ScopeColumn, Slot, ValueSlot,
     cursor_context,
@@ -144,7 +146,7 @@ pub fn quote_name(name: &str) -> String {
     }
 }
 
-fn tier_bonus(tier: MatchTier) -> i32 {
+pub(super) fn tier_bonus(tier: MatchTier) -> i32 {
     match tier {
         MatchTier::Exact => 60,
         MatchTier::Prefix => 50,
@@ -475,9 +477,13 @@ impl Builder<'_> {
 
 /// Completion at `cursor` in `text`.
 pub fn complete(text: &str, cursor: usize, options: KqlCompletionOptions<'_>) -> KqlCompletion {
+    let cursor = cursor.min(text.len());
+    if let Some(out) = super::tsql::complete(text, cursor, options) {
+        return out;
+    }
     // `cursor_context` normalizes the text itself (once).
     let ctx = cursor_context(text, cursor, options.schema);
-    complete_in_context(&ctx, cursor.min(text.len()), options)
+    complete_in_context(&ctx, cursor, options)
 }
 
 /// Completion for an already-analysed caret context.
@@ -637,6 +643,7 @@ pub fn complete_in_context(
         .into_iter()
         .filter_map(|(item, weak)| (!(b.strong && weak)).then_some(item))
         .collect();
+    rank_by_support(&mut items, ctx, schema.dialect);
     // Best score first, ties by name ignoring case (allocation-free ASCII fast
     // path). Partition to MAX_ITEMS before sorting when the catalog is large.
     let cmp = |a: &CompletionItem, b: &CompletionItem| {
@@ -655,7 +662,42 @@ pub fn complete_in_context(
     out
 }
 
-fn cmp_label_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+/// Below every item that runs on the connected service.
+const UNSUPPORTED_PENALTY: i32 = 1_000;
+
+/// Moves what the connected service does not run to the end of the list and
+/// says so in the item. Only the built-in words of the caret's slot are
+/// looked up, never the names a schema brings.
+fn rank_by_support(items: &mut [CompletionItem], ctx: &CursorContext, dialect: KqlDialect) {
+    for item in items {
+        let construct = match (&ctx.slot, item.kind) {
+            (Slot::Operator, _) => Construct::Operator,
+            (Slot::Source, CompletionKind::Keyword) => Construct::Function,
+            (_, CompletionKind::Function) if item.source == CompletionSource::Builtin => {
+                Construct::Function
+            }
+            (Slot::Choice(_), _) => match ctx.operator.as_str() {
+                "join" => Construct::JoinKind,
+                "render" => Construct::Visualization,
+                "evaluate" => Construct::Plugin,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        // A template's label starts with its operator.
+        let word = item.label.split(' ').next().unwrap_or_default();
+        if let Some(note) = super::hover::support_note(dialect, construct, word) {
+            item.score -= UNSUPPORTED_PENALTY;
+            item.detail = if item.detail.is_empty() {
+                note
+            } else {
+                format!("{note} {}", item.detail)
+            };
+        }
+    }
+}
+
+pub(super) fn cmp_label_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
     if a.is_ascii() && b.is_ascii() {
         return a
             .bytes()

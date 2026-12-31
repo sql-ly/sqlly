@@ -15,10 +15,11 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use sqlly_lang::kql::lexer::{Token, TokenKind, lex};
+use sqlly_lang::kql::lexer::{Token, TokenKind};
 use sqlly_lang::kql::pipeline::StatementKind;
+use sqlly_lang::kql::queries::{query_breaks, script_tokens};
 
-use super::schema::{KqlEntityKind, KqlSchema, KqlType};
+use super::schema::{KqlSchema, KqlType};
 use super::vocabulary::{
     BAG_EXPANSION_KINDS, JOIN_KINDS, KeywordDoc, KqlVocabulary, LOOKUP_KINDS, PARSE_KINDS, PLUGINS,
     RENDER_CHARTS, RENDER_KINDS, RENDER_PROPERTIES, UNION_KINDS, WORD_OPERATORS, vocabulary,
@@ -228,6 +229,61 @@ mod tests {
             ctx.lets
                 .iter()
                 .any(|(n, b)| n == "n" && *b == LetBinding::Scalar(KqlType::Long))
+        );
+    }
+
+    #[test]
+    fn a_let_ends_with_its_query() {
+        let text = "let big = StormEvents | project State;\nbig | take 1\n\nbig | take 2";
+        let schema = schema();
+        let all = all_pipelines(text, &schema);
+        assert!(all.pipelines[1].scopes.last().unwrap().exact);
+        assert!(!all.pipelines[2].scopes.last().unwrap().exact);
+        assert!(all.lets.contains_key("big"));
+        assert_eq!(all.query_lets.len(), 2);
+        assert!(all.query_lets[1].is_empty());
+        let names = |at: usize| cursor_context(text, at, &schema).lets.len();
+        assert_eq!(names(text.find("\n\n").unwrap()), 1);
+        assert_eq!(names(text.len()), 0);
+    }
+
+    #[test]
+    fn columns_with_a_name_only_the_service_knows_leave_the_scope_open() {
+        let schema = schema();
+        let out = |text: &str| {
+            all_pipelines(text, &schema).pipelines[0]
+                .scopes
+                .last()
+                .unwrap()
+                .clone()
+        };
+        for open in [
+            "StormEvents | project tostring(StormSummary.a)",
+            "StormEvents | extend strlen(State)",
+            "StormEvents | distinct tostring(StormSummary.a)",
+            "StormEvents | summarize count() by tostring(StormSummary.a)",
+            "StormEvents | summarize sum(DamageProperty) / count()",
+            "StormEvents | summarize dcount(tostring(StormSummary.a))",
+            "StormEvents | summarize (a, b) = arg_max(StartTime, State)",
+            "StormEvents | summarize a = arg_max(StartTime, State)",
+            "StormEvents | extend (a, b) = f(State)",
+            "StormEvents | mv-expand StormSummary.items",
+            "union (StormEvents | project a = 1), (StormEvents | project a = 'x')",
+        ] {
+            assert!(!out(open).exact, "{open}");
+        }
+        for known in [
+            "StormEvents | project DamageProperty * 2",
+            "StormEvents | summarize a = max(StartTime), count(), dcount(State) by bin(StartTime, 1d)",
+            "StormEvents | summarize a = arg_max(StartTime) by State",
+            "union (StormEvents | project a = 1), (StormEvents | project a = 2)",
+        ] {
+            assert!(out(known).exact, "{known}");
+        }
+        assert!(
+            out("StormEvents | extend (a, b) = f(State)")
+                .column("b")
+                .is_some()
         );
     }
 

@@ -4,13 +4,20 @@
 //! the editor, debugger and tests share one model of where stages begin.
 
 pub mod debug_plan;
+pub mod dialect;
 pub mod directives;
 pub mod format;
+mod ingest_data;
 pub mod join_detective;
 pub mod json_path;
 pub mod lexer;
 pub mod lost_row;
+pub mod outside;
+pub mod paid_models;
 pub mod pipeline;
+pub mod queries;
+pub mod reading;
+pub mod request;
 pub mod sql_to_kql;
 pub mod strict;
 mod tokens;
@@ -135,9 +142,9 @@ mod fuzz {
             if let Ok(out) = format_kql(&text) {
                 assert_eq!(format_kql(&out), Ok(out.clone()), "{text:?}");
             }
-            for st in 0..3 {
-                let _ = detect_time_range(&text, st);
-                let _ = apply_time_range(&text, st, "ts", TimeRange::LastHour);
+            for at in [0, text.len() / 2, text.len()] {
+                let _ = detect_time_range(&text, at);
+                let _ = apply_time_range(&text, at, "ts", TimeRange::LastHour);
             }
             let rows: Vec<Vec<u8>> = text.bytes().map(|b| vec![b % 7, b % 3]).collect();
             let half = rows.len() / 2;

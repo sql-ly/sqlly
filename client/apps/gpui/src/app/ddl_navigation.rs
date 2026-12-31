@@ -20,6 +20,9 @@ impl AppView {
         if self.try_dbt_navigation(tab_idx, &sql, offset, cx) {
             return;
         }
+        if self.try_kql_navigation(tab_idx, &sql, offset, cx) {
+            return;
+        }
         let sql = match self.tabs.get(tab_idx).map(|tab| tab.editor.read(cx)) {
             Some(editor) if editor.dbt_context().is_some() => editor.analysis_text(),
             _ => sql,

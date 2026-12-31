@@ -347,6 +347,10 @@ pub(crate) async fn table_stays_inside(
     stays_inside(metadata, profile, &sql).await.map_err(|_| why)
 }
 
+const ON_A_MODEL: &str = "refused: the MCP table policy limits this connection, and SQLLY cannot \
+                          check such a list on queries to a semantic model yet, so it runs none. \
+                          list_tables and describe_table still work";
+
 /// The table rules for a KQL query. Whether a name is a table or a column
 /// takes the server's catalog, so a denied name counts wherever it stands,
 /// and a query that is not surely understood is refused.
@@ -550,6 +554,9 @@ impl TableLists {
             }
             // Redis has keys and no tables for a list to name.
             ConnectionKind::Resp => return Ok(()),
+            // A measure, a relationship or a calculated column can bring in a
+            // table that the text does not name.
+            ConnectionKind::AnalysisServicesHttp => return Err(ON_A_MODEL.into()),
             ConnectionKind::Tds
             | ConnectionKind::PostgresWire
             | ConnectionKind::MySqlWire

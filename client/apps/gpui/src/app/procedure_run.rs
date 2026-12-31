@@ -162,8 +162,10 @@ impl AppView {
         let row_edit_block = self.row_edit_connection_block();
         let run = results_entity.update(cx, |r, cx| {
             r.set_query_sql(&plan.script, cx);
+            r.note_session_names(&profile, &plan.script);
             r.set_row_edit_connection_block(row_edit_block);
             r.set_source_db_type(profile.database_type);
+            r.set_restriction_source(None);
             r.set_layout_scope(Some(crate::column_layout::LayoutScope::from_profile(
                 &profile,
             )));

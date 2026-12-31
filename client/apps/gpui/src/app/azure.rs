@@ -11,7 +11,105 @@ const SIGNING_IN: &str = "Signing in";
 pub(super) type LateSignIn =
     Box<dyn FnOnce(&mut AppView, Option<&'static str>, &mut Context<AppView>)>;
 
+/// Bring a copy of a semantic model connection up to what is saved: who
+/// signs in, the server and the roles decide which rows come back. The model
+/// it was pointed at stays. `Err` when it is no longer a model.
+pub(super) fn use_saved_model(profile: &mut ConnectionProfile) -> Result<(), String> {
+    if !profile.database_type.is_dax() {
+        return Ok(());
+    }
+    let Some(mut saved) = ConnectionStore::global().get(profile.id.0) else {
+        return Ok(());
+    };
+    if !saved.database_type.is_dax() {
+        return Err(changed_meanwhile(&saved.name));
+    }
+    if let Some(database) = profile.database.take().filter(|d| !d.is_empty()) {
+        saved.database = Some(database);
+    }
+    ConnectionStore::resolve_tunnel_profile(&mut saved)?;
+    *profile = saved;
+    Ok(())
+}
+
+pub(super) fn changed_meanwhile(name: &str) -> String {
+    crate::localization::format("shell.connections.changed_meanwhile", &[("name", name)])
+}
+
+/// Which edit of a connection a sign-in is for.
+pub(super) struct SignInTicket {
+    id: uuid::Uuid,
+    name: String,
+    edit: u64,
+    number: u64,
+    /// Other engines' connections have their own checks, and a new name or
+    /// password alone does not stop their sign-ins.
+    is_model: bool,
+}
+
+/// The status line before "Signing in…".
+struct StatusBefore {
+    signing_in: String,
+    level: StatusLevel,
+    kind: AppStatusKind,
+    message: String,
+    owner: Option<String>,
+}
+
 impl AppView {
+    pub(super) fn begin_sign_in(&mut self, profile: &ConnectionProfile) -> SignInTicket {
+        let number = self.sign_ins.entry(profile.id.0).or_default();
+        *number += 1;
+        SignInTicket {
+            id: profile.id.0,
+            name: profile.name.clone(),
+            edit: ConnectionStore::global().edit_count(profile.id.0),
+            number: *number,
+            is_model: profile.database_type.is_dax(),
+        }
+    }
+
+    /// Whether the model connection was edited since `ticket`, so what its sign-in
+    /// brought back is dropped. Said only when no later sign-in is there to
+    /// settle the status.
+    pub(super) fn sign_in_is_outdated(
+        &mut self,
+        ticket: &SignInTicket,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !ticket.is_model || ConnectionStore::global().edit_count(ticket.id) == ticket.edit {
+            return false;
+        }
+        if self.sign_ins.get(&ticket.id) == Some(&ticket.number) {
+            self.set_status(StatusLevel::Warning, changed_meanwhile(&ticket.name));
+            cx.notify();
+        }
+        true
+    }
+
+    /// Show `signing_in` until [`Self::end_sign_in_status`].
+    fn begin_sign_in_status(&mut self, signing_in: String) -> StatusBefore {
+        let before = StatusBefore {
+            signing_in: signing_in.clone(),
+            level: self.status_level,
+            kind: self.status_kind,
+            message: self.status_message.clone(),
+            owner: self.status_run_owner.clone(),
+        };
+        self.set_status(StatusLevel::Busy, signing_in);
+        before
+    }
+
+    /// The sign-in worked. What it was for may have said how it went; if
+    /// not, the line goes back to what it said before.
+    fn end_sign_in_status(&mut self, before: StatusBefore, cx: &mut Context<Self>) {
+        if self.status_level == StatusLevel::Busy && self.status_message == before.signing_in {
+            self.set_status_with_kind(before.level, before.kind, before.message);
+            self.status_run_owner = before.owner;
+            cx.notify();
+        }
+    }
+
     /// Populate `azure_discoveries` (and the sidebar / connection-management
     /// tree) from the on-disk cache written by the last successful live
     /// discovery. Display-only: performs no network calls and does not touch
@@ -192,6 +290,14 @@ impl AppView {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, ConnectionProfile, &mut Context<Self>) + 'static,
     ) {
+        let mut profile = profile;
+        // A copy from before an edit, in another window or a waiting tab,
+        // must not read a model as it was then.
+        if let Err(message) = use_saved_model(&mut profile) {
+            self.set_status(StatusLevel::Error, message);
+            cx.notify();
+            return;
+        }
         // Free-tier gate (App Store edition): saved connections beyond the
         // free allowance stay locked until the unlock is bought.
         if !self.ensure_saved_connection_usable(profile.id.0, cx) {
@@ -221,6 +327,16 @@ impl AppView {
                 return;
             }
         };
+        // Nor may a sign-in from before an edit count after it.
+        let ticket = self.begin_sign_in(&profile);
+        let (id, edit) = (ticket.id, ticket.edit);
+        let is_model = ticket.is_model;
+        let edited = move || is_model && ConnectionStore::global().edit_count(id) != edit;
+        let then = move |app: &mut Self, profile: ConnectionProfile, cx: &mut Context<Self>| {
+            if !app.sign_in_is_outdated(&ticket, cx) {
+                then(app, profile, cx);
+            }
+        };
         #[cfg(not(target_arch = "wasm32"))]
         if profile.authentication.is_pg_oauth_device_flow() {
             self.with_pg_oauth_token(profile, cx, then);
@@ -247,13 +363,10 @@ impl AppView {
                 then(self, enriched, cx);
                 return;
             }
-            self.set_status(
-                StatusLevel::Busy,
-                crate::localization::format(
-                    "shell.azure.minting_cloud_token",
-                    &[("name", &profile.name)],
-                ),
-            );
+            let before = self.begin_sign_in_status(crate::localization::format(
+                "shell.azure.minting_cloud_token",
+                &[("name", &profile.name)],
+            ));
             cx.notify();
             let provider = self.cloud_iam_token_provider.clone();
             let app = cx.weak_entity();
@@ -269,6 +382,11 @@ impl AppView {
                                 s.set_runtime_cloud_iam_token(enriched.id.0, token, cx);
                             });
                             then(app, enriched, cx);
+                            app.end_sign_in_status(before, cx);
+                        }
+                        // The connection no longer signs in this way.
+                        Err(_) if edited() => {
+                            then(app, profile, cx);
                         }
                         Err(message) => {
                             app.set_status(StatusLevel::Error, message);
@@ -321,10 +439,10 @@ impl AppView {
         // Slow path: mint (first connect) or re-mint (token expired) the SQL
         // token via an async refresh-token exchange through the shared provider,
         // which caches the result for every other connection surface to reuse.
-        self.set_status(
-            StatusLevel::Busy,
-            crate::localization::format("shell.azure.signing_in", &[("name", &profile.name)]),
-        );
+        let before = self.begin_sign_in_status(crate::localization::format(
+            "shell.azure.signing_in",
+            &[("name", &profile.name)],
+        ));
         cx.notify();
 
         let provider = self.entra_sql_token_provider.clone();
@@ -334,6 +452,11 @@ impl AppView {
             .spawn(async move |async_cx: &mut gpui::AsyncApp| {
                 let outcome = provider.ensure_token_for_scope(&binding, &scope).await;
                 let _ = app.update(async_cx, |app, cx| match outcome {
+                    // Signed in, or not, as someone the connection no
+                    // longer names: neither the token nor the error counts.
+                    _ if edited() => {
+                        then(app, profile, cx);
+                    }
                     crate::azure_sql_token::SqlTokenOutcome::Token {
                         access_token,
                         expires_at: _,
@@ -349,6 +472,7 @@ impl AppView {
                             s.set_runtime_entra_token(enriched.id.0, access_token, cx);
                         });
                         then(app, enriched, cx);
+                        app.end_sign_in_status(before, cx);
                     }
                     crate::azure_sql_token::SqlTokenOutcome::SignInRequired => {
                         app.set_status(
@@ -554,6 +678,24 @@ impl AppView {
                     self.spawn_entra_credential_refresh(dlg, account.as_ref().clone(), cx);
                 }
             }
+            crate::entra_accounts_dialog::EntraAccountsEvent::AddCredentialRequested(request) => {
+                if let Some(dlg) = self.overlays.entra_accounts_dialog.clone() {
+                    self.spawn_entra_credential_add(dlg, request.as_ref().clone(), cx);
+                }
+            }
+            crate::entra_accounts_dialog::EntraAccountsEvent::TenantSignInRequested(tenant) => {
+                if let Some(dlg) = self.overlays.entra_accounts_dialog.clone()
+                    && !dlg.read(cx).is_in_flight()
+                    && self.ensure_room_for_cloud_accounts(
+                        self.entra_accounts_registry.list().len(),
+                        1,
+                        cx,
+                    )
+                {
+                    dlg.update(cx, |dlg, cx| dlg.begin_signin(cx));
+                    self.spawn_entra_signin_for_tenant(dlg, Some(tenant.clone()), cx);
+                }
+            }
             crate::entra_accounts_dialog::EntraAccountsEvent::Removed(cache_ref) => {
                 self.delete_removed_entra_token(cache_ref.clone(), cx);
             }
@@ -675,6 +817,7 @@ impl AppView {
         // The keychain entry is named by the account's ID.
         self.entra_sql_token_provider
             .forget_account(&cache_ref.account);
+        crate::entra_credential_flow::forget_pasted(&cache_ref.account);
         let cache = self.entra_token_cache.clone();
         cx.spawn(async move |this, cx| {
             let Err(error) = cache.delete_all(std::slice::from_ref(&cache_ref)).await else {
@@ -690,6 +833,48 @@ impl AppView {
                 );
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// Checks a sign-in that needs no browser by asking for a real token,
+    /// then saves it as an account.
+    pub(super) fn spawn_entra_credential_add(
+        &mut self,
+        dialog: Entity<crate::entra_accounts_dialog::EntraAccountsDialog>,
+        request: crate::entra_credential_flow::NewCredential,
+        cx: &mut Context<Self>,
+    ) {
+        if dialog.read(cx).is_in_flight() {
+            return;
+        }
+        // Renewing a listed account takes no extra room.
+        let adding = usize::from(request.replaces.is_none());
+        if !self.ensure_room_for_cloud_accounts(
+            self.entra_accounts_registry.list().len(),
+            adding,
+            cx,
+        ) {
+            return;
+        }
+        dialog.update(cx, |dlg, cx| dlg.begin_credential_check(cx));
+        let transport = self.entra_http_transport.clone();
+        let cache = self.entra_token_cache.clone();
+        let registry = self.entra_accounts_registry.clone();
+        let tokens = self.entra_sql_token_provider.clone();
+        let dialog = dialog.downgrade();
+        cx.spawn(async move |this, cx| {
+            let result =
+                crate::entra_credential_flow::add(transport, cache, registry, request).await;
+            if let Ok(outcome) = &result {
+                // A token of the credential this one replaces must not stay.
+                tokens.forget_account(&outcome.profile_id.0);
+            }
+            let _ = dialog.update(cx, |dlg, cx| match &result {
+                Ok(outcome) => dlg.on_signin_success(outcome, cx),
+                Err(error) => dlg.on_signin_error(error.clone(), cx),
+            });
+            let _ = this.update(cx, |_app, cx| cx.notify());
         })
         .detach();
     }
@@ -796,7 +981,13 @@ impl AppView {
         };
         // 40615 is an Azure SQL gateway error; anything else carrying that
         // text is not something an ARM firewall rule can fix.
-        if !profile.is_azure_endpoint() || is_arc_profile(&profile) {
+        // A Fabric SQL database has no ARM server either.
+        let fabric = profile
+            .server
+            .trim()
+            .to_ascii_lowercase()
+            .ends_with(".fabric.microsoft.com");
+        if fabric || !profile.is_azure_endpoint() || is_arc_profile(&profile) {
             return;
         }
         let plan = self.firewall_prompt_plan(&profile);

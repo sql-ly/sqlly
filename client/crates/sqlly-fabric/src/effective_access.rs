@@ -24,8 +24,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::access::{AccessReport, AdminShares, Principal, PrincipalType, WorkspaceRole};
-use crate::export::{csv_field, md_cell};
+use crate::access::{
+    AccessReport, AdminShares, ItemMember, Principal, PrincipalType, WorkspaceRole,
+};
+use crate::export::{csv_field, csv_notice, md_cell};
+use crate::governance::security::reads_items;
 
 /// Workspace-level role assignment input for the simulator.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +113,10 @@ pub struct SqlPermission {
 /// OneLake Data Access Role definition on a lakehouse.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OneLakeRole {
+    /// Workspace of the lakehouse, named as in [`WorkspaceRoleGrant`]: a
+    /// workspace role reaches only its own workspace's lakehouses.
+    #[serde(default)]
+    pub workspace: String,
     pub lakehouse: String,
     pub role_name: String,
     /// Principal IDs (users, groups, or service principals) assigned to this role.
@@ -118,6 +125,75 @@ pub struct OneLakeRole {
     pub paths: Vec<String>,
     /// Effective OneLake action (e.g. `Read`, `ReadWrite`).
     pub permission: String,
+}
+
+/// A OneLake role whose members come from item permissions that were not
+/// read in full, so people may be missing from it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnmatchedRole {
+    pub workspace: String,
+    pub lakehouse: String,
+    pub role_name: String,
+}
+
+impl UnmatchedRole {
+    pub fn label(&self) -> String {
+        format!(
+            "{} / {} / {}",
+            self.workspace, self.lakehouse, self.role_name
+        )
+    }
+}
+
+/// The principals a role takes from an item's permissions, and whether that
+/// is all of them.
+fn members_from_item(report: &AccessReport, rule: &ItemMember) -> (Vec<String>, bool) {
+    // A rule that names no permission cannot be followed.
+    if rule.item_access.is_empty() {
+        return (Vec::new(), false);
+    }
+    let AdminShares::Read { items, .. } = &report.shares else {
+        return (Vec::new(), false);
+    };
+    let Some(source) = items.iter().find(|i| {
+        format!("{}/{}", i.item.workspace_id, i.item.item_id)
+            .eq_ignore_ascii_case(&rule.source_path)
+    }) else {
+        return (Vec::new(), false);
+    };
+    let Some(shares) = source.shares.ready() else {
+        return (Vec::new(), false);
+    };
+    let mut held: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for s in shares {
+        held.entry(s.principal.id.as_str()).or_default().extend(
+            s.permissions
+                .iter()
+                .chain(&s.additional_permissions)
+                .map(String::as_str),
+        );
+    }
+    let roles = report
+        .workspaces
+        .iter()
+        .filter(|w| w.workspace_id == source.item.workspace_id)
+        .filter_map(|w| w.roles.ready())
+        .flatten();
+    for a in roles.filter(|a| reads_items(&a.role)) {
+        held.entry(a.principal.id.as_str())
+            .or_default()
+            .push("Read");
+    }
+    let members = held
+        .into_iter()
+        .filter(|(_, have)| {
+            rule.item_access
+                .iter()
+                .all(|need| have.iter().any(|h| h.eq_ignore_ascii_case(need)))
+        })
+        .map(|(id, _)| id.to_string())
+        .collect();
+    (members, source.shares.is_whole())
 }
 
 /// Complete four-layer input to [`simulate_effective_access`].
@@ -130,6 +206,8 @@ pub struct EffectiveAccessInput {
     pub item_shares: Vec<ItemShareGrant>,
     pub sql_permissions: Vec<SqlPermission>,
     pub onelake_roles: Vec<OneLakeRole>,
+    #[serde(default)]
+    pub unmatched_roles: Vec<UnmatchedRole>,
 }
 
 impl EffectiveAccessInput {
@@ -144,6 +222,7 @@ impl EffectiveAccessInput {
         let mut workspace_roles = Vec::new();
         let mut item_shares = Vec::new();
         let mut onelake_roles = Vec::new();
+        let mut unmatched_roles = Vec::new();
 
         let ws_names: BTreeMap<&str, &str> = report
             .workspaces
@@ -199,6 +278,10 @@ impl EffectiveAccessInput {
         }
 
         for lh in &report.onelake {
+            let workspace = ws_names
+                .get(lh.item.workspace_id.as_str())
+                .copied()
+                .unwrap_or(lh.item.workspace_id.as_str());
             if let Some(roles) = lh.roles.ready() {
                 for role in roles {
                     let permission = if role.actions.is_empty() {
@@ -206,10 +289,29 @@ impl EffectiveAccessInput {
                     } else {
                         role.actions.join(", ")
                     };
+                    let mut members = role.entra_members.clone();
+                    let mut all_matched = true;
+                    for rule in &role.item_members {
+                        let (found, whole) = members_from_item(report, rule);
+                        all_matched &= whole;
+                        for id in found {
+                            if !members.iter().any(|m| m.eq_ignore_ascii_case(&id)) {
+                                members.push(id);
+                            }
+                        }
+                    }
+                    if !all_matched {
+                        unmatched_roles.push(UnmatchedRole {
+                            workspace: workspace.to_string(),
+                            lakehouse: lh.item_name.clone(),
+                            role_name: role.name.clone(),
+                        });
+                    }
                     onelake_roles.push(OneLakeRole {
+                        workspace: workspace.to_string(),
                         lakehouse: lh.item_name.clone(),
                         role_name: role.name.clone(),
-                        members: role.entra_members.clone(),
+                        members,
                         paths: role.paths.clone(),
                         permission,
                     });
@@ -224,6 +326,7 @@ impl EffectiveAccessInput {
             item_shares,
             sql_permissions,
             onelake_roles,
+            unmatched_roles,
         }
     }
 }
@@ -296,6 +399,8 @@ pub struct EffectiveSqlAccess {
 /// Effective OneLake Data Access entry for one principal on one lakehouse.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectiveOneLakeAccess {
+    #[serde(default)]
+    pub workspace: String,
     pub lakehouse: String,
     pub role_name: String,
     pub paths: Vec<String>,
@@ -326,6 +431,27 @@ pub struct EffectiveAccessMatrix {
     pub total_principals_evaluated: usize,
     pub total_bypass_notes: usize,
     pub total_sql_denies: usize,
+    /// Roles that may have more members than shown, whatever the filter.
+    #[serde(default)]
+    pub unmatched_roles: Vec<UnmatchedRole>,
+}
+
+impl EffectiveAccessMatrix {
+    /// English, for the exports.
+    fn unmatched_note(&self) -> Option<String> {
+        if self.unmatched_roles.is_empty() {
+            return None;
+        }
+        let names: Vec<String> = self
+            .unmatched_roles
+            .iter()
+            .map(UnmatchedRole::label)
+            .collect();
+        Some(format!(
+            "These OneLake roles take members from item permissions that were not read in full, so people may be missing: {}",
+            names.join("; ")
+        ))
+    }
 }
 
 /// Simulate effective permissions across all four Fabric permission layers.
@@ -380,10 +506,10 @@ pub fn simulate_effective_access(
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    let all_lakehouses: BTreeSet<&str> = input
+    let all_lakehouses: BTreeSet<(&str, &str)> = input
         .onelake_roles
         .iter()
-        .map(|r| r.lakehouse.as_str())
+        .map(|r| (r.workspace.as_str(), r.lakehouse.as_str()))
         .collect();
 
     let mut evaluated = Vec::new();
@@ -418,6 +544,7 @@ pub fn simulate_effective_access(
         total_principals_evaluated,
         total_bypass_notes,
         total_sql_denies,
+        unmatched_roles: input.unmatched_roles.clone(),
     }
 }
 
@@ -544,7 +671,7 @@ fn evaluate_principal(
     principal: &Principal,
     input: &EffectiveAccessInput,
     principal_index: &BTreeMap<String, Principal>,
-    all_lakehouses: &BTreeSet<&str>,
+    all_lakehouses: &BTreeSet<(&str, &str)>,
 ) -> PrincipalEffectiveAccess {
     let effective_groups = expand_groups(&principal.id, &input.group_memberships, principal_index);
     let identities = identity_provenance(principal, &effective_groups);
@@ -567,7 +694,6 @@ fn evaluate_principal(
 
     let mut workspace_access = Vec::new();
     let mut bypass_notes = Vec::new();
-    let mut any_workspace_bypasses = false;
 
     for (workspace, (effective_role, prov_set)) in ws_roles_map {
         let bypasses = effective_role.bypasses_onelake_roles();
@@ -582,7 +708,6 @@ fn evaluate_principal(
         let provenance: Vec<String> = prov_set.into_iter().collect();
 
         if bypasses {
-            any_workspace_bypasses = true;
             let prov_summary = provenance.join("; ");
             bypass_notes.push(BypassNote {
                 workspace: workspace.clone(),
@@ -689,59 +814,54 @@ fn evaluate_principal(
 
     // 4. OneLake Data Access Roles.
     let mut onelake_access = Vec::new();
-    if any_workspace_bypasses {
-        // Elevated workspace role bypasses OneLake Data Access Roles completely.
-        let bypass_provs: Vec<String> = bypass_notes
+    // An elevated role skips them, but only for its own workspace.
+    for note in &bypass_notes {
+        let provenance = vec![format!(
+            "{} on {} ({})",
+            note.role.api_name(),
+            note.workspace,
+            note.provenance
+        )];
+        let mut lakehouses: Vec<String> = all_lakehouses
             .iter()
-            .map(|b| {
-                format!(
-                    "{} on {} ({})",
-                    b.role.api_name(),
-                    b.workspace,
-                    b.provenance
-                )
-            })
+            .filter(|(workspace, _)| *workspace == note.workspace)
+            .map(|(_, lakehouse)| (*lakehouse).to_string())
             .collect();
-        if all_lakehouses.is_empty() {
+        if lakehouses.is_empty() {
+            lakehouses.push("* (all workspace lakehouses)".to_string());
+        }
+        for lakehouse in lakehouses {
             onelake_access.push(EffectiveOneLakeAccess {
-                lakehouse: "* (all workspace lakehouses)".to_string(),
+                workspace: note.workspace.clone(),
+                lakehouse,
                 role_name: "Workspace Role Bypass".to_string(),
                 paths: vec!["/*".to_string()],
                 permission: "ReadWrite".to_string(),
                 bypassed: true,
-                provenance: bypass_provs,
+                provenance: provenance.clone(),
             });
-        } else {
-            for lh in all_lakehouses {
-                onelake_access.push(EffectiveOneLakeAccess {
-                    lakehouse: (*lh).to_string(),
-                    role_name: "Workspace Role Bypass".to_string(),
-                    paths: vec!["/*".to_string()],
-                    permission: "ReadWrite".to_string(),
-                    bypassed: true,
-                    provenance: bypass_provs.clone(),
-                });
-            }
         }
-    } else {
-        // Viewers / share-only principals are restricted to explicit OneLake Data Access Roles.
-        for role in &input.onelake_roles {
-            let mut matched_provs = BTreeSet::new();
-            for member in &role.members {
-                if let Some(prov) = match_provenance(member, &identities) {
-                    matched_provs.insert(prov);
-                }
-            }
-            if !matched_provs.is_empty() {
-                onelake_access.push(EffectiveOneLakeAccess {
-                    lakehouse: role.lakehouse.clone(),
-                    role_name: role.role_name.clone(),
-                    paths: role.paths.clone(),
-                    permission: role.permission.clone(),
-                    bypassed: false,
-                    provenance: matched_provs.into_iter().collect(),
-                });
-            }
+    }
+    // Everywhere else only the roles the principal is a member of count.
+    for role in &input.onelake_roles {
+        if bypass_notes.iter().any(|n| n.workspace == role.workspace) {
+            continue;
+        }
+        let matched: BTreeSet<String> = role
+            .members
+            .iter()
+            .filter_map(|member| match_provenance(member, &identities))
+            .collect();
+        if !matched.is_empty() {
+            onelake_access.push(EffectiveOneLakeAccess {
+                workspace: role.workspace.clone(),
+                lakehouse: role.lakehouse.clone(),
+                role_name: role.role_name.clone(),
+                paths: role.paths.clone(),
+                permission: role.permission.clone(),
+                bypassed: false,
+                provenance: matched.into_iter().collect(),
+            });
         }
     }
 
@@ -773,6 +893,10 @@ pub fn effective_access_to_markdown(matrix: &EffectiveAccessMatrix) -> String {
         "Evaluated **{}** principals — **{}** OneLake role bypasses, **{}** explicit SQL denies.\n\n",
         matrix.total_principals_evaluated, matrix.total_bypass_notes, matrix.total_sql_denies
     ));
+
+    if let Some(note) = matrix.unmatched_note() {
+        out.push_str(&format!("{}\n\n", md_cell(&note)));
+    }
 
     if matrix.principals.is_empty() {
         out.push_str("No matching principals found.\n");
@@ -876,7 +1000,11 @@ pub fn effective_access_to_markdown(matrix: &EffectiveAccessMatrix) -> String {
 
 /// Export the effective access matrix as flat CSV rows (one row per effective permission).
 pub fn effective_access_to_csv(matrix: &EffectiveAccessMatrix) -> String {
-    let mut out = String::from(
+    let mut out = matrix
+        .unmatched_note()
+        .map(|note| csv_notice(&note))
+        .unwrap_or_default();
+    out.push_str(
         "principal_id,principal_name,principal_type,layer,scope,target,permission,outcome,bypassed,provenance\n",
     );
     for entry in &matrix.principals {
@@ -1055,12 +1183,14 @@ pub fn sample_effective_access_input() -> EffectiveAccessInput {
             },
         ],
         onelake_roles: vec![OneLakeRole {
+            workspace: "Retail-Analytics-Prod".into(),
             lakehouse: "Retail-Gold-Lakehouse".into(),
             role_name: "PublicSalesReader".into(),
             members: vec!["grp-bi-readers".into()],
             paths: vec!["/Tables/fact_sales".into(), "/Tables/dim_store".into()],
             permission: "Read".into(),
         }],
+        unmatched_roles: Vec::new(),
     }
 }
 
@@ -1166,6 +1296,38 @@ mod tests {
     }
 
     #[test]
+    fn an_elevated_role_reaches_only_its_own_workspace() {
+        let mut input = sample_effective_access_input();
+        input.workspace_roles.push(WorkspaceRoleGrant {
+            workspace: "Retail-Dev".into(),
+            principal_id: "user-alice".into(),
+            role: WorkspaceRole::Admin,
+        });
+        input.onelake_roles.push(OneLakeRole {
+            workspace: "Finance".into(),
+            lakehouse: "Payroll".into(),
+            role_name: "PayrollReader".into(),
+            members: vec!["user-someone-else".into()],
+            paths: vec!["/Tables/salaries".into()],
+            permission: "Read".into(),
+        });
+
+        let matrix = simulate_effective_access(&input, Some("Alice"));
+        let access = &matrix.principals[0].onelake_access;
+        let bypassed: Vec<_> = access.iter().filter(|a| a.bypassed).collect();
+        assert_eq!(bypassed.len(), 1);
+        assert_eq!(bypassed[0].workspace, "Retail-Dev");
+        // Still only the role's paths where Alice is a Viewer.
+        let gold = access
+            .iter()
+            .find(|a| a.lakehouse == "Retail-Gold-Lakehouse")
+            .expect("role access");
+        assert!(!gold.bypassed);
+        assert_eq!(gold.role_name, "PublicSalesReader");
+        assert!(!access.iter().any(|a| a.lakehouse == "Payroll"));
+    }
+
+    #[test]
     fn transitive_group_inheritance_and_cycle_safety() {
         let mut input = sample_effective_access_input();
         input.principals.push(Principal {
@@ -1201,6 +1363,82 @@ mod tests {
                 .iter()
                 .any(|p| p.contains("via group \"Platform-Admins\""))
         );
+    }
+
+    #[test]
+    fn role_members_come_from_item_permissions_or_the_role_is_named() {
+        use crate::access::{Fetched, ItemShare, ItemShares};
+
+        let mut report = crate::sample_access::sample_access(Utc::now(), false);
+        let (item, item_name) = report
+            .onelake
+            .iter()
+            .find(|l| {
+                l.roles
+                    .ready()
+                    .is_some_and(|roles| roles.iter().any(|r| !r.item_members.is_empty()))
+            })
+            .map(|l| (l.item.clone(), l.item_name.clone()))
+            .expect("a role with item members");
+        let build = |report: &AccessReport| {
+            EffectiveAccessInput::from_access_report(report, BTreeMap::new(), Vec::new())
+        };
+        let members = |input: &EffectiveAccessInput| {
+            input
+                .onelake_roles
+                .iter()
+                .find(|r| r.role_name == "DefaultReader")
+                .expect("the role")
+                .members
+                .clone()
+        };
+
+        let off = build(&report);
+        assert!(members(&off).is_empty());
+        assert_eq!(off.unmatched_roles.len(), 1);
+        let matrix = simulate_effective_access(&off, Some("nobody at all"));
+        assert!(matrix.principals.is_empty());
+        for text in [
+            effective_access_to_markdown(&matrix),
+            effective_access_to_csv(&matrix),
+            effective_access_to_json(&matrix).expect("json"),
+        ] {
+            assert!(text.contains("DefaultReader"), "{text}");
+        }
+
+        let share = |id: &str, extra: &[&str]| ItemShare {
+            principal: Principal {
+                id: id.into(),
+                display_name: None,
+                principal_type: PrincipalType::User,
+                user_principal_name: None,
+                app_id: None,
+                group_type: None,
+            },
+            permissions: vec!["Read".into()],
+            additional_permissions: extra.iter().map(|p| p.to_string()).collect(),
+        };
+        let mut read = |complete| {
+            report.shares = AdminShares::Read {
+                items: vec![ItemShares {
+                    item: item.clone(),
+                    item_name: item_name.clone(),
+                    item_type: crate::model::ItemType::Lakehouse,
+                    shares: Fetched::Ready {
+                        value: vec![share("reads-all", &["ReadAll"]), share("opens", &[])],
+                        complete,
+                    },
+                }],
+                total_items: 1,
+            };
+            build(&report)
+        };
+        let whole = read(true);
+        assert_eq!(members(&whole), ["reads-all"]);
+        assert!(whole.unmatched_roles.is_empty());
+        let part = read(false);
+        assert_eq!(members(&part), ["reads-all"]);
+        assert_eq!(part.unmatched_roles.len(), 1);
     }
 
     #[test]

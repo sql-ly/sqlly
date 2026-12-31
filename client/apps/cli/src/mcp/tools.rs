@@ -86,7 +86,7 @@ pub struct SchemaContextRequest {
 pub struct ReadonlyQueryRequest {
     pub connection: String,
     pub database: Option<String>,
-    /// A single SELECT (or WITH … SELECT). Anything else is refused without executing.
+    /// A single SELECT (or WITH … SELECT), or one DAX query on a semantic model. Anything else is refused without executing.
     pub sql: String,
     /// Max rows, ≤ 100 (policy may lower it).
     pub limit: Option<usize>,
@@ -194,8 +194,36 @@ pub struct FabricDeltaHistoryRequest {
 pub struct FabricTsqlLintRequest {
     /// T-SQL script or query to lint for Microsoft Fabric compatibility.
     pub sql: String,
-    /// Target Fabric SQL surface: `"warehouse"` (default) or `"sql-endpoint"`.
+    /// Target Fabric SQL surface: `"warehouse"` (default), `"sql-endpoint"`, `"snapshot"` or `"sql-database"`.
     pub mode: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FabricSchemaCompareRequest {
+    /// CREATE statements of the schema you want.
+    pub source_sql: Option<String>,
+    /// CREATE statements of the warehouse to bring up to it.
+    pub target_sql: Option<String>,
+    /// Use the built-in sample for a script that is left out.
+    pub sample: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FabricSchemaDependenciesRequest {
+    /// CREATE statements of tables, views, functions and procedures.
+    pub sql: Option<String>,
+    /// Only relations from or to this object, as `schema.name`.
+    pub object: Option<String>,
+    /// Use the built-in sample when `sql` is left out.
+    pub sample: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FabricSchemaMigrationCheckRequest {
+    /// CREATE statements from SQL Server, Azure SQL or Synapse.
+    pub sql: Option<String>,
+    /// Use the built-in sample when `sql` is left out.
+    pub sample: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -206,10 +234,18 @@ pub struct FabricBpaRequest {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FabricColumnImpactRequest {
-    /// Delta/SQL table name (e.g. `"dbo.orders"` or `"orders"`).
+    /// Table, view or model table: `orders`, `dbo.orders` or `GoldLakehouse.dbo.orders`. A name that fits several is refused with the full names to choose from.
     pub table: String,
-    /// Column name being evaluated for drop or rename (e.g. `"discount_pct"`).
+    /// Column to drop or rename (e.g. `"discount_pct"`).
     pub column: String,
+    /// `"impact"` (default): what depends on the column. `"sources"`: where it comes from.
+    pub direction: Option<String>,
+    /// A Fabric Git folder inside the project folder, read instead of the live service.
+    pub repo: Option<String>,
+    /// Live mode: one workspace, by ID or name. All workspaces when omitted.
+    pub workspace: Option<String>,
+    /// `"json"` (default) or `"markdown"`.
+    pub format: Option<String>,
     /// Use the built-in synthetic Larkspur sample tenant instead of live Fabric APIs.
     pub sample: Option<bool>,
 }
@@ -239,6 +275,8 @@ pub struct FabricScheduleOptimizeRequest {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FabricCapacityMetricsRequest {
     /// Optional JSON-encoded `CapacityMetricsInput` bundle to analyze directly.
+    /// Costs are null unless it has `price`:
+    /// `{"per_cu_hour":0.2,"currency":"USD","region":"westus2"}`.
     pub input_json: Option<String>,
     /// Optional F-SKU override (e.g. `"F32"`, `"F64"`, `"F128"`).
     pub sku: Option<String>,
@@ -771,6 +809,80 @@ impl OpenResultWindowRequest {
             }
         }
     }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct KustoListRequest {
+    /// Connection name or id from list_connections (must be an Azure Data Explorer or Fabric Eventhouse connection).
+    pub connection: String,
+    /// Database to use; the connection's own when omitted. list_databases names them.
+    pub database: Option<String>,
+    /// Keep only names, folders or docstrings that contain this text.
+    pub filter: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct KustoTableRequest {
+    /// Connection name or id from list_connections (must be an Azure Data Explorer or Fabric Eventhouse connection).
+    pub connection: String,
+    /// Database to use; the connection's own when omitted. list_databases names them.
+    pub database: Option<String>,
+    /// Table or materialized view name, exactly as listed.
+    pub table: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct KustoSampleRequest {
+    /// Connection name or id from list_connections (must be an Azure Data Explorer or Fabric Eventhouse connection).
+    pub connection: String,
+    /// Database to use; the connection's own when omitted. list_databases names them.
+    pub database: Option<String>,
+    /// Table or materialized view name, exactly as listed.
+    pub table: String,
+    /// Rows to return (1..=20, default 5; policy may lower it).
+    pub rows: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct KustoQueryRequest {
+    /// Connection name or id from list_connections (must be an Azure Data Explorer or Fabric Eventhouse connection).
+    pub connection: String,
+    /// Database to use; the connection's own when omitted. list_databases names them.
+    pub database: Option<String>,
+    /// One KQL query, with the let statements it needs.
+    pub kql: String,
+    /// Max rows to return (policy may lower it).
+    pub max_rows: Option<usize>,
+    /// Seconds before the query is cancelled (1..=300, default 60).
+    pub timeout_seconds: Option<u64>,
+    /// Return only the query's cost figures, not its rows. The query still runs.
+    pub statistics_only: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct KustoKqlRequest {
+    /// Connection name or id from list_connections (must be an Azure Data Explorer or Fabric Eventhouse connection).
+    pub connection: String,
+    /// Database to use; the connection's own when omitted. list_databases names them.
+    pub database: Option<String>,
+    /// One KQL query, with the let statements it needs.
+    pub kql: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct KustoLintRequest {
+    /// Connection name or id whose schema to check against; names are not checked when omitted.
+    pub connection: Option<String>,
+    /// Database to use; the connection's own when omitted. list_databases names them.
+    pub database: Option<String>,
+    /// KQL to check.
+    pub kql: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct KustoFormatRequest {
+    /// KQL query to format.
+    pub kql: String,
 }
 
 #[cfg(test)]

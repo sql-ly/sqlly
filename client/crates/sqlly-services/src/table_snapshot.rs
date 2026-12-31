@@ -1871,6 +1871,7 @@ async fn load_comments(
         // One catalog request answers both, as (schema, table, column,
         // comment) with an empty column for the table's own.
         MetadataDialect::Snowflake
+        | MetadataDialect::SemanticModel
         | MetadataDialect::BigQuery
         | MetadataDialect::Databricks
         | MetadataDialect::Redshift => {

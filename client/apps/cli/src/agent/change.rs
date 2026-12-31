@@ -532,6 +532,7 @@ fn profile_for_run(
         .map_err(CliError::io)?
         .unwrap_or_default();
     let rules = view.effective_rules(&profile);
+    super::connections::refuse_unknown_group(&store, &profile)?;
     if rules.production || is_production(&store, &profile) {
         return Err(CliError::policy(
             "writes are refused on production connections from the CLI, approved or not",

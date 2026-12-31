@@ -158,10 +158,11 @@ impl AiRunInputs {
             .iter()
             .map(|cell| format!("{}\n", cell.source))
             .collect();
-        // KQL reads every column of its tables without a `*` that says so.
+        // KQL and DAX read every column of their tables without a `*` that
+        // says so.
         if connections
             .values()
-            .any(|facts| facts.engine.is_none_or(|own| own.is_kql()))
+            .any(|facts| facts.engine.is_none_or(|own| own.is_kql() || own.is_dax()))
         {
             reads.push('*');
         }

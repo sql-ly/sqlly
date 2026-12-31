@@ -27,6 +27,7 @@ use super::state::{DriftTarget, Failure, Load, Mode};
 use super::{FabricStudioEvent, FabricStudioView, s};
 use crate::localization::{format as tf, text as t};
 use crate::theme::Theme;
+use sqlly_fabric::devops::may_have_been_applied;
 use sqlly_fabric::endpoint::EndpointLookup;
 use sqlly_fabric::refresh::{RefreshOutcome, SyncStatus};
 use sqlly_fabric::rest::ApiError;
@@ -103,6 +104,10 @@ fn refresh_failure_text(f: &Failure) -> String {
         Failure::Api(e) if e.code().is_some_and(|c| c.contains("LockConflict")) => {
             t("fabric_studio.drift_refresh.busy")
         }
+        Failure::Api(e) if may_have_been_applied(e) => tf(
+            "fabric_studio.drift_refresh.unclear",
+            &[("message", super::api_error_line(e).as_str())],
+        ),
         other => super::endpoint::failure_text(other, sqlly_fabric::endpoint::EndpointKind::Sql),
     }
 }
@@ -370,8 +375,11 @@ impl FabricStudioView {
         cx: &mut Context<Self>,
     ) {
         let workspace_id = lakehouse.workspace_id.clone();
-        self.with_token(
+        let change = self.sent_change(Some(&workspace_id), self.item_name(&lakehouse));
+        self.send_change(
+            sqlly_fabric::rest::FABRIC_SCOPE,
             super::Op::Plain,
+            change,
             cx,
             async move |live, _progress| {
                 let client = live.client();
@@ -380,6 +388,22 @@ impl FabricStudioView {
                 client
                     .refresh_sql_endpoint_metadata(&workspace_id, &endpoint_id, &[])
                     .await
+            },
+            |result| match result {
+                Ok(Ok(outcome)) => {
+                    let failed = outcome.counts().is_some_and(|(_, failed, _)| failed > 0);
+                    let tone = if failed {
+                        super::Severity::Warning
+                    } else {
+                        super::Severity::Info
+                    };
+                    (tone, refresh_summary(outcome))
+                }
+                Ok(Err(e)) => (
+                    super::Severity::Error,
+                    refresh_failure_text(&Failure::Api(e.clone())),
+                ),
+                Err(f) => (super::Severity::Error, refresh_failure_text(f)),
             },
             move |this, result, cx| {
                 let result = match result {

@@ -1,6 +1,6 @@
 use crate::agent::CliError;
 use serde::Deserialize;
-use sqlly_core::{AuthenticationType, ConnectionEnvironment, ConnectionProfile, DatabaseType};
+use sqlly_core::{AuthenticationType, ConnectionProfile, DatabaseType, groups_named};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Deserialize)]
@@ -17,6 +17,9 @@ pub struct StoreFile {
     pub projects: Vec<GroupRow>,
     #[serde(default)]
     pub tunnel_profiles: Vec<sqlly_core::TunnelProfile>,
+    /// Set by the app once every client and project in use has an entry.
+    #[serde(default)]
+    pub groups_checked: bool,
 }
 
 impl StoreFile {
@@ -66,6 +69,7 @@ pub fn ensure_direct_writes(
     store: &StoreFile,
     profile: &ConnectionProfile,
 ) -> Result<(), CliError> {
+    refuse_unknown_group(store, profile)?;
     if inherits_select_only(store, profile) {
         return Err(CliError::policy(
             format!("refused: {INHERITED_SELECT_ONLY}"),
@@ -120,6 +124,14 @@ pub fn load_store(path: &Path) -> Result<StoreFile, CliError> {
     }
     for profile in provisioning.profiles() {
         if !store.profiles.iter().any(|p| p.id == profile.id) {
+            let names = names_without_entry(&store, &profile);
+            if !names.is_empty() {
+                eprintln!(
+                    "warning: provisioned connection {}: no client or project \"{}\", so it has no rules from there",
+                    profile.name,
+                    names.join("\", \"")
+                );
+            }
             store.profiles.push(profile);
         }
     }
@@ -129,10 +141,14 @@ pub fn load_store(path: &Path) -> Result<StoreFile, CliError> {
 
 fn load_saved_store(path: &Path) -> Result<StoreFile, CliError> {
     match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|err| {
-            CliError::io(format!("failed to parse connections file: {err}"))
-                .with_hint("open the app once to create the store")
-        }),
+        Ok(text) => {
+            let mut store: StoreFile = serde_json::from_str(&text).map_err(|err| {
+                CliError::io(format!("failed to parse connections file: {err}"))
+                    .with_hint("open the app once to create the store")
+            })?;
+            store.groups_checked |= sqlly_core::groups_checked_file(path).exists();
+            Ok(store)
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(StoreFile {
             tunnel_profiles: Vec::new(),
             version: 1,
@@ -140,6 +156,7 @@ fn load_saved_store(path: &Path) -> Result<StoreFile, CliError> {
             environments: Vec::new(),
             clients: Vec::new(),
             projects: Vec::new(),
+            groups_checked: true,
         }),
         Err(err) => Err(CliError::io(err.to_string())),
     }
@@ -147,7 +164,8 @@ fn load_saved_store(path: &Path) -> Result<StoreFile, CliError> {
 
 /// The connection a command opens. One that goes through a relay is refused:
 /// the relay session lives in the app, and opened from here the address would
-/// be another server, or another file.
+/// be another server, or another file. Warns once on stderr when using
+/// it sends a password anyone on the network can read.
 pub fn resolve_connection(
     store: &StoreFile,
     name_or_id: &str,
@@ -159,6 +177,17 @@ pub fn resolve_connection(
             profile.name
         ))
         .with_hint("open it in the app, or choose a connection that is direct or uses a tunnel"));
+    }
+    static WARNED: std::sync::Mutex<Vec<uuid::Uuid>> = std::sync::Mutex::new(Vec::new());
+    if profile.sends_readable_password()
+        && let Ok(mut warned) = WARNED.lock()
+        && !warned.contains(&profile.id.0)
+    {
+        warned.push(profile.id.0);
+        eprintln!(
+            "warning: the address of '{}' is not encrypted (http://). Your password and the results can be read on the network. Use https if the server offers it",
+            profile.name
+        );
     }
     Ok(profile)
 }
@@ -207,61 +236,20 @@ pub fn find_connection(store: &StoreFile, name_or_id: &str) -> Result<Connection
     }
 }
 
-/// Returns true when the profile targets a production environment.
-///
-/// Replace with `sqlly_intel::query::safety::production::ProductionGuard` once plan 149 lands.
+/// Whether a connection is production, by its environment or by what it
+/// inherits.
 pub fn is_production(store: &StoreFile, profile: &ConnectionProfile) -> bool {
-    if profile.environment == ConnectionEnvironment::Production {
-        return true;
-    }
-
-    store.environments.iter().any(|env| {
-        env.name.eq_ignore_ascii_case("production")
-            && env
-                .safety
-                .get("is_production")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-    })
+    inherited_safety(store, profile).0
 }
 
 /// Whether a connection is production, and whether it only allows SELECT,
-/// counting what its client, project and environment hand down. Never looser
-/// than [`is_production`].
+/// counting what its client, project and environment hand down.
 pub fn inherited_safety(store: &StoreFile, profile: &ConnectionProfile) -> (bool, bool) {
-    let flag = |safety: &serde_json::Value, name: &str| {
-        safety
-            .get(name)
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
-    };
-    let of_group = |rows: &[GroupRow], name: &Option<String>| {
-        let name = name.as_deref().map(str::trim).unwrap_or_default();
-        rows.iter()
-            .filter(|row| !name.is_empty() && row.name.eq_ignore_ascii_case(name))
-            .fold((false, false), |(production, select_only), row| {
-                (
-                    production || flag(&row.safety, "is_production"),
-                    select_only || flag(&row.safety, "only_allow_select"),
-                )
-            })
-    };
-    let client = of_group(&store.clients, &profile.client);
-    let project = of_group(&store.projects, &profile.project);
-    let environment = profile
-        .environment
-        .find_entity(&store.environments, |row| &row.name)
-        .map(|row| {
-            (
-                flag(&row.safety, "is_production"),
-                flag(&row.safety, "only_allow_select"),
-            )
-        })
-        .unwrap_or_default();
-    let handed_down = client.0 || project.0 || environment.0;
+    let handed_down =
+        inherits(store, profile, "is_production") || unknown_group_reason(store, profile).is_some();
     (
-        is_production(store, profile) || profile.production_override.unwrap_or(handed_down),
-        profile.block_all_but_select || client.1 || project.1 || environment.1,
+        profile.counts_as_production(handed_down),
+        profile.block_all_but_select || inherits_select_only(store, profile),
     )
 }
 
@@ -277,9 +265,47 @@ pub fn inherited_approved_changes(store: &StoreFile, profile: &ConnectionProfile
     profile.require_approved_changes || inherits(store, profile, "require_approved_changes")
 }
 
-/// Whether a group the connection belongs to allows SELECT only.
+/// Whether a group the connection belongs to allows SELECT only, or is not
+/// known.
 pub fn inherits_select_only(store: &StoreFile, profile: &ConnectionProfile) -> bool {
-    inherits(store, profile, "only_allow_select")
+    inherits(store, profile, "only_allow_select") || unknown_group_reason(store, profile).is_some()
+}
+
+fn names_without_entry(store: &StoreFile, profile: &ConnectionProfile) -> Vec<String> {
+    sqlly_core::names_without_entry(
+        profile,
+        &store.clients,
+        |row| &row.name,
+        &store.projects,
+        |row| &row.name,
+    )
+}
+
+/// Why the connection allows SELECT only if its client or project has no
+/// entry. Not before the app has given one to all that had none.
+fn unknown_group_reason(store: &StoreFile, profile: &ConnectionProfile) -> Option<String> {
+    if !store.groups_checked || profile.provenance.is_managed() {
+        return None;
+    }
+    let names = names_without_entry(store, profile);
+    (!names.is_empty()).then(|| sqlly_core::no_entry_reason(&names))
+}
+
+/// Refuses a connection whose client or project has no entry, and says how to
+/// go on. Asked before [`is_production`], which such a connection counts as.
+pub fn refuse_unknown_group(
+    store: &StoreFile,
+    profile: &ConnectionProfile,
+) -> Result<(), CliError> {
+    match unknown_group_reason(store, profile) {
+        Some(reason) => Err(CliError::policy(format!("refused: {reason}"), None)),
+        None => Ok(()),
+    }
+}
+
+/// Why SELECT only is handed down to the connection.
+pub fn select_only_reason(store: &StoreFile, profile: &ConnectionProfile) -> String {
+    unknown_group_reason(store, profile).unwrap_or_else(|| INHERITED_SELECT_ONLY.into())
 }
 
 /// Puts an inherited "SELECT only" on the copy of a connection that runs
@@ -307,16 +333,17 @@ fn inherits(store: &StoreFile, profile: &ConnectionProfile, rule: &str) -> bool 
             .unwrap_or(false)
     };
     let group = |rows: &[GroupRow], name: &Option<String>| {
-        let name = name.as_deref().map(str::trim).unwrap_or_default();
-        rows.iter()
-            .any(|row| !name.is_empty() && row.name.eq_ignore_ascii_case(name) && flag(&row.safety))
+        groups_named(rows, name.as_deref(), |row| &row.name)
+            .iter()
+            .any(|row| flag(&row.safety))
     };
     group(&store.clients, &profile.client)
         || group(&store.projects, &profile.project)
         || profile
             .environment
-            .find_entity(&store.environments, |row| &row.name)
-            .is_some_and(|row| flag(&row.safety))
+            .find_entities(&store.environments, |row| &row.name)
+            .iter()
+            .any(|row| flag(&row.safety))
 }
 
 pub fn summary(profile: &ConnectionProfile) -> serde_json::Value {
@@ -409,7 +436,7 @@ impl CliErrorHint for CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlly_core::{SecretProvider, SecretRef};
+    use sqlly_core::{ConnectionEnvironment, SecretProvider, SecretRef};
 
     fn sample_profile(name: &str, env: ConnectionEnvironment) -> ConnectionProfile {
         let mut profile = ConnectionProfile::sql_login(
@@ -438,6 +465,7 @@ mod tests {
         let mut store = StoreFile {
             tunnel_profiles: Vec::new(),
             version: 1,
+            groups_checked: false,
             profiles: vec![profile.clone()],
             environments: vec![],
             clients: vec![group("fabrikam", serde_json::json!({}))],
@@ -452,8 +480,10 @@ mod tests {
         assert_eq!(inherited_safety(&store, &profile), (true, true));
         profile.production_override = Some(false);
         assert_eq!(inherited_safety(&store, &profile), (false, true));
-        // The profile itself still counts, whatever the override says.
+        // What a person set on the connection counts everywhere.
         profile.environment = ConnectionEnvironment::Production;
+        assert_eq!(inherited_safety(&store, &profile), (false, true));
+        profile.production_override = None;
         assert_eq!(inherited_safety(&store, &profile), (true, true));
     }
 
@@ -464,6 +494,7 @@ mod tests {
         let store = StoreFile {
             tunnel_profiles: Vec::new(),
             version: 1,
+            groups_checked: false,
             profiles: vec![profile],
             environments: vec![],
             clients: Vec::new(),
@@ -474,6 +505,66 @@ mod tests {
             "dev"
         );
         assert_eq!(resolve_connection(&store, "dev").unwrap().id.0, id);
+    }
+
+    #[test]
+    fn a_name_without_an_entry_allows_select_only_once_all_were_given_one() {
+        let plain = sample_profile("dev", ConnectionEnvironment::Dev);
+        let mut profile = plain.clone();
+        profile.client = Some("Acme".into());
+        let store = |text: &str| serde_json::from_str::<StoreFile>(text).unwrap();
+        let before = store(r#"{"version": 4}"#);
+        assert!(ensure_direct_writes(&before, &profile).is_ok());
+
+        let mut after = store(r#"{"version": 4, "groups_checked": true}"#);
+        assert!(ensure_direct_writes(&after, &plain).is_ok());
+        assert_eq!(inherited_safety(&after, &plain), (false, false));
+        let refusal = ensure_direct_writes(&after, &profile).unwrap_err();
+        assert!(refusal.body.message.contains("\"Acme\""));
+        assert_eq!(inherited_safety(&after, &profile), (true, true));
+        let mut run = profile.clone();
+        carry_select_only(&after, &mut run);
+        assert!(run.block_all_but_select);
+
+        let mut managed = profile.clone();
+        managed.provenance = sqlly_core::ConnectionProvenance::Provisioned;
+        assert!(ensure_direct_writes(&after, &managed).is_ok());
+        after.clients.push(GroupRow {
+            name: "ACME".into(),
+            safety: serde_json::Value::Null,
+        });
+        assert!(ensure_direct_writes(&after, &profile).is_ok());
+    }
+
+    #[test]
+    fn groups_of_the_same_name_all_count() {
+        let mut profile = sample_profile("dev", ConnectionEnvironment::Dev);
+        profile.client = Some("Billing".into());
+        let row = |name: &str, on: bool| EnvironmentRow {
+            id: uuid::Uuid::new_v4(),
+            name: name.into(),
+            safety: serde_json::json!({"only_allow_select": on}),
+        };
+        let mut store = StoreFile {
+            tunnel_profiles: Vec::new(),
+            version: 1,
+            groups_checked: false,
+            profiles: Vec::new(),
+            environments: vec![row("Dev", false), row("DEV", true)],
+            clients: Vec::new(),
+            projects: Vec::new(),
+        };
+        assert!(inherits_select_only(&store, &profile));
+        assert_eq!(inherited_safety(&store, &profile), (false, true));
+
+        store.environments.pop();
+        assert!(!inherits_select_only(&store, &profile));
+        store.clients = vec![GroupRow {
+            name: " billing ".into(),
+            safety: serde_json::json!({"only_allow_select": true}),
+        }];
+        assert!(inherits_select_only(&store, &profile));
+        assert_eq!(inherited_safety(&store, &profile), (false, true));
     }
 
     #[test]
@@ -490,6 +581,7 @@ mod tests {
             in_project.project = Some("Billing".into());
             let mut store = StoreFile {
                 version: 1,
+                groups_checked: false,
                 profiles: vec![
                     in_client,
                     in_project,
@@ -526,6 +618,7 @@ mod tests {
         let store = StoreFile {
             tunnel_profiles: Vec::new(),
             version: 1,
+            groups_checked: false,
             profiles: vec![
                 sample_profile("Dev", ConnectionEnvironment::Dev),
                 sample_profile("dev", ConnectionEnvironment::Test),
@@ -562,6 +655,7 @@ mod tests {
         let store = StoreFile {
             tunnel_profiles: Vec::new(),
             version: 1,
+            groups_checked: false,
             profiles: vec![sample_profile("prod", ConnectionEnvironment::Production)],
             environments: vec![],
             clients: Vec::new(),
@@ -570,20 +664,75 @@ mod tests {
         assert!(is_production(&store, &store.profiles[0]));
     }
 
+    /// The app answers the same cases in its `group_tests`.
     #[test]
-    fn production_environment_name_fallback() {
-        let store = StoreFile {
+    fn production_is_decided_as_in_the_app() {
+        let table =
+            include_str!("../../../../crates/sqlly-core/tests/fixtures/production_cases.json");
+        let mut table: serde_json::Value = serde_json::from_str(table).unwrap();
+        let mut store: StoreFile = serde_json::from_value(table["store"].take()).unwrap();
+        for case in table["cases"].as_array().unwrap() {
+            let name = case["connection"].as_str().unwrap();
+            let profile = find_connection(&store, name).unwrap();
+            let production = is_production(&store, &profile);
+            assert_eq!(production, case["production"].as_bool().unwrap(), "{name}");
+        }
+        // Before the app has given every name an entry, an unknown one says
+        // nothing.
+        store.groups_checked = false;
+        for name in ["unknown client", "unknown project"] {
+            let profile = find_connection(&store, name).unwrap();
+            assert!(!is_production(&store, &profile), "{name}");
+        }
+    }
+
+    /// The entry for production says nothing about the other environments.
+    #[test]
+    fn only_what_a_connection_belongs_to_makes_it_production() {
+        let production = serde_json::json!({ "is_production": true });
+        let mut store = StoreFile {
             tunnel_profiles: Vec::new(),
             version: 1,
-            profiles: vec![sample_profile("dev", ConnectionEnvironment::Dev)],
+            groups_checked: false,
+            profiles: Vec::new(),
             environments: vec![EnvironmentRow {
                 id: uuid::Uuid::new_v4(),
                 name: "Production".to_string(),
-                safety: serde_json::json!({ "is_production": true }),
+                safety: production.clone(),
             }],
-            clients: Vec::new(),
+            clients: vec![GroupRow {
+                name: "Acme".into(),
+                safety: production.clone(),
+            }],
             projects: Vec::new(),
         };
-        assert!(is_production(&store, &store.profiles[0]));
+        let mut profile = sample_profile("dev", ConnectionEnvironment::Dev);
+        assert!(!is_production(&store, &profile));
+
+        profile.client = Some("Acme".into());
+        assert!(is_production(&store, &profile));
+        profile.client = None;
+        store.environments[0].name = "Dev".into();
+        assert!(is_production(&store, &profile));
+    }
+
+    #[test]
+    fn only_a_login_over_plain_http_elsewhere_is_readable() {
+        let readable = |server: &str, user: &str| {
+            let mut profile = ConnectionProfile::sql_login(
+                "m",
+                server,
+                user,
+                sqlly_core::SecretRef::empty_in_memory(),
+            );
+            profile.database_type = sqlly_core::DatabaseType::AnalysisServices;
+            profile.sends_readable_password()
+        };
+        assert!(readable("http://bi.example/olap/msmdpump.dll", "ann"));
+        assert!(!readable("http://bi.example/olap/msmdpump.dll", ""));
+        assert!(!readable("https://bi.example/olap/msmdpump.dll", "ann"));
+        assert!(!readable("http://127.0.0.2:80/olap/msmdpump.dll", "ann"));
+        assert!(!readable("http://[::1]/olap/msmdpump.dll", "ann"));
+        assert!(!readable("http://localhost/olap/msmdpump.dll", "ann"));
     }
 }

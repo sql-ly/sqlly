@@ -34,6 +34,12 @@ pub enum DeepLink {
     /// `sqlly://connection/new?url=<urlencoded dsn>` — opens the connection editor pre-filled.
     /// Boxed: the parsed URL dwarfs the other variants (clippy::large_enum_variant).
     NewConnection { parsed: Box<ParsedConnectionUrl> },
+    /// `sqlly://fabric?workspace=<id>[&item=<id>]` — opens Fabric Studio on a
+    /// workspace or item. IDs only: opening it never signs in or connects.
+    Fabric {
+        workspace: String,
+        item: Option<String>,
+    },
     /// A raw connection URL (`mysql://user:pw@host/db`, see
     /// [`crate::connect_url`]): connect to the saved connection it names, or
     /// to an unsaved one built from it. Debug output never shows the
@@ -59,6 +65,8 @@ pub enum DeepLinkError {
     TooLong(&'static str),
     #[error("`{0}` contains control characters")]
     ControlCharacters(&'static str),
+    #[error("`{0}` is not an ID")]
+    NotAnId(&'static str),
     #[error("connection string: {0}")]
     ConnectionUrl(String),
     #[error("not a SQLite or DuckDB database file")]
@@ -95,6 +103,10 @@ impl DeepLinkError {
                 self.to_string(),
             )
             .with_arg("parameter_name", *parameter),
+            Self::NotAnId(parameter) => {
+                DisplayMessage::new("services.deep_link.errors.not_an_id", self.to_string())
+                    .with_arg("parameter_name", *parameter)
+            }
             Self::ConnectionUrl(detail) => {
                 DisplayMessage::new("services.deep_link.errors.connection_url", self.to_string())
                     .with_arg("detail", detail)
@@ -248,6 +260,18 @@ pub fn describe_message(link: &DeepLink) -> crate::DisplayMessage {
             parsed.engine.display_name(),
             String::new(),
         ),
+        DeepLink::Fabric { item, .. } => (
+            if item.is_some() {
+                "open_fabric_item"
+            } else {
+                "open_fabric_workspace"
+            },
+            "",
+            None,
+            None,
+            "",
+            String::new(),
+        ),
         DeepLink::ConnectUrl { parsed } => (
             "connect_url",
             "",
@@ -286,6 +310,8 @@ pub fn describe_message(link: &DeepLink) -> crate::DisplayMessage {
             "open_query_database" => "services.deep_link.open_query_database",
             "new_connection" => "services.deep_link.new_connection",
             "connect_url" => "services.deep_link.connect_url",
+            "open_fabric_item" => "services.deep_link.open_fabric_item",
+            "open_fabric_workspace" => "services.deep_link.open_fabric_workspace",
             "open_database_file" => "services.deep_link.open_database_file",
             "open_database_engine" => "services.deep_link.open_database_engine",
             _ => unreachable!(),
@@ -356,6 +382,14 @@ fn describe_fallback(link: &DeepLink) -> String {
             "Open the connection editor with a new {} connection",
             parsed.engine.display_name()
         ),
+        DeepLink::Fabric { item: Some(_), .. } => {
+            "Open an item in Fabric Studio. SQLLY does not sign in or connect until you ask it to."
+                .to_string()
+        }
+        DeepLink::Fabric { item: None, .. } => {
+            "Open a workspace in Fabric Studio. SQLLY does not sign in or connect until you ask it to."
+                .to_string()
+        }
         DeepLink::ConnectUrl { parsed } => format!(
             "Connect to the {} server {}",
             parsed.engine.display_name(),
@@ -426,6 +460,7 @@ fn parse_sqlly_url(input: &str) -> Result<DeepLink, DeepLinkError> {
         "open" => parse_open(query),
         "query" => parse_query(query),
         "connection/new" => parse_new_connection(query),
+        "fabric" => parse_fabric(query),
         other => Err(DeepLinkError::UnknownAction(other.to_string())),
     }
 }
@@ -451,6 +486,22 @@ fn parse_query(query: Option<&str>) -> Result<DeepLink, DeepLinkError> {
         connection,
         database,
         sql,
+    })
+}
+
+fn parse_fabric(query: Option<&str>) -> Result<DeepLink, DeepLinkError> {
+    let params = parse_params(query, &["workspace", "item"])?;
+    let id = |value: &String, field: &'static str| {
+        uuid::Uuid::parse_str(value)
+            .map(|id| id.to_string())
+            .map_err(|_| DeepLinkError::NotAnId(field))
+    };
+    let workspace = params
+        .get("workspace")
+        .ok_or(DeepLinkError::Missing("workspace"))?;
+    Ok(DeepLink::Fabric {
+        workspace: id(workspace, "workspace")?,
+        item: params.get("item").map(|v| id(v, "item")).transpose()?,
     })
 }
 
@@ -538,6 +589,36 @@ fn required_sql(value: Option<&String>) -> Result<String, DeepLinkError> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn fabric_links_take_ids_and_nothing_else() {
+        const WS: &str = "cfafbeb1-8037-4d0c-896e-a46fb27ff227";
+        const ITEM: &str = "5b218778-e7a5-4d73-8187-f10824047715";
+        let link = parse_deep_link(&format!("sqlly://fabric?workspace={WS}&item={ITEM}")).unwrap();
+        assert_eq!(
+            link,
+            DeepLink::Fabric {
+                workspace: WS.into(),
+                item: Some(ITEM.into())
+            }
+        );
+        assert!(describe(&link).contains("does not sign in or connect"));
+        assert!(parse_deep_link(&format!("sqlly://fabric?workspace={WS}")).is_ok());
+        assert_eq!(
+            parse_deep_link("sqlly://fabric"),
+            Err(DeepLinkError::Missing("workspace"))
+        );
+        assert_eq!(
+            parse_deep_link("sqlly://fabric?workspace=../../x"),
+            Err(DeepLinkError::NotAnId("workspace"))
+        );
+        for extra in ["sql=select%201", "token=x"] {
+            assert!(matches!(
+                parse_deep_link(&format!("sqlly://fabric?workspace={WS}&{extra}")),
+                Err(DeepLinkError::UnknownParameter(_))
+            ));
+        }
+    }
+
     /// Gridex #18: a raw connection URL as a startup argument is a link.
     #[test]
     fn raw_connection_urls_parse_into_connect_links() {
@@ -581,6 +662,15 @@ mod tests {
 
     #[test]
     fn raw_connection_url_errors_are_typed() {
+        let model = "Data Source=https://bi.example/olap/msmdpump.dll;CustomData=x";
+        let link = format!(
+            "sqlly://connection/new?url={}",
+            percent_encoding::utf8_percent_encode(model, percent_encoding::NON_ALPHANUMERIC)
+        );
+        match parse_deep_link(&link) {
+            Err(DeepLinkError::ConnectionUrl(why)) => assert!(why.contains("CustomData="), "{why}"),
+            other => panic!("{other:?}"),
+        }
         assert!(matches!(
             parse_deep_link("mysql://h:notaport/db"),
             Err(DeepLinkError::ConnectionUrl(_))

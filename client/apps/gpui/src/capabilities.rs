@@ -206,9 +206,20 @@ pub fn command_capability(id: &str, db: Option<DatabaseType>) -> Option<Capabili
     let capability = match plan_command_kind(id) {
         Some(kind) => db.map(|db| plan(db, kind)),
         None if id == "graph.openStudio" => db.map(crate::graph::studio::availability),
+        None if id == "tools.modelExplorer" => db.map(|db| {
+            if db.is_dax() {
+                Capability::Available
+            } else {
+                Capability::Unavailable("semantic_model.explorer.needs_connection")
+            }
+        }),
         None if CONNECTION_GATED_COMMANDS.contains(&id) => db.map(|db| {
-            if db.is_lance() {
+            if db.is_dax() {
+                Capability::Unavailable("semantic_model.reason.sql_tool")
+            } else if db.is_lance() {
                 Capability::Unavailable("lance.metadata.unsupported")
+            } else if db == DatabaseType::Kusto && id == "tools.searchDatabaseValue" {
+                Capability::Unavailable("explorer.capabilities.reason_value_search_kusto")
             } else if crate::engine_form::is_warehouse(db) && id == "tools.searchDatabaseValue" {
                 Capability::Unavailable("warehouse.reason.value_search")
             } else if crate::engine_form::is_warehouse(db) && id == "tools.exportDatabaseSql" {
@@ -221,6 +232,7 @@ pub fn command_capability(id: &str, db: Option<DatabaseType>) -> Option<Capabili
     };
     let is_gated = plan_command_kind(id).is_some()
         || id == "graph.openStudio"
+        || id == "tools.modelExplorer"
         || CONNECTION_GATED_COMMANDS.contains(&id)
         || AdminTool::from_command_id(id).is_some();
     is_gated.then(|| {
@@ -291,6 +303,9 @@ pub fn row_editing(db: DatabaseType) -> Capability {
         }
         ConnectionKind::KustoHttp => {
             Capability::Unavailable("explorer.capabilities.reason_row_editing_kusto")
+        }
+        ConnectionKind::AnalysisServicesHttp => {
+            Capability::Unavailable("semantic_model.reason.row_editing")
         }
         _ if crate::engine_form::is_warehouse(db) => {
             Capability::Unavailable("warehouse.reason.row_editing")
@@ -1256,6 +1271,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_value_search_writes_sql_so_kusto_points_to_its_own() {
+        let reason =
+            command_unavailable_reason("tools.searchDatabaseValue", Some(DatabaseType::Kusto));
+        assert!(reason.unwrap().contains("search \"text\""));
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn only_redshift_can_be_tunnelled() {
@@ -1824,7 +1846,9 @@ mod tests {
                 }
                 // Azure Data Explorer: no plan, index, disk or activity
                 // tooling for KQL yet.
-                DatabaseType::Kusto => (None, None, None, None, ProcToolDialect::TSql),
+                DatabaseType::Kusto | DatabaseType::AnalysisServices => {
+                    (None, None, None, None, ProcToolDialect::TSql)
+                }
                 // Cloud warehouses have dedicated plan dialects; no admin
                 // tool dialects (index/disk/activity) are ported yet.
                 DatabaseType::Snowflake => (
@@ -2314,6 +2338,24 @@ mod tests {
                 plan_unavailable_reason(db, PlanKind::Actual)
             );
         }
+    }
+
+    #[test]
+    fn semantic_models_get_the_model_explorer_instead_of_sql_tools() {
+        let model = Some(DatabaseType::AnalysisServices);
+        for command in CONNECTION_GATED_COMMANDS {
+            assert_eq!(
+                command_capability(command, model),
+                Some(Capability::Unavailable("semantic_model.reason.sql_tool")),
+                "{command}"
+            );
+        }
+        let proof = command_capability("tools.migrationCheck", model).unwrap();
+        assert!(!proof.is_available());
+        let explorer = |db| command_capability("tools.modelExplorer", db).unwrap();
+        assert!(explorer(model).is_available());
+        assert!(!explorer(Some(DatabaseType::SqlServer)).is_available());
+        assert!(!explorer(None).is_available());
     }
 
     #[test]

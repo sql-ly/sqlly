@@ -195,6 +195,7 @@ impl GraphSchemaDiagramView {
             title: title.clone(),
             legend: crate::localization::text("graph.schema_diagram.legend"),
             empty_text: crate::localization::text("graph.schema_diagram.empty"),
+            objects: false,
         };
         let er = to_er_graph(&schema);
         let diagram = cx.new(|cx| ErDiagramView::new_embedded(context, embedded, er, window, cx));

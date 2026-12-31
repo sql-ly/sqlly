@@ -45,6 +45,9 @@ pub enum MetadataDialect {
     /// Azure Data Explorer / Fabric KQL: `.show` management commands and
     /// `getschema` (see [`crate::metadata::kusto_dialect`]).
     Kusto,
+    /// Power BI / Analysis Services: requests the driver answers from the
+    /// model's definition (see [`crate::semantic_model`]).
+    SemanticModel,
     /// Snowflake `SHOW` requests the driver answers.
     Snowflake,
     /// BigQuery REST catalog requests the driver answers.
@@ -71,6 +74,7 @@ impl MetadataDialect {
             ConnectionKind::ClickHouseHttp => Some(MetadataDialect::ClickHouse),
             ConnectionKind::OracleNet => Some(MetadataDialect::Oracle),
             ConnectionKind::KustoHttp => Some(MetadataDialect::Kusto),
+            ConnectionKind::AnalysisServicesHttp => Some(MetadataDialect::SemanticModel),
             ConnectionKind::SnowflakeHttp => Some(MetadataDialect::Snowflake),
             ConnectionKind::BigQueryHttp => Some(MetadataDialect::BigQuery),
             ConnectionKind::DatabricksHttp => Some(MetadataDialect::Databricks),
@@ -101,6 +105,7 @@ impl std::fmt::Display for MetadataUnsupported {
                 MetadataDialect::ClickHouse => "ClickHouse",
                 MetadataDialect::Oracle => "Oracle",
                 MetadataDialect::Kusto => "Azure Data Explorer",
+                MetadataDialect::SemanticModel => "Semantic model",
                 MetadataDialect::Snowflake => "Snowflake",
                 MetadataDialect::BigQuery => "BigQuery",
                 MetadataDialect::Databricks => "Databricks SQL",
@@ -131,6 +136,7 @@ pub fn sql_for_dialect(
         MetadataDialect::ClickHouse => Ok(clickhouse_sql(query)),
         MetadataDialect::Oracle => Ok(oracle_sql(query)),
         MetadataDialect::Kusto => Ok(crate::metadata::kusto_dialect::kusto_sql(query)),
+        MetadataDialect::SemanticModel => Ok(crate::semantic_model::model_sql(query)),
         MetadataDialect::Snowflake => Ok(crate::metadata::snowflake_dialect::snowflake_sql(query)),
         MetadataDialect::BigQuery => Ok(crate::metadata::bigquery_dialect::bigquery_sql(query)),
         MetadataDialect::Databricks => {
@@ -538,7 +544,7 @@ fn postgres_sql(query: &MetadataQuery) -> String {
         // can group them under "System Databases" per the placement preference,
         // mirroring SQL Server's shipped databases.
         MetadataQuery::Databases => "SELECT datname AS name, 'ONLINE' AS state_desc, NULL AS compatibility_level FROM pg_catalog.pg_database ORDER BY datname".to_string(),
-        MetadataQuery::ServerCapability => "SELECT current_setting('server_version') AS product_version, 'PostgreSQL' AS edition, NULL AS engine_edition, NULL AS product_level, NULL AS product_update_level, NULL AS machine_name, 0 AS integrated_security_only".to_string(),
+        MetadataQuery::ServerCapability => "SELECT current_setting('server_version') AS product_version, 'PostgreSQL' AS edition, NULL AS engine_edition, NULL AS product_level, NULL AS product_update_level, NULL AS machine_name, NULL AS integrated_security_only".to_string(),
         MetadataQuery::TypeDetail { schema, type_name } => format!(
             "SELECT n.nspname AS schema_name, t.typname AS name, CASE t.typtype WHEN 'd' THEN pg_catalog.format_type(t.typbasetype, t.typtypmod) WHEN 'e' THEN 'enum' WHEN 'c' THEN 'composite' ELSE t.typtype::text END AS base_type, -1 AS max_length, 0 AS precision, 0 AS scale, (NOT t.typnotnull)::int AS is_nullable FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE t.typtype IN ('d', 'e', 'c') AND n.nspname = '{}' AND t.typname = '{}'",
             lit(schema),
@@ -857,7 +863,7 @@ fn mysql_sql(query: &MetadataQuery) -> String {
             name = mysql_lit(name)
         ),
         MetadataQuery::Databases => "SELECT schema_name AS name, 'ONLINE' AS state_desc, NULL AS compatibility_level FROM information_schema.schemata ORDER BY schema_name".to_string(),
-        MetadataQuery::ServerCapability => "SELECT VERSION() AS product_version, 'MySQL' AS edition, NULL AS engine_edition, NULL AS product_level, NULL AS product_update_level, @@hostname AS machine_name, 0 AS integrated_security_only".to_string(),
+        MetadataQuery::ServerCapability => "SELECT VERSION() AS product_version, 'MySQL' AS edition, NULL AS engine_edition, NULL AS product_level, NULL AS product_update_level, @@hostname AS machine_name, NULL AS integrated_security_only".to_string(),
         // MySQL has no user-defined types; the detail page mirrors the empty
         // Types list.
         MetadataQuery::TypeDetail { .. } => "SELECT '' AS schema_name, '' AS name, '' AS base_type, -1 AS max_length, 0 AS num_precision, 0 AS num_scale, 0 AS is_nullable FROM DUAL WHERE 1 = 0".to_string(),
@@ -1066,7 +1072,7 @@ fn sqlite_sql(query: &MetadataQuery) -> String {
             name = lit(name)
         ),
         MetadataQuery::Databases => "SELECT name, 'ONLINE' AS state_desc, NULL AS compatibility_level FROM main.pragma_database_list WHERE name = 'main'".to_string(),
-        MetadataQuery::ServerCapability => "SELECT sqlite_version() AS product_version, 'SQLite' AS edition, NULL AS engine_edition, NULL AS product_level, NULL AS product_update_level, NULL AS machine_name, 0 AS integrated_security_only".to_string(),
+        MetadataQuery::ServerCapability => "SELECT sqlite_version() AS product_version, 'SQLite' AS edition, NULL AS engine_edition, NULL AS product_level, NULL AS product_update_level, NULL AS machine_name, NULL AS integrated_security_only".to_string(),
         MetadataQuery::TypeDetail { .. } => "SELECT '' AS schema_name, '' AS name, '' AS base_type, -1 AS max_length, 0 AS precision, 0 AS scale, 0 AS is_nullable WHERE 1 = 0".to_string(),
         MetadataQuery::TableGeneral { table, .. } => format!(
             "SELECT 'main' AS schema_name, '{t}' AS name, NULL AS create_date, NULL AS modify_date, (SELECT COUNT(*) FROM \"{q}\") AS row_count FROM sqlite_master WHERE type = 'table' AND name = '{t}'",
@@ -1281,7 +1287,7 @@ fn duckdb_sql(query: &MetadataQuery) -> String {
             cname = DUCKDB_CONSTRAINT_NAME
         ),
         MetadataQuery::Databases => "SELECT database_name AS name, 'ONLINE' AS state_desc, NULL AS compatibility_level FROM duckdb_databases() WHERE NOT internal ORDER BY database_name".to_string(),
-        MetadataQuery::ServerCapability => "SELECT version() AS product_version, 'DuckDB' AS edition, NULL AS engine_edition, NULL AS product_level, NULL AS product_update_level, NULL AS machine_name, 0 AS integrated_security_only".to_string(),
+        MetadataQuery::ServerCapability => "SELECT version() AS product_version, 'DuckDB' AS edition, NULL AS engine_edition, NULL AS product_level, NULL AS product_update_level, NULL AS machine_name, NULL AS integrated_security_only".to_string(),
         MetadataQuery::TypeDetail { schema, type_name } => format!(
             "SELECT schema_name, type_name AS name, logical_type AS base_type, -1 AS max_length, 0 AS precision, 0 AS scale, 1 AS is_nullable FROM duckdb_types() WHERE {} AND type_name = '{}'",
             duckdb_scope(Some(schema)),
@@ -1504,7 +1510,7 @@ fn clickhouse_sql(query: &MetadataQuery) -> String {
             n = ch_lit(name)
         ),
         MetadataQuery::Databases => "SELECT name, 'ONLINE' AS state_desc, NULL AS compatibility_level FROM system.databases ORDER BY name".to_string(),
-        MetadataQuery::ServerCapability => "SELECT version() AS product_version, 'ClickHouse' AS edition, NULL AS engine_edition, NULL AS product_level, NULL AS product_update_level, hostName() AS machine_name, 0 AS integrated_security_only".to_string(),
+        MetadataQuery::ServerCapability => "SELECT version() AS product_version, 'ClickHouse' AS edition, NULL AS engine_edition, NULL AS product_level, NULL AS product_update_level, hostName() AS machine_name, NULL AS integrated_security_only".to_string(),
         MetadataQuery::TypeDetail { .. } => ch_empty("'' AS schema_name, '' AS name, '' AS base_type, -1 AS max_length, 0 AS num_precision, 0 AS num_scale, 0 AS is_nullable"),
         MetadataQuery::TableGeneral { schema, table } => format!(
             "SELECT database AS schema_name, name, NULL AS create_date, metadata_modification_time AS modify_date, total_rows AS row_count FROM system.tables WHERE database = '{}' AND name = '{}'",
@@ -1856,7 +1862,7 @@ fn oracle_sql(query: &MetadataQuery) -> String {
             o = lit(object)
         ),
         MetadataQuery::Databases => "SELECT SYS_CONTEXT('USERENV', 'CON_NAME') AS name, 'ONLINE' AS state_desc, NULL AS compatibility_level FROM DUAL".to_string(),
-        MetadataQuery::ServerCapability => "SELECT (SELECT v.version FROM product_component_version v WHERE v.product LIKE 'Oracle%' FETCH FIRST 1 ROWS ONLY) AS product_version, 'Oracle Database' AS edition, NULL AS engine_edition, NULL AS product_level, NULL AS product_update_level, SYS_CONTEXT('USERENV', 'SERVER_HOST') AS machine_name, 0 AS integrated_security_only FROM DUAL".to_string(),
+        MetadataQuery::ServerCapability => "SELECT (SELECT v.version FROM product_component_version v WHERE v.product LIKE 'Oracle%' FETCH FIRST 1 ROWS ONLY) AS product_version, 'Oracle Database' AS edition, NULL AS engine_edition, NULL AS product_level, NULL AS product_update_level, SYS_CONTEXT('USERENV', 'SERVER_HOST') AS machine_name, NULL AS integrated_security_only FROM DUAL".to_string(),
         MetadataQuery::ServerConfiguration => "SELECT p.parameter AS name, p.value, 'NLS session' AS source, 0 AS is_dynamic FROM nls_session_parameters p UNION ALL SELECT d.parameter, d.value, 'NLS database', 0 FROM nls_database_parameters d ORDER BY 1, 3".to_string(),
         // v$sysstat's two headline classes: user (1) and cache (8). Like the
         // dashboard's other V$ reads this needs SELECT_CATALOG_ROLE and fails
@@ -1869,6 +1875,24 @@ fn oracle_sql(query: &MetadataQuery) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only SQL Server has this setting. A 0 from another engine would read as
+    /// "SQL and integrated security" on the server's Properties page.
+    #[test]
+    fn only_sql_server_reports_integrated_security() {
+        use DatabaseType::*;
+        let sql = |db| sql_for_engine(&MetadataQuery::ServerCapability, db).unwrap();
+        for db in [Postgres, MySql, Sqlite, DuckDb, ClickHouse, Oracle] {
+            let sql = sql(db);
+            assert!(
+                sql.contains("NULL AS integrated_security_only"),
+                "{db:?}: {sql}"
+            );
+        }
+        assert!(sql(Redshift).contains("CAST(NULL AS integer) AS integrated_security_only"));
+        assert!(sql(Kusto).contains("integrated_security_only = long(null)"));
+        assert!(sql(SqlServer).contains("'IsIntegratedSecurityOnly'"));
+    }
 
     #[test]
     fn a_mysql_login_with_an_at_sign_finds_its_own_grants() {

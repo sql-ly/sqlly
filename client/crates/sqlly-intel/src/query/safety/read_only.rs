@@ -150,6 +150,8 @@ pub fn read_only_wrap_for(db: DatabaseType, sql: &str) -> String {
         ConnectionKind::Resp => sql.trim().to_string(),
         // Kusto: the management-command classifier is the whole enforcement.
         ConnectionKind::KustoHttp => sql.trim().to_string(),
+        // Semantic models: only queries are ever sent.
+        ConnectionKind::AnalysisServicesHttp => sql.trim().to_string(),
         _ => format!("BEGIN;\n{trimmed}\nROLLBACK;"),
     }
 }
@@ -258,6 +260,17 @@ const MYSQL_SIDE_EFFECT_FUNCTIONS: &[&str] = &["GET_LOCK", "RELEASE_LOCK", "RELE
 /// and quoted/bracketed spellings still match.
 pub fn read_only_violation(db: DatabaseType, sql: &str) -> Option<ReadOnlyViolation> {
     let kind = db.connection_kind();
+    if kind == ConnectionKind::AnalysisServicesHttp {
+        let found = super::dax::first_non_query(sql)?;
+        return Some(ReadOnlyViolation {
+            name: format!("line {}: {}", found.line, found.name),
+            reason: "it does not start a query (only DAX, MDX and metadata queries may run)",
+            span: BlockedSpan {
+                start: found.start,
+                end: found.end,
+            },
+        });
+    }
     if kind == ConnectionKind::KustoHttp {
         let found = super::kusto::first_non_read(sql)?;
         return Some(ReadOnlyViolation {

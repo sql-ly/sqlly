@@ -58,7 +58,9 @@ impl crate::ConnectionManager for RemoteConnectionManager {
         reject_local_lance(profile)?;
         // A trivial round trip proves the engine reached the server and ran a
         // statement; any connection failure surfaces as an `Error` event.
-        self.collect_rows(profile, "SELECT 1").await.map(|_| ())
+        self.collect_rows(profile, profile.database_type.trivial_query())
+            .await
+            .map(|_| ())
     }
 
     async fn list_databases(

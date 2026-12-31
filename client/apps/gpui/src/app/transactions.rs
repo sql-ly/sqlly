@@ -441,7 +441,7 @@ impl AppView {
         }
         effective_select_only |= safety
             .production_guard()
-            .forces_select_only(self.production_unlock.as_ref(), now);
+            .forces_select_only(self.production_unlock(profile), now);
         let forced_wrap = safety.use_outer_transaction_rollback_scope;
         let via_relay = matches!(profile.route, ConnectionRoute::ViaRelay { .. });
         let decision = manual_mode_decision(cap, effective_select_only, forced_wrap, via_relay);
@@ -744,12 +744,17 @@ impl AppView {
                 }
                 if safety
                     .production_guard()
-                    .forces_select_only(self.production_unlock.as_ref(), now)
+                    .forces_select_only(self.production_unlock(profile), now)
                 {
-                    self.set_status(
-                        StatusLevel::Error,
-                        crate::localization::text("shell.transactions.production_commit_locked"),
-                    );
+                    let says = if super::own_connection::is_saved_for_elsewhere(profile) {
+                        crate::localization::format(
+                            "shell.transactions.production_commit_edited",
+                            &[("name", &profile.name)],
+                        )
+                    } else {
+                        crate::localization::text("shell.transactions.production_commit_locked")
+                    };
+                    self.set_status(StatusLevel::Error, says);
                     cx.notify();
                     return;
                 }
@@ -907,7 +912,7 @@ impl AppView {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn poll_manual_transactions(&mut self, cx: &mut Context<Self>) {
-        let idle_secs = self.transaction_prefs.idle_rollback_secs();
+        let idle_secs = self.manual_idle_rollback_secs();
         let idle_limit = std::time::Duration::from_secs(idle_secs);
         let mut told = None;
         for tab_idx in 0..self.tabs.len() {

@@ -80,6 +80,7 @@ fn dialects(engine: DatabaseType) -> Vec<&'static dyn Dialect> {
         | ConnectionKind::HttpApi
         | ConnectionKind::Proprietary
         | ConnectionKind::KustoHttp
+        | ConnectionKind::AnalysisServicesHttp
         | ConnectionKind::Resp => &GenericDialect,
     }]
 }

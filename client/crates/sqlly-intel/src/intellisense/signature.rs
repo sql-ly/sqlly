@@ -6,7 +6,7 @@
 
 use sqlly_lang::sqlmodel::{DatabaseType, Dialect};
 
-use crate::intellisense::builtins::{BuiltinCatalog, builtins, builtins_for};
+use crate::intellisense::builtins::{BuiltinCatalog, BuiltinFunction, builtins, builtins_for};
 use crate::intellisense::complete::scan::{self, ScanTokenKind};
 use crate::intellisense::goto::RoutineKind;
 use crate::intellisense::hover::{HoverParameter, RoutineSignature};
@@ -232,6 +232,14 @@ fn signature_help_for_catalog(
         return None;
     }
     let function = catalog.resolve_function(last)?;
+    Some(builtin_signature_help(&function, &ctx))
+}
+
+/// Signature help for a call of the documented `function`.
+pub(crate) fn builtin_signature_help(
+    function: &BuiltinFunction,
+    ctx: &CallContext,
+) -> SignatureHelp {
     let overload_index = function.best_signature(ctx.active_parameter);
     let signature = &function.signatures[overload_index];
     let (label, parameter_ranges) = function.label(overload_index);
@@ -251,7 +259,7 @@ fn signature_help_for_catalog(
     let active_values = active_parameter
         .map(|i| signature.params[i].values.clone())
         .unwrap_or_default();
-    Some(SignatureHelp {
+    SignatureHelp {
         label,
         parameters,
         parameter_ranges,
@@ -263,7 +271,7 @@ fn signature_help_for_catalog(
         overload_index,
         overload_count: function.signatures.len(),
         active_values,
-    })
+    }
 }
 
 fn match_live_routine<'a>(

@@ -22,11 +22,13 @@
 //! `DBMS_LOB.COMPARE`, and `UPDATE … SET col = DEFAULT` is native syntax.
 
 use sqlly_core::{CellValue, DatabaseType, SqlParam};
+use sqlly_lang::sqllex::{StrictLexer, Token, TokenKind};
 use sqlly_lang::sqlmodel::Dialect;
 use sqlly_lang::sqlparse::{StatementNode, parse};
 
 use crate::row_editing::{
-    DeleteRowRequest, InsertRowRequest, RowEditColumn, TableTarget, UpdateRowRequest,
+    DeleteRowRequest, DescribeColumn, InsertRowRequest, RowEditColumn, TableTarget,
+    UpdateRowRequest,
 };
 use crate::row_editing_sql as dialect;
 
@@ -361,6 +363,142 @@ pub fn describe_wrapper_sql(sql: &str) -> String {
     format!("SELECT * FROM ({inner}) sqlly_describe WHERE 1 = 0")
 }
 
+/// The columns `sql` gives, as `labels`, with the column of `table` each one
+/// is. A label alone proves nothing: `SELECT boss AS id` is not the `id`.
+pub fn describe_columns(
+    sql: &str,
+    labels: &[String],
+    table: &TableTarget,
+    columns: &[OracleTableColumn],
+) -> Vec<DescribeColumn> {
+    let given = given_names(sql);
+    let is_given = |label: &str| {
+        given.iter().any(|name| {
+            name == label
+                || label.eq_ignore_ascii_case(ROWID_COLUMN) && name.eq_ignore_ascii_case(label)
+        })
+    };
+    labels
+        .iter()
+        .map(|label| {
+            let is_rowid = label.eq_ignore_ascii_case(ROWID_COLUMN);
+            let source = columns
+                .iter()
+                .find(|c| c.name == *label)
+                .map(|c| c.name.clone())
+                .or_else(|| is_rowid.then(|| ROWID_COLUMN.to_string()))
+                .filter(|_| !is_given(label));
+            DescribeColumn {
+                name: label.clone(),
+                source_schema: source.as_ref().map(|_| table.schema.clone()),
+                source_table: source.as_ref().map(|_| table.table.clone()),
+                source_column: source,
+                ..DescribeColumn::default()
+            }
+        })
+        .collect()
+}
+
+/// The names the SELECT list gives to something else than the column of that
+/// name.
+fn given_names(sql: &str) -> Vec<String> {
+    let tokens: Vec<Token<'_>> = StrictLexer::tokenize(sql, Dialect::Oracle)
+        .into_iter()
+        .filter(|token| !token.is_trivia())
+        .collect();
+    let is = |token: &Token<'_>, words: &[&str]| {
+        token.is_word()
+            && !token.ident_quoted()
+            && words
+                .iter()
+                .any(|word| token.text.eq_ignore_ascii_case(word))
+    };
+    let name = |token: &Token<'_>| {
+        let text = token.ident_text();
+        if token.ident_quoted() {
+            text.into_owned()
+        } else {
+            text.to_uppercase()
+        }
+    };
+    let list = tokens
+        .iter()
+        .skip_while(|token| !is(token, &["select"]))
+        .skip(1)
+        .skip_while(|token| is(token, &["all", "distinct", "unique"]));
+    let mut names = Vec::new();
+    let mut item: Vec<&Token<'_>> = Vec::new();
+    let mut depth = 0usize;
+    let mut end_item = |item: &mut Vec<&Token<'_>>| {
+        if let [column @ .., last] = item.as_slice()
+            && last.is_word()
+            && let Some(before) = column.last()
+            // Not the last name of `a + b` or `e.id`.
+            && (before.is_word()
+                || matches!(
+                    before.kind,
+                    TokenKind::RParen | TokenKind::Number(_) | TokenKind::StringLit(_)
+                ))
+        {
+            let column = match column {
+                [column @ .., word] if is(word, &["as"]) => column,
+                column => column,
+            };
+            // `id`, `e.id`, `hr.emp.id`
+            let plain = column.len() % 2 == 1
+                && column.iter().enumerate().all(|(at, token)| {
+                    if at % 2 == 0 {
+                        token.is_word()
+                    } else {
+                        token.kind == TokenKind::Dot
+                    }
+                });
+            let given = name(last);
+            if !plain || column.last().is_none_or(|column| name(column) != given) {
+                names.push(given);
+            }
+        }
+        item.clear();
+    };
+    for token in list {
+        match token.kind {
+            TokenKind::LParen => depth += 1,
+            TokenKind::RParen => depth = depth.saturating_sub(1),
+            TokenKind::Comma if depth == 0 => {
+                end_item(&mut item);
+                continue;
+            }
+            _ if depth == 0 && is(token, &["from"]) => break,
+            _ => {}
+        }
+        item.push(token);
+    }
+    end_item(&mut item);
+    names
+}
+
+/// The database link that follows a table name: `emp@branch.world`.
+fn database_link(after_name: &str) -> Option<String> {
+    let mut tokens = StrictLexer::tokenize(after_name, Dialect::Oracle)
+        .into_iter()
+        .filter(|token| !token.is_trivia());
+    let first = tokens.next()?;
+    let mut link = first.text.strip_prefix('@')?.to_string();
+    let mut wants_part = link.is_empty();
+    for token in tokens {
+        if token.kind == TokenKind::Dot {
+            link.push('.');
+            wants_part = true;
+        } else if token.is_word() && wants_part {
+            link.push_str(&token.ident_text());
+            wants_part = false;
+        } else {
+            break;
+        }
+    }
+    Some(link)
+}
+
 /// The statement's single source table, from the Oracle grammar: exactly one
 /// `SELECT` over exactly one table, with no derived tables or CTEs. Returns
 /// `(schema, table)` as Oracle folds them (unquoted names upper-cased);
@@ -387,6 +525,9 @@ pub fn single_source_table(
             let name = table.reference.name.fold_key().to_string();
             if name.eq_ignore_ascii_case("DUAL") {
                 return Err(crate::row_editing::not_editable::dual_has_no_rows());
+            }
+            if let Some(link) = database_link(&sql[table.span.end..]) {
+                return Err(crate::row_editing::not_editable::other_database(&link));
             }
             let schema = table
                 .reference
@@ -529,6 +670,124 @@ mod tests {
                 .contains("SELECT")
         );
         assert!(single_source_table("SELECT 1 FROM dual").is_err());
+    }
+
+    /// The link must not be dropped: a table of the same name here is another
+    /// table.
+    #[test]
+    fn a_table_over_a_database_link_is_refused() {
+        for (sql, link) in [
+            ("SELECT * FROM emp@branch", "branch"),
+            (
+                "SELECT e.id FROM hr.emp@branch.example.com e",
+                "branch.example.com",
+            ),
+            ("SELECT * FROM \"Emp\" @ branch WHERE id = 1", "branch"),
+            ("SELECT * FROM emp@\"Branch\"", "Branch"),
+        ] {
+            let refused = single_source_table(sql).unwrap_err();
+            assert!(refused.contains(&format!(", {link};")), "{sql}: {refused}");
+        }
+        assert_eq!(
+            single_source_table("SELECT * FROM emp e WHERE mail = 'a@branch' AND id = :id"),
+            Ok((None, "EMP".into()))
+        );
+    }
+
+    /// Which column of `EMP` each result column is, through the check that
+    /// every way of editing starts with.
+    #[test]
+    fn a_label_alone_is_not_the_column() {
+        let columns = ["ID", "NAME", "BOSS"].map(|name| column(name, "NUMBER"));
+        let sources = |sql: &str, labels: &[&str]| {
+            let labels: Vec<String> = labels.iter().map(|label| label.to_string()).collect();
+            let described = describe_columns(sql, &labels, &target(), &columns);
+            let projected: Vec<_> = labels
+                .iter()
+                .map(|label| sqlly_core::ResultColumn {
+                    name: label.clone(),
+                    data_type: "NUMBER".into(),
+                    nullable: true,
+                })
+                .collect();
+            let found = crate::row_editing::analyze_provenance(&described, &projected);
+            found.map_or(Vec::new(), |found| {
+                assert_eq!(found.target, target());
+                found.source_ordinals
+            })
+        };
+        let at = |found: &[(&str, usize)]| -> Vec<(String, usize)> {
+            found
+                .iter()
+                .map(|(name, at)| (name.to_string(), *at))
+                .collect()
+        };
+        for (sql, labels, expected) in [
+            (
+                "SELECT boss AS id, name FROM emp",
+                vec!["ID", "NAME"],
+                vec![("NAME", 1)],
+            ),
+            (
+                "SELECT boss id, name FROM emp",
+                vec!["ID", "NAME"],
+                vec![("NAME", 1)],
+            ),
+            (
+                "SELECT e.boss AS \"ID\", e.name FROM emp e",
+                vec!["ID", "NAME"],
+                vec![("NAME", 1)],
+            ),
+            (
+                "SELECT id, upper(name) AS name FROM emp",
+                vec!["ID", "NAME"],
+                vec![("ID", 0)],
+            ),
+            (
+                "SELECT id, name || 'x' name FROM emp",
+                vec!["ID", "NAME"],
+                vec![("ID", 0)],
+            ),
+            (
+                "SELECT name AS \"ROWID\", id FROM emp",
+                vec!["ROWID", "ID"],
+                vec![("ID", 1)],
+            ),
+            // As before.
+            (
+                "SELECT * FROM emp",
+                vec!["ID", "NAME", "BOSS"],
+                vec![("ID", 0), ("NAME", 1), ("BOSS", 2)],
+            ),
+            (
+                "SELECT e.*, ROWID FROM emp e",
+                vec!["ID", "NAME", "BOSS", "ROWID"],
+                vec![("ID", 0), ("NAME", 1), ("BOSS", 2), ("ROWID", 3)],
+            ),
+            (
+                "SELECT ID, e.name AS name FROM emp e",
+                vec!["ID", "NAME"],
+                vec![("ID", 0), ("NAME", 1)],
+            ),
+            (
+                "SELECT DISTINCT id, name FROM emp",
+                vec!["ID", "NAME"],
+                vec![("ID", 0), ("NAME", 1)],
+            ),
+            (
+                "SELECT id, boss + id FROM emp",
+                vec!["ID", "BOSS+ID"],
+                vec![("ID", 0)],
+            ),
+            // An own alias: only that column is read-only.
+            (
+                "SELECT id, name AS title FROM emp",
+                vec!["ID", "TITLE"],
+                vec![("ID", 0)],
+            ),
+        ] {
+            assert_eq!(sources(sql, &labels), at(&expected), "{sql}");
+        }
     }
 
     #[test]

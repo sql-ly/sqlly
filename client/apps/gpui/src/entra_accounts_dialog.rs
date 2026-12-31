@@ -11,10 +11,12 @@ use gpui::{
     prelude::*, px,
 };
 use sqlly_services::security::azure::{EntraAccountId, EntraAccountProfile, EntraTokenCacheRef};
+use sqlly_services::security::entra_credential::CredentialKind;
 
 use crate::azure_registry::EntraAccountRegistryStore;
 use crate::azure_signin::SigninOutcome;
 use crate::dialog::{Dialog, DialogFrame};
+use crate::entra_credential_form::{CredentialForm, CredentialFormEvent};
 use crate::theme::{Theme, themed_row};
 use gpui_component::Disableable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -49,6 +51,8 @@ pub enum InFlight {
     Add,
     /// Re-auth for an account already in the registry.
     Refresh(EntraAccountId),
+    /// A sign-in from the "Other sign-in" form is being checked.
+    Credential,
 }
 
 /// The register the status line is speaking in.
@@ -86,6 +90,10 @@ pub enum EntraAccountsEvent {
     /// Re-run interactive sign-in for a listed account so its keychain token
     /// bundle is replaced with fresh credentials.
     RefreshCredentialsRequested(Box<EntraAccountProfile>),
+    /// Check a sign-in that needs no browser and save it as an account.
+    AddCredentialRequested(Box<crate::entra_credential_flow::NewCredential>),
+    /// Start a browser sign-in in the named tenant.
+    TenantSignInRequested(String),
     /// An account was removed from the registry. The host deletes its token
     /// from the OS keychain, so removing an account really signs it out.
     Removed(EntraTokenCacheRef),
@@ -118,6 +126,11 @@ pub struct EntraAccountsDialog {
     focus_handle: FocusHandle,
     /// One-shot: take the keyboard on first paint so Escape works on open.
     focus_requested: bool,
+    /// The "Other sign-in" form, shown in place of the account list.
+    form: Option<gpui::Entity<CredentialForm>>,
+    /// Asked for but not built yet: building its inputs needs a window. The
+    /// account is the one to sign in again, if any.
+    form_requested: Option<Option<EntraAccountProfile>>,
     frame: DialogFrame,
 }
 
@@ -141,6 +154,8 @@ impl EntraAccountsDialog {
             last_failed: None,
             focus_handle: cx.focus_handle(),
             focus_requested: false,
+            form: None,
+            form_requested: None,
             frame: DialogFrame::new_auto(Theme::scaled(560.0)),
         };
         // Mirror the Swift dialog: pre-select the most-recently-used account if
@@ -183,11 +198,78 @@ impl EntraAccountsDialog {
     pub fn begin_signin(&mut self, cx: &mut gpui::Context<Self>) {
         self.in_flight = Some(InFlight::Add);
         self.pending_removal = None;
+        self.set_form_busy(true, cx);
         self.set_status(
             StatusKind::Busy,
             crate::localization::text("connections.entra.waiting_for_signin"),
         );
         cx.notify();
+    }
+
+    pub fn begin_credential_check(&mut self, cx: &mut gpui::Context<Self>) {
+        self.in_flight = Some(InFlight::Credential);
+        self.pending_removal = None;
+        self.set_form_busy(true, cx);
+        self.set_status(
+            StatusKind::Busy,
+            crate::localization::text("connections.entra_other.checking"),
+        );
+        cx.notify();
+    }
+
+    fn set_form_busy(&mut self, busy: bool, cx: &mut gpui::Context<Self>) {
+        if let Some(form) = &self.form {
+            form.update(cx, |form, cx| form.set_busy(busy, cx));
+        }
+    }
+
+    /// Shows the "Other sign-in" form, for `account` when it signs in again.
+    fn request_form(&mut self, account: Option<EntraAccountProfile>, cx: &mut gpui::Context<Self>) {
+        if self.in_flight.is_none() {
+            self.form_requested = Some(account);
+            self.pending_removal = None;
+            self.last_failed = None;
+            self.set_status(StatusKind::Idle, default_status());
+            cx.notify();
+        }
+    }
+
+    fn build_requested_form(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        let Some(account) = self.form_requested.take() else {
+            return;
+        };
+        let form = cx.new(|cx| CredentialForm::new(account.as_ref(), window, cx));
+        cx.subscribe(&form, |_this, _form, event, cx| match event {
+            CredentialFormEvent::Submit(request) => {
+                cx.emit(EntraAccountsEvent::AddCredentialRequested(request.clone()));
+            }
+            CredentialFormEvent::SignInToTenant(tenant) => {
+                cx.emit(EntraAccountsEvent::TenantSignInRequested(tenant.clone()));
+            }
+        })
+        .detach();
+        self.form = Some(form);
+    }
+
+    /// Drops the form, and with it everything typed into it.
+    fn close_form(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        self.form = None;
+        self.set_status(StatusKind::Idle, default_status());
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// Signs `account` in again: in the browser, or in the form when it does
+    /// not use one.
+    fn request_refresh(&mut self, account: EntraAccountProfile, cx: &mut gpui::Context<Self>) {
+        if CredentialKind::of_home_account(&account.home_account_id).is_some() {
+            self.request_form(Some(account), cx);
+        } else {
+            cx.emit(EntraAccountsEvent::RefreshCredentialsRequested(Box::new(
+                account,
+            )));
+            cx.notify();
+        }
     }
 
     pub fn begin_credential_refresh(
@@ -214,6 +296,9 @@ impl EntraAccountsDialog {
         // every control stayed disabled after the first successful sign-in.
         self.in_flight = None;
         self.last_failed = None;
+        self.form = None;
+        // The form's inputs may have had the keyboard; take it back.
+        self.focus_requested = false;
         self.reload(cx);
         let label = display_label(&outcome.profile);
         self.set_status(
@@ -231,7 +316,9 @@ impl EntraAccountsDialog {
     /// the error so the user can retry. `take()` both consumes the flight and
     /// captures what to re-attempt.
     pub fn on_signin_error(&mut self, message: impl Into<String>, cx: &mut gpui::Context<Self>) {
-        self.last_failed = self.in_flight.take();
+        // The form keeps what was typed and has its own button to try again.
+        self.last_failed = self.in_flight.take().filter(|_| self.form.is_none());
+        self.set_form_busy(false, cx);
         self.set_status(
             StatusKind::Error,
             crate::localization::format(
@@ -249,6 +336,7 @@ impl EntraAccountsDialog {
         };
         match failed {
             InFlight::Add => cx.emit(EntraAccountsEvent::AddUserRequested),
+            InFlight::Credential => self.request_form(None, cx),
             InFlight::Refresh(id) => {
                 let Some(account) = self.accounts.iter().find(|a| a.id == id).cloned() else {
                     // The account was removed while the failure was on screen.
@@ -257,9 +345,7 @@ impl EntraAccountsDialog {
                     cx.notify();
                     return;
                 };
-                cx.emit(EntraAccountsEvent::RefreshCredentialsRequested(Box::new(
-                    account,
-                )));
+                self.request_refresh(account, cx);
             }
         }
         cx.notify();
@@ -275,10 +361,7 @@ impl EntraAccountsDialog {
         let Some(account) = self.selected.and_then(|i| self.accounts.get(i)).cloned() else {
             return;
         };
-        cx.emit(EntraAccountsEvent::RefreshCredentialsRequested(Box::new(
-            account,
-        )));
-        cx.notify();
+        self.request_refresh(account, cx);
     }
 
     fn select(&mut self, idx: Option<usize>, cx: &mut gpui::Context<Self>) {
@@ -364,12 +447,22 @@ impl EntraAccountsDialog {
     fn on_key_down(
         &mut self,
         event: &gpui::KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) {
         // Let modified chords through to the app's own bindings.
         let m = &event.keystroke.modifiers;
         if m.control || m.alt || m.platform || m.function {
+            return;
+        }
+        if self.form.is_some() {
+            // Every other key belongs to the form's inputs.
+            if event.keystroke.key == "escape" {
+                cx.stop_propagation();
+                if self.in_flight.is_none() {
+                    self.close_form(window, cx);
+                }
+            }
             return;
         }
         match event.keystroke.key.as_str() {
@@ -423,6 +516,15 @@ fn display_label(account: &EntraAccountProfile) -> String {
     crate::localization::text("connections.entra.untitled_user")
 }
 
+/// [`detail_label`], and when a pasted token stops working.
+fn row_detail(account: &EntraAccountProfile) -> String {
+    let detail = detail_label(account);
+    match crate::entra_credential_flow::expiry_note(account, chrono::Utc::now()) {
+        Some(note) => format!("{note} • {detail}"),
+        None => detail,
+    }
+}
+
 fn detail_label(account: &EntraAccountProfile) -> String {
     let username = account.username.trim();
     let tenant = account.tenant_id.trim();
@@ -442,6 +544,7 @@ fn detail_label(account: &EntraAccountProfile) -> String {
 
 impl Render for EntraAccountsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        self.build_requested_form(window, cx);
         // Take the keyboard on first paint so Escape works the moment the
         // dialog opens rather than only after a click lands somewhere in it.
         if !self.focus_requested {
@@ -459,7 +562,9 @@ impl Render for EntraAccountsDialog {
         let gap = Theme::scaled(8.0);
         let radius = Theme::scaled(4.0);
 
-        let list = if self.accounts.is_empty() {
+        let list = if let Some(form) = &self.form {
+            form.clone().into_any_element()
+        } else if self.accounts.is_empty() {
             // An empty state that teaches the interface. "No accounts yet." over
             // a dead Remove button told a first-run user nothing about the one
             // thing they were here to do.
@@ -548,7 +653,7 @@ impl Render for EntraAccountsDialog {
                                     } else {
                                         Theme::text_dim()
                                     })
-                                    .child(detail_label(account)),
+                                    .child(row_detail(account)),
                             )
                             .child(
                                 div()
@@ -578,12 +683,8 @@ impl Render for EntraAccountsDialog {
                                             // hover fill is text-on-text (1.00:1)
                                             // in High Contrast — an invisible label.
                                             .hover(|style| style.bg(Theme::row_hover()))
-                                            .on_click(cx.listener(move |_this, _, _, cx| {
-                                                cx.emit(
-                                                    EntraAccountsEvent::RefreshCredentialsRequested(
-                                                        Box::new(refresh_account.clone()),
-                                                    ),
-                                                );
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.request_refresh(refresh_account.clone(), cx);
                                                 cx.stop_propagation();
                                             }))
                                     })
@@ -715,7 +816,9 @@ impl Render for EntraAccountsDialog {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _ev, window, cx| {
-                    window.focus(&this.focus_handle, cx);
+                    if this.form.is_none() {
+                        window.focus(&this.focus_handle, cx);
+                    }
                 }),
             )
             .child(header)
@@ -729,14 +832,51 @@ impl Render for EntraAccountsDialog {
             .child(list)
             .child(status_area);
 
-        Dialog::new("entra-dialog", |this: &mut Self| &mut this.frame)
+        let dialog = Dialog::new("entra-dialog", |this: &mut Self| &mut this.frame)
             .title(crate::localization::text("connections.entra.dialog_title"))
             .dismiss_on_scrim_click(false)
             .on_close(|this, _window, cx| this.close(cx))
-            .child(body)
-            .leading_button(add_user)
-            .leading_button(remove_btn)
-            .build(self, window, cx)
+            .child(body);
+        let dialog = if self.form.is_some() {
+            dialog
+                .leading_button(
+                    Button::new("entra-other-submit")
+                        .primary()
+                        .label(crate::localization::text(
+                            "connections.entra_other.check_and_add",
+                        ))
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(form) = this.form.clone() {
+                                form.update(cx, |form, cx| form.submit(cx));
+                            }
+                        })),
+                )
+                .leading_button(
+                    Button::new("entra-other-back")
+                        .label(crate::localization::text("connections.entra_other.back"))
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.close_form(window, cx))),
+                )
+        } else {
+            let dialog = dialog.leading_button(add_user);
+            // Neither a browser page's sandbox nor its network reach any of
+            // the other sign-ins.
+            let dialog = if cfg!(target_arch = "wasm32") {
+                dialog
+            } else {
+                dialog.leading_button(
+                    Button::new("entra-other-open")
+                        .label(crate::localization::text(
+                            "connections.entra_other.other_sign_in",
+                        ))
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.request_form(None, cx))),
+                )
+            };
+            dialog.leading_button(remove_btn)
+        };
+        dialog.build(self, window, cx)
     }
 }
 

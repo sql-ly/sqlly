@@ -719,6 +719,20 @@ impl StatementProvenance {
         self.items.iter().map(|item| item.output.clone()).collect()
     }
 
+    /// The name parts of every table the statement reads, those of its derived
+    /// tables and CTEs included, as its FROM clauses spell them.
+    pub fn table_chains(&self) -> Vec<&[String]> {
+        let inner = self.tables.iter().filter_map(|t| t.inner.as_deref());
+        let ctes = self.ctes.iter().filter_map(|cte| cte.inner.as_ref());
+        let below = inner.chain(ctes).flat_map(|body| &body.tables);
+        self.tables
+            .iter()
+            .chain(below)
+            .filter(|table| !table.chain.is_empty())
+            .map(|table| table.chain.as_slice())
+            .collect()
+    }
+
     /// Resolves the source column behind result column `label`, clicked at
     /// result position `column_index`. `label_occurrences` is how many result
     /// columns share this label — pass the count from the actual result set

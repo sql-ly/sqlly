@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::delta_log::{LogLimits, TableLog};
-use crate::export::{csv_field, md_cell};
+use crate::export::{csv_field, md_cell, single_line};
 use crate::model::{FactSource, ResourceKey};
 use crate::table_health::{Flag, LastOp, SMALL_FILE_BYTES, TableHealth};
 
@@ -327,6 +327,16 @@ fn score_candidate(input: &MaintenanceTableInput, retention_hours: u32) -> Maint
     }
 }
 
+/// One `spark.sql(…)` line. A table name is a folder name anyone with write
+/// access can choose, so it is escaped and cannot end the Python string.
+/// JSON's escapes are all valid in Python.
+fn spark_sql_line(command: &str) -> String {
+    format!("spark.sql({})\n", json!(command))
+}
+
+/// Said with every storage estimate.
+const ESTIMATE_NOTE: &str = "The compaction figure is a rule of thumb (10 to 18 percent of the active data), not a measurement. OPTIMIZE first adds files; space is only freed when VACUUM removes the old ones. A vacuum figure of 0 can mean that unused files were not measured.";
+
 fn candidate_commands(c: &MaintenanceCandidate, retention_hours: u32) -> Vec<String> {
     let quoted = quote_spark_table(&c.table);
     let mut cmds = Vec::new();
@@ -370,9 +380,9 @@ fn build_pyspark_script(candidates: &[MaintenanceCandidate], retention_hours: u3
         out.push_str(&format!(
             "# [{}] {} / {} / {} (score: {}, small files: {}/{} [{:.1}%], orphan: {:.2} GB)\n",
             c.priority_tier.label(),
-            c.workspace,
-            c.lakehouse,
-            c.table,
+            single_line(&c.workspace),
+            single_line(&c.lakehouse),
+            single_line(&c.table),
             c.priority_score,
             c.small_files,
             c.active_files,
@@ -380,7 +390,7 @@ fn build_pyspark_script(candidates: &[MaintenanceCandidate], retention_hours: u3
             c.estimated_vacuum_gb_saved,
         ));
         for cmd in cmds {
-            out.push_str(&format!("spark.sql(\"{cmd}\")\n"));
+            out.push_str(&spark_sql_line(&cmd));
         }
         out.push('\n');
     }
@@ -470,6 +480,7 @@ pub fn maintenance_plan_to_ipynb(plan: &MaintenancePlan) -> String {
             plan.total_small_files_eliminated
         ),
         format!("- **Vacuum retention:** {} hours\n", plan.retention_hours),
+        format!("\n{ESTIMATE_NOTE}\n"),
     ];
     if let Some(last) = summary_lines.last_mut() {
         *last = last.trim_end_matches('\n').to_string();
@@ -519,10 +530,13 @@ pub fn maintenance_plan_to_ipynb(plan: &MaintenancePlan) -> String {
         for c in tier_candidates {
             source_lines.push(format!(
                 "# {} / {} / {} (score: {})\n",
-                c.workspace, c.lakehouse, c.table, c.priority_score
+                single_line(&c.workspace),
+                single_line(&c.lakehouse),
+                single_line(&c.table),
+                c.priority_score
             ));
             for cmd in candidate_commands(c, plan.retention_hours) {
-                source_lines.push(format!("spark.sql(\"{cmd}\")\n"));
+                source_lines.push(spark_sql_line(&cmd));
             }
         }
         if let Some(last) = source_lines.last_mut() {
@@ -561,7 +575,7 @@ pub fn maintenance_plan_to_ipynb(plan: &MaintenancePlan) -> String {
 pub fn maintenance_plan_to_markdown(plan: &MaintenancePlan) -> String {
     let mut out = format!(
         "# Delta Maintenance Plan\n\n\
-         **Tables analyzed:** {} | **Estimated storage saved:** {:.2} GB (Compaction: {:.2} GB, Vacuum: {:.2} GB) | **Small files eliminated:** {} | **Retention:** {}h\n\n\
+         **Tables analyzed:** {} | **Estimated storage saved:** {:.2} GB (Compaction: {:.2} GB, Vacuum: {:.2} GB) | **Small files eliminated:** {} | **Retention:** {}h\n\n{ESTIMATE_NOTE}\n\n\
          | Priority | Score | Workspace | Lakehouse | Table | Active Files | Small Files | Small % | V-Order | DVs | Compaction GB | Vacuum GB | Actions |\n\
          |---|---:|---|---|---|---:|---:|---:|---|---:|---:|---:|---|\n",
         plan.candidates.len(),
@@ -807,6 +821,34 @@ mod tests {
                 .contains("VACUUM `dbo`.`orders` RETAIN 168 HOURS")
         );
         assert!(!plan.pyspark_script.contains("daily_revenue"));
+    }
+
+    #[test]
+    fn a_table_name_cannot_put_code_in_the_script() {
+        let mut inputs = sample_inputs();
+        inputs.truncate(1);
+        inputs[0].table = "a\"); evil(); #\nimport os".into();
+        let plan = build_maintenance_plan(&inputs, 168);
+        for text in [&plan.pyspark_script, &plan.spark_notebook_ipynb] {
+            assert!(!text.contains("`a\"); evil()"));
+        }
+        assert!(
+            !plan
+                .pyspark_script
+                .lines()
+                .any(|l| l.starts_with("import os"))
+        );
+        assert!(
+            plan.pyspark_script
+                .contains(r#"`a\"); evil(); #\nimport os`"#)
+        );
+    }
+
+    #[test]
+    fn a_rule_of_thumb_is_not_shown_as_a_measurement() {
+        let plan = build_maintenance_plan(&sample_inputs(), 168);
+        assert!(plan.spark_notebook_ipynb.contains("rule of thumb"));
+        assert!(maintenance_plan_to_markdown(&plan).contains("rule of thumb"));
     }
 
     #[test]

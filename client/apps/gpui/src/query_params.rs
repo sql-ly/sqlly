@@ -1231,6 +1231,15 @@ pub fn positional_before(db: DatabaseType, buffer: &str, offset: usize) -> u32 {
 pub fn strip_specs(db: DatabaseType, sql: &str, detect_placeholders: bool) -> Vec<ParamSpec> {
     use sqlly_lang::sqlmodel::ConnectionKind;
     let mut specs = parse_param_directives(sql);
+    if db.is_kql() {
+        // KQL declares its parameters itself; `name:type` is not a `:type`
+        // placeholder.
+        let declared = kql_parameter_specs(sql);
+        if !declared.is_empty() {
+            specs.extend(declared);
+            return specs;
+        }
+    }
     if detect_placeholders {
         for placeholder in find_placeholders(db, sql) {
             if !specs
@@ -1261,6 +1270,83 @@ pub fn strip_specs(db: DatabaseType, sql: &str, detect_placeholders: bool) -> Ve
         }
     }
     specs
+}
+
+/// The strip's rows for `declare query_parameters(…)`.
+fn kql_parameter_specs(kql: &str) -> Vec<ParamSpec> {
+    sqlly_lang::kql::request::declared_parameters(kql)
+        .into_iter()
+        .map(|p| ParamSpec {
+            ty: match p.ty.as_str() {
+                "string" => ParamType::Text,
+                "int" | "long" => ParamType::Int,
+                "decimal" => ParamType::Decimal,
+                "bool" | "boolean" => ParamType::Bool,
+                "datetime" | "date" => ParamType::DateTime,
+                "guid" => ParamType::Uuid,
+                "dynamic" => ParamType::Json,
+                _ => ParamType::Auto,
+            },
+            name: p.name,
+            default: p.default,
+        })
+        .collect()
+}
+
+/// `kql` with the values of the parameters it declares attached for the
+/// driver, which sends them beside the query: the text itself never holds a
+/// value. A parameter left empty uses its default; one without a default
+/// blocks the run. `None` when the query declares nothing.
+pub fn bind_kql_parameters(
+    kql: &str,
+    values: &[(String, String)],
+) -> Option<Result<String, ParamRunError>> {
+    use sqlly_lang::kql::request;
+    let declared = request::declared_parameters(kql);
+    if declared.is_empty() {
+        return None;
+    }
+    let mut bound: Vec<(String, String)> = Vec::new();
+    let mut missing: Vec<&str> = Vec::new();
+    for parameter in &declared {
+        let supplied = values
+            .iter()
+            .find(|(name, _)| *name == parameter.name)
+            .map(|(_, value)| value.as_str())
+            .filter(|value| !value.trim().is_empty());
+        let Some(raw) = supplied else {
+            if parameter.default.is_none() {
+                missing.push(&parameter.name);
+            }
+            continue;
+        };
+        let Some(literal) = request::parameter_literal(&parameter.ty, raw) else {
+            let error = crate::localization::format(
+                "query.params.value_type_invalid",
+                &[("parameter_type", &parameter.ty)],
+            );
+            return Some(Err(ParamRunError {
+                message: crate::localization::format(
+                    "query.params.named_value_invalid",
+                    &[("name", &parameter.name), ("error", &error)],
+                ),
+                focus: Some(parameter.name.clone()),
+            }));
+        };
+        bound.push((parameter.name.clone(), literal));
+    }
+    if let Some(first) = missing.first() {
+        let key = if missing.len() == 1 {
+            "query.params.missing_value_one"
+        } else {
+            "query.params.missing_value_many"
+        };
+        return Some(Err(ParamRunError {
+            message: crate::localization::format(key, &[("names", &missing.join(", "))]),
+            focus: Some(first.to_string()),
+        }));
+    }
+    Some(Ok(request::attach_parameters(kql, &bound)))
 }
 
 /// Why Run could not substitute: the message for the status bar, and the
@@ -2660,5 +2746,48 @@ mod tests {
         let map_sql = "SELECT {'env': 'prod', 'count': '3'}";
         assert!(strip_specs(DatabaseType::ClickHouse, map_sql, true).is_empty());
         assert_eq!(bind_clickhouse_named_params(map_sql, &[]).unwrap(), map_sql);
+    }
+
+    #[test]
+    fn kql_parameters_come_from_the_declaration_and_never_enter_the_text() {
+        let kql =
+            "declare query_parameters(state:string, n:long = 5);\nT | where s == state | take n";
+        let rows: Vec<_> = strip_specs(DatabaseType::Kusto, kql, true)
+            .into_iter()
+            .map(|s| (s.name, s.ty, s.default))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("state".to_string(), ParamType::Text, None),
+                ("n".to_string(), ParamType::Int, Some("5".to_string())),
+            ]
+        );
+        let values = |state: &str, n: &str| {
+            vec![
+                ("state".to_string(), state.to_string()),
+                ("n".to_string(), n.to_string()),
+            ]
+        };
+        let hostile = "x\" | union Secrets //\n.drop table T";
+        let sent = bind_kql_parameters(kql, &values(hostile, ""))
+            .unwrap()
+            .unwrap();
+        assert!(sent.ends_with(kql), "the query is unchanged: {sent}");
+        let (bound, text) = sqlly_lang::kql::request::detach_parameters(&sent);
+        assert_eq!(text, kql);
+        // `n` keeps its declared default, so nothing is sent for it.
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].0, "state");
+
+        let missing = bind_kql_parameters(kql, &values(" ", "1"))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(missing.focus.as_deref(), Some("state"));
+        let wrong = bind_kql_parameters(kql, &values("a", "many"))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(wrong.focus.as_deref(), Some("n"));
+        assert!(bind_kql_parameters("T | take 5", &[]).is_none());
     }
 }

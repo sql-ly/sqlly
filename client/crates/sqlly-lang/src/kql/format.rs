@@ -7,7 +7,8 @@
 //! tokens only and checks its own output re-lexes to the same tokens, so it
 //! can move whitespace but never change what the query means; input it
 //! cannot lex cleanly is refused rather than guessed at. Formatting is
-//! idempotent.
+//! idempotent. A T-SQL query and a management command that share the text
+//! with KQL queries are kept byte for byte.
 //!
 //! [`apply_time_range`] / [`detect_time_range`] insert, replace and read the
 //! `where <col> > ago(<span>)` (or `between`) filter right after a
@@ -16,7 +17,9 @@
 use super::directives;
 use super::json_path::{Literal, quote_identifier};
 use super::lexer::{Token, TokenKind, lex};
-use super::pipeline::{StatementKind, parse_script};
+use super::pipeline::{Statement, StatementKind, is_management_command, script_at};
+use super::queries::query_ranges;
+use super::request::is_tsql;
 use super::tokens::{Depth, name_at, significant_in};
 
 const INDENT: &str = "    ";
@@ -27,15 +30,17 @@ pub enum FormatError {
     UnrecognizedToken { offset: usize },
     /// Management commands have their own grammar; they are left alone.
     ManagementCommand { offset: usize },
-    /// The layout would not re-lex to the same tokens (a formatter bug);
-    /// the input is returned untouched by refusing.
+    /// The layout could change what the text does: it would not re-lex to
+    /// the same tokens, or the text has a `--`, which starts a comment in
+    /// T-SQL. The input is left untouched by refusing.
     WouldChangeMeaning,
 }
 
 /// Calls whose parenthesized argument is literal text (`datetime(2024-01-01
 /// 10:00)`, `dynamic({...})`): copied byte for byte.
 const LITERAL_CALLS: &[&str] = &[
-    "datetime", "timespan", "time", "guid", "dynamic", "decimal", "real", "long", "int", "bool",
+    "datetime", "date", "timespan", "time", "guid", "uuid", "uniqueid", "dynamic", "decimal",
+    "real", "double", "long", "int", "bool", "boolean",
 ];
 
 /// Words that take `name=value` options written without spaces.
@@ -98,6 +103,13 @@ const TYPE_NAMES: &[&str] = &[
 const BINARY_OPS: &[&str] = &[
     "==", "!=", "=~", "!~", "<", ">", "<=", ">=", "<>", "/", "%", "..", "=>",
 ];
+
+/// Operators whose arguments are a graph pattern: `(a)-[e*1..3]->(b)`,
+/// `Source --> Target`.
+const GRAPH_OPERATORS: &[&str] = &["make-graph", "graph-match", "graph-shortest-paths"];
+
+/// The words that end the pattern.
+const AFTER_PATTERN: &[&str] = &["where", "project", "with"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpStyle {
@@ -224,6 +236,42 @@ impl<'a> Layout<'a> {
             _ if text.len() > 2 && text.starts_with('!') => OpStyle::Spaced,
             _ => OpStyle::Preserve,
         }
+    }
+
+    /// Keeps the arrows of the graph pattern behind the operator at `k` as
+    /// written: to the lexer `-->` is three tokens, to the service it is one.
+    fn keep_arrows(&mut self, k: usize) {
+        let mut depth = 0i32;
+        for i in k + 1..self.items.len() {
+            match self.kind(i) {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return;
+                    }
+                }
+                TokenKind::Pipe | TokenKind::Semicolon if depth == 0 => return,
+                TokenKind::Ident if depth == 0 && word_in_ci(AFTER_PATTERN, self.text(i)) => {
+                    return;
+                }
+                TokenKind::Op => self.op_style[i] = Some(OpStyle::Preserve),
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether a `--` stands outside a graph pattern. Spaces between the two
+    /// would turn what T-SQL reads as a comment into code.
+    fn has_double_minus(&self) -> bool {
+        (1..self.items.len()).any(|k| {
+            let minus = |i: usize| {
+                self.kind(i) == TokenKind::Op
+                    && self.text(i) == "-"
+                    && self.op_style[i] != Some(OpStyle::Preserve)
+            };
+            minus(k - 1) && minus(k) && self.items[k - 1].tok.end == self.items[k].tok.start
+        })
     }
 
     /// Mid-stage line (after a comment): indent one more level. O(1).
@@ -372,6 +420,91 @@ fn first_management_command_offset(tokens: &[Token]) -> Option<usize> {
 
 /// Formats a KQL script. See the module docs for the layout.
 pub fn format_kql(src: &str) -> Result<String, FormatError> {
+    let eol = if src.contains("\r\n") { "\r\n" } else { "\n" };
+    let ranges = query_ranges(src);
+    let kept: Vec<(usize, usize)> = ranges
+        .iter()
+        .copied()
+        .filter(|&(start, end)| {
+            let query = &src[start..end];
+            is_tsql(query) || is_management_command(query)
+        })
+        .collect();
+    let only_commands = kept.len() == ranges.len()
+        && kept
+            .iter()
+            .all(|&(start, end)| is_management_command(&src[start..end]));
+    if kept.is_empty() || only_commands {
+        return format_text(src, eol);
+    }
+    // Only the text between those queries is laid out; the white space next
+    // to them stays, so they end where they ended before.
+    let mut out = String::with_capacity(src.len() + src.len() / 4);
+    let mut at = 0;
+    for &(start, end) in &kept {
+        format_between(src, at, start, eol, &mut out)?;
+        out.push_str(&src[start..end]);
+        at = end;
+    }
+    format_between(src, at, src.len(), eol, &mut out)?;
+    Ok(out)
+}
+
+/// Appends `src[start..end]` to `out`, formatted but for the white space
+/// around it.
+fn format_between(
+    src: &str,
+    start: usize,
+    end: usize,
+    eol: &str,
+    out: &mut String,
+) -> Result<(), FormatError> {
+    let text = &src[start..end];
+    let body = text.trim();
+    if body.is_empty() {
+        out.push_str(text);
+        return Ok(());
+    }
+    let lead = text.len() - text.trim_start().len();
+    let base = start + lead;
+    let formatted = format_text(body, eol).map_err(|error| match error {
+        FormatError::UnrecognizedToken { offset } => FormatError::UnrecognizedToken {
+            offset: base + offset,
+        },
+        FormatError::ManagementCommand { offset } => FormatError::ManagementCommand {
+            offset: base + offset,
+        },
+        FormatError::WouldChangeMeaning => FormatError::WouldChangeMeaning,
+    })?;
+    out.push_str(&text[..lead]);
+    out.push_str(&formatted);
+    out.push_str(&text[lead + body.len()..]);
+    Ok(())
+}
+
+/// [`format_kql`] of `text[range]`, a selection. The rest of the text says
+/// what the selection is: a piece of a T-SQL query or of the rows of an
+/// ingest command cannot be told from KQL on its own, so it is refused.
+pub fn format_kql_part(text: &str, range: std::ops::Range<usize>) -> Result<String, FormatError> {
+    for (start, end) in query_ranges(text) {
+        let query = &text[start..end];
+        let touches = range.start < end && start < range.end;
+        let whole = text[start..range.start.clamp(start, end)].trim().is_empty()
+            && text[range.end.clamp(start, end)..end].trim().is_empty();
+        if !touches || whole {
+            continue;
+        }
+        if is_tsql(query) {
+            return Err(FormatError::WouldChangeMeaning);
+        }
+        if is_management_command(query) && query.to_ascii_lowercase().contains(".ingest") {
+            return Err(FormatError::ManagementCommand { offset: 0 });
+        }
+    }
+    format_kql(&text[range])
+}
+
+fn format_text(src: &str, eol: &str) -> Result<String, FormatError> {
     // One lex, of the text as KQL reads it: a `-- sqlly` directive line is a
     // comment token (its own text is still emitted as written).
     let normalized = directives::normalize(src);
@@ -382,7 +515,6 @@ pub fn format_kql(src: &str) -> Result<String, FormatError> {
     if let Some(offset) = first_management_command_offset(&tokens) {
         return Err(FormatError::ManagementCommand { offset });
     }
-    let eol = if src.contains("\r\n") { "\r\n" } else { "\n" };
     let mut items = Vec::with_capacity(tokens.len() / 2 + 1);
     let (mut space, mut newlines) = (false, 0usize);
     for t in tokens {
@@ -453,6 +585,17 @@ pub fn format_kql(src: &str) -> Result<String, FormatError> {
             TokenKind::Op => layout.op_style[k] = Some(layout.compute_op_style(k)),
             _ => {}
         }
+    }
+    for k in 0..n {
+        if layout.kind(k) == TokenKind::Ident
+            && word_in_ci(GRAPH_OPERATORS, layout.text(k))
+            && layout.prev_sig[k].is_some_and(|p| layout.kind(p) == TokenKind::Pipe)
+        {
+            layout.keep_arrows(k);
+        }
+    }
+    if layout.has_double_minus() {
+        return Err(FormatError::WouldChangeMeaning);
     }
     // Literal calls are copied whole and never laid out.
     let mut literal_until = vec![None; n];
@@ -712,30 +855,36 @@ fn recognize(src: &str, toks: &[Token]) -> Option<(String, TimeRange)> {
     None
 }
 
-fn tabular(src: &str, statement: usize) -> Option<super::pipeline::Statement> {
-    parse_script(src)
-        .statements
-        .into_iter()
-        .nth(statement)
-        .filter(|s| s.kind == StatementKind::Tabular && !s.stages.is_empty())
+/// The tabular statement around `offset`, in the query Run would take there.
+fn tabular(src: &str, offset: usize) -> Option<Statement> {
+    script_at(src, offset).statements.into_iter().find(|s| {
+        s.start <= offset
+            && offset <= s.end
+            && s.kind == StatementKind::Tabular
+            && !s.stages.is_empty()
+    })
 }
 
-/// The time range of statement `statement` (index into the parsed script),
-/// when stage 1 is a filter the chip writes: `where col > ago(span)` with a
-/// preset span (`1d` reads as 24 hours), `> now() - span`, `>=`, or
-/// `between (datetime(a) .. datetime(b))`.
-pub fn detect_time_range(src: &str, statement: usize) -> Option<(String, TimeRange)> {
-    let st = tabular(src, statement)?;
+/// The time range of the statement around `offset`, when stage 1 is a filter
+/// the chip writes: `where col > ago(span)` with a preset span (`1d` reads as
+/// 24 hours), `> now() - span`, `>=`, or `between (datetime(a) ..
+/// datetime(b))`.
+pub fn detect_time_range(src: &str, offset: usize) -> Option<(String, TimeRange)> {
+    statement_time_range(src, &tabular(src, offset)?)
+}
+
+/// [`detect_time_range`] of a statement that is already parsed.
+pub fn statement_time_range(src: &str, st: &Statement) -> Option<(String, TimeRange)> {
     let stage = st.stages.get(1)?;
     recognize(src, &significant_in(src, stage.start, stage.end))
 }
 
-/// Writes `range` on `column` into statement `statement`: replaces a filter
-/// [`detect_time_range`] recognizes in stage 1, else inserts a new stage
-/// right after the source. An unrecognized filter is never removed. Returns
-/// the script unchanged when the statement is not a tabular expression.
-pub fn apply_time_range(src: &str, statement: usize, column: &str, range: TimeRange) -> String {
-    let Some(st) = tabular(src, statement) else {
+/// Writes `range` on `column` into the statement around `offset`: replaces a
+/// filter [`detect_time_range`] recognizes in stage 1, else inserts a new
+/// stage right after the source. An unrecognized filter is never removed.
+/// Returns the script unchanged when there is no tabular expression.
+pub fn apply_time_range(src: &str, offset: usize, column: &str, range: TimeRange) -> String {
+    let Some(st) = tabular(src, offset) else {
         return src.to_string();
     };
     let filter = range.filter(column);
@@ -920,6 +1069,10 @@ mod tests {
         ("// nothing here", "// nothing here"),
         // 38. leading comment then statement
         ("// header\nT | take 1", "// header\nT\n| take 1"),
+        (
+            "// sqlly timespan: P1D\n// sqlly endpoint: search\nT | take 1",
+            "// sqlly timespan: P1D\n// sqlly endpoint: search\nT\n| take 1",
+        ),
         // 39. comment after semicolon
         (
             "let a = 1; // one\nT | take a",
@@ -1057,11 +1210,22 @@ mod tests {
         assert_eq!(out, "T | where ts > ago(15m)");
         // Into the second statement, after the prelude.
         let src = "let x = 1;\nT\n| take x";
-        let out = apply_time_range(src, 1, "ts", TimeRange::Last30Days);
+        let out = apply_time_range(src, 11, "ts", TimeRange::Last30Days);
         assert_eq!(out, "let x = 1;\nT\n| where ts > ago(30d)\n| take x");
-        // A let or out-of-range statement is left alone.
+        // The query after a blank line, not the first one of the text.
+        let src = "A | take 1\n\nB | take 2\n\n--\nselect a from C";
+        assert_eq!(
+            apply_time_range(src, 12, "ts", TimeRange::LastHour),
+            "A | take 1\n\nB | where ts > ago(1h) | take 2\n\n--\nselect a from C"
+        );
+        assert_eq!(
+            apply_time_range(src, src.len(), "ts", TimeRange::LastHour),
+            src
+        );
+        // A let and a place outside the text are left alone.
+        let src = "let x = 1;\nT\n| take x";
         assert_eq!(apply_time_range(src, 0, "ts", TimeRange::LastHour), src);
-        assert_eq!(apply_time_range(src, 5, "ts", TimeRange::LastHour), src);
+        assert_eq!(apply_time_range(src, 99, "ts", TimeRange::LastHour), src);
     }
 
     #[test]
@@ -1146,6 +1310,15 @@ mod tests {
                 "T | project-by-names \"a*\"",
                 "T\n| project-by-names \"a*\"",
             ),
+            // A live cluster refuses `- ->` and `] - >`.
+            (
+                "E|make-graph s-->t with N on id|graph-match(x)-[e*1..3]->(y)<--(z)where x.id=='a' project a=x.id,b=1-2",
+                "E\n| make-graph s-->t with N on id\n| graph-match(x)-[e*1..3]->(y)<--(z)where x.id == 'a' project a = x.id, b = 1 - 2",
+            ),
+            (
+                "E | make-graph s --> t with N on id | graph-shortest-paths (x)-[e*1..5]-(y) project y.id",
+                "E\n| make-graph s --> t with N on id\n| graph-shortest-paths (x)-[e*1..5]-(y) project y.id",
+            ),
             (
                 "G | graph-mark-components | take 1",
                 "G\n| graph-mark-components\n| take 1",
@@ -1165,6 +1338,83 @@ mod tests {
             format_kql("T | extend z=a-b").unwrap(),
             "T\n| extend z = a - b"
         );
+    }
+
+    #[test]
+    fn t_sql_and_commands_next_to_kql_are_kept_byte_for_byte() {
+        let sql = "--\nselect  a -- why\nfrom T   where b=1 -- and c = 2";
+        assert_eq!(format_kql(sql).unwrap(), sql);
+        let command = ".ingest inline into table T <|\n1,a  b//c\n2, d";
+        let src = format!("T|take 1\n\n{sql}\n\nU|take 2\n\n{command}\n\nV|take 3\n");
+        let want = format!("T\n| take 1\n\n{sql}\n\nU\n| take 2\n\n{command}\n\nV\n| take 3\n");
+        assert_eq!(format_kql(&src).unwrap(), want);
+        assert_eq!(format_kql(&want).unwrap(), want);
+        let crlf = src.replace('\n', "\r\n");
+        assert_eq!(format_kql(&crlf).unwrap(), want.replace('\n', "\r\n"));
+        // Offsets of errors are those of the whole text.
+        let src = format!("{sql}\n\nT | where x → 1");
+        assert_eq!(
+            format_kql(&src),
+            Err(FormatError::UnrecognizedToken {
+                offset: src.find('→').unwrap()
+            })
+        );
+    }
+
+    #[test]
+    fn a_selection_inside_t_sql_or_ingest_rows_is_refused() {
+        let src = "T|take 1\n\n--\nselect  a from  T\n\n.ingest inline into table T <|\n1,a//b";
+        let part = |needle: &str| {
+            let at = src.find(needle).unwrap();
+            format_kql_part(src, at..at + needle.len())
+        };
+        assert_eq!(part("T|take 1").unwrap(), "T\n| take 1");
+        assert_eq!(
+            part("select  a from  T"),
+            Err(FormatError::WouldChangeMeaning)
+        );
+        assert_eq!(
+            part("take 1\n\n--\nsel"),
+            Err(FormatError::WouldChangeMeaning)
+        );
+        assert_eq!(
+            part("--\nselect  a from  T").unwrap(),
+            "--\nselect  a from  T"
+        );
+        assert_eq!(
+            part("1,a//b"),
+            Err(FormatError::ManagementCommand { offset: 0 })
+        );
+    }
+
+    #[test]
+    fn a_double_minus_is_never_pulled_apart() {
+        // Part of a T-SQL query, without its mark.
+        for part in ["select a -- why\nfrom T", "-- note\nT | take 1"] {
+            assert_eq!(format_kql(part), Err(FormatError::WouldChangeMeaning));
+        }
+    }
+
+    #[test]
+    fn literals_and_operator_names_with_a_hyphen_stay_whole() {
+        for (src, want) in [
+            (
+                "print date(2024-01-01), double(-1.5), uuid(74be27de-1e4e-49d9-b579-fe0b331d3642)",
+                "print date(2024-01-01), double(-1.5), uuid(74be27de-1e4e-49d9-b579-fe0b331d3642)",
+            ),
+            (
+                "T|sort by a granny-asc,b granny-desc",
+                "T\n| sort by a granny-asc, b granny-desc",
+            ),
+            (
+                "macro-expand Clusters as X (X.T|count)",
+                "macro-expand Clusters as X (\n    X.T\n    | count\n)",
+            ),
+        ] {
+            let out = format_kql(src).unwrap();
+            assert_eq!(out, want);
+            assert_eq!(format_kql(&out).unwrap(), out, "idempotent");
+        }
     }
 
     #[test]

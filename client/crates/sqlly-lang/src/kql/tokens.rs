@@ -1,9 +1,9 @@
 //! Token helpers shared by the pipeline splitter, the debugger planner, the
 //! Join and Lost Row detectives, the what-if fork and the formatter: one
-//! bracket-depth rule, one matching-bracket search, one comma splitter, one
-//! name reader and one string unquoter.
+//! bracket-depth rule, one matching-bracket search and one comma splitter.
 
 use super::lexer::{Token, TokenKind, lex};
+pub(crate) use super::reading::{name_at, string_value as unquote_string};
 
 /// +1 for an opening bracket, -1 for a closing one, 0 otherwise.
 pub(crate) fn bracket_delta(kind: TokenKind) -> i32 {
@@ -76,64 +76,6 @@ pub(crate) fn significant_between(tokens: &[Token], start: usize, end: usize) ->
         .iter()
         .filter(|t| !t.kind.is_trivia())
         .collect()
-}
-
-/// A plain or bracketed (`['x']`) name at `i`, with the index after it.
-pub(crate) fn name_at(src: &str, toks: &[Token], i: usize) -> Option<(String, usize)> {
-    let t = toks.get(i)?;
-    match t.kind {
-        TokenKind::Ident => Some((t.text(src).to_string(), i + 1)),
-        TokenKind::LBracket
-            if toks.get(i + 1).is_some_and(|n| n.kind == TokenKind::String)
-                && toks
-                    .get(i + 2)
-                    .is_some_and(|n| n.kind == TokenKind::RBracket) =>
-        {
-            Some((unquote_string(toks[i + 1].text(src))?, i + 3))
-        }
-        _ => None,
-    }
-}
-
-/// The value of a KQL string literal token (`'…'`, `"…"`, `@'…'`, `h"…"`),
-/// decoding the escapes [`super::json_path::string_literal`] writes.
-pub(crate) fn unquote_string(literal: &str) -> Option<String> {
-    let s = literal
-        .strip_prefix(['h', 'H'])
-        .filter(|r| r.starts_with(['"', '\'', '@']))
-        .unwrap_or(literal);
-    let (verbatim, s) = match s.strip_prefix('@') {
-        Some(rest) => (true, rest),
-        None => (false, s),
-    };
-    let quote = s.chars().next().filter(|c| *c == '"' || *c == '\'')?;
-    let body = s[1..].strip_suffix(quote)?;
-    if verbatim {
-        let doubled: String = [quote, quote].iter().collect();
-        return Some(body.replace(&doubled, &quote.to_string()));
-    }
-    let mut out = String::with_capacity(body.len());
-    let mut chars = body.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next()? {
-            'n' => out.push('\n'),
-            't' => out.push('\t'),
-            'r' => out.push('\r'),
-            'u' => {
-                let hex: String = chars.by_ref().take(4).collect();
-                if hex.len() != 4 {
-                    return None;
-                }
-                out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
-            }
-            other => out.push(other),
-        }
-    }
-    Some(out)
 }
 
 /// Splits `toks[first..end]` at depth-0 commas into `(first, end)` ranges.

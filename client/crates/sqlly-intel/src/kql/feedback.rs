@@ -169,14 +169,16 @@ fn redact_message(message: &str) -> String {
 }
 
 fn mask_literal(tok: &str) -> String {
-    let fence = tok.starts_with("```") || tok.starts_with("~~~");
+    let body = tok.trim_start_matches(['h', 'H', '@']);
+    let prefix = tok.len() - body.len();
+    let fence = body.starts_with("```") || body.starts_with("~~~");
     let (open, close) = if fence {
-        let close = if tok.len() >= 6 && tok.ends_with(&tok[..3]) {
+        let close = if body.len() >= 6 && body.ends_with(&body[..3]) {
             3
         } else {
             0
         };
-        (3, close)
+        (prefix + 3, close)
     } else {
         let open = tok.find(['"', '\'']).map_or(0, |q| q + 1);
         let quote = tok[..open].chars().last();
@@ -217,6 +219,9 @@ pub struct KqlCaptureInput<'a> {
     /// Mask string literals (the dialog's default).
     pub mask_literals: bool,
 }
+
+/// What a report says instead of a value that was looked up in a database.
+pub const LOOKED_UP_VALUE: &str = "<sampled value>";
 
 /// Builds the report block for a Kusto tab.
 pub fn capture(input: &KqlCaptureInput<'_>) -> KqlFeedbackContext {
@@ -277,18 +282,17 @@ pub fn capture(input: &KqlCaptureInput<'_>) -> KqlFeedbackContext {
         offered: input
             .offered
             .iter()
-            .map(|i| KqlOfferedItem {
-                label: if i.kind == crate::intellisense::CompletionKind::Value
-                    && i.detail.starts_with("sampled")
-                {
-                    // A sampled value is row data: keep its shape, not its text.
-                    "<sampled value>".into()
-                } else {
-                    i.label.clone()
-                },
-                kind: format!("{:?}", i.kind).to_ascii_lowercase(),
-                detail: i.detail.clone(),
-                score: i.score,
+            .map(|i| {
+                // A sampled value is row data: neither its text nor its count.
+                let sampled = i.kind == crate::intellisense::CompletionKind::Value
+                    && i.detail.starts_with("sampled");
+                let text = |text: &str| String::from(if sampled { LOOKED_UP_VALUE } else { text });
+                KqlOfferedItem {
+                    label: text(&i.label),
+                    kind: format!("{:?}", i.kind).to_ascii_lowercase(),
+                    detail: text(&i.detail),
+                    score: i.score,
+                }
             })
             .collect(),
         chosen: input.selected,

@@ -180,6 +180,9 @@ pub fn select_top_rows_sql(n: usize, table: &QualifiedTable) -> String {
 /// Postgres/MySQL/SQLite lineages, `FETCH FIRST` on Oracle/Db2, `FIRST` on
 /// Informix.
 pub fn select_top_rows_sql_for(db: DatabaseType, n: usize, table: &QualifiedTable) -> String {
+    if db.is_dax() {
+        return sqlly_intel::semantic_model::answer::preview_query(&table.table, n);
+    }
     db.render_limited_select("*", &table.schema_qualified_table_for(db), n)
 }
 
@@ -191,6 +194,9 @@ pub fn count_rows_sql(table: &QualifiedTable) -> String {
 
 /// `SELECT COUNT(*) AS …` with the engine's identifier quoting.
 pub fn count_rows_sql_for(db: DatabaseType, table: &QualifiedTable) -> String {
+    if db.is_dax() {
+        return sqlly_intel::semantic_model::answer::count_query(&table.table);
+    }
     format!(
         "SELECT COUNT(*) AS {}\nFROM {}",
         quote_identifier_for(db, "RowCount"),
@@ -206,6 +212,9 @@ pub fn view_data_sql(table: &QualifiedTable) -> String {
 
 /// `SELECT * FROM …` (all rows) with the engine's identifier quoting.
 pub fn view_data_sql_for(db: DatabaseType, table: &QualifiedTable) -> String {
+    if db.is_dax() {
+        return format!("EVALUATE\n{}\n", sqlly_lang::dax::quote_table(&table.table));
+    }
     format!("SELECT *\nFROM {}", table.schema_qualified_table_for(db))
 }
 

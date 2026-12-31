@@ -650,6 +650,7 @@ impl AppView {
 
     /// Switch the active Snowflake connection's role.
     pub(super) fn switch_snowflake_role(&mut self, role: String, cx: &mut Context<Self>) {
+        let before = self.active_profile.clone();
         let Some(profile) = self.active_profile.as_mut() else {
             return;
         };
@@ -670,6 +671,7 @@ impl AppView {
         };
         settings.role = Some(role.clone());
         let id = profile.id.0;
+        self.ai_panel_follows(before.as_ref(), cx);
         let store = crate::connection::ConnectionStore::global();
         if let Some(mut saved) = store.get(id)
             && let Some(WarehouseSettings::Snowflake(s)) = saved.warehouse.as_mut()

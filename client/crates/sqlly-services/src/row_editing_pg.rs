@@ -24,6 +24,7 @@ use async_trait::async_trait;
 use sqlly_core::{CellValue, DatabaseType, MaterializedResultSet, SqlParam, StudioResult};
 use std::collections::HashMap;
 
+use crate::row_editing::one_row::Behind;
 use crate::row_editing::staged::{StagedBatch, StagedOp, StagedStatement, ordered_ops};
 use crate::row_editing::{
     CheckConstraintSpec, DeleteRowRequest, DescribeColumn, FkColumnRow, IncomingFkColumnRow,
@@ -544,9 +545,29 @@ impl RowEditEngine for PgEngine<'_> {
                     source_schema: source.as_ref().map(|(s, _, _)| s.clone()),
                     source_table: source.as_ref().map(|(_, t, _)| t.clone()),
                     source_column: source.map(|(_, _, c)| c),
+                    ..DescribeColumn::default()
                 }
             })
             .collect()))
+    }
+
+    /// CockroachDB also takes a database in front of the table alone.
+    async fn behind(&mut self, name: &[String]) -> StudioResult<Behind> {
+        let [database, table] = name else {
+            return Ok(Behind::Rows);
+        };
+        if self.db != DatabaseType::CockroachDb {
+            return Ok(Behind::Rows);
+        }
+        let set = self.run_query("SELECT current_database()", &[]).await?;
+        let current = set.rows.first().and_then(|row| cell_str(row.first()));
+        Ok(
+            if current.is_some_and(|current| current.eq_ignore_ascii_case(database)) {
+                Behind::Text(format!("SELECT * FROM {}", self.db.quote_identifier(table)))
+            } else {
+                Behind::Rows
+            },
+        )
     }
 
     async fn load_table(

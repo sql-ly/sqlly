@@ -30,6 +30,7 @@ pub(crate) mod sql_text;
 /// engine confirms it with `DB_NAME()` afterwards.
 pub use sql_text::may_change_database;
 pub mod sqlite;
+pub mod ssas;
 pub mod ssh;
 pub mod tcp_dial;
 pub mod tcp_keepalive;

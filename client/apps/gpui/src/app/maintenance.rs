@@ -254,7 +254,7 @@ impl AppView {
                 let run_block = maintenance_run_block(
                     &profile,
                     store,
-                    self.production_unlock.as_ref(),
+                    self.production_unlock(&profile),
                     sqlly_intel::query::safety::Instant::now(),
                 );
                 let request = MaintenanceRequest {
@@ -313,6 +313,40 @@ mod tests {
             columns: Vec::new(),
             profile: None,
             position: gpui::Point::default(),
+        }
+    }
+
+    #[gpui::test]
+    fn production_is_open_to_its_own_unlock(cx: &mut gpui::TestAppContext) {
+        use sqlly_intel::query::safety::{Instant, UnlockWindow, WriteUnlock};
+        let (app, cx) = crate::app::session_restore_tests::open_app(cx);
+        let production = |name: &str| {
+            let secret = sqlly_core::SecretRef::empty_in_memory();
+            let mut profile =
+                sqlly_core::ConnectionProfile::sql_login(name, "db.invalid", "u", secret);
+            profile.production_override = Some(true);
+            profile
+        };
+        let (shop, other) = (production("Shop"), production("Other"));
+        for (unlocked, block) in [(&other, Some(RunBlock::ProductionReadOnly)), (&shop, None)] {
+            app.update(cx, |app, cx| {
+                let unlock = WriteUnlock::start(UnlockWindow::OneMinute, Instant::now());
+                app.production_unlocks.give(unlocked, unlock);
+                app.finish_maintenance(
+                    shop.clone(),
+                    MaintenanceOp::CheckIntegrity,
+                    MaintenanceTarget::Database {
+                        name: "shop".into(),
+                    },
+                    "check",
+                    None,
+                    Vec::new(),
+                    MaintenanceMode::Run,
+                    cx,
+                );
+                let dialog = app.overlays.maintenance_dialog.take().expect("open");
+                assert_eq!(dialog.read(cx).run_block(), block.as_ref());
+            });
         }
     }
 

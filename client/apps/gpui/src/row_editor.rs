@@ -42,10 +42,11 @@ use crate::cell_actions::{self, actions_for};
 use crate::dialog::{Dialog, DialogFrame};
 use crate::fk_autocomplete::{FK_SEARCH_LIMIT, FkFieldState, fk_search_request};
 use crate::pane_divider::{CollapseDirection, PaneDivider};
-use crate::pending_changes::CellEdit;
+use crate::pending_changes::{CellEdit, SaveEnd};
 use crate::picker_dates;
 use crate::row_editor_model::{FieldDraft, FieldKind, RowEditorModel};
 use crate::theme::Theme;
+use crate::tool_dialog::ProductionLock;
 use crate::tooltip::AppTooltip as _;
 
 /// What the modal is doing with the resolved table.
@@ -134,8 +135,9 @@ fn related_panel_height_for_drag(resize: RelatedPanelResize, pointer_y: f32) -> 
 #[allow(clippy::large_enum_variant)] // Boxing the large variant is deferred; low instance count.
 pub enum RowEditorEvent {
     /// The dialog wants to close. `saved` reports whether at least one update
-    /// was committed, so the host can refresh the originating result set.
-    Dismissed { saved: bool },
+    /// was committed, or may have been, so the host can refresh the
+    /// originating result set.
+    Dismissed { saved: SaveEnd },
     /// A row change was staged into the pending batch (Stage mode only).
     Staged {
         session: sqlly_services::row_editing::RowEditSession,
@@ -162,9 +164,73 @@ pub enum RowEditorEvent {
 pub struct RowEditorPopOut {
     services: Services,
     profile: ConnectionProfile,
+    production: ProductionLock,
     model: RowEditorModel,
     intent: RowEditorIntent,
     mode: RowEditorMode,
+    maybe_saved: bool,
+    masks: Option<GridMasks>,
+    banner_error: Option<String>,
+}
+
+/// The masks of the grid that a row was opened from.
+#[derive(Clone)]
+pub struct GridMasks {
+    results: gpui::WeakEntity<crate::results::ResultsView>,
+    slot: usize,
+    columns: Vec<sqlly_core::ResultColumn>,
+    /// The names of `columns` that were masked when the row was opened, for
+    /// when that result is gone.
+    at_first: Vec<String>,
+    run: u64,
+}
+
+impl GridMasks {
+    pub(crate) fn of(
+        results: &Entity<crate::results::ResultsView>,
+        request: &RowEditOpenRequest,
+        cx: &App,
+    ) -> Self {
+        let grid = results.read(cx);
+        let slot = grid.slot_of_result(request.result_set_index);
+        let columns = request.columns.clone();
+        let masked = columns.iter().filter(|c| grid.masks_column(slot, c));
+        Self {
+            results: results.downgrade(),
+            slot,
+            at_first: masked.map(|column| column.name.clone()).collect(),
+            columns,
+            run: grid.run_generation(),
+        }
+    }
+
+    /// Whether `column` of the table is masked now.
+    fn hides(&self, column: &sqlly_services::row_editing::RowEditColumn, cx: &App) -> bool {
+        let shown = column.result_ordinal.and_then(|at| self.columns.get(at));
+        let shown = shown.cloned().unwrap_or_else(|| sqlly_core::ResultColumn {
+            name: column.name.clone(),
+            data_type: column.data_type.clone(),
+            nullable: column.nullable,
+        });
+        let at_first = self.at_first.contains(&shown.name);
+        let Some(grid) = self.results.upgrade() else {
+            return at_first;
+        };
+        let grid = grid.read(cx);
+        grid.masks_column(self.slot, &shown) || (at_first && grid.run_generation() != self.run)
+    }
+}
+
+fn masked_text(columns: &str) -> String {
+    let reason = crate::localization::text("results.cell_details.read_only_masked");
+    format!("{columns}: {reason}")
+}
+
+fn left_out_text(columns: &[String]) -> String {
+    crate::localization::format(
+        "results.export.masked_columns_left_out",
+        &[("column_names", &columns.join(", "))],
+    )
 }
 
 /// Choices behind a bool/enum select: unique display labels, the business
@@ -210,6 +276,8 @@ enum Phase {
 pub struct RowEditor {
     services: Services,
     profile: ConnectionProfile,
+    /// Asked before each save: production can be locked again meanwhile.
+    production: ProductionLock,
     phase: Phase,
     model: Option<RowEditorModel>,
     banner_error: Option<String>,
@@ -217,6 +285,9 @@ pub struct RowEditor {
     /// The mutation policy asks for confirmation: the first Save click arms
     /// this, the second executes.
     confirm_pending: bool,
+    /// A save ended without a clear answer, so the row may be saved already.
+    /// Until one is confirmed, saving again asks first.
+    maybe_saved: bool,
     /// Whether any save has been committed in this dialog's lifetime.
     saved: bool,
     /// Per-field FK autocomplete state, keyed by form-field index. Only
@@ -252,16 +323,27 @@ pub struct RowEditor {
     /// The request this editor opened with, kept so a row-key choice can
     /// reopen it. `None` for an editor popped out into its own window.
     open_request: Option<RowEditOpenRequest>,
+    masks: Option<GridMasks>,
 }
 
 impl EventEmitter<RowEditorEvent> for RowEditor {}
 
 impl RowEditor {
+    #[cfg(test)]
+    pub(crate) fn refused_for_test(&self) -> Option<&str> {
+        match &self.phase {
+            Phase::NotEditable { reason } => Some(reason),
+            _ => None,
+        }
+    }
+
     /// Creates the dialog in loading state and resolves the session in the
     /// background, for the given `intent` (edit, insert, or duplicate).
+    #[allow(clippy::too_many_arguments)]
     pub fn open_with(
         services: Services,
         profile: ConnectionProfile,
+        production: ProductionLock,
         request: RowEditOpenRequest,
         intent: RowEditorIntent,
         mode: RowEditorMode,
@@ -271,11 +353,13 @@ impl RowEditor {
         let this = Self {
             services: services.clone(),
             profile: profile.clone(),
+            production,
             phase: Phase::Loading,
             model: None,
             banner_error: None,
             banner_info: None,
             confirm_pending: false,
+            maybe_saved: false,
             saved: false,
             fk_states: HashMap::new(),
             related: Vec::new(),
@@ -292,6 +376,7 @@ impl RowEditor {
             focus_handle: cx.focus_handle(),
             presentation: RowEditorPresentation::Modal,
             open_request: Some(request.clone()),
+            masks: None,
         };
         window.focus(&this.focus_handle, cx);
 
@@ -328,15 +413,124 @@ impl RowEditor {
         this
     }
 
+    pub(crate) fn with_masks(mut self, masks: GridMasks) -> Self {
+        self.masks = Some(masks);
+        self
+    }
+
+    /// The row a duplicate starts from. Masked columns stay empty, and the
+    /// form says so.
+    fn row_to_copy(
+        &mut self,
+        session: &sqlly_services::row_editing::RowEditSession,
+        cx: &App,
+    ) -> Vec<CellValue> {
+        let mut row = session.original_row.clone();
+        let mut left_out = Vec::new();
+        for (column, value) in session.columns.iter().zip(&mut row) {
+            if self.masks.as_ref().is_some_and(|m| m.hides(column, cx)) {
+                *value = CellValue::Null;
+                left_out.push(column.name.clone());
+            }
+        }
+        if !left_out.is_empty() {
+            self.banner_info = Some(left_out_text(&left_out));
+        }
+        row
+    }
+
+    /// Takes over what the grid masks now. Returns the columns whose entered
+    /// value went with that.
+    fn apply_masks(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<String> {
+        let (Some(model), Some(masks)) = (&mut self.model, &self.masks) else {
+            return Vec::new();
+        };
+        let fields = model.fields.iter();
+        let now: Vec<bool> = fields.map(|f| masks.hides(&f.column, cx)).collect();
+        if model
+            .fields
+            .iter()
+            .map(|f| f.masked)
+            .eq(now.iter().copied())
+        {
+            return Vec::new();
+        }
+        let dropped = model.set_masked(&now);
+        self.fk_close_all();
+        self.sync_field_inputs(window, cx);
+        if self.intent == RowEditorIntent::Edit {
+            self.rebuild_related();
+        }
+        dropped
+    }
+
+    /// The same whenever the form is drawn, but not under a running save.
+    fn follow_masks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.phase, Phase::Saving) {
+            return;
+        }
+        let dropped = self.apply_masks(window, cx);
+        if !dropped.is_empty() {
+            self.says_masked(self.dropped_text(&dropped));
+        }
+    }
+
+    fn dropped_text(&self, columns: &[String]) -> String {
+        if self.intent.is_insert() {
+            left_out_text(columns)
+        } else {
+            masked_text(&columns.join(", "))
+        }
+    }
+
+    fn says_masked(&mut self, reason: String) {
+        self.banner_error = Some(reason);
+        self.banner_info = None;
+        self.confirm_pending = false;
+        self.delete_pending = false;
+    }
+
+    /// Whether masks stop a save, a delete or a script: the row's key is
+    /// masked, or a column that was just edited.
+    fn refuses_masked(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let dropped = self.apply_masks(window, cx);
+        let Some(model) = &self.model else {
+            return false;
+        };
+        let reason = if let Some(key) = model.hidden_among(model.session.key_columns.iter()) {
+            masked_text(&key)
+        } else if dropped.is_empty() {
+            return false;
+        } else {
+            self.dropped_text(&dropped)
+        };
+        self.says_masked(reason);
+        cx.notify();
+        true
+    }
+
+    /// Whether the original value of the field may be written to a file.
+    fn may_save_to_file(&self, index: usize, cx: &App) -> bool {
+        let fields = self.model.as_ref().map(|model| &model.fields);
+        let Some(field) = fields.and_then(|fields| fields.get(index)) else {
+            return false;
+        };
+        let masks = self.masks.as_ref();
+        matches!(field.original, CellValue::Bytes(_))
+            && !masks.is_some_and(|masks| masks.hides(&field.column, cx))
+    }
+
     fn from_pop_out(payload: RowEditorPopOut, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut editor = Self {
             services: payload.services,
             profile: payload.profile,
+            production: payload.production,
             phase: Phase::Ready,
             model: Some(payload.model),
-            banner_error: None,
+            banner_error: payload.banner_error,
             banner_info: None,
             confirm_pending: false,
+            maybe_saved: payload.maybe_saved,
             saved: false,
             fk_states: HashMap::new(),
             related: Vec::new(),
@@ -353,6 +547,7 @@ impl RowEditor {
             focus_handle: cx.focus_handle(),
             presentation: RowEditorPresentation::Window,
             open_request: None,
+            masks: payload.masks,
         };
         window.focus(&editor.focus_handle, cx);
         editor.rebuild_field_inputs(window, cx);
@@ -382,6 +577,11 @@ impl RowEditor {
             move |window, cx| {
                 let view = cx.new(|cx| Self::from_pop_out(payload.clone(), window, cx));
                 *slot_in.borrow_mut() = Some(view.clone());
+                let editor = view.downgrade();
+                window.on_window_should_close(cx, move |_, cx| {
+                    let closes = editor.update(cx, |editor, cx| editor.lets_its_window_close(cx));
+                    closes.unwrap_or(true)
+                });
                 cx.new(|cx| gpui_component::Root::new(view, window, cx))
             },
         );
@@ -406,16 +606,17 @@ impl RowEditor {
                         RowEditorModel::new_insert(*session, None, database_type)
                     }
                     RowEditorIntent::Duplicate => {
-                        let seed = session.original_row.clone();
+                        let seed = self.row_to_copy(&session, cx);
                         RowEditorModel::new_insert(*session, Some(seed), database_type)
                     }
                     RowEditorIntent::DuplicateWithoutKey => {
-                        let seed = session.original_row.clone();
+                        let seed = self.row_to_copy(&session, cx);
                         RowEditorModel::new_insert_without_key(*session, Some(seed), database_type)
                     }
                 };
                 self.model = Some(model);
                 self.phase = Phase::Ready;
+                self.apply_masks(window, cx);
                 self.rebuild_field_inputs(window, cx);
                 // Insert forms have no persisted row, so no related children.
                 if self.intent == RowEditorIntent::Edit {
@@ -460,6 +661,15 @@ impl RowEditor {
         cx.notify();
     }
 
+    /// Not during a save: how that ended would be told nowhere.
+    fn lets_its_window_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let closes = !matches!(self.phase, Phase::Saving);
+        if closes {
+            self.dismiss(cx);
+        }
+        closes
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss(cx);
         if self.presentation == RowEditorPresentation::Window {
@@ -468,7 +678,15 @@ impl RowEditor {
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
-        cx.emit(RowEditorEvent::Dismissed { saved: self.saved });
+        // What may be saved is worth another look at the rows too.
+        let saved = if self.maybe_saved {
+            SaveEnd::Unknown
+        } else if self.saved {
+            SaveEnd::Saved
+        } else {
+            SaveEnd::NotSaved
+        };
+        cx.emit(RowEditorEvent::Dismissed { saved });
     }
 
     /// The columns the user picked as this table's row key, when the open
@@ -537,18 +755,29 @@ impl RowEditor {
 
     fn pop_out(&mut self, cx: &mut Context<Self>) {
         let Some(model) = &self.model else { return };
+        // The new window would not hear how the save ends.
+        if matches!(self.phase, Phase::Saving) {
+            return;
+        }
         cx.emit(RowEditorEvent::PopOut(RowEditorPopOut {
             services: self.services.clone(),
             profile: self.profile.clone(),
+            production: self.production.clone(),
             model: model.clone(),
             intent: self.intent,
             mode: self.mode,
+            maybe_saved: self.maybe_saved,
+            masks: self.masks.clone(),
+            banner_error: self.banner_error.clone(),
         }));
     }
 
     /// The model's current draft text for a field ("" for NULL drafts —
     /// exactly what the field's input should display).
     fn draft_text(field: &crate::row_editor_model::FieldState) -> String {
+        if field.is_hidden() {
+            return crate::result_set_difference::HIDDEN_VALUE.to_string();
+        }
         match &field.draft {
             FieldDraft::Null => String::new(),
             FieldDraft::Text(text) => text.clone(),
@@ -941,6 +1170,14 @@ impl RowEditor {
             .and_then(|model| model.fields.get(index))
             .and_then(|field| field.fk);
         if let (Some(model), Some(fk_index)) = (&mut self.model, fk_index) {
+            let pairs = model.session.foreign_keys.get(fk_index);
+            let columns = pairs.into_iter().flat_map(|fk| &fk.column_pairs);
+            // Half a key would point to another row.
+            if let Some(hidden) = model.hidden_among(columns.map(|(own, _)| own)) {
+                self.banner_error = Some(masked_text(&hidden));
+                self.fk_close(index, cx);
+                return;
+            }
             model.apply_fk_selection(fk_index, candidate.key, Some(candidate.label));
         }
         if let Some(state) = self.fk_states.get_mut(&index) {
@@ -977,6 +1214,10 @@ impl RowEditor {
         };
         let session = &model.session;
         let value_of = |column: &str| -> Option<CellValue> {
+            // The query for the related rows would show it.
+            if model.hidden_among([column.to_string()].iter()).is_some() {
+                return None;
+            }
             session
                 .columns
                 .iter()
@@ -1336,20 +1577,36 @@ impl RowEditor {
             let CellValue::Bytes(bytes) = field.original.clone() else {
                 return;
             };
+            if !self.may_save_to_file(index, cx) {
+                return;
+            }
             let hint = format!("{column_name}.bin");
             let rx = cx.prompt_for_new_path(Path::new("."), Some(&hint));
             let weak = cx.weak_entity();
             let async_cx = cx.to_async();
             cx.spawn(async move |_this, cx| {
                 if let Ok(Ok(Some(path))) = rx.await {
+                    // It can have been masked while the file was chosen.
+                    let may = weak.update(&mut async_cx.clone(), |this, cx| {
+                        let may = this.may_save_to_file(index, cx);
+                        if !may {
+                            this.banner_error =
+                                Some(crate::localization::text("shell.cells.masked_not_saved"));
+                            cx.notify();
+                        }
+                        may
+                    });
+                    if !may.unwrap_or(false) {
+                        return;
+                    }
                     let write = cx
                         .background_executor()
-                        .spawn(async move { std::fs::write(&path, &bytes) })
+                        .spawn(async move { crate::fs_safe::write_chosen_bytes(&path, &bytes) })
                         .await;
                     let mut cx = async_cx.clone();
                     weak.update(&mut cx, |this, cx| {
                         if let Err(err) = write {
-                            this.banner_error = Some(err.to_string());
+                            this.banner_error = Some(crate::localization::message(err));
                         }
                         cx.notify();
                     })
@@ -1439,6 +1696,7 @@ impl RowEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.apply_masks(window, cx);
         let Some(model) = &mut self.model else { return };
         let aligned: Option<Vec<CellValue>> = model
             .session
@@ -1459,8 +1717,39 @@ impl RowEditor {
         self.rebuild_related();
     }
 
+    /// Types `text` into `column` and saves, also past the question. What the
+    /// editor refuses with.
+    #[cfg(test)]
+    pub(crate) fn save_text(
+        &mut self,
+        column: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let model = self.model.as_mut().expect("session resolved");
+        let of_column = |field: &crate::row_editor_model::FieldState| field.column.name == column;
+        let index = model.fields.iter().position(of_column).expect("a column");
+        model.set_text(index, text.into());
+        self.sync_field_inputs(window, cx);
+        self.save(window, cx);
+        if self.confirm_pending {
+            self.save(window, cx);
+        }
+        self.banner_error.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_ready(&self) -> bool {
+        self.model.is_some() && matches!(self.phase, Phase::Ready)
+    }
+
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.phase, Phase::Saving | Phase::Loading) {
+            return;
+        }
+        self.delete_pending = false;
+        if self.refuses_masked(window, cx) {
             return;
         }
         if self.intent.is_insert() {
@@ -1527,29 +1816,29 @@ impl RowEditor {
                     changes,
                 },
             });
-            cx.emit(RowEditorEvent::Dismissed { saved: false });
+            cx.emit(RowEditorEvent::Dismissed {
+                saved: SaveEnd::NotSaved,
+            });
             return;
         }
 
         // Row edits are mutations: honor the connection's confirmation
         // policy with an explicit two-step Save.
-        if crate::app::asks_before_saving_a_row(&self.profile) && !self.confirm_pending {
-            self.confirm_pending = true;
-            self.banner_info = Some(crate::localization::format(
-                if request.changes.len() == 1 {
-                    "results.row_editor.confirm_update_one"
-                } else {
-                    "results.row_editor.confirm_update"
-                },
-                &[
-                    ("change_count", &request.changes.len().to_string()),
-                    (
-                        "table_name",
-                        &request.target.quoted_for(self.profile.database_type),
-                    ),
-                ],
-            ));
-            cx.notify();
+        let question = crate::localization::format(
+            if request.changes.len() == 1 {
+                "results.row_editor.confirm_update_one"
+            } else {
+                "results.row_editor.confirm_update"
+            },
+            &[
+                ("change_count", &request.changes.len().to_string()),
+                (
+                    "table_name",
+                    &request.target.quoted_for(self.profile.database_type),
+                ),
+            ],
+        );
+        if self.asks_first(question, cx) {
             return;
         }
         self.confirm_pending = false;
@@ -1590,18 +1879,18 @@ impl RowEditor {
                 session: model.session.clone(),
                 op: StagedRowOp::Insert { values },
             });
-            cx.emit(RowEditorEvent::Dismissed { saved: false });
+            cx.emit(RowEditorEvent::Dismissed {
+                saved: SaveEnd::NotSaved,
+            });
             return;
         }
         let target = request.target.quoted_for(self.profile.database_type);
 
-        if crate::app::asks_before_saving_a_row(&self.profile) && !self.confirm_pending {
-            self.confirm_pending = true;
-            self.banner_info = Some(crate::localization::format(
-                "results.row_editor.confirm_insert",
-                &[("table_name", &target)],
-            ));
-            cx.notify();
+        let question = crate::localization::format(
+            "results.row_editor.confirm_insert",
+            &[("table_name", &target)],
+        );
+        if self.asks_first(question, cx) {
             return;
         }
         self.confirm_pending = false;
@@ -1610,9 +1899,39 @@ impl RowEditor {
         self.spawn_insert(request, cx);
     }
 
+    /// The first Save asks if the connection wants that, with `question`, or
+    /// if the row may be saved already. The second one saves.
+    fn asks_first(&mut self, question: String, cx: &mut Context<Self>) -> bool {
+        let asks = self.maybe_saved || crate::app::asks_before_saving_a_row(&self.profile);
+        if self.confirm_pending || !asks {
+            return false;
+        }
+        self.confirm_pending = true;
+        self.banner_info = Some(if self.maybe_saved {
+            crate::localization::text("shell.staged_save.maybe_saved")
+        } else {
+            question
+        });
+        cx.notify();
+        true
+    }
+
+    /// Whether `error` leaves open if the row was saved. Its text says so
+    /// itself, and must not be shown as a refusal by the server.
+    fn notes_missing_answer(&mut self, error: &StudioError) -> bool {
+        let unsure = sqlly_services::row_editing::may_be_saved(error);
+        self.maybe_saved |= unsure;
+        unsure
+    }
+
     /// The rules can have changed since the row was opened.
     fn refuses_to_save(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(reason) = crate::app::why_a_row_is_not_saved(&self.profile) else {
+        let locked = self
+            .production
+            .is_locked(cx)
+            .then(|| crate::localization::text("shell.execute.production_read_only"));
+        let Some(reason) = locked.or_else(|| crate::app::why_a_row_is_not_saved(&self.profile))
+        else {
             return false;
         };
         self.phase = Phase::Ready;
@@ -1634,17 +1953,17 @@ impl RowEditor {
                 .await
             {
                 Ok(outcome) => outcome,
-                Err(join_err) => Err(StudioError::Other(join_err.to_string())),
+                Err(join_err) => Err(crate::app::save_without_an_answer(join_err)),
             };
             let _ = tx.send(outcome).await;
         })
         .detach();
         cx.spawn(async move |this, cx| {
-            if let Some(outcome) = rx.recv().await {
-                let _ = this.update(cx, |this, cx| {
-                    this.apply_insert_outcome(outcome, cx);
-                });
-            }
+            let outcome = rx.recv().await;
+            let outcome = outcome.unwrap_or_else(|| Err(crate::app::save_without_an_answer("")));
+            let _ = this.update(cx, |this, cx| {
+                this.apply_insert_outcome(outcome, cx);
+            });
         })
         .detach();
     }
@@ -1659,13 +1978,15 @@ impl RowEditor {
             Ok(InsertRowOutcome::Inserted { .. }) => {
                 // The grid refreshes on close; a fresh insert is done, so close.
                 self.saved = true;
+                self.maybe_saved = false;
                 self.dismiss(cx);
             }
             Err(err) => {
+                let unsure = self.notes_missing_answer(&err);
                 let raw = err.to_string();
                 let message = crate::localization::message(err.message());
                 if let Some(model) = &mut self.model {
-                    if model.map_db_error_to_fields(&raw) {
+                    if !unsure && model.map_db_error_to_fields(&raw) {
                         self.banner_error = Some(crate::localization::format(
                             "results.row_editor.server_rejected_insert",
                             &[("error", &message)],
@@ -1684,8 +2005,11 @@ impl RowEditor {
     /// Scripts the pending edits as a literal-inlined UPDATE (wrapped in a
     /// transaction, same renderer as the staged-batch preview) into a fresh
     /// query tab. Nothing executes, and the editor stays open.
-    fn script_update(&mut self, cx: &mut Context<Self>) {
+    fn script_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.intent.is_insert() || matches!(self.phase, Phase::Saving | Phase::Loading) {
+            return;
+        }
+        if self.refuses_masked(window, cx) {
             return;
         }
         let db = self.profile.database_type;
@@ -1709,8 +2033,11 @@ impl RowEditor {
 
     /// Deletes the current row (edit mode). First click arms confirmation with
     /// a relationship-impact note; the second executes.
-    fn delete(&mut self, cx: &mut Context<Self>) {
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.intent.is_insert() || matches!(self.phase, Phase::Saving | Phase::Loading) {
+            return;
+        }
+        if self.refuses_masked(window, cx) {
             return;
         }
         let Some(model) = &self.model else { return };
@@ -1742,7 +2069,9 @@ impl RowEditor {
                 session,
                 op: StagedRowOp::Delete { key, original_row },
             });
-            cx.emit(RowEditorEvent::Dismissed { saved: false });
+            cx.emit(RowEditorEvent::Dismissed {
+                saved: SaveEnd::NotSaved,
+            });
             return;
         }
         let target = request.target.quoted_for(self.profile.database_type);
@@ -1769,6 +2098,13 @@ impl RowEditor {
                     ],
                 )
             });
+            if self.maybe_saved {
+                self.banner_info = Some(format!(
+                    "{} {}",
+                    crate::localization::text("shell.staged_save.maybe_saved"),
+                    self.banner_info.take().unwrap_or_default()
+                ));
+            }
             self.banner_error = None;
             cx.notify();
             return;
@@ -1792,17 +2128,17 @@ impl RowEditor {
                 .await
             {
                 Ok(outcome) => outcome,
-                Err(join_err) => Err(StudioError::Other(join_err.to_string())),
+                Err(join_err) => Err(crate::app::save_without_an_answer(join_err)),
             };
             let _ = tx.send(outcome).await;
         })
         .detach();
         cx.spawn(async move |this, cx| {
-            if let Some(outcome) = rx.recv().await {
-                let _ = this.update(cx, |this, cx| {
-                    this.apply_delete_outcome(outcome, cx);
-                });
-            }
+            let outcome = rx.recv().await;
+            let outcome = outcome.unwrap_or_else(|| Err(crate::app::save_without_an_answer("")));
+            let _ = this.update(cx, |this, cx| {
+                this.apply_delete_outcome(outcome, cx);
+            });
         })
         .detach();
     }
@@ -1816,6 +2152,7 @@ impl RowEditor {
         match outcome {
             Ok(DeleteRowOutcome::Deleted) => {
                 self.saved = true;
+                self.maybe_saved = false;
                 self.dismiss(cx);
             }
             Ok(DeleteRowOutcome::Conflict { .. }) => {
@@ -1825,6 +2162,7 @@ impl RowEditor {
                 cx.notify();
             }
             Err(err) => {
+                self.notes_missing_answer(&err);
                 let err = write_error(err, self.user_picked_key().is_some());
                 self.banner_error = Some(crate::localization::message(err.message()));
                 cx.notify();
@@ -1850,17 +2188,17 @@ impl RowEditor {
                 .await
             {
                 Ok(outcome) => outcome,
-                Err(join_err) => Err(StudioError::Other(join_err.to_string())),
+                Err(join_err) => Err(crate::app::save_without_an_answer(join_err)),
             };
             let _ = tx.send(outcome).await;
         })
         .detach();
         cx.spawn_in(window, async move |this, cx| {
-            if let Some(outcome) = rx.recv().await {
-                let _ = this.update_in(cx, |this, window, cx| {
-                    this.apply_update_outcome(outcome, window, cx);
-                });
-            }
+            let outcome = rx.recv().await;
+            let outcome = outcome.unwrap_or_else(|| Err(crate::app::save_without_an_answer("")));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.apply_update_outcome(outcome, window, cx);
+            });
         })
         .detach();
     }
@@ -1874,6 +2212,7 @@ impl RowEditor {
         self.phase = Phase::Ready;
         match outcome {
             Ok(UpdateRowOutcome::Updated { columns, row }) => {
+                self.maybe_saved = false;
                 self.adopt_named_row(&columns, row, window, cx);
                 self.saved = true;
                 self.banner_info =
@@ -1901,13 +2240,14 @@ impl RowEditor {
                 }
             },
             Err(err) => {
+                let unsure = self.notes_missing_answer(&err);
                 let err = write_error(err, self.user_picked_key().is_some());
                 let raw = err.to_string();
                 let message = crate::localization::message(err.message());
                 // Attribute a constraint violation to the offending field(s)
                 // when we recognise the constraint.
                 if let Some(model) = &mut self.model {
-                    if model.map_db_error_to_fields(&raw) {
+                    if !unsure && model.map_db_error_to_fields(&raw) {
                         self.banner_error = Some(crate::localization::format(
                             "results.row_editor.server_rejected_change",
                             &[("error", &message)],
@@ -1967,7 +2307,11 @@ impl RowEditor {
 
         // Escape-to-close is handled by the dialog chrome; only the
         // save shortcut remains here.
-        if event.keystroke.key.as_str() == "enter" && event.keystroke.modifiers.platform {
+        // Held down it would also answer the question that Save asks first.
+        if event.keystroke.key.as_str() == "enter"
+            && event.keystroke.modifiers.platform
+            && !event.is_held
+        {
             self.save(window, cx);
         }
     }
@@ -2381,7 +2725,7 @@ impl RowEditor {
             .enumerate()
             .map(|(index, field)| {
                 let editable = field.is_editable() && !saving;
-                let is_null = field.draft == FieldDraft::Null;
+                let is_null = field.draft == FieldDraft::Null && !field.is_hidden();
                 let dirty = field.is_editable() && field.is_dirty();
 
                 let mut label_line = div()
@@ -2562,6 +2906,18 @@ impl RowEditor {
                     .flex_wrap()
                     .items_center()
                     .gap(px(s(6.0)));
+                if field.is_hidden() {
+                    action_row = action_row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(Theme::font_size_ratio(0.85)))
+                            .text_color(Theme::text_dim())
+                            .child(crate::localization::text(
+                                "results.cell_details.read_only_masked",
+                            )),
+                    );
+                }
                 if actions.set_null && field.is_editable() {
                     action_row = action_row.child(
                         Button::new(("row-edit-null", index))
@@ -2758,7 +3114,7 @@ impl RowEditor {
                                 this.load_binary_from_file(index, cx);
                             })),
                     );
-                    if matches!(field.original, CellValue::Bytes(_)) {
+                    if self.may_save_to_file(index, cx) {
                         let column_name = field.column.name.clone();
                         action_row = action_row.child(
                             Button::new(("row-edit-save-file", index))
@@ -2819,6 +3175,7 @@ impl RowEditor {
 
 impl Render for RowEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_masks(window, cx);
         let s = Theme::scaled;
         let saving = matches!(self.phase, Phase::Saving);
         let has_changes = self
@@ -2968,6 +3325,8 @@ impl Render for RowEditor {
                 RowEditorIntent::Edit => "results.row_editor.saving_update",
                 _ => "results.row_editor.saving_insert",
             })
+        } else if self.confirm_pending && self.maybe_saved {
+            crate::localization::text("shell.staged_save.save_again")
         } else if self.confirm_pending {
             crate::localization::text(if is_insert {
                 "results.row_editor.confirm_insert_button"
@@ -3020,7 +3379,7 @@ impl Render for RowEditor {
             }
             leading_buttons.push(
                 delete_button
-                    .on_click(cx.listener(|this, _, _, cx| this.delete(cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx)))
                     .into_any_element(),
             );
             leading_buttons.push(
@@ -3029,7 +3388,7 @@ impl Render for RowEditor {
                         "results.row_editor.script_update_button",
                     ))
                     .disabled(!(editable && has_changes))
-                    .on_click(cx.listener(|this, _, _, cx| this.script_update(cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.script_update(window, cx)))
                     .into_any_element(),
             );
         }
@@ -3479,9 +3838,11 @@ mod tests {
     fn row_editor_event_reports_saved_flag() {
         // The host refreshes the grid only when a save was committed; keep
         // the event payload honest.
-        let dismissed = RowEditorEvent::Dismissed { saved: true };
+        let dismissed = RowEditorEvent::Dismissed {
+            saved: SaveEnd::Saved,
+        };
         match dismissed {
-            RowEditorEvent::Dismissed { saved } => assert!(saved),
+            RowEditorEvent::Dismissed { saved } => assert_eq!(saved, SaveEnd::Saved),
             RowEditorEvent::OpenQuery { .. }
             | RowEditorEvent::Staged { .. }
             | RowEditorEvent::PopOut(_)
@@ -3509,6 +3870,7 @@ mod tests {
             RowEditor::open_with(
                 services,
                 profile,
+                crate::tool_dialog::test_production_lock().0,
                 request,
                 RowEditorIntent::Edit,
                 RowEditorMode::Commit,
@@ -3518,7 +3880,7 @@ mod tests {
         });
         wait_until_session_ready(&view, cx);
 
-        let dismissed: Rc<RefCell<Option<bool>>> = Rc::new(RefCell::new(None));
+        let dismissed: Rc<RefCell<Option<SaveEnd>>> = Rc::new(RefCell::new(None));
         let seen = dismissed.clone();
         cx.update(|_window, cx| {
             cx.subscribe(&view, move |_view, event: &RowEditorEvent, _cx| {
@@ -3561,8 +3923,8 @@ mod tests {
         view.update(cx, |editor, cx| editor.dismiss(cx));
         assert_eq!(
             *dismissed.borrow(),
-            Some(true),
-            "Dismissed must report saved=true after a committed edit"
+            Some(SaveEnd::Saved),
+            "Dismissed must report the save after a committed edit"
         );
     }
 
@@ -3574,9 +3936,17 @@ mod tests {
         let _store = TestStoreGuard::with(ConnectionStore::from_path(
             dir.path().join("connections.json"),
         ));
-        for (rule, inherited) in ["none", "select", "approved", "rollback", "ask", "server"]
-            .into_iter()
-            .flat_map(|rule| [(rule, false), (rule, true)])
+        for (rule, inherited) in [
+            "none",
+            "select",
+            "approved",
+            "rollback",
+            "ask",
+            "server",
+            "production",
+        ]
+        .into_iter()
+        .flat_map(|rule| [(rule, false), (rule, true)])
         {
             let last_update = Arc::new(Mutex::new(None));
             let stub = StubRowEditingService {
@@ -3602,11 +3972,16 @@ mod tests {
             store.upsert_client(acme(SafetyFeatures::default()));
             store.change_in_memory(profile.id.0, Some(profile.clone()));
             let opened = profile.clone();
+            let (lock, production) = crate::tool_dialog::test_production_lock();
             let (view, cx) = cx.add_window_view(|window, cx| {
                 let (intent, mode) = (RowEditorIntent::Edit, RowEditorMode::Commit);
-                RowEditor::open_with(services, opened, open_request(), intent, mode, window, cx)
+                let request = open_request();
+                RowEditor::open_with(services, opened, lock, request, intent, mode, window, cx)
             });
             wait_until_session_ready(&view, cx);
+            if rule == "production" {
+                production.set(sqlly_intel::query::safety::ProductionDecision::ReadOnly);
+            }
 
             if rule == "server" {
                 profile.server = "moved.example".into();
@@ -3674,6 +4049,201 @@ mod tests {
         }
     }
 
+    type SentUpdate = Arc<Mutex<Option<UpdateRowRequest>>>;
+
+    /// A row of a grid whose column `masked` is masked, in the form.
+    fn open_beside_grid<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        masked: &str,
+        intent: RowEditorIntent,
+    ) -> (
+        Entity<crate::results::ResultsView>,
+        Entity<RowEditor>,
+        SentUpdate,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let mut session = person_session();
+        session.columns[0].result_ordinal = Some(0);
+        session.columns[1].result_ordinal = Some(1);
+        session.columns.push(edit_column("Note", "nvarchar"));
+        session.original_row.push(CellValue::String("old".into()));
+        let sent = SentUpdate::default();
+        let stub = StubRowEditingService {
+            session,
+            update_outcome: UpdateRowOutcome::NoChanges,
+            last_update: sent.clone(),
+        };
+        let services = stub.services();
+        prepare_row_editor_windowed_test(cx);
+        let request = open_request();
+        let set = sqlly_services::QueryEvent::ResultSet {
+            index: 0,
+            columns: request.columns.clone(),
+        };
+        let results = cx.new(|cx| {
+            let mut results = crate::results::ResultsView::new(cx);
+            results.handle_event(set, cx);
+            results.mask_column_here(masked, cx);
+            results
+        });
+        let grid = results.clone();
+        let slot = Rc::new(RefCell::new(None));
+        let slot_in = slot.clone();
+        let (_root, vcx) = cx.add_window_view(move |window, cx| {
+            let masks = GridMasks::of(&grid, &request, cx);
+            let mode = RowEditorMode::Commit;
+            let editor = cx.new(|cx| {
+                RowEditor::open_with(
+                    services,
+                    test_profile(),
+                    crate::tool_dialog::test_production_lock().0,
+                    request,
+                    intent,
+                    mode,
+                    window,
+                    cx,
+                )
+                .with_masks(masks)
+            });
+            *slot_in.borrow_mut() = Some(editor.clone());
+            gpui_component::Root::new(editor, window, cx)
+        });
+        let view = slot.borrow().clone().expect("row editor created");
+        wait_until_session_ready(&view, vcx);
+        (results, view, sent, vcx)
+    }
+
+    #[gpui::test]
+    fn a_masked_column_is_shown_masked_and_left_out_of_the_update(cx: &mut gpui::TestAppContext) {
+        let (_grid, view, sent, cx) = open_beside_grid(cx, "Name", RowEditorIntent::Edit);
+        let scripts = Rc::new(RefCell::new(Vec::new()));
+        let seen = scripts.clone();
+        view.update_in(cx, |editor, window, cx| {
+            cx.subscribe_self(move |_, event: &RowEditorEvent, _| {
+                if let RowEditorEvent::OpenQuery { sql } = event {
+                    seen.borrow_mut().push(sql.clone());
+                }
+            })
+            .detach();
+            let field = &editor.model.as_ref().expect("open").fields[1];
+            assert!(!field.is_editable());
+            let hidden = crate::result_set_difference::HIDDEN_VALUE;
+            assert_eq!(RowEditor::draft_text(field), hidden);
+            let input = editor.field_inputs[1].as_ref().expect("an input");
+            assert_eq!(input.read(cx).value().as_ref(), hidden);
+            editor.set_text(2, "new".into(), cx);
+            editor.script_update(window, cx);
+            editor.save(window, cx);
+        });
+        wait_until_update_settled(&view, cx);
+        let scripts = scripts.borrow();
+        assert!(scripts[0].contains("new") && !scripts[0].contains("Ada"));
+        let request = sent.lock().unwrap().take().expect("sent");
+        let note = |value: &str| vec![("Note".to_string(), CellValue::String(value.into()))];
+        assert_eq!(request.changes, note("new"));
+        assert_eq!(request.original_values, note("old"));
+    }
+
+    #[gpui::test]
+    fn a_mask_set_while_the_form_is_open_holds_when_it_is_drawn(cx: &mut gpui::TestAppContext) {
+        for own_window in [false, true] {
+            let (grid, view, _sent, cx) = open_beside_grid(&mut *cx, "", RowEditorIntent::Edit);
+            view.update(cx, |editor, cx| editor.set_text(1, "Eve".into(), cx));
+            grid.update(cx, |grid, cx| grid.mask_column_here("Name", cx));
+            let shown = if own_window {
+                let payload = Rc::new(RefCell::new(None));
+                let seen = payload.clone();
+                view.update(cx, |editor, cx| {
+                    cx.subscribe_self(move |_, event: &RowEditorEvent, _| {
+                        if let RowEditorEvent::PopOut(payload) = event {
+                            *seen.borrow_mut() = Some(payload.clone());
+                        }
+                    })
+                    .detach();
+                    editor.pop_out(cx);
+                });
+                let payload = payload.borrow_mut().take().expect("popped out");
+                let popped = cx.update(|_, cx| RowEditor::open_window(payload, cx));
+                popped.expect("a window of its own")
+            } else {
+                view.update(cx, |_, cx| cx.notify());
+                view
+            };
+            cx.run_until_parked();
+            shown.read_with(cx, |editor, _| {
+                assert_eq!(editor.banner_error, Some(masked_text("Name")));
+                assert!(!editor.model.as_ref().expect("open").has_changes());
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn a_mask_set_while_the_form_is_open_holds_from_the_next_save(cx: &mut gpui::TestAppContext) {
+        let (grid, view, sent, cx) = open_beside_grid(cx, "", RowEditorIntent::Edit);
+        view.update_in(cx, |editor, window, cx| {
+            editor.set_text(1, "Eve".into(), cx);
+            grid.update(cx, |grid, cx| grid.mask_column_here("Name", cx));
+            // Before the form is drawn again.
+            editor.save(window, cx);
+            assert_eq!(editor.banner_error, Some(masked_text("Name")));
+            assert!(!editor.model.as_ref().expect("open").has_changes());
+        });
+        wait_until_update_settled(&view, cx);
+        assert!(sent.lock().unwrap().is_none());
+    }
+
+    #[gpui::test]
+    fn a_row_with_a_masked_key_is_not_changed_in_the_form(cx: &mut gpui::TestAppContext) {
+        let (_grid, view, sent, cx) = open_beside_grid(cx, "Id", RowEditorIntent::Edit);
+        type Step = fn(&mut RowEditor, &mut Window, &mut Context<RowEditor>);
+        let steps: [Step; 3] = [RowEditor::save, RowEditor::script_update, RowEditor::delete];
+        for step in steps {
+            view.update_in(cx, |editor, window, cx| {
+                editor.set_text(2, "new".into(), cx);
+                editor.banner_error = None;
+                step(editor, window, cx);
+                assert_eq!(editor.banner_error, Some(masked_text("Id")));
+                assert!(!editor.delete_pending);
+            });
+        }
+        wait_until_update_settled(&view, cx);
+        assert!(sent.lock().unwrap().is_none());
+    }
+
+    #[gpui::test]
+    fn a_duplicate_leaves_masked_columns_empty_and_says_so(cx: &mut gpui::TestAppContext) {
+        let (_grid, view, _sent, cx) = open_beside_grid(cx, "Name", RowEditorIntent::Duplicate);
+        assert_eq!(draft_of(&view, cx, "Name"), FieldDraft::Null);
+        assert_eq!(draft_of(&view, cx, "Note"), FieldDraft::Text("old".into()));
+        view.update(cx, |editor, cx| {
+            assert_eq!(editor.banner_info, Some(left_out_text(&["Name".into()])));
+            editor.set_text(1, "Eve".into(), cx);
+            let model = editor.model.as_mut().expect("open");
+            let request = model.build_insert_request().expect("complete");
+            assert_eq!(request.values[0].1, CellValue::String("Eve".into()));
+        });
+    }
+
+    /// `path` as a person can choose it: through a link, in a folder that
+    /// takes no second file.
+    #[cfg(unix)]
+    fn only_this_file_may_be_written(path: &Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = path.with_extension("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("photo.bin");
+        std::fs::write(&file, "earlier").unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::os::unix::fs::symlink(&file, path).unwrap();
+        path.to_path_buf()
+    }
+
+    #[cfg(not(unix))]
+    fn only_this_file_may_be_written(path: &Path) -> std::path::PathBuf {
+        std::fs::write(path, "earlier").unwrap();
+        path.to_path_buf()
+    }
+
     fn new_row_session() -> RowEditSession {
         let mut session = person_session();
         // Name is NOT NULL with no default; Note is nullable.
@@ -3703,6 +4273,7 @@ mod tests {
                 RowEditor::open_with(
                     services,
                     test_profile(),
+                    crate::tool_dialog::test_production_lock().0,
                     open_request(),
                     RowEditorIntent::Insert,
                     RowEditorMode::Commit,
@@ -3744,6 +4315,203 @@ mod tests {
         cx.simulate_input("Bob");
         cx.run_until_parked();
         assert_eq!(draft_of(&view, cx, "Name"), FieldDraft::Text("Bob".into()));
+    }
+
+    /// A new row that may be saved already is not sent again before the person
+    /// has said so. The question belongs to this form, also in its own window.
+    #[gpui::test]
+    fn a_new_row_without_an_answer_is_sent_again_only_after_a_question(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let maybe = crate::localization::text("shell.staged_save.maybe_saved");
+        let (view, cx) = open_new_row_form(cx);
+        cx.simulate_input("Bob");
+        cx.run_until_parked();
+        view.update_in(cx, |editor, window, cx| {
+            let lost = StudioError::Connection("closed".into());
+            let unsure = sqlly_services::row_editing::save_unsure(&lost);
+            editor.apply_insert_outcome(Err(unsure), cx);
+            let said = editor.banner_error.clone().expect("said");
+            assert!(said.starts_with("Saving ended with an error"), "{said}");
+            for name in ["Anna", "Mia"] {
+                editor.save(window, cx);
+                assert_eq!(editor.banner_info.as_ref(), Some(&maybe));
+                assert!(matches!(editor.phase, Phase::Ready), "nothing is sent");
+                // Another value does not answer the question.
+                let index = name_field_index(editor);
+                editor.set_text(index, name.into(), cx);
+            }
+            editor.save(window, cx);
+            assert!(matches!(editor.phase, Phase::Ready));
+            editor.save(window, cx);
+            assert!(matches!(editor.phase, Phase::Saving), "it is sent now");
+        });
+        wait_until_update_settled(&view, cx);
+        let popped = Rc::new(RefCell::new(None));
+        let seen = popped.clone();
+        view.update(cx, |_, cx| {
+            cx.subscribe_self(move |_, event: &RowEditorEvent, _| {
+                if let RowEditorEvent::PopOut(payload) = event {
+                    *seen.borrow_mut() = Some(payload.maybe_saved);
+                }
+            })
+            .detach();
+        });
+        view.update(cx, |editor, cx| {
+            // The refusal of the second try tells nothing about the first.
+            assert!(editor.maybe_saved);
+            editor.phase = Phase::Saving;
+            editor.pop_out(cx);
+        });
+        assert_eq!(*popped.borrow(), None, "not while a save is running");
+        view.update(cx, |editor, cx| {
+            editor.phase = Phase::Ready;
+            editor.pop_out(cx);
+        });
+        assert_eq!(*popped.borrow(), Some(true));
+    }
+
+    #[gpui::test]
+    fn a_row_editor_window_stays_open_until_its_save_is_answered(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open_new_row_form(cx);
+        let payload = Rc::new(RefCell::new(None));
+        let seen = payload.clone();
+        view.update(cx, |editor, cx| {
+            cx.subscribe_self(move |_, event: &RowEditorEvent, _| {
+                if let RowEditorEvent::PopOut(payload) = event {
+                    *seen.borrow_mut() = Some(payload.clone());
+                }
+            })
+            .detach();
+            editor.pop_out(cx);
+        });
+        let payload = payload.borrow_mut().take().expect("popped out");
+        let popped = cx.update(|_, cx| RowEditor::open_window(payload, cx));
+        let popped = popped.expect("a window of its own");
+        let dismissed = Rc::new(RefCell::new(Vec::new()));
+        let seen = dismissed.clone();
+        popped.update(cx, |editor, cx| {
+            cx.subscribe_self(move |_, event: &RowEditorEvent, _| {
+                if let RowEditorEvent::Dismissed { saved } = event {
+                    seen.borrow_mut().push(*saved);
+                }
+            })
+            .detach();
+            editor.delete_pending = true;
+            editor.phase = Phase::Saving;
+        });
+        let window = cx.windows().into_iter().last().expect("its window");
+        let window = &mut gpui::VisualTestContext::from_window(window, cx);
+        assert!(!window.simulate_close(), "a save is running");
+        assert!(dismissed.borrow().is_empty());
+        popped.update_in(window, |editor, window, cx| {
+            let lost = StudioError::Connection("closed".into());
+            let unsure = sqlly_services::row_editing::save_unsure(&lost);
+            editor.apply_insert_outcome(Err(unsure), cx);
+            editor.save(window, cx);
+            assert!(!editor.delete_pending, "Save takes back a first Delete");
+        });
+        assert!(window.simulate_close());
+        window.run_until_parked();
+        assert_eq!(*dismissed.borrow(), [SaveEnd::Unknown], "not called saved");
+        popped.update(cx, |editor, cx| {
+            editor.apply_delete_outcome(Ok(DeleteRowOutcome::Deleted), cx);
+        });
+        assert_eq!(dismissed.borrow().last(), Some(&SaveEnd::Saved));
+    }
+
+    /// The value of a masked column stays in the app, whether it was masked
+    /// before the row was opened or while the file was chosen.
+    #[gpui::test]
+    fn a_masked_value_is_not_saved_to_a_file(cx: &mut gpui::TestAppContext) {
+        // After a quit no file is copied over another one any more.
+        if crate::fs_safe::passed_in_a_process_of_its_own() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for masked in ["never", "before", "meanwhile", "before another run"] {
+            let mut session = person_session();
+            session.columns[0].result_ordinal = Some(0);
+            session.columns[1] = edit_column("Photo", "varbinary");
+            // The result has it under another name.
+            session.columns[1].result_ordinal = Some(1);
+            session.original_row[1] = CellValue::Bytes(b"face".to_vec());
+            let stub = StubRowEditingService {
+                session,
+                update_outcome: UpdateRowOutcome::NoChanges,
+                last_update: Arc::new(Mutex::new(None)),
+            };
+            let services = stub.services();
+            prepare_row_editor_windowed_test(cx);
+            let request = open_request();
+            let set = sqlly_services::QueryEvent::ResultSet {
+                index: 0,
+                columns: request.columns.clone(),
+            };
+            let results = cx.new(|cx| {
+                let mut results = crate::results::ResultsView::new(cx);
+                results.handle_event(set.clone(), cx);
+                if masked.starts_with("before") {
+                    results.mask_column_here("Name", cx);
+                }
+                results
+            });
+            let grid = results.clone();
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let masks = GridMasks::of(&grid, &request, cx);
+                let (intent, mode) = (RowEditorIntent::Edit, RowEditorMode::Commit);
+                RowEditor::open_with(
+                    services,
+                    test_profile(),
+                    crate::tool_dialog::test_production_lock().0,
+                    request,
+                    intent,
+                    mode,
+                    window,
+                    cx,
+                )
+                .with_masks(masks)
+            });
+            wait_until_session_ready(&view, cx);
+            if masked == "before another run" {
+                results.update(cx, |results, cx| {
+                    results.start_query(cx);
+                });
+            }
+            let offered = view.read_with(cx, |editor, cx| editor.may_save_to_file(1, cx));
+            assert_eq!(offered, !masked.starts_with("before"), "{masked}");
+            view.update(cx, |editor, cx| {
+                editor.save_binary_to_file(1, "Photo".into(), cx);
+            });
+            assert_eq!(cx.did_prompt_for_new_path(), offered, "{masked}");
+            if !offered {
+                continue;
+            }
+            if masked == "meanwhile" {
+                results.update(cx, |results, cx| results.mask_column_here("Name", cx));
+            }
+            let path = dir.path().join(masked);
+            let chosen = only_this_file_may_be_written(&path);
+            cx.simulate_new_path_selection(move |_| Some(chosen));
+            cx.run_until_parked();
+            let written = std::fs::read(&path).ok();
+            #[cfg(unix)]
+            {
+                // So that it can be cleaned up.
+                use std::os::unix::fs::PermissionsExt;
+                let open = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(path.with_extension("folder"), open).unwrap();
+            }
+            let said = view.read_with(cx, |editor, _| editor.banner_error.clone());
+            if masked == "never" {
+                assert_eq!((written, said), (Some(b"face".to_vec()), None));
+                #[cfg(unix)]
+                assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
+            } else {
+                let text = crate::localization::text("shell.cells.masked_not_saved");
+                assert_eq!((written, said), (Some(b"earlier".to_vec()), Some(text)));
+            }
+        }
     }
 
     /// Clicking a NULL placeholder starts an empty value in that field and
@@ -3795,6 +4563,7 @@ mod tests {
             RowEditor::open_with(
                 services,
                 profile,
+                crate::tool_dialog::test_production_lock().0,
                 request,
                 RowEditorIntent::Edit,
                 RowEditorMode::Commit,
@@ -3862,6 +4631,7 @@ mod tests {
             fk: None,
             fk_lead: false,
             fk_label: None,
+            masked: false,
             for_insert: false,
         }
     }

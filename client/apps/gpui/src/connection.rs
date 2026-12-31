@@ -207,6 +207,10 @@ pub struct ConnectionStoreData {
     pub server_grouping: ServerGroupingMode,
     #[serde(default)]
     pub tunnel_profiles: Vec<TunnelProfile>,
+    /// Every client and project name had an entry once. From then on a name
+    /// without one means that its rules are missing.
+    #[serde(default)]
+    pub groups_checked: bool,
 }
 
 impl Default for ConnectionStoreData {
@@ -220,6 +224,7 @@ impl Default for ConnectionStoreData {
             sql_auth_accounts: Vec::new(),
             server_grouping: ServerGroupingMode::default(),
             tunnel_profiles: Vec::new(),
+            groups_checked: true,
         }
     }
 }
@@ -242,12 +247,85 @@ pub struct ConnectionStore {
     /// could not be read, so startup can tell the user instead of the
     /// connection silently not appearing.
     provisioning_warnings: RwLock<Vec<String>>,
+    /// Those of them that say a connection was not loaded.
+    provisioning_not_loaded: RwLock<Vec<String>>,
+    /// How often each connection was edited, so a form or a sign-in from
+    /// before an edit can tell.
+    edits: RwLock<std::collections::HashMap<Uuid, Edits>>,
     /// Columns masked or unmasked in a proxied session, in order. Nothing
     /// else keeps them when a reconnect brings a new listing.
     session_masking: RwLock<Vec<SessionMask>>,
     /// The connections that are gone, for the masks of their results still on
     /// screen.
     departed: RwLock<std::collections::HashMap<Uuid, Departed>>,
+    /// Clients and projects renamed since the start: an open window keeps the
+    /// connection it was opened with, and the name that had then.
+    renamed: RwLock<Vec<Renamed>>,
+    /// The entries that were added for names without one, each with its
+    /// connections.
+    added_groups: Vec<(String, Vec<String>)>,
+}
+
+struct Renamed {
+    group: GroupKind,
+    from: String,
+    to: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupKind {
+    Client,
+    Project,
+}
+
+/// Why a client, project or environment was not changed: connections find it
+/// by its name and would have lost its rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupRefusal {
+    /// The connections that belong to it.
+    InUse(Vec<String>),
+    /// The connections that cannot follow a new name: an environment is one of
+    /// a fixed set, and a provisioned connection is not saved here.
+    NameFixed(Vec<String>),
+    /// Another one has the name.
+    NameTaken,
+}
+
+impl GroupRefusal {
+    /// The first connections, for a line of text.
+    pub fn connections(&self) -> String {
+        const SHOWN: usize = 5;
+        let (Self::InUse(names) | Self::NameFixed(names)) = self else {
+            return String::new();
+        };
+        let mut text = names[..names.len().min(SHOWN)].join(", ");
+        if names.len() > SHOWN {
+            text.push_str(", …");
+        }
+        text
+    }
+}
+
+#[derive(Default, Clone)]
+struct Edits {
+    count: u64,
+    /// The database the connection named before the latest edit.
+    was_database: Option<String>,
+}
+
+/// `profile` without what the explorer, the results and connection attempts
+/// note on it.
+/// Forms carry these over, and none decides who signs in or what is read.
+fn edited_part(profile: &ConnectionProfile) -> ConnectionProfile {
+    let mut profile = profile.clone();
+    profile.status = Default::default();
+    profile.favorite = false;
+    profile.redis_db_aliases = Default::default();
+    profile.redis_visible_databases = Default::default();
+    profile.hidden_schemas = Default::default();
+    profile.masking = Default::default();
+    profile.provenance = sqlly_core::ConnectionProvenance::Manual;
+    profile
 }
 
 /// Whether this session's connections come from a relay proxy (see
@@ -268,6 +346,24 @@ pub fn connection_is_provisioned(id: Uuid) -> bool {
     ConnectionStore::global()
         .get(id)
         .is_some_and(|profile| is_provisioned(&profile))
+}
+
+/// Names the connections of `profiles` that send a password anyone on the
+/// network can read.
+pub fn readable_password_warning<'a>(
+    profiles: impl IntoIterator<Item = &'a ConnectionProfile>,
+) -> Option<String> {
+    let names: Vec<&str> = profiles
+        .into_iter()
+        .filter(|p| p.sends_readable_password())
+        .map(|p| p.name.as_str())
+        .collect();
+    (!names.is_empty()).then(|| {
+        crate::localization::format(
+            "semantic_model.form.readable_passwords",
+            &[("names", &names.join(", "))],
+        )
+    })
 }
 
 /// The form a profile was built from, for [`carry_hidden_fields`].
@@ -353,6 +449,8 @@ pub(crate) fn carry_hidden_fields(
         tls_trust_os_roots,
         tls_direct,
         clickhouse_native_port,
+        // Only on the dialog, and only for a semantic model.
+        semantic_model,
         // Only on the inline form.
         statement_timeout_seconds,
     } = source;
@@ -394,6 +492,10 @@ pub(crate) fn carry_hidden_fields(
             }
             profile.display_time_zone = display_time_zone.clone();
             profile.redis_entra_user = redis_entra_user.clone();
+            // Losing the roles here would silently show the whole model again.
+            if profile.database_type.is_dax() {
+                profile.semantic_model = semantic_model.clone();
+            }
             if same_engine {
                 profile.ai_may_read_files = *ai_may_read_files;
                 profile.redis_key_delimiter = redis_key_delimiter.clone();
@@ -430,6 +532,7 @@ pub(crate) fn override_masking(
 /// What is still needed of a connection that is no longer listed.
 #[derive(Clone)]
 struct Departed {
+    name: String,
     server: String,
     database: Option<String>,
     masking: sqlly_core::MaskingOverrides,
@@ -438,6 +541,7 @@ struct Departed {
 impl Departed {
     fn new(profile: &ConnectionProfile) -> Self {
         Self {
+            name: profile.name.clone(),
             server: profile.server.clone(),
             database: profile.database.clone(),
             masking: profile.masking.clone(),
@@ -528,6 +632,12 @@ impl ConnectionStore {
                 eprintln!("warning: provisioned connections: {warning}");
             }
             store.apply_provisioning(&provisioning);
+            for (connection, names) in store.managed_without_entry() {
+                eprintln!(
+                    "warning: provisioned connection {connection}: no client or project \"{}\", so it has no rules from there",
+                    names.join("\", \"")
+                );
+            }
         }
         store
     }
@@ -541,12 +651,63 @@ impl ConnectionStore {
         self.provisioning_warnings
             .write()
             .extend(provisioning.warnings.iter().cloned());
+        self.provisioning_not_loaded
+            .write()
+            .extend(provisioning.not_loaded.iter().cloned());
+    }
+
+    /// Why a provisioned connection was not loaded, without the warnings
+    /// about settings that were only ignored.
+    pub fn provisioning_not_loaded(&self) -> Option<String> {
+        self.provisioning_not_loaded.read().first().cloned()
     }
 
     /// Why provisioned connections were skipped at load (one line each,
     /// naming the file or variable and the problem).
     pub fn provisioning_warnings(&self) -> Vec<String> {
         self.provisioning_warnings.read().clone()
+    }
+
+    /// What to tell the user about the connections when a window opens.
+    pub fn startup_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if let Some(error) = self.load_error() {
+            warnings.push(crate::localization::format(
+                "shell.local_stores.connections_unreadable",
+                &[("error", error)],
+            ));
+        }
+        // A broken provisioning entry is skipped, not fatal; say why so
+        // an administrator's missing connection is not a silent mystery.
+        let skipped = self.provisioning_warnings();
+        if !skipped.is_empty() {
+            warnings.push(crate::localization::format(
+                "shell.local_stores.provisioned_skipped",
+                &[("details", skipped.join("\n").as_str())],
+            ));
+        }
+        warnings.extend(readable_password_warning(
+            self.list().iter().filter(|p| is_provisioned(p)),
+        ));
+        let lines = |found: &[(String, Vec<String>)]| {
+            let line = |(name, of): &(String, Vec<String>)| format!("{name}: {}", of.join(", "));
+            found.iter().map(line).collect::<Vec<_>>().join("\n")
+        };
+        let added = self.added_groups();
+        if !added.is_empty() {
+            warnings.push(crate::localization::format(
+                "shell.local_stores.groups_added",
+                &[("details", &lines(added))],
+            ));
+        }
+        let missing = self.managed_without_entry();
+        if !missing.is_empty() {
+            warnings.push(crate::localization::format(
+                "shell.local_stores.managed_groups_missing",
+                &[("details", &lines(&missing))],
+            ));
+        }
+        warnings
     }
 
     /// Add already-built provisioned profiles; a saved profile with the
@@ -577,6 +738,11 @@ impl ConnectionStore {
             Self::migrate_in_memory_sql_passwords(&path, &mut data);
             Self::migrate_version(&path, &mut data);
         }
+        let added_groups = if load_error.is_none() {
+            Self::add_missing_groups(&path, &mut data)
+        } else {
+            Vec::new()
+        };
         Self {
             inner: RwLock::new(data),
             path,
@@ -584,8 +750,12 @@ impl ConnectionStore {
             proxied: AtomicBool::new(false),
             unsaved: RwLock::new(std::collections::HashSet::new()),
             provisioning_warnings: RwLock::new(Vec::new()),
+            provisioning_not_loaded: RwLock::new(Vec::new()),
+            edits: Default::default(),
             session_masking: Default::default(),
             departed: Default::default(),
+            renamed: Default::default(),
+            added_groups,
         }
     }
 
@@ -663,6 +833,7 @@ impl ConnectionStore {
             sql_auth_accounts: Vec::new(),
             server_grouping: self.inner.read().server_grouping,
             tunnel_profiles: Vec::new(),
+            groups_checked: true,
         };
         // The built-in environments always exist (Dev/Test/Staging/Production
         // are what the profile `environment` field names); the file's entries
@@ -718,6 +889,118 @@ impl ConnectionStore {
         if let Err(error) = Self::save_to(path, data) {
             eprintln!("warning: failed to save connection store after version migration: {error}");
         }
+    }
+
+    /// Once: gives every client and project name in use an entry without
+    /// rules, as it had none until now. Returns what was added.
+    fn add_missing_groups(
+        path: &Path,
+        data: &mut ConnectionStoreData,
+    ) -> Vec<(String, Vec<String>)> {
+        // An older version leaves the field out when it saves, but not the file.
+        #[cfg(not(target_arch = "wasm32"))]
+        if sqlly_core::groups_checked_file(path).exists() {
+            data.groups_checked = true;
+        }
+        if data.groups_checked {
+            return Vec::new();
+        }
+        let mut added: Vec<(String, Vec<String>)> = Vec::new();
+        for at in 0..data.profiles.len() {
+            let profile = data.profiles[at].clone();
+            let entity = |name: &str| (Uuid::new_v4(), name.trim().to_owned());
+            // New ids on every computer: the same one would let an entry
+            // without rules replace one with rules when both are synced.
+            if let Some(name) = profile.client.as_deref()
+                && !name.trim().is_empty()
+                && by_name(&data.clients, name).is_none()
+            {
+                let (id, name) = entity(name);
+                added.push((name.clone(), Vec::new()));
+                data.clients.push(ClientEntity {
+                    id,
+                    name,
+                    color_hex: None,
+                    image_path: None,
+                    safety: SafetyFeatures::default(),
+                });
+            }
+            if let Some(name) = profile.project.as_deref()
+                && !name.trim().is_empty()
+                && by_name(&data.projects, name).is_none()
+            {
+                let (id, name) = entity(name);
+                added.push((name.clone(), Vec::new()));
+                data.projects.push(ProjectEntity {
+                    id,
+                    name,
+                    color_hex: None,
+                    image_path: None,
+                    safety: SafetyFeatures::default(),
+                });
+            }
+        }
+        // A client and a project of one name are one line.
+        added.sort();
+        added.dedup_by(|a, b| same_name(&a.0, &b.0));
+        for (name, connections) in &mut added {
+            let uses =
+                |own: &Option<String>| own.as_deref().is_some_and(|own| same_name(own, name));
+            let users = data
+                .profiles
+                .iter()
+                .filter(|p| uses(&p.client) || uses(&p.project));
+            connections.extend(users.map(|p| p.name.clone()));
+        }
+        data.groups_checked = true;
+        if let Err(error) = Self::save_to(path, data) {
+            eprintln!("warning: failed to save connection store after adding entries: {error}");
+        }
+        added
+    }
+
+    /// Clients and projects that got an entry at this start, each with its
+    /// connections.
+    pub fn added_groups(&self) -> &[(String, Vec<String>)] {
+        &self.added_groups
+    }
+
+    /// The client and project names of `profile` that no entry has, not even
+    /// under a new name.
+    pub fn names_without_entry(&self, profile: &ConnectionProfile) -> Vec<String> {
+        let mut profile = profile.clone();
+        (profile.client, profile.project) = self.group_names(&profile);
+        let data = self.inner.read();
+        sqlly_core::names_without_entry(
+            &profile,
+            &data.clients,
+            |e| &e.name,
+            &data.projects,
+            |e| &e.name,
+        )
+    }
+
+    /// The managed connections whose client or project has no entry, each with
+    /// those names. They get no rules from there and are not restricted.
+    pub fn managed_without_entry(&self) -> Vec<(String, Vec<String>)> {
+        let mut found = Vec::new();
+        for profile in self.list() {
+            let names = self.names_without_entry(&profile);
+            if profile.provenance.is_managed() && !names.is_empty() {
+                found.push((profile.name, names));
+            }
+        }
+        found
+    }
+
+    /// The names whose missing entry makes `profile` SELECT only. A managed
+    /// connection is left out: its file may name what has no entry.
+    pub fn unknown_groups(&self, profile: &ConnectionProfile) -> Vec<String> {
+        let checked = self.inner.read().groups_checked;
+        if !checked || self.is_proxied() || profile.provenance.is_managed() {
+            return Vec::new();
+        }
+        self.names_without_entry(profile)
     }
 
     /// Lifts legacy cleartext SQL Login passwords from `connections.json` into
@@ -867,7 +1150,15 @@ impl ConnectionStore {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let bytes = serde_json::to_vec_pretty(data).map_err(|e| e.to_string())?;
-            crate::fs_safe::write_atomic(path, &bytes).map_err(|e| e.to_string())
+            crate::fs_safe::write_atomic(path, &bytes).map_err(|e| e.to_string())?;
+            let checked = sqlly_core::groups_checked_file(path);
+            if data.groups_checked
+                && !checked.exists()
+                && let Err(error) = std::fs::write(&checked, "")
+            {
+                eprintln!("warning: failed to write {}: {error}", checked.display());
+            }
+            Ok(())
         }
     }
 
@@ -907,16 +1198,71 @@ impl ConnectionStore {
         Some(data)
     }
 
-    /// Applies iCloud sync's changes in one write and one save. Returns
-    /// false (changing nothing) while the store must not be written.
+    /// Applies iCloud sync's changes in one write and one save. `change`
+    /// returns the connections it wrote: they came with the names they have
+    /// now. Returns the ones that followed a new client or project name here
+    /// and that no other computer knows of, or `None` (changing nothing) while
+    /// the store must not be written.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn apply_sync(&self, change: impl FnOnce(&mut ConnectionStoreData)) -> bool {
+    pub fn apply_sync(
+        &self,
+        change: impl FnOnce(&mut ConnectionStoreData) -> Vec<Uuid>,
+    ) -> Option<Vec<Uuid>> {
         if self.persist_blocked() || self.is_proxied() {
-            return false;
+            return None;
         }
-        change(&mut self.inner.write());
+        let mut guard = self.inner.write();
+        let before = guard.clone();
+        let delivered = change(&mut guard);
+        let followed = carry_new_names(&before, &mut guard, &delivered);
+        // A connection has a fixed environment and not a name, so the entry
+        // that is used here keeps its name and is not deleted.
+        let missing = |p: &ConnectionProfile| {
+            let of = |data: &ConnectionStoreData| {
+                let entity = p.environment.find_entity(&data.environments, |e| &e.name);
+                entity.cloned()
+            };
+            of(&guard).is_none().then(|| of(&before)).flatten()
+        };
+        let missing: Vec<EnvironmentEntity> = guard.profiles.iter().filter_map(missing).collect();
+        for old in missing {
+            match guard.environments.iter_mut().find(|e| e.id == old.id) {
+                Some(entity) => entity.name = old.name,
+                None => guard.environments.push(old),
+            }
+        }
+        self.remember_renames(&before, &guard);
+        for old in &before.profiles {
+            let new = guard.profiles.iter().find(|p| p.id == old.id);
+            self.note_edit(old, new);
+        }
+        drop(guard);
         self.persist();
-        true
+        Some(followed)
+    }
+
+    /// Count an edit when `new` is more than `old` with other notes on it.
+    fn note_edit(&self, old: &ConnectionProfile, new: Option<&ConnectionProfile>) {
+        if new.is_some_and(|new| edited_part(new) == edited_part(old)) {
+            return;
+        }
+        let mut edits = self.edits.write();
+        let entry = edits.entry(old.id.0).or_default();
+        entry.count += 1;
+        entry.was_database = old.database.clone();
+    }
+
+    /// Grows each time the connection is edited or removed.
+    pub fn edit_count(&self, id: Uuid) -> u64 {
+        self.edits.read().get(&id).map_or(0, |edits| edits.count)
+    }
+
+    /// The database the connection named before its latest edit.
+    pub fn database_before_edit(&self, id: Uuid) -> Option<String> {
+        self.edits
+            .read()
+            .get(&id)
+            .and_then(|edits| edits.was_database.clone())
     }
 
     /// The engine of the connections called `server` or to it, when they agree.
@@ -932,6 +1278,21 @@ impl ConnectionStore {
 
     pub fn list(&self) -> Vec<ConnectionProfile> {
         self.inner.read().profiles.clone()
+    }
+
+    /// Changes when a mask is added to or taken off any connection. Cheap
+    /// enough to ask for before each frame.
+    pub fn masking_mark(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let mut mark = DefaultHasher::new();
+        for profile in &self.inner.read().profiles {
+            for rule in &profile.masking.include {
+                rule.pattern.hash(&mut mark);
+                std::mem::discriminant(&rule.scope).hash(&mut mark);
+            }
+        }
+        self.provisioning_not_loaded.read().len().hash(&mut mark);
+        mark.finish()
     }
 
     pub fn get(&self, id: Uuid) -> Option<ConnectionProfile> {
@@ -950,6 +1311,7 @@ impl ConnectionStore {
         if profile.id.0 == Uuid::nil() {
             profile.id = ConnectionId::new();
         }
+        self.use_new_names(&mut profile);
         self.inner.write().profiles.push(profile);
         self.persist();
     }
@@ -1009,6 +1371,7 @@ impl ConnectionStore {
         if profile.id.0 == Uuid::nil() {
             profile.id = ConnectionId::new();
         }
+        self.use_new_names(&mut profile);
         {
             let mut guard = self.inner.write();
             match guard.profiles.iter().position(|p| p.id.0 == anchor) {
@@ -1019,15 +1382,17 @@ impl ConnectionStore {
         self.persist();
     }
 
-    pub fn update(&self, id: Uuid, profile: ConnectionProfile) {
+    pub fn update(&self, id: Uuid, mut profile: ConnectionProfile) {
         if self.is_proxied() {
             return;
         }
+        self.use_new_names(&mut profile);
         let mut guard = self.inner.write();
         if let Some(existing) = guard.profiles.iter_mut().find(|p| p.id.0 == id) {
             // A provisioned connection stays provisioned (and so unsaved):
             // in-session tweaks such as masking apply until the app quits.
             let provisioned = is_provisioned(existing);
+            self.note_edit(existing, Some(&profile));
             *existing = profile;
             if provisioned {
                 existing.provenance = sqlly_core::ConnectionProvenance::Provisioned;
@@ -1048,7 +1413,10 @@ impl ConnectionStore {
     ) -> Option<sqlly_core::MaskingOverrides> {
         let mut guard = self.inner.write();
         let existing = guard.profiles.iter_mut().find(|p| p.id.0 == id)?;
-        override_masking(&mut existing.masking, column, include);
+        let mut changed = existing.clone();
+        override_masking(&mut changed.masking, column, include);
+        self.note_edit(existing, Some(&changed));
+        *existing = changed;
         let masking = existing.masking.clone();
         if self.is_proxied() {
             self.session_masking.write().push(SessionMask {
@@ -1242,6 +1610,11 @@ impl ConnectionStore {
         true
     }
 
+    /// What a connection deleted since the start was called.
+    pub fn name_of_deleted(&self, id: Uuid) -> Option<String> {
+        self.departed.read().get(&id).map(|gone| gone.name.clone())
+    }
+
     pub fn remove(&self, id: Uuid) {
         if self.is_proxied() {
             return;
@@ -1249,6 +1622,7 @@ impl ConnectionStore {
         let mut guard = self.inner.write();
         if let Some(gone) = guard.profiles.iter().find(|p| p.id.0 == id) {
             self.departed.write().insert(id, Departed::new(gone));
+            self.note_edit(gone, None);
         }
         guard.profiles.retain(|p| p.id.0 != id);
         drop(guard);
@@ -1357,6 +1731,203 @@ impl ConnectionStore {
         self.inner.read().environments.clone()
     }
 
+    /// The client called `name`, or called so until it was renamed.
+    pub fn client_called(&self, name: &str) -> Option<ClientEntity> {
+        let data = self.inner.read();
+        let name = self.new_name(&data, GroupKind::Client, name)?;
+        by_name(&data.clients, &name).cloned()
+    }
+
+    /// The project called `name`, or called so until it was renamed.
+    pub fn project_called(&self, name: &str) -> Option<ProjectEntity> {
+        let data = self.inner.read();
+        let name = self.new_name(&data, GroupKind::Project, name)?;
+        by_name(&data.projects, &name).cloned()
+    }
+
+    /// Names and rules of everything a connection with this client, project and
+    /// environment belongs to. All of them count, also two of the same name.
+    pub fn inherited_rules(
+        &self,
+        client: Option<&str>,
+        project: Option<&str>,
+        environment: sqlly_core::connection::ConnectionEnvironment,
+    ) -> Vec<(String, SafetyFeatures)> {
+        fn rules<T: IdentifiableEntity>(entities: Vec<&T>) -> Vec<(String, SafetyFeatures)> {
+            let rule = |e: &T| (e.group_name().to_owned(), e.rules().clone());
+            entities.into_iter().map(rule).collect()
+        }
+        let data = self.inner.read();
+        let now = |group, name: Option<&str>| self.new_name(&data, group, name?);
+        let client = now(GroupKind::Client, client);
+        let project = now(GroupKind::Project, project);
+        [
+            rules(all_named(&data.clients, client.as_deref())),
+            rules(all_named(&data.projects, project.as_deref())),
+            rules(environment.find_entities(&data.environments, |e| &e.name)),
+        ]
+        .concat()
+    }
+
+    /// Gives `profile` the names its client and project have by now.
+    pub fn use_new_names(&self, profile: &mut ConnectionProfile) {
+        let data = self.inner.read();
+        (profile.client, profile.project) = self.names_now(&data, profile);
+    }
+
+    /// For a form that was filled from `opened`: a client or project that was
+    /// not changed in it stays the one that the saved connection `id` has.
+    pub fn keep_groups(
+        &self,
+        profile: &mut ConnectionProfile,
+        opened: (Option<&str>, Option<&str>),
+        id: Uuid,
+    ) {
+        let Some(saved) = self.get(id) else {
+            return;
+        };
+        let same = |now: &Option<String>, then: Option<&str>| {
+            same_name(now.as_deref().unwrap_or_default(), then.unwrap_or_default())
+        };
+        if same(&profile.client, opened.0) {
+            profile.client = saved.client;
+        }
+        if same(&profile.project, opened.1) {
+            profile.project = saved.project;
+        }
+    }
+
+    /// The names the client and project have by now to which an open copy of a
+    /// connection belongs. A name that never had an entry stays.
+    pub fn group_names(&self, profile: &ConnectionProfile) -> (Option<String>, Option<String>) {
+        let data = self.inner.read();
+        let (mut client, mut project) = self.names_now(&data, profile);
+        // Something else can have the old name since. The saved connection
+        // went along with the rename.
+        if let Some(saved) = data.profiles.iter().find(|p| p.id == profile.id) {
+            let renamed = self.renamed.read();
+            let left = |group: GroupKind, name: &Option<String>| {
+                let from = |r: &Renamed| name.as_deref().is_some_and(|n| same_name(n, &r.from));
+                renamed.iter().any(|r| r.group == group && from(r))
+            };
+            if left(GroupKind::Client, &profile.client) {
+                client.clone_from(&saved.client);
+            }
+            if left(GroupKind::Project, &profile.project) {
+                project.clone_from(&saved.project);
+            }
+        }
+        (client, project)
+    }
+
+    fn names_now(
+        &self,
+        data: &ConnectionStoreData,
+        profile: &ConnectionProfile,
+    ) -> (Option<String>, Option<String>) {
+        let now = |group: GroupKind, name: &Option<String>| {
+            let name = name.as_deref()?;
+            let new = (!group.has(data, name)).then(|| self.new_name(data, group, name));
+            Some(new.flatten().unwrap_or_else(|| name.to_owned()))
+        };
+        (
+            now(GroupKind::Client, &profile.client),
+            now(GroupKind::Project, &profile.project),
+        )
+    }
+
+    /// The name in `data` of what is or was called `name`, if there is one.
+    fn new_name(&self, data: &ConnectionStoreData, group: GroupKind, name: &str) -> Option<String> {
+        let renamed = self.renamed.read();
+        let mut name = name.trim();
+        // One step each at most, so names passed around in a circle end.
+        for _ in 0..=renamed.len() {
+            if group.has(data, name) {
+                return Some(name.to_owned());
+            }
+            let step = renamed
+                .iter()
+                .find(|r| r.group == group && r.from.eq_ignore_ascii_case(name))?;
+            name = &step.to;
+        }
+        None
+    }
+
+    fn remember_renames(&self, before: &ConnectionStoreData, now: &ConnectionStoreData) {
+        let clients = renames(&before.clients, &now.clients);
+        let projects = renames(&before.projects, &now.projects);
+        let mut renamed = self.renamed.write();
+        for (group, names) in [(GroupKind::Client, clients), (GroupKind::Project, projects)] {
+            for (from, to) in names {
+                renamed.retain(|r| r.group != group || !r.from.eq_ignore_ascii_case(&from));
+                renamed.push(Renamed { group, from, to });
+            }
+        }
+    }
+
+    /// Changes the clients, projects or environments and saves once, new names
+    /// in the connections included. If a connection would then have no entry or
+    /// other rules, nothing changes; returns the names of those connections.
+    fn change_groups(&self, change: impl FnOnce(&mut ConnectionStoreData)) -> Vec<String> {
+        let mut guard = self.inner.write();
+        let mut data = guard.clone();
+        change(&mut data);
+        carry_new_names(&guard, &mut data, &[]);
+        let lost: Vec<String> = guard
+            .profiles
+            .iter()
+            .zip(&data.profiles)
+            .filter(|(old, new)| {
+                let (had, has) = (groups_of(&guard, old), groups_of(&data, new));
+                // Rules that were edited just now are meant to change.
+                let rules = |ids: &[Uuid]| rules_of(ids, [&data, &*guard]);
+                had.iter().zip(&has).any(|(had, has)| {
+                    !had.is_empty() && (has.is_empty() || rules(had) != rules(has))
+                })
+            })
+            .map(|(profile, _)| profile.name.clone())
+            .collect();
+        if lost.is_empty() {
+            self.remember_renames(&guard, &data);
+            *guard = data;
+            drop(guard);
+            self.persist();
+        }
+        lost
+    }
+
+    fn save_group<T: IdentifiableEntity>(
+        &self,
+        entity: T,
+        list: fn(&mut ConnectionStoreData) -> &mut Vec<T>,
+    ) -> Option<GroupRefusal> {
+        if self.is_proxied() {
+            return None;
+        }
+        let mut taken = false;
+        let lost = self.change_groups(|data| {
+            let entities = list(data);
+            taken = entities.iter().any(|e| {
+                e.entity_id() != entity.entity_id()
+                    && same_name(e.group_name(), entity.group_name())
+            });
+            upsert_by_id(entities, entity);
+        });
+        match (lost.is_empty(), taken) {
+            (true, _) => None,
+            (false, true) => Some(GroupRefusal::NameTaken),
+            (false, false) => Some(GroupRefusal::NameFixed(lost)),
+        }
+    }
+
+    fn remove_group(&self, remove: impl FnOnce(&mut ConnectionStoreData)) -> Option<GroupRefusal> {
+        if self.is_proxied() {
+            return None;
+        }
+        let users = self.change_groups(remove);
+        (!users.is_empty()).then_some(GroupRefusal::InUse(users))
+    }
+
     pub fn sql_auth_accounts(&self) -> Vec<SqlAuthAccount> {
         self.inner.read().sql_auth_accounts.clone()
     }
@@ -1393,59 +1964,33 @@ impl ConnectionStore {
         self.persist();
     }
 
-    /// Upserts a client entity by id (replace if present, else append).
-    pub fn upsert_client(&self, entity: ClientEntity) {
-        if self.is_proxied() {
-            return;
-        }
-        let mut guard = self.inner.write();
-        upsert_by_id(&mut guard.clients, entity);
-        drop(guard);
-        self.persist();
+    /// Upserts a client entity by id (replace if present, else append). Its
+    /// connections follow a new name. A refusal changes nothing.
+    pub fn upsert_client(&self, entity: ClientEntity) -> Option<GroupRefusal> {
+        self.save_group(entity, |data| &mut data.clients)
     }
 
-    pub fn remove_client(&self, id: Uuid) {
-        if self.is_proxied() {
-            return;
-        }
-        self.inner.write().clients.retain(|e| e.id != id);
-        self.persist();
+    /// Changes nothing while connections belong to it.
+    pub fn remove_client(&self, id: Uuid) -> Option<GroupRefusal> {
+        self.remove_group(|data| data.clients.retain(|e| e.id != id))
     }
 
-    pub fn upsert_project(&self, entity: ProjectEntity) {
-        if self.is_proxied() {
-            return;
-        }
-        let mut guard = self.inner.write();
-        upsert_by_id(&mut guard.projects, entity);
-        drop(guard);
-        self.persist();
+    pub fn upsert_project(&self, entity: ProjectEntity) -> Option<GroupRefusal> {
+        self.save_group(entity, |data| &mut data.projects)
     }
 
-    pub fn remove_project(&self, id: Uuid) {
-        if self.is_proxied() {
-            return;
-        }
-        self.inner.write().projects.retain(|e| e.id != id);
-        self.persist();
+    /// Changes nothing while connections belong to it.
+    pub fn remove_project(&self, id: Uuid) -> Option<GroupRefusal> {
+        self.remove_group(|data| data.projects.retain(|e| e.id != id))
     }
 
-    pub fn upsert_environment(&self, entity: EnvironmentEntity) {
-        if self.is_proxied() {
-            return;
-        }
-        let mut guard = self.inner.write();
-        upsert_by_id(&mut guard.environments, entity);
-        drop(guard);
-        self.persist();
+    pub fn upsert_environment(&self, entity: EnvironmentEntity) -> Option<GroupRefusal> {
+        self.save_group(entity, |data| &mut data.environments)
     }
 
-    pub fn remove_environment(&self, id: Uuid) {
-        if self.is_proxied() {
-            return;
-        }
-        self.inner.write().environments.retain(|e| e.id != id);
-        self.persist();
+    /// Changes nothing while connections belong to it.
+    pub fn remove_environment(&self, id: Uuid) -> Option<GroupRefusal> {
+        self.remove_group(|data| data.environments.retain(|e| e.id != id))
     }
 
     pub fn tunnel_profiles(&self) -> Vec<TunnelProfile> {
@@ -1568,6 +2113,7 @@ impl ConnectionStore {
             display_time_zone: None,
             lance_remote: None,
             warehouse: None,
+            semantic_model: None,
             oracle_options: None,
             masking: sqlly_core::MaskingOverrides::default(),
             tls_trust_os_roots: false,
@@ -1957,45 +2503,182 @@ named_entity!(EnvironmentEntity);
 
 #[cfg(not(target_arch = "wasm32"))]
 fn merge_secured_entity<T: NamedEntity>(items: &mut Vec<T>, entity: &SecuredEntity) {
-    let index = match items
+    if !items
         .iter()
-        .position(|e| e.entity_name().eq_ignore_ascii_case(&entity.name))
+        .any(|e| same_name(e.entity_name(), &entity.name))
     {
-        Some(index) => index,
-        None => {
-            items.push(T::named(entity.name.clone()));
-            items.len() - 1
+        items.push(T::named(entity.name.trim().to_owned()));
+    }
+    for item in items.iter_mut() {
+        if !same_name(item.entity_name(), &entity.name) {
+            continue;
         }
-    };
-    let (color, image, safety) = items[index].look_mut();
-    if let Some(hex) = &entity.color_hex {
-        *color = Some(hex.clone());
+        let (color, image, safety) = item.look_mut();
+        if let Some(hex) = &entity.color_hex {
+            *color = Some(hex.clone());
+        }
+        if let Some(path) = &entity.image_path {
+            *image = Some(path.clone());
+        }
+        let mut merged = export_safety_features(safety);
+        entity.safety.apply_to(&mut merged);
+        *safety = import_safety_features(&merged);
     }
-    if let Some(path) = &entity.image_path {
-        *image = Some(path.clone());
-    }
-    let mut merged = export_safety_features(safety);
-    entity.safety.apply_to(&mut merged);
-    *safety = import_safety_features(&merged);
 }
 
 trait IdentifiableEntity {
     fn entity_id(&self) -> Uuid;
+    fn group_name(&self) -> &str;
+    fn rules(&self) -> &SafetyFeatures;
+}
+
+fn same_name(one: &str, other: &str) -> bool {
+    one.trim().eq_ignore_ascii_case(other.trim())
+}
+
+fn all_named<'a, T: IdentifiableEntity>(entities: &'a [T], name: Option<&str>) -> Vec<&'a T> {
+    sqlly_core::groups_named(entities, name, T::group_name)
+}
+
+fn by_name<'a, T: IdentifiableEntity>(entities: &'a [T], name: &str) -> Option<&'a T> {
+    all_named(entities, Some(name)).first().copied()
+}
+
+impl GroupKind {
+    fn has(self, data: &ConnectionStoreData, name: &str) -> bool {
+        match self {
+            Self::Client => by_name(&data.clients, name).is_some(),
+            Self::Project => by_name(&data.projects, name).is_some(),
+        }
+    }
+}
+
+/// The clients, projects and environments `profile` has its rules from.
+fn groups_of(data: &ConnectionStoreData, profile: &ConnectionProfile) -> [Vec<Uuid>; 3] {
+    fn ids<T: IdentifiableEntity>(entities: Vec<&T>) -> Vec<Uuid> {
+        entities.into_iter().map(T::entity_id).collect()
+    }
+    let environments = &data.environments;
+    [
+        ids(all_named(&data.clients, profile.client.as_deref())),
+        ids(all_named(&data.projects, profile.project.as_deref())),
+        ids(profile.environment.find_entities(environments, |e| &e.name)),
+    ]
+}
+
+/// What the groups `ids` hand down together, each as in the first of `stores`
+/// that has it.
+fn rules_of(ids: &[Uuid], stores: [&ConnectionStoreData; 2]) -> SafetyFeatures {
+    fn in_list<T: IdentifiableEntity>(entities: &[T], id: Uuid) -> Option<&SafetyFeatures> {
+        let entity = entities.iter().find(|e| e.entity_id() == id)?;
+        Some(entity.rules())
+    }
+    let find = |id: Uuid| {
+        stores.iter().find_map(|data| {
+            in_list(&data.clients, id)
+                .or_else(|| in_list(&data.projects, id))
+                .or_else(|| in_list(&data.environments, id))
+        })
+    };
+    let mut all = SafetyFeatures::default();
+    for rules in ids.iter().filter_map(|id| find(*id)) {
+        all.use_outer_transaction_rollback_scope |= rules.use_outer_transaction_rollback_scope;
+        all.only_allow_select |= rules.only_allow_select;
+        all.use_confirmation_dialog |= rules.use_confirmation_dialog;
+        all.require_ai_review_for_data_changes |= rules.require_ai_review_for_data_changes;
+        all.require_approved_changes |= rules.require_approved_changes;
+        all.require_touch_id_to_connect |= rules.require_touch_id_to_connect;
+        all.require_touch_id_for_non_select |= rules.require_touch_id_for_non_select;
+        all.is_production |= rules.is_production;
+    }
+    all
+}
+
+/// Old and new name of what is called something else in `now`.
+fn renames<T: IdentifiableEntity>(before: &[T], now: &[T]) -> Vec<(String, String)> {
+    before
+        .iter()
+        .filter_map(|old| {
+            let new = now.iter().find(|e| e.entity_id() == old.entity_id())?;
+            let (old, new) = (old.group_name(), new.group_name());
+            (!same_name(old, new)).then(|| (old.trim().to_owned(), new.trim().to_owned()))
+        })
+        .collect()
+}
+
+/// Lets the connections in `data` follow a client or project that had another
+/// name in `before`. A provisioned one comes back with the old name at the
+/// next start, so it does not follow.
+///
+/// Not for the connections in `named_now`: their names are the ones of `data`.
+/// Returns the connections that got another name.
+fn carry_new_names(
+    before: &ConnectionStoreData,
+    data: &mut ConnectionStoreData,
+    named_now: &[Uuid],
+) -> Vec<Uuid> {
+    fn follow<T: IdentifiableEntity>(before: &[T], now: &[T], name: &mut Option<String>) {
+        // One of two with the same name goes without the connections: the
+        // other one still has them.
+        let &[old] = all_named(before, name.as_deref()).as_slice() else {
+            return;
+        };
+        if let Some(new) = now.iter().find(|e| e.entity_id() == old.entity_id())
+            && new.group_name() != old.group_name()
+        {
+            *name = Some(new.group_name().to_owned());
+        }
+    }
+    let ConnectionStoreData {
+        profiles,
+        clients,
+        projects,
+        ..
+    } = data;
+    let follows = |p: &&mut ConnectionProfile| !is_provisioned(p) && !named_now.contains(&p.id.0);
+    let mut followed = Vec::new();
+    for profile in profiles.iter_mut().filter(follows) {
+        let names = (profile.client.clone(), profile.project.clone());
+        follow(&before.clients, clients, &mut profile.client);
+        follow(&before.projects, projects, &mut profile.project);
+        if names != (profile.client.clone(), profile.project.clone()) {
+            followed.push(profile.id.0);
+        }
+    }
+    followed
 }
 
 impl IdentifiableEntity for ClientEntity {
     fn entity_id(&self) -> Uuid {
         self.id
     }
+    fn group_name(&self) -> &str {
+        &self.name
+    }
+    fn rules(&self) -> &SafetyFeatures {
+        &self.safety
+    }
 }
 impl IdentifiableEntity for ProjectEntity {
     fn entity_id(&self) -> Uuid {
         self.id
     }
+    fn group_name(&self) -> &str {
+        &self.name
+    }
+    fn rules(&self) -> &SafetyFeatures {
+        &self.safety
+    }
 }
 impl IdentifiableEntity for EnvironmentEntity {
     fn entity_id(&self) -> Uuid {
         self.id
+    }
+    fn group_name(&self) -> &str {
+        &self.name
+    }
+    fn rules(&self) -> &SafetyFeatures {
+        &self.safety
     }
 }
 
@@ -2070,19 +2753,20 @@ fn export_environment_entity(entity: &EnvironmentEntity) -> ExportedEnvironmentE
 }
 
 fn merge_client_entity(data: &mut ConnectionStoreData, exported: &ExportedClientEntity) {
-    if let Some(existing) = data
-        .clients
-        .iter_mut()
-        .find(|entity| entity.name.eq_ignore_ascii_case(&exported.name))
-    {
+    let mut known = false;
+    let named = |entity: &&mut ClientEntity| same_name(&entity.name, &exported.name);
+    for existing in data.clients.iter_mut().filter(named) {
         existing.color_hex = exported.color_hex.clone();
         existing.image_path = exported.image_path.clone();
         existing.safety = import_safety_features(&exported.safety);
+        known = true;
+    }
+    if known {
         return;
     }
     data.clients.push(ClientEntity {
         id: Uuid::new_v4(),
-        name: exported.name.clone(),
+        name: exported.name.trim().to_owned(),
         color_hex: exported.color_hex.clone(),
         image_path: exported.image_path.clone(),
         safety: import_safety_features(&exported.safety),
@@ -2090,19 +2774,20 @@ fn merge_client_entity(data: &mut ConnectionStoreData, exported: &ExportedClient
 }
 
 fn merge_project_entity(data: &mut ConnectionStoreData, exported: &ExportedProjectEntity) {
-    if let Some(existing) = data
-        .projects
-        .iter_mut()
-        .find(|entity| entity.name.eq_ignore_ascii_case(&exported.name))
-    {
+    let mut known = false;
+    let named = |entity: &&mut ProjectEntity| same_name(&entity.name, &exported.name);
+    for existing in data.projects.iter_mut().filter(named) {
         existing.color_hex = exported.color_hex.clone();
         existing.image_path = exported.image_path.clone();
         existing.safety = import_safety_features(&exported.safety);
+        known = true;
+    }
+    if known {
         return;
     }
     data.projects.push(ProjectEntity {
         id: Uuid::new_v4(),
-        name: exported.name.clone(),
+        name: exported.name.trim().to_owned(),
         color_hex: exported.color_hex.clone(),
         image_path: exported.image_path.clone(),
         safety: import_safety_features(&exported.safety),
@@ -2110,19 +2795,20 @@ fn merge_project_entity(data: &mut ConnectionStoreData, exported: &ExportedProje
 }
 
 fn merge_environment_entity(data: &mut ConnectionStoreData, exported: &ExportedEnvironmentEntity) {
-    if let Some(existing) = data
-        .environments
-        .iter_mut()
-        .find(|entity| entity.name.eq_ignore_ascii_case(&exported.name))
-    {
+    let mut known = false;
+    let named = |entity: &&mut EnvironmentEntity| same_name(&entity.name, &exported.name);
+    for existing in data.environments.iter_mut().filter(named) {
         existing.color_hex = exported.color_hex.clone();
         existing.image_path = exported.image_path.clone();
         existing.safety = import_safety_features(&exported.safety);
+        known = true;
+    }
+    if known {
         return;
     }
     data.environments.push(EnvironmentEntity {
         id: Uuid::new_v4(),
-        name: exported.name.clone(),
+        name: exported.name.trim().to_owned(),
         color_hex: exported.color_hex.clone(),
         image_path: exported.image_path.clone(),
         safety: import_safety_features(&exported.safety),
@@ -2392,6 +3078,7 @@ mod tests {
         let legacy_password = "legacy-cleartext-password";
         let profile_id = Uuid::new_v4();
         let data = ConnectionStoreData {
+            groups_checked: true,
             version: STORE_VERSION,
             profiles: vec![ConnectionProfile {
                 id: ConnectionId(profile_id),
@@ -2455,6 +3142,7 @@ mod tests {
                 display_time_zone: None,
                 lance_remote: None,
                 warehouse: None,
+                semantic_model: None,
                 oracle_options: None,
                 masking: sqlly_core::MaskingOverrides::default(),
                 tls_trust_os_roots: false,
@@ -2581,6 +3269,7 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("sqlly-test-migrate-empty-{}", Uuid::new_v4()));
         let profile_id = Uuid::new_v4();
         let data = ConnectionStoreData {
+            groups_checked: true,
             version: STORE_VERSION,
             profiles: vec![ConnectionProfile {
                 id: ConnectionId(profile_id),
@@ -2644,6 +3333,7 @@ mod tests {
                 display_time_zone: None,
                 lance_remote: None,
                 warehouse: None,
+                semantic_model: None,
                 oracle_options: None,
                 masking: sqlly_core::MaskingOverrides::default(),
                 tls_trust_os_roots: false,
@@ -2678,6 +3368,7 @@ mod tests {
         crate::sql_credentials::store_password(account_id, "stored-secret").unwrap();
         let profile_id = Uuid::new_v4();
         let data = ConnectionStoreData {
+            groups_checked: true,
             version: STORE_VERSION,
             profiles: vec![ConnectionProfile {
                 id: ConnectionId(profile_id),
@@ -2741,6 +3432,7 @@ mod tests {
                 display_time_zone: None,
                 lance_remote: None,
                 warehouse: None,
+                semantic_model: None,
                 oracle_options: None,
                 masking: sqlly_core::MaskingOverrides::default(),
                 tls_trust_os_roots: false,
@@ -3085,8 +3777,12 @@ mod tests {
             .map(|p| p.name)
             .collect();
         assert_eq!(names, ["prod", "staging"]);
-        let entries = std::fs::read_dir(&dir).unwrap().count();
-        assert_eq!(entries, 1, "one store file, no second library beside it");
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        files.retain(|file| *file != sqlly_core::groups_checked_file(&path));
+        assert_eq!(files, [path], "one store file, no second library beside it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3138,6 +3834,27 @@ mod tests {
         assert_eq!(profile.redis_key_delimiter.as_deref(), Some("-"));
         assert_eq!(sqlly_core::redis_keys::effective_delimiter(&profile), "-");
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_masking_mark_changes_with_a_connections_masks_only() {
+        let dir = tempfile::tempdir().expect("folder");
+        let store = ConnectionStore::from_path(dir.path().join("connections.json"));
+        let secret = sqlly_core::SecretRef {
+            provider: sqlly_core::SecretProvider::InMemory,
+            key: String::new(),
+        };
+        let mut profile = ConnectionProfile::sql_login("a", "host", "user", secret);
+        let none = store.masking_mark();
+        store.inner.write().profiles.push(profile.clone());
+        assert_eq!(store.masking_mark(), none);
+        profile.masking.include.push(sqlly_core::MaskRule {
+            pattern: "region".into(),
+            scope: Default::default(),
+        });
+        store.inner.write().profiles[0] = profile;
+        assert_ne!(store.masking_mark(), none);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3249,11 +3966,39 @@ mod tests {
         assert_eq!(names, vec!["Postgres".to_string()]);
         let warnings = store.provisioning_warnings();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(store.provisioning_not_loaded().as_ref(), warnings.first());
         assert!(
             warnings[0].contains("\"Typo\": skipped") && warnings[0].contains("pasword"),
             "{warnings:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A provisioned model whose password can be read on the way is named at
+    /// startup.
+    #[test]
+    fn a_provisioned_model_with_a_readable_password_is_a_startup_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConnectionStore::from_path(dir.path().join("connections.json"));
+        let vars = [
+            (
+                "SQLLY_CONNECTION_PLAIN",
+                "Data Source=http://bi.example/olap/msmdpump.dll;User ID=u;Password=hunter2",
+            ),
+            (
+                "SQLLY_CONNECTION_SAFE",
+                "Data Source=https://bi.example/olap/msmdpump.dll;User ID=u;Password=hunter2",
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        store.apply_provisioning(&sqlly_core::provisioning::provision(None, &vars));
+        assert_eq!(store.list().len(), 2);
+        let warnings = store.startup_warnings().join("\n");
+        assert!(warnings.contains("PLAIN"), "{warnings}");
+        assert!(!warnings.contains("SAFE"), "{warnings}");
+        assert!(!warnings.contains("hunter2"), "{warnings}");
     }
 
     fn connection_is_provisioned_in(store: &ConnectionStore, id: Uuid) -> bool {
@@ -3944,6 +4689,9 @@ mod tests {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod group_tests;
+
 #[cfg(test)]
 mod proxied_tests {
     use super::*;
@@ -4198,6 +4946,12 @@ pub(crate) fn server_and_login(profile: &ConnectionProfile) -> Option<String> {
         profile.authentication,
         account.map(|account| (&account.account_id, &account.tenant_id)),
     ]);
+    // The roles of a semantic model decide which rows come back.
+    let view = profile.semantic_model.as_ref();
+    let view = view.filter(|view| **view != sqlly_core::SemanticModelSettings::default());
+    if let (Some(view), Some(parts)) = (view, parts.as_array_mut()) {
+        parts.push(serde_json::json!(view));
+    }
     without_secrets(&mut parts);
     // Startup SQL can hold a password, so only a hash of it all is kept.
     let text = format!("{parts} {}", hops_text(&way.inline_transport()));
@@ -4352,6 +5106,31 @@ mod server_and_login_tests {
             detected(sqlly_core::DatabaseType::Redis),
             detected(sqlly_core::DatabaseType::Valkey)
         );
+    }
+
+    #[test]
+    fn the_view_of_a_semantic_model_counts() {
+        use sqlly_core::SemanticModelSettings;
+        let mut model = ConnectionProfile::sql_login(
+            "Sales",
+            "http://127.0.0.1:1/olap/msmdpump.dll",
+            "ann",
+            sqlly_core::SecretRef::empty_in_memory(),
+        );
+        model.database_type = sqlly_core::DatabaseType::AnalysisServices;
+        let mut seen_as = |view| {
+            model.semantic_model = view;
+            server_and_login(&model).expect("a way")
+        };
+        let whole = seen_as(None);
+        assert_eq!(seen_as(Some(SemanticModelSettings::default())), whole);
+        let west = seen_as(SemanticModelSettings::from_text("West", ""));
+        let east = seen_as(SemanticModelSettings::from_text("East", ""));
+        let bob = seen_as(SemanticModelSettings::from_text("", "bob"));
+        let mut all = vec![whole, west, east, bob];
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), 4);
     }
 
     #[test]

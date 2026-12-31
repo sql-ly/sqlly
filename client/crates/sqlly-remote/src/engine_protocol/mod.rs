@@ -21,8 +21,9 @@ mod writer;
 
 pub use capabilities::{
     CAPABILITY_QUERY_CELL_PREVIEWS, CAPABILITY_QUERY_EXACT_VALUES, CAPABILITY_ROW_EDIT_APPLY_BATCH,
-    CAPABILITY_ROW_EDIT_FK_LABELS, CAPABILITY_ROW_EDIT_SERVER_EXPRESSIONS, EngineCapabilities,
-    ReadyInfo, decode_ready_body, encode_ready_body,
+    CAPABILITY_ROW_EDIT_FK_LABELS, CAPABILITY_ROW_EDIT_SERVER_EXPRESSIONS,
+    CAPABILITY_ROW_EDIT_UNSURE_SAVES, EngineCapabilities, ReadyInfo, decode_ready_body,
+    encode_ready_body,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use client::AsyncFramedTransport;

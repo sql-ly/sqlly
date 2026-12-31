@@ -3,8 +3,6 @@
 
 use gpui::{Menu, MenuItem, OsAction, SystemMenuType};
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::app::ReportServers;
 use crate::app::{
     About, AddFirewallRule, AppStoreEdition, AskSchema, AzureSqlConnection, BringAllToFront,
     CancelActiveQuery, ChartDashboardTool, CheckForUpdates, CloseSplit, CloseTab, Connect, Copy,
@@ -30,6 +28,8 @@ use crate::app::{
     ConvertNotebookToScript, NewDiagram, NewNotebook, OpenAsNotebook, OpenDiagramLibrary,
     OpenNotebook, RunAllNotebookCells, RunNotebookCell, SaveNotebook, StopNotebookRun,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::app::{KustoStudio, ReportServers};
 use crate::editor::{
     AddCursorAbove, AddCursorBelow, AddCursorForNextOccurrence, AddLineComment,
     ConvertDelimitedList, End, Find, FindNext, FindPrev, FormatDocument, Home,
@@ -385,6 +385,8 @@ fn tools_menu(connected: bool) -> Menu {
             action!("menu.tools.fabric_studio", FabricStudio),
             #[cfg(not(target_arch = "wasm32"))]
             action!("menu.tools.report_servers", ReportServers),
+            #[cfg(not(target_arch = "wasm32"))]
+            action!("menu.tools.kusto_studio", KustoStudio),
             action!("menu.tools.sql_to_kql", SqlToKqlTranslator),
             MenuItem::separator(),
             action!(

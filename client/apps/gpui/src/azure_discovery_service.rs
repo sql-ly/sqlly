@@ -76,7 +76,12 @@ pub async fn discover_azure_sql_resources(
     keyring: KeyringTokenCacheStore,
     transport: ReqwestHttpTransport,
 ) -> AzureDiscoveryOutcome {
-    let accounts = registry.list();
+    // A pasted token opens one service; only one for Azure can list anything.
+    let accounts: Vec<_> = registry
+        .list()
+        .into_iter()
+        .filter(crate::entra_credential_flow::can_reach_azure)
+        .collect();
     let attempted_accounts = accounts.len();
     let linked_keys = build_linked_keys();
     let mut all_discoveries = Vec::new();
@@ -89,7 +94,30 @@ pub async fn discover_azure_sql_resources(
         let cache_ref = account.token_cache_ref.clone();
         let token_cache = build_token_cache(keyring.clone(), transport.clone(), &account.tenant_id);
 
-        let token = match token_cache.valid_access_token(&cache_ref, now).await {
+        let credential = crate::entra_credential_flow::token_for_account(
+            &transport,
+            &keyring,
+            &account,
+            sqlly_services::security::authorize_url::AZURE_BROWSER_SCOPE,
+        )
+        .await;
+        let resolved = match credential {
+            Some(Ok((token, _))) => Ok(token),
+            Some(Err(error)) => {
+                failed_accounts += 1;
+                tracing::warn!(
+                    account = %account.username,
+                    %error,
+                    "Azure discovery: sign-in failed"
+                );
+                continue;
+            }
+            None => token_cache
+                .valid_access_token(&cache_ref, now)
+                .await
+                .map(|t| t.access_token),
+        };
+        let access_token = match resolved {
             Ok(t) => t,
             Err(TokenCacheError::InteractiveSignInRequired) => {
                 failed_accounts += 1;
@@ -112,14 +140,14 @@ pub async fn discover_azure_sql_resources(
 
         let client = AzureDiscoveryClient::new(transport.clone());
         match client
-            .discover_all(&account.id, &token.access_token, now, ttl)
+            .discover_all(&account.id, &access_token, now, ttl)
             .await
         {
             Ok(cache) => {
                 // Arc listing is best effort: its failures never drop the
                 // Azure SQL results.
                 let arc = ArcDiscoveryClient::new(transport.clone())
-                    .discover(&account, &cache.subscriptions, &token.access_token)
+                    .discover(&account, &cache.subscriptions, &access_token)
                     .await;
                 if arc.denied_subscriptions > 0 {
                     arc_denied_accounts += 1;

@@ -63,6 +63,9 @@ struct SqllyExportDocument {
     #[serde(default = "listed_means_masked")]
     values_masked: bool,
     rows: Vec<Vec<serde_json::Value>>,
+    /// Query, connection name and chart of a saved Kusto result.
+    #[serde(default)]
+    kusto: Option<serde_json::Value>,
 }
 
 fn listed_means_masked() -> bool {
@@ -84,6 +87,8 @@ pub struct ParsedSqllyExport {
     /// Whether the cells of the `masked` columns hold the masks.
     pub values_masked: bool,
     pub result_set: ToolQuerySet,
+    /// Only in a file saved from a Kusto result.
+    pub kusto: Option<sqlly_kusto::result_bundle::BundleInfo>,
 }
 
 /// `export` with a note of the columns that are masked in that result, and
@@ -158,6 +163,10 @@ pub fn parse_sqlly_export_snapshot(text: &str) -> Result<ParsedSqllyExport, Stri
         .collect::<Result<Vec<_>, _>>()?;
     Ok(ParsedSqllyExport {
         source_engine,
+        // Rows still open when this part is damaged.
+        kusto: document
+            .kusto
+            .and_then(sqlly_kusto::result_bundle::BundleInfo::from_value),
         masked: document.masked,
         values_masked: document.values_masked,
         result_set: ToolQuerySet {
@@ -3570,6 +3579,40 @@ mod tests {
         assert_eq!(snapshot.masked, [1]);
         assert!(!snapshot.values_masked);
         assert_eq!(snapshot.result_set.rows, rows);
+    }
+
+    #[test]
+    fn a_saved_kusto_result_reads_back_whole() {
+        use sqlly_kusto::result_bundle::{BundleInfo, with_bundle_info};
+        let columns =
+            [("t", "datetime"), ("d", "decimal"), ("j", "dynamic")].map(|(name, kind)| {
+                ResultColumn {
+                    name: name.into(),
+                    data_type: kind.into(),
+                    nullable: true,
+                }
+            });
+        let rows = vec![
+            vec![
+                CellValue::String("2024-02-29T23:59:59.1234567Z".into()),
+                CellValue::String("12345678901234567890.12".into()),
+                CellValue::String("{\"a\":[1]}".into()),
+            ],
+            vec![CellValue::Null; 3],
+        ];
+        let info = BundleInfo {
+            query: "T | render timechart".into(),
+            connection: Some("Prod".into()),
+            ..BundleInfo::default()
+        };
+        let envelope =
+            crate::result_export::sqlly_export_envelope(DatabaseType::Kusto, &columns, &rows);
+        let snapshot = parse_sqlly_export_snapshot(&with_bundle_info(&envelope, &info)).unwrap();
+        assert_eq!(snapshot.source_engine, DatabaseType::Kusto);
+        assert_eq!(snapshot.result_set.rows, rows);
+        assert_eq!(snapshot.kusto, Some(info));
+        let plain = parse_sqlly_export_snapshot(&envelope).unwrap();
+        assert_eq!(plain.kusto, None);
     }
 
     #[test]

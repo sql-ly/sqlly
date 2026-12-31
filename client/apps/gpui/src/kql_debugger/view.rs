@@ -473,6 +473,7 @@ impl KqlDebuggerPanel {
                 self.model.select_prev();
                 self.after_selection(cx);
             }
+            "enter" if event.is_held => {}
             "enter" => self.run_selected(false, cx),
             _ => return,
         }

@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
+use sqlly_lang::kql::dialect::KqlDialect;
 
 /// A KQL scalar type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -218,6 +219,10 @@ pub struct KqlSchema {
     /// The database the tab queries.
     #[serde(default)]
     pub database: String,
+    /// The service the tab queries: what it does not run is flagged by the
+    /// lint and ranked last by completion.
+    #[serde(default)]
+    pub dialect: KqlDialect,
     #[serde(default)]
     pub tables: Vec<KqlTable>,
     /// Sampled dynamic paths, keyed `Table.Column`.
@@ -272,10 +277,17 @@ impl KqlSchema {
     pub fn new(database: impl Into<String>, tables: Vec<KqlTable>) -> Self {
         Self {
             database: database.into(),
+            dialect: KqlDialect::default(),
             tables,
             dynamic_paths: HashMap::new(),
             derived: Derived::default(),
         }
+    }
+
+    /// The same schema, for a query that runs on `dialect`.
+    pub fn with_dialect(mut self, dialect: KqlDialect) -> Self {
+        self.dialect = dialect;
+        self
     }
 
     /// Identifies this schema's content for caches keyed on it: unique per

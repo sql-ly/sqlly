@@ -1050,6 +1050,17 @@ mod tests {
         assert!(!sql(commented, &["x"]).is_empty());
         engine.set(Some(DatabaseType::SqlServer));
         assert!(sql(commented, &["x"]).is_empty());
+        // A model's result goes by DAX, and MDX is not followed.
+        engine.set(Some(DatabaseType::AnalysisServices));
+        assert!(sql("EVALUATE Sales", &["Sales[City]"]).is_empty());
+        assert!(!sql("EVALUATE Sales", &["Sales[email]"]).is_empty());
+        assert!(!sql("SELECT [City] ON 0 FROM [Sales]", &["x"]).is_empty());
+        engine.set(None);
+        // Only the engine can say whether the rest is a comment.
+        let commented = "SELECT id AS x FROM t --SELECT * FROM old";
+        assert!(!sql(commented, &["x"]).is_empty());
+        engine.set(Some(DatabaseType::SqlServer));
+        assert!(sql(commented, &["x"]).is_empty());
         engine.set(None);
 
         let transform = |expression: &str| {

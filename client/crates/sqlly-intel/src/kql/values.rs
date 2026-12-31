@@ -380,8 +380,16 @@ pub fn build_value_request(slot: &ValueSlot, source: &SampleSource) -> Option<Kq
             kql_string_literal(&partial, '"')
         ));
     }
+    // The service refuses two result columns of one name, and a group key of
+    // type dynamic.
+    let count = if column == "n" { "n_" } else { "n" };
+    let key = if slot.column.ty == KqlType::Dynamic {
+        format!("{col} = tostring({col})")
+    } else {
+        col.clone()
+    };
     query.push_str(&format!(
-        "\n| take {SAMPLE_ROWS}\n| summarize n = count() by {col}\n| top {TOP_VALUES} by n desc"
+        "\n| take {SAMPLE_ROWS}\n| summarize {count} = count() by {key}\n| top {TOP_VALUES} by {count} desc"
     ));
     let key = format!(
         "{}|{}|{}|{}",
@@ -636,6 +644,27 @@ mod tests {
         };
         let req = build_value_request(&s, &source(&[])).unwrap();
         assert!(req.query.contains("by ['Event Type']"), "{}", req.query);
+    }
+
+    #[test]
+    fn a_column_called_n_and_a_dynamic_column_can_be_sampled() {
+        let mut s = slot(KqlType::Long, "", None);
+        s.column.origin = ColumnOrigin::Table {
+            table: "StormEvents".into(),
+            column: "n".into(),
+        };
+        let req = build_value_request(&s, &source(&[])).unwrap();
+        assert_eq!(
+            req.query,
+            "StormEvents\n| take 10000\n| summarize n_ = count() by n\n| top 50 by n_ desc"
+        );
+        let req = build_value_request(&slot(KqlType::Dynamic, "", None), &source(&[])).unwrap();
+        assert!(
+            req.query
+                .contains("| summarize n = count() by State = tostring(State)\n"),
+            "{}",
+            req.query
+        );
     }
 
     #[test]

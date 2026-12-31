@@ -112,6 +112,39 @@ pub(crate) fn single_source_table(
     target
 }
 
+/// The catalogs the statement reads its columns from, where its FROM clause
+/// names one. A column can leave the catalog out (`SELECT main.t.id FROM
+/// other.main.t`); its table is then found by the rest of the name.
+fn named_catalogs(provenance: &StatementProvenance, labels: &[String]) -> Vec<String> {
+    let tables = provenance.table_chains();
+    let mut catalogs: Vec<String> = Vec::new();
+    for (index, label) in labels.iter().enumerate() {
+        let occurrences = labels
+            .iter()
+            .filter(|l| l.eq_ignore_ascii_case(label))
+            .count();
+        let Some(origin) = provenance.resolve_origin(label, index, occurrences) else {
+            continue;
+        };
+        for chain in tables.iter().copied().chain([origin.table.as_slice()]) {
+            let [catalog, table @ ..] = chain else {
+                continue;
+            };
+            let read_here = chain.len() == 3
+                && origin
+                    .table
+                    .iter()
+                    .rev()
+                    .zip(table.iter().rev())
+                    .all(|(left, right)| left.eq_ignore_ascii_case(right));
+            if read_here && !catalogs.contains(catalog) {
+                catalogs.push(catalog.clone());
+            }
+        }
+    }
+    catalogs
+}
+
 /// `[table]`, `[schema, table]`, or `[catalog, schema, table]` into a
 /// target; catalogs beyond three parts are not a table reference.
 fn target_from_chain(chain: &[String], default_schema: &str) -> Option<TableTarget> {
@@ -188,6 +221,35 @@ impl<'a> DuckDbEngine<'a> {
 
     async fn run_batch(&self, sql: &str) -> StudioResult<()> {
         sqlly_engines::duckdb::execute_batch_on_client(self.client, sql).await
+    }
+
+    /// The tables are looked up in the current catalog, so a table of another
+    /// one must not be taken for its namesake here.
+    async fn is_current_catalog(&self, catalog: &str) -> StudioResult<bool> {
+        let set = self
+            .run_query(
+                "SELECT lower(?) = lower(current_database())",
+                &[SqlParam::String(catalog.to_string())],
+            )
+            .await?;
+        Ok(matches!(
+            set.rows.first().and_then(|row| row.first()),
+            Some(CellValue::Bool(true))
+        ))
+    }
+
+    /// Whether a temporary table or view, from the startup SQL, takes the name.
+    async fn is_hidden_by_temporary(&self, table: &str) -> StudioResult<bool> {
+        let set = self
+            .run_query(
+                "SELECT table_name FROM duckdb_tables() \
+                 WHERE temporary AND lower(table_name) = lower($1) \
+                 UNION ALL SELECT view_name FROM duckdb_views() \
+                 WHERE temporary AND lower(view_name) = lower($1)",
+                &[SqlParam::String(table.to_string())],
+            )
+            .await?;
+        Ok(!set.rows.is_empty())
     }
 
     /// The catalog's own spelling of a table's columns, in column order.
@@ -374,10 +436,24 @@ impl RowEditEngine for DuckDbEngine<'_> {
         let Some(provenance) = StatementProvenance::parse(&statement) else {
             return Ok(Ok(unsourced(&labels)));
         };
-        let default_schema = self.db.default_schema().unwrap_or("main");
-        let Some(source) = single_source_table(&provenance, &labels, default_schema) else {
+        for catalog in named_catalogs(&provenance, &labels) {
+            if !self.is_current_catalog(&catalog).await? {
+                return Ok(Err(crate::row_editing::not_editable::other_database(
+                    &catalog,
+                )));
+            }
+        }
+        // The startup SQL can have chosen another schema than `main`.
+        let set = self.run_query("SELECT current_schema()", &[]).await?;
+        let Some(schema) = set.rows.first().and_then(|row| cell_str(row.first())) else {
             return Ok(Ok(unsourced(&labels)));
         };
+        let Some(source) = single_source_table(&provenance, &labels, &schema) else {
+            return Ok(Ok(unsourced(&labels)));
+        };
+        if self.is_hidden_by_temporary(&source.table).await? {
+            return Ok(Ok(unsourced(&labels)));
+        }
         // 3. Validate against the catalog: the table must be a base table
         //    and each traced column one of its columns, spelled as stored.
         let Some(table) = self.catalog_table(&source).await? else {
@@ -407,6 +483,7 @@ impl RowEditEngine for DuckDbEngine<'_> {
                         source_schema: Some(table.schema.clone()),
                         source_table: Some(table.table.clone()),
                         source_column: Some(column),
+                        ..DescribeColumn::default()
                     },
                     None => DescribeColumn {
                         name: label.clone(),
@@ -733,6 +810,96 @@ mod tests {
          id INTEGER PRIMARY KEY DEFAULT nextval('person_id'), name VARCHAR NOT NULL, \
          age INTEGER, note VARCHAR, amount DECIMAL(10,2), active BOOLEAN DEFAULT true);\
          INSERT INTO person (name, age) VALUES ('Ada', 36), ('Grace', 45);";
+
+    /// The key of one row with the values of another must not be edited.
+    #[tokio::test]
+    async fn only_one_row_of_the_table_is_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = duckdb_profile(&dir, "emp.duckdb");
+        seed(
+            &profile,
+            "CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT, boss INTEGER);\
+             CREATE TABLE old (id INTEGER PRIMARY KEY, name TEXT);\
+             INSERT INTO emp VALUES (1, 'Ada', 2), (2, 'Grace', 2);\
+             INSERT INTO old VALUES (1, 'Old')",
+        )
+        .await;
+        let service = DefaultRowEditingService::default();
+        for sql in [
+            "SELECT a.id, b.name FROM emp a JOIN emp b ON b.id = a.boss",
+            "SELECT a.id, b.name FROM emp a, main.emp b WHERE b.id = a.boss",
+            "WITH c AS (SELECT * FROM emp) SELECT a.id, b.name FROM c a JOIN c b ON b.id = a.boss",
+            "SELECT id, name FROM emp UNION ALL SELECT id, name FROM old",
+            "SELECT id, name FROM emp EXCEPT SELECT id, name FROM old",
+        ] {
+            let request = grid_request(&profile, sql, 0).await;
+            let row = service.open_session(&profile, request.clone()).await;
+            let new = service.open_insert_session(&profile, request).await;
+            for opened in [row, new] {
+                let reason = not_editable_reason(opened.unwrap());
+                let known = ["for certain", "maps back"];
+                assert!(
+                    known.iter().any(|text| reason.contains(text)),
+                    "{sql}: {reason}"
+                );
+            }
+        }
+        for sql in [
+            "SELECT * FROM emp",
+            "SELECT e.id, e.name FROM emp AS e WHERE e.id > 0 ORDER BY e.id LIMIT 1",
+            "SELECT main.emp.id, main.emp.name FROM main.emp",
+            "SELECT id, name FROM emp WHERE id IN (SELECT boss FROM emp)",
+            "SELECT id, name FROM emp e WHERE EXISTS (SELECT 1 FROM emp b WHERE b.boss = e.id)",
+            "SELECT id, name FROM emp WHERE id IN (SELECT id FROM emp UNION SELECT id FROM old)",
+        ] {
+            let request = grid_request(&profile, sql, 0).await;
+            let session = editable(service.open_session(&profile, request).await.unwrap());
+            assert_eq!(session.target.table, "emp", "{sql}");
+        }
+    }
+
+    /// The rows and the edit get the same startup SQL, so its schema counts.
+    #[tokio::test]
+    async fn the_schema_of_the_startup_sql_is_the_one_edited() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut profile = duckdb_profile(&dir, "shop.duckdb");
+        seed(
+            &profile,
+            "CREATE SCHEMA sales;\
+             CREATE TABLE main.t (id INTEGER PRIMARY KEY, name VARCHAR);\
+             INSERT INTO main.t VALUES (1, 'main');\
+             CREATE TABLE sales.t (id INTEGER PRIMARY KEY, name VARCHAR);\
+             INSERT INTO sales.t VALUES (1, 'sales');",
+        )
+        .await;
+        let service = DefaultRowEditingService::default();
+        for startup in [
+            "SET schema = 'sales'",
+            "SET search_path = 'sales,main'",
+            "USE sales",
+        ] {
+            profile.startup_sql = Some(startup.into());
+            for (sql, schema) in [
+                ("SELECT * FROM t", "sales"),
+                ("SELECT * FROM main.t", "main"),
+            ] {
+                let request = grid_request(&profile, sql, 0).await;
+                assert_eq!(
+                    request.row[1],
+                    CellValue::String(schema.into()),
+                    "{startup}"
+                );
+                let session = editable(service.open_session(&profile, request).await.unwrap());
+                assert_eq!(session.target.schema, schema, "{startup}: {sql}");
+                assert_eq!(session.original_row[1], CellValue::String(schema.into()));
+            }
+        }
+        profile.startup_sql =
+            Some("CREATE TEMP TABLE t AS SELECT 1 AS id, 'temporary' AS name".into());
+        let request = grid_request(&profile, "SELECT * FROM t", 0).await;
+        assert_eq!(request.row[1], CellValue::String("temporary".into()));
+        not_editable_reason(service.open_session(&profile, request).await.unwrap());
+    }
 
     #[tokio::test]
     async fn duckdb_end_to_end_edit_lifecycle() {
@@ -1178,6 +1345,63 @@ mod tests {
         );
         let p = StatementProvenance::parse("SELECT 1 + 1 AS calc").unwrap();
         assert_eq!(single_source_table(&p, &labels(&["calc"]), "main"), None);
+    }
+
+    /// Two catalogs with a table of the same name. Reading the other one's rows
+    /// must not lead to an edit, a delete or a pasted row in this one.
+    #[tokio::test]
+    async fn rows_of_an_attached_database_are_not_editable_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut profile = duckdb_profile(&dir, "shop.duckdb");
+        profile.startup_sql = Some(format!(
+            "ATTACH '{}' AS sales",
+            dir.path().join("sales.duckdb").display()
+        ));
+        seed(
+            &profile,
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, name VARCHAR);\
+             INSERT INTO t VALUES (1, 'shop');\
+             CREATE TABLE sales.main.t (id INTEGER PRIMARY KEY, name VARCHAR);\
+             INSERT INTO sales.main.t VALUES (1, 'sales');",
+        )
+        .await;
+        let service = DefaultRowEditingService::default();
+        for sql in [
+            "SELECT id, name FROM sales.main.t",
+            "SELECT * FROM \"Sales\".main.t AS x",
+            "SELECT main.t.id, main.t.name FROM sales.main.t",
+            "SELECT id, name FROM (SELECT id, name FROM sales.main.t) d",
+            "WITH c AS (SELECT id, name FROM sales.main.t) SELECT id, name FROM c",
+            "SELECT a.id, b.name FROM shop.main.t a JOIN sales.main.t b ON a.id = b.id",
+        ] {
+            let request = grid_request(&profile, sql, 0).await;
+            // Editing and deleting open a row, adding and pasting a new one.
+            let row = service.open_session(&profile, request.clone()).await;
+            let new = service.open_insert_session(&profile, request).await;
+            for opened in [row, new] {
+                let reason = not_editable_reason(opened.unwrap());
+                assert!(
+                    reason.to_lowercase().contains("another database, sales;"),
+                    "{sql}: {reason}"
+                );
+            }
+        }
+        for sql in [
+            "SELECT id, name FROM t",
+            "SELECT id, name FROM shop.main.t",
+            "SELECT id, name FROM SHOP.main.T",
+            "SELECT a.id, a.name FROM t a WHERE a.id IN (SELECT id FROM sales.main.t)",
+        ] {
+            let request = grid_request(&profile, sql, 0).await;
+            let session = editable(service.open_session(&profile, request).await.unwrap());
+            assert_eq!(session.target.table, "t", "{sql}");
+            assert!(
+                session
+                    .original_row
+                    .contains(&CellValue::String("shop".into())),
+                "{sql}"
+            );
+        }
     }
 
     #[tokio::test]

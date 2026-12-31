@@ -118,6 +118,61 @@ fn is_date_like(s: &str) -> bool {
                 .all(|c| c.is_ascii_digit() || matches!(c, ':' | '.' | 'Z')))
 }
 
+/// `2026-12-25` for the date literal `20261225`.
+fn compact_date(s: &str) -> Option<String> {
+    let number = |r: std::ops::Range<usize>| s.get(r).and_then(|t| t.parse::<u32>().ok());
+    let valid = s.len() == 8
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && number(0..4).is_some_and(|year| year >= 1753)
+        && number(4..6).is_some_and(|month| (1..=12).contains(&month))
+        && number(6..8).is_some_and(|day| (1..=31).contains(&day));
+    valid.then(|| format!("{}-{}-{}", &s[..4], &s[4..6], &s[6..]))
+}
+
+/// `e` is written like `20261225` and `other` is not visibly a string. Only
+/// for an order: with `=` it is as likely a code.
+fn compact_date_against(e: &Expr, other: &Expr) -> Option<String> {
+    match &strip_parens(e).kind {
+        ExprKind::Str(s) if !is_stringy(other) => compact_date(s),
+        _ => None,
+    }
+}
+
+fn is_date_order(e: &Expr, other: &Expr) -> bool {
+    is_date_literal_against(e, other) || compact_date_against(e, other).is_some()
+}
+
+/// A SQL number as KQL reads it, which wants digits on both sides of the dot.
+fn number_text(n: &str) -> String {
+    if n.starts_with('.') {
+        format!("0{n}")
+    } else {
+        n.to_string()
+    }
+}
+
+/// A number written out, with its sign.
+fn number_literal(e: &Expr) -> Option<String> {
+    match &strip_parens(e).kind {
+        ExprKind::Number(n) => Some(number_text(n)),
+        ExprKind::Neg(x) => match &strip_parens(x).kind {
+            ExprKind::Number(n) => Some(format!("-{}", number_text(n))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn is_real(number: &str) -> bool {
+    number.contains(['.', 'e', 'E'])
+}
+
+/// The type of `e` is not on view: a column, or something made of one.
+fn is_untyped(e: &Expr) -> bool {
+    number_literal(e).is_none()
+        && !matches!(strip_parens(e).kind, ExprKind::Null | ExprKind::Str(_))
+}
+
 /// KQL conversion for a SQL type: (function, wrap in startofday).
 fn cast_function(ty: &str) -> Option<(&'static str, bool)> {
     Some(match ty {
@@ -259,24 +314,43 @@ impl Tx {
             self.caveat(CaveatKind::NullVsEmptyString, span);
             return "''".into();
         }
-        let num = siblings.iter().find_map(|s| match &strip_parens(s).kind {
-            ExprKind::Number(n) => Some(n.contains(['.', 'e', 'E'])),
-            _ => None,
-        });
-        match num {
-            Some(true) => "real(null)".into(),
-            Some(false) => "long(null)".into(),
-            None => {
+        // `dynamic(null)` takes the type of the values beside it.
+        let untyped = siblings.iter().any(|s| is_untyped(s));
+        let real = siblings
+            .iter()
+            .filter_map(|s| number_literal(s))
+            .map(|n| is_real(&n))
+            .reduce(|a, b| a || b);
+        match real {
+            Some(true) if !untyped => "real(null)".into(),
+            Some(false) if !untyped => "long(null)".into(),
+            _ => {
                 self.caveat(CaveatKind::TypedNull, span);
                 "dynamic(null)".into()
             }
         }
     }
 
-    /// A value position where `NULL` takes its type from `siblings`.
+    /// A value position where `NULL` and numbers take their type from
+    /// `siblings`: the service refuses a `case`, `iff` or `coalesce` of a long
+    /// and a real. A dynamic number becomes what the values beside it are.
     pub(super) fn value(&mut self, e: &Expr, siblings: &[&Expr], post: bool) -> TResult<String> {
         if matches!(strip_parens(e).kind, ExprKind::Null) {
             Ok(self.typed_null(siblings, e.span))
+        } else if let Some(n) = number_literal(e)
+            && !siblings.iter().any(|s| is_stringy(s))
+        {
+            let beside_real = siblings
+                .iter()
+                .filter_map(|s| number_literal(s))
+                .any(|s| is_real(&s));
+            Ok(if siblings.iter().any(|s| is_untyped(s)) {
+                format!("dynamic({n})")
+            } else if beside_real && !is_real(&n) {
+                format!("{n}.0")
+            } else {
+                n
+            })
         } else {
             self.expr(e, post)
         }
@@ -373,9 +447,19 @@ impl Tx {
             }
         }
         let ordering = !matches!(op, CmpOp::Eq | CmpOp::Ne);
-        let a = self.cmp_operand(l, r, post)?;
-        let b = self.cmp_operand(r, l, post)?;
-        let dated = is_date_literal_against(l, r) || is_date_literal_against(r, l);
+        let (a, b, dated) = if ordering {
+            (
+                self.order_operand(l, r, post)?,
+                self.order_operand(r, l, post)?,
+                is_date_order(l, r) || is_date_order(r, l),
+            )
+        } else {
+            (
+                self.cmp_operand(l, r, post)?,
+                self.cmp_operand(r, l, post)?,
+                is_date_literal_against(l, r) || is_date_literal_against(r, l),
+            )
+        };
         let stringy = !dated && (is_stringy(l) || is_stringy(r));
         let kop = match op {
             CmpOp::Eq if stringy => "=~",
@@ -399,7 +483,42 @@ impl Tx {
         if op == CmpOp::Ne {
             self.caveat(CaveatKind::ThreeValuedLogic, span);
         }
+        if stringy && ordering {
+            // The service orders strings with `strcmp` only.
+            return Ok(format!("strcmp({a}, {b}) {kop} 0"));
+        }
         Ok(format!("{a} {kop} {b}"))
+    }
+
+    /// One side of `<`, `>` or `BETWEEN`: [`Self::cmp_operand`], and
+    /// `20261225` is a date too.
+    fn order_operand(&mut self, e: &Expr, other: &Expr, post: bool) -> TResult<String> {
+        if let Some(date) = compact_date_against(e, other) {
+            self.caveat(CaveatKind::DateLiteral, e.span);
+            return Ok(format!("datetime({date})"));
+        }
+        self.cmp_operand(e, other, post)
+    }
+
+    /// An argument that has to be a datetime. SQL reads a string as one, and
+    /// a number as days since 1900.
+    fn date_argument(&mut self, e: &Expr, post: bool) -> TResult<String> {
+        const DAY_ZERO: &str = "datetime(1900-01-01)";
+        if let ExprKind::Str(s) = &strip_parens(e).kind {
+            self.caveat(CaveatKind::DateLiteral, e.span);
+            return Ok(if is_date_like(s) {
+                format!("datetime({s})")
+            } else if let Some(date) = compact_date(s) {
+                format!("datetime({date})")
+            } else {
+                format!("todatetime({})", string_literal(s))
+            });
+        }
+        match number_literal(e) {
+            Some(n) if n == "0" => Ok(DAY_ZERO.into()),
+            Some(n) if !is_real(&n) => Ok(format!("datetime_add('day', {n}, {DAY_ZERO})")),
+            _ => self.expr(e, post),
+        }
     }
 
     fn like(&mut self, e: &Expr, pat: &Expr, neg: bool, span: Span, post: bool) -> TResult<String> {
@@ -505,7 +624,13 @@ impl Tx {
             "CEILING" => simple("ceiling", 1),
             "ROUND" if argc == 1 || argc == 2 => Some("round".to_string()),
             "REPLACE" => simple("replace_string", 3),
-            "IIF" => simple("iff", 3),
+            "IIF" if argc == 3 => {
+                let (yes, no) = (&args[1], &args[2]);
+                let test = self.expr(&args[0], post)?;
+                let a = self.value(yes, &[no], post)?;
+                let b = self.value(no, &[yes], post)?;
+                return Ok(format!("iff({test}, {a}, {b})"));
+            }
             "CONCAT" if argc >= 2 => Some("strcat".to_string()),
             "YEAR" => simple("getyear", 1),
             "MONTH" => simple("getmonth", 1),
@@ -579,11 +704,12 @@ impl Tx {
                 let Some(part) = part else {
                     return unsupported(UnsupportedKind::Function, args[0].span);
                 };
-                let a = self.expr(&args[1], post)?;
-                let b = self.expr(&args[2], post)?;
+                let b = self.date_argument(&args[2], post)?;
                 return Ok(if name.as_str() == "DATEADD" {
-                    format!("datetime_add('{part}', {a}, {b})")
+                    let count = self.expr(&args[1], post)?;
+                    format!("datetime_add('{part}', {count}, {b})")
                 } else {
+                    let a = self.date_argument(&args[1], post)?;
                     format!("datetime_diff('{part}', {b}, {a})")
                 });
             }
@@ -641,10 +767,17 @@ impl Tx {
             ExprKind::Column { qual, name } => {
                 quote_identifier(&self.column_name(qual.as_deref(), name, e.span)?).into_owned()
             }
-            ExprKind::Number(n) => n.clone(),
+            ExprKind::Number(n) => number_text(n),
             ExprKind::Str(s) => string_literal(s),
             ExprKind::Null => self.typed_null(&[], e.span),
-            ExprKind::Neg(x) => format!("-{}", self.expr(x, post)?),
+            ExprKind::Neg(x) => {
+                let inner = self.expr(x, post)?;
+                if inner.starts_with('-') {
+                    format!("-({inner})")
+                } else {
+                    format!("-{inner}")
+                }
+            }
             ExprKind::Not(x) => {
                 self.caveat(CaveatKind::ThreeValuedLogic, e.span);
                 format!("not({})", self.expr(strip_parens(x), post)?)
@@ -754,16 +887,15 @@ impl Tx {
                     self.caveat(CaveatKind::ThreeValuedLogic, e.span);
                 }
                 let v = self.expr(x, post)?;
-                let a = self.cmp_operand(lo, x, post)?;
-                let b = self.cmp_operand(hi, x, post)?;
-                let is_date =
-                    |b: &Expr| matches!(&strip_parens(b).kind, ExprKind::Str(s) if is_date_like(s));
+                let a = self.order_operand(lo, x, post)?;
+                let b = self.order_operand(hi, x, post)?;
+                let is_date = |b: &Expr| is_date_order(b, x);
                 let string_bounds = (is_stringy(lo) && !is_date(lo))
                     || (is_stringy(hi) && !is_date(hi))
                     || is_stringy(x);
                 if string_bounds {
                     self.caveat(CaveatKind::StringOrderingCaseSensitive, e.span);
-                    let range = format!("{v} >= {a} and {v} <= {b}");
+                    let range = format!("strcmp({v}, {a}) >= 0 and strcmp({v}, {b}) <= 0");
                     if *neg {
                         format!("not({range})")
                     } else {

@@ -124,6 +124,29 @@ pub fn layout_layered(graph: &ErGraph, node_w: f32, node_h: f32) -> ErLayout {
     }
 }
 
+/// Move the columns of `layout` apart by `extra`. Works on what
+/// [`layout_layered`] and `layout_grid` return, whose columns stand one pitch
+/// (`node_w` plus the normal gap) apart.
+pub fn widen_columns(layout: &mut ErLayout, node_w: f32, extra: f32) {
+    if extra <= 0.0 || layout.positions.is_empty() {
+        return;
+    }
+    let pitch = node_w + CELL_H_GAP;
+    let scale = (pitch + extra) / pitch;
+    for position in &mut layout.positions {
+        position.0 = MARGIN + (position.0 - MARGIN) * scale;
+    }
+    let fixed = 2.0 * MARGIN + node_w;
+    layout.width = fixed + (layout.width - fixed) * scale;
+}
+
+/// Room to add between columns so a label `label_w` wide fits there with a
+/// piece of its arrow, head included, on both sides.
+pub fn extra_gap_for_label(label_w: f32) -> f32 {
+    const ARROW_EACH_SIDE: f32 = 26.0;
+    (label_w + 2.0 * ARROW_EACH_SIDE - CELL_H_GAP).max(0.0)
+}
+
 /// Node indices to show when focusing on `center`: the node itself plus every
 /// node sharing an edge with it (either direction). Sorted ascending.
 pub fn neighbourhood(graph: &ErGraph, center: usize) -> Vec<usize> {
@@ -323,6 +346,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn widened_columns_leave_room_for_the_label() {
+        let rows = [
+            fk("a", "s", "one", "id", "s", "two", "id"),
+            fk("b", "s", "two", "id", "s", "three", "id"),
+        ];
+        let graph = build_graph(&rows);
+        let normal = layout_layered(&graph, NODE_W, 58.0);
+        assert_eq!(extra_gap_for_label(0.0), 0.0);
+        let label = 150.0;
+        let mut wide = normal.clone();
+        widen_columns(&mut wide, NODE_W, extra_gap_for_label(label));
+        let mut lefts: Vec<f32> = wide.positions.iter().map(|p| p.0).collect();
+        lefts.sort_by(f32::total_cmp);
+        lefts.dedup();
+        assert!(lefts.len() > 1);
+        assert!((lefts[0] - MARGIN).abs() < 1e-3);
+        for pair in lefts.windows(2) {
+            assert!(pair[1] - pair[0] - NODE_W > label);
+        }
+        // The canvas still ends one margin after the last box.
+        let last = lefts[lefts.len() - 1];
+        assert!((wide.width - (last + NODE_W + MARGIN)).abs() < 1e-2);
+        assert_eq!(wide.height, normal.height);
+
+        let mut same = normal.clone();
+        widen_columns(&mut same, NODE_W, 0.0);
+        assert_eq!(same, normal);
     }
 
     #[test]

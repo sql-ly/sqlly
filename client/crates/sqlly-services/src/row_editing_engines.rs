@@ -29,6 +29,7 @@ use sqlly_core::{
     StudioResult,
 };
 
+use crate::row_editing::one_row::{Behind, Trace};
 use crate::row_editing::{
     DeleteRowOutcome, DeleteRowRequest, DescribeColumn, FkLabelRequest, FkLabelResult,
     FkSearchRequest, FkSearchResult, ForeignKeySpec, InsertRowOutcome, InsertRowRequest,
@@ -59,6 +60,12 @@ pub(crate) trait RowEditEngine: Send {
         &mut self,
         target: &TableTarget,
     ) -> StudioResult<Result<LoadedTable, DisplayMessage>>;
+
+    /// What a name in the FROM clause of an edited statement stands for, part
+    /// by part. Only for engines that name the table behind a view or synonym.
+    async fn behind(&mut self, _name: &[String]) -> StudioResult<Behind> {
+        Ok(Behind::Rows)
+    }
 
     /// Parameterized, materialized read (first result set).
     async fn query(
@@ -339,6 +346,16 @@ pub(crate) async fn open_session_on<E: RowEditEngine + ?Sized>(
         Ok(provenance) => provenance,
         Err(reason) => return not_editable(reason),
     };
+    let mut trace = Trace::new(&request.sql, db.family(), &provenance.target);
+    while let Some(name) = trace.next() {
+        match engine.behind(&name).await {
+            Ok(behind) => trace.answer(behind),
+            Err(_) => trace.no_answer(),
+        }
+    }
+    if let Err(reason) = trace.finish(&dialect::quote_table(db, &provenance.target)) {
+        return not_editable(reason);
+    }
 
     // 2. Authoritative table metadata + primary key.
     let LoadedTable {
@@ -512,7 +529,7 @@ pub(crate) async fn update_row_on<E: RowEditEngine + ?Sized>(
     match affected {
         1 => {
             let (names, mut rows) = fetch_row_inner(engine, &request.target, &request.key).await?;
-            engine.commit().await.map_err(commit_failed)?;
+            commit_on(engine).await?;
             let row = if rows.len() == 1 {
                 Some(rows.remove(0))
             } else {
@@ -546,6 +563,13 @@ pub(crate) async fn update_row_on<E: RowEditEngine + ?Sized>(
     }
 }
 
+/// COMMIT. An error says whether the changes may be saved all the same.
+async fn commit_on<E: RowEditEngine + ?Sized>(engine: &mut E) -> StudioResult<()> {
+    let kind = engine.database_type().connection_kind();
+    let done = engine.commit().await;
+    done.map_err(|error| commit_failed(error, kind))
+}
+
 /// Guarded, transactional, parameterized INSERT returning the inserted row.
 pub(crate) async fn insert_row_on<E: RowEditEngine + ?Sized>(
     engine: &mut E,
@@ -563,7 +587,7 @@ pub(crate) async fn insert_row_on<E: RowEditEngine + ?Sized>(
             return Err(err);
         }
     };
-    engine.commit().await.map_err(commit_failed)?;
+    commit_on(engine).await?;
     Ok(InsertRowOutcome::Inserted { columns, row })
 }
 
@@ -592,7 +616,7 @@ pub(crate) async fn delete_row_on<E: RowEditEngine + ?Sized>(
     };
     match affected {
         1 => {
-            engine.commit().await.map_err(commit_failed)?;
+            commit_on(engine).await?;
             Ok(DeleteRowOutcome::Deleted)
         }
         0 => {
@@ -649,7 +673,7 @@ pub(crate) async fn apply_batch_on<E: RowEditEngine + ?Sized>(
             return Err(err);
         }
     }
-    engine.commit().await.map_err(commit_failed)?;
+    commit_on(engine).await?;
     Ok(BatchOutcome::Committed {
         statements: statements.len(),
     })
@@ -727,6 +751,7 @@ mod apply_batch_tests {
         db: DatabaseType,
         log: Arc<Mutex<CallLog>>,
         fail_on_execute: bool,
+        fails_to_commit: Option<StudioError>,
         affected: u64,
     }
 
@@ -736,6 +761,7 @@ mod apply_batch_tests {
                 db: DatabaseType::Sqlite,
                 log: Arc::new(Mutex::new(CallLog::default())),
                 fail_on_execute: false,
+                fails_to_commit: None,
                 affected,
             }
         }
@@ -755,7 +781,15 @@ mod apply_batch_tests {
             &mut self,
             _sql: &str,
         ) -> StudioResult<Result<Vec<DescribeColumn>, DisplayMessage>> {
-            Err(StudioError::Other("unused".into()))
+            // As PostgreSQL and MySQL answer for `id` and `name` of `emp`.
+            let column = |name: &str| DescribeColumn {
+                name: name.into(),
+                source_schema: Some("shop".into()),
+                source_table: Some("emp".into()),
+                source_column: Some(name.into()),
+                ..DescribeColumn::default()
+            };
+            Ok(Ok(vec![column("id"), column("name")]))
         }
 
         async fn load_table(
@@ -770,7 +804,10 @@ mod apply_batch_tests {
             _sql: &str,
             _params: &[SqlParam],
         ) -> StudioResult<MaterializedResultSet> {
-            Err(StudioError::Other("unused".into()))
+            Ok(MaterializedResultSet {
+                columns: Vec::new(),
+                rows: Vec::new(),
+            })
         }
 
         async fn execute(&mut self, _sql: &str, _params: &[SqlParam]) -> StudioResult<u64> {
@@ -788,7 +825,7 @@ mod apply_batch_tests {
 
         async fn commit(&mut self) -> StudioResult<()> {
             self.push("commit");
-            Ok(())
+            self.fails_to_commit.take().map_or(Ok(()), Err)
         }
 
         async fn rollback(&mut self) -> StudioResult<()> {
@@ -832,6 +869,69 @@ mod apply_batch_tests {
         )
     }
 
+    /// These servers name the table of a column, but not which reading of it.
+    /// A row that passes gets as far as loading the table.
+    #[tokio::test]
+    async fn only_one_row_of_the_table_is_opened() {
+        for db in [DatabaseType::Postgres, DatabaseType::MySql] {
+            for (sql, editable) in [
+                (
+                    "SELECT a.id, b.name FROM emp a JOIN emp b ON b.id = a.boss",
+                    false,
+                ),
+                ("SELECT a.id, b.name FROM emp a, shop.emp b", false),
+                (
+                    "SELECT id, name FROM emp UNION ALL SELECT id, name FROM old",
+                    false,
+                ),
+                (
+                    "SELECT id, name FROM (SELECT id, name FROM orders AS emp) d",
+                    false,
+                ),
+                (
+                    "SELECT e.id, e.name FROM emp AS e WHERE id > 1 ORDER BY id LIMIT 5",
+                    true,
+                ),
+                ("SELECT shop.emp.id, name FROM shop.emp", true),
+                (
+                    "SELECT id, name FROM emp WHERE id IN (SELECT boss FROM emp)",
+                    true,
+                ),
+                (
+                    "SELECT e.id, e.name FROM emp e JOIN dept d ON d.id = e.dept",
+                    true,
+                ),
+            ] {
+                for mode in [OpenMode::Edit, OpenMode::Insert] {
+                    let mut engine = FakeEngine::new(1);
+                    engine.db = db;
+                    let column = |name: &str| sqlly_core::ResultColumn {
+                        name: name.into(),
+                        data_type: "text".into(),
+                        nullable: true,
+                    };
+                    let request = RowEditOpenRequest {
+                        sql: sql.into(),
+                        result_set_index: 0,
+                        columns: vec![column("id"), column("name")],
+                        row: vec![CellValue::I64(1), CellValue::Null],
+                        chosen_keys: Vec::new(),
+                    };
+                    match open_session_on(&mut engine, &profile(), request, mode).await {
+                        Err(loading) => assert!(editable, "{db:?} {sql}: {loading}"),
+                        Ok(RowEditOpenOutcome::NotEditable { reason, .. }) => {
+                            assert!(
+                                !editable && reason.contains("for certain"),
+                                "{sql}: {reason}"
+                            );
+                        }
+                        Ok(_) => panic!("{sql}"),
+                    }
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn apply_batch_commits_after_all_statements() {
         let mut engine = FakeEngine::new(1);
@@ -845,6 +945,88 @@ mod apply_batch_tests {
         );
         let calls = log.lock().unwrap().calls.clone();
         assert_eq!(calls, vec!["begin", "execute", "commit"]);
+    }
+
+    /// The row has another key now, so it is not found under the old one.
+    #[tokio::test]
+    async fn an_edit_that_hides_its_row_is_not_reported_as_refused() {
+        let mut engine = FakeEngine::new(1);
+        let log = engine.log.clone();
+        let batch = sample_batch().batch;
+        let Some(StagedOp::Update(request)) = batch.ops.into_iter().next() else {
+            panic!("an update");
+        };
+        let error = update_row_on(&mut engine, &profile(), request)
+            .await
+            .unwrap_err();
+        assert!(crate::row_editing::may_be_saved(&error), "{error}");
+        let calls = log.lock().unwrap().calls.clone();
+        assert_eq!(calls, ["begin", "execute", "commit"]);
+    }
+
+    /// Only a refusal by the database proves that nothing was saved.
+    #[tokio::test]
+    async fn a_commit_without_an_answer_may_have_saved_the_changes() {
+        use DatabaseType::{DuckDb, LibSql, MySql, Oracle, Postgres, Sqlite};
+        let query = |text: &str| StudioError::QueryExecution(text.into());
+        let lost = || StudioError::Connection("closed".into());
+        for (db, error, may_be_saved) in [
+            (Postgres, lost(), true),
+            (Postgres, query("connection closed"), true),
+            (Postgres, query("db error 57P01: FATAL: ending"), true),
+            (Postgres, query("db error: ERROR: duplicate key"), false),
+            (MySql, query("Input/output error: broken pipe"), true),
+            (
+                MySql,
+                query("Server error: `ERROR 2013 (HY000): lost'"),
+                true,
+            ),
+            (MySql, query("Server error: `ERROR 1213 (40001): x'"), false),
+            (Oracle, query("ORA-03113: end-of-file"), true),
+            (Oracle, query("ORA-02091: transaction rolled back"), false),
+            (DuckDb, query("IO Error: no space"), true),
+            (
+                DuckDb,
+                query(
+                    r#"TransactionContext Error: Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key "id: 1""#,
+                ),
+                false,
+            ),
+            (
+                DuckDb,
+                query("TransactionContext Error: Failed to commit: Could not write file"),
+                true,
+            ),
+            (LibSql, query("no answer"), true),
+            (
+                LibSql,
+                query("SQLite error: FOREIGN KEY constraint failed"),
+                false,
+            ),
+            (
+                LibSql,
+                StudioError::Connection("cannot reach db: refused".into()),
+                false,
+            ),
+            (
+                LibSql,
+                StudioError::Connection("lost the connection to db: x".into()),
+                true,
+            ),
+            (Sqlite, query("database is locked"), false),
+        ] {
+            let mut engine = FakeEngine::new(1);
+            let text = error.to_string();
+            engine.db = db;
+            engine.fails_to_commit = Some(error);
+            let error = apply_batch_on(&mut engine, &profile(), sample_batch())
+                .await
+                .unwrap_err();
+            let says = crate::row_editing::may_be_saved(&error);
+            assert_eq!(says, may_be_saved, "{db:?}: {text}");
+            let detail = text.rsplit(": ").next().unwrap();
+            assert!(error.to_string().contains(detail), "{error}");
+        }
     }
 
     #[tokio::test]

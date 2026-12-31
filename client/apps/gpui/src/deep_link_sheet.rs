@@ -116,7 +116,9 @@ impl DeepLinkSheetModel {
                     ));
                 }
             }
-            DeepLink::NewConnection { .. } | DeepLink::ConnectUrl { .. } => {}
+            DeepLink::NewConnection { .. }
+            | DeepLink::ConnectUrl { .. }
+            | DeepLink::Fabric { .. } => {}
         }
         Ok(())
     }

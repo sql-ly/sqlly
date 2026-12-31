@@ -493,6 +493,7 @@ fn explain_error_goes_by_the_run_that_failed(cx: &mut TestAppContext) {
                     error: error.into(),
                     sql: sql.into(),
                     tab_id: app.tabs[app.active_tab].id.clone(),
+                    profile: y.clone(),
                     source: source.clone(),
                 });
                 app.handle_explain_last_error(cx);

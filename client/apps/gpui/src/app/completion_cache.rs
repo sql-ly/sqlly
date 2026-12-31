@@ -260,6 +260,7 @@ impl AppView {
             self.connect_redis_intellisense(profile, force, cx);
             return;
         }
+        self.drop_datamodel_of_another_view(&profile);
         if !force {
             let key = Self::datamodel_key(&profile);
             let current_fp = snippet_prefs_fingerprint(&self.snippet_prefs);
@@ -310,6 +311,7 @@ impl AppView {
             self.connect_redis_intellisense(profile, false, cx);
             return;
         }
+        self.drop_datamodel_of_another_view(&profile);
         let key = Self::datamodel_key(&profile);
         let current_fp = snippet_prefs_fingerprint(&self.snippet_prefs);
         if let Some(cached) = self.datamodel_cache.get_mut(&key) {
@@ -501,6 +503,25 @@ impl AppView {
             .retain(|_, cached| cached.cache_file.as_ref().is_none_or(|path| path.exists()));
         self.datamodel_cache_order
             .retain(|k| self.datamodel_cache.contains_key(k));
+    }
+
+    /// Forget the held snapshot of a semantic model that was read with other
+    /// roles, another user or another account: an edited connection keeps its
+    /// id, so the key alone would show objects the new view hides.
+    fn drop_datamodel_of_another_view(&mut self, profile: &ConnectionProfile) {
+        if !profile.database_type.is_dax() {
+            return;
+        }
+        let key = Self::datamodel_key(profile);
+        #[cfg(not(target_arch = "wasm32"))]
+        let current = Some(sqlly_services::datamodel_cache::cache_path(profile, &key.1));
+        #[cfg(target_arch = "wasm32")]
+        let current: Option<std::path::PathBuf> = None;
+        let same = |cached: &CachedDataModel| current.is_some() && cached.cache_file == current;
+        if !self.datamodel_cache.get(&key).is_some_and(same) {
+            self.datamodel_cache.remove(&key);
+            self.datamodel_cache_order.retain(|k| *k != key);
+        }
     }
 
     pub(super) fn refresh_completion_catalog(
@@ -710,6 +731,7 @@ impl AppView {
     /// Push the canonical catalog + procedures + rules to every open editor tab
     /// so they all share the connected database's intellisense.
     pub(super) fn push_completion_state_to_editors(&mut self, cx: &mut Context<Self>) {
+        self.completion_catalog = self.with_fabric_views(self.completion_catalog.clone());
         let catalog = self.completion_catalog.clone();
         let snapshot = self.completion_snapshot.clone();
         let procedures = self.completion_procedures.clone();
@@ -731,6 +753,7 @@ impl AppView {
         self.push_kql_schema_to_editors(cx);
         self.sync_query_builder_catalog(cx);
         self.sync_graph_context(cx);
+        self.sync_fabric_context(cx);
     }
 
     /// Reset the completion catalog + procedures to empty on disconnect and push
@@ -756,6 +779,7 @@ impl AppView {
         // empty graph context: no graph lint or completion from the
         // connection that just went away.
         self.sync_graph_context(cx);
+        self.sync_fabric_context(cx);
     }
 }
 

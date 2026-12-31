@@ -438,6 +438,18 @@ fn sqlcmd_encryption_args(
     }
 }
 
+/// sqlcmd's switch for strict encryption (TDS 8.0), or `None` when the
+/// installed sqlcmd has none or is unknown. go-sqlcmd takes the whole word
+/// from 1.4 but the letter only from 1.6; ODBC sqlcmd 18 takes the letter.
+#[cfg(not(target_arch = "wasm32"))]
+fn sqlcmd_strict_arg(flavor: Option<sqlly_services::SqlcmdFlavor>) -> Option<&'static str> {
+    use sqlly_services::SqlcmdFlavor;
+    match flavor.filter(|flavor| flavor.takes_encryption_mode())? {
+        SqlcmdFlavor::Go { .. } => Some("-Nstrict"),
+        SqlcmdFlavor::Odbc { .. } => Some("-Ns"),
+    }
+}
+
 /// The native-protocol port clickhouse-client should reach for `profile`:
 /// its explicit Native port, else the conventional mapping of its HTTP port.
 /// Returns the port plus whether it is an assumption.
@@ -640,12 +652,24 @@ pub fn build_launch(
             if let Some(db) = database {
                 argv.extend(["-d".into(), db.to_string()]);
             }
-            argv.extend(sqlcmd_encryption_args(host_facts.sqlcmd_flavor, tls));
-            if tunneled && matches!(tls, TlsMode::VerifyCa | TlsMode::VerifyFull) {
-                if host_facts
-                    .sqlcmd_flavor
-                    .is_some_and(|flavor| flavor.takes_host_name_in_certificate())
-                {
+            let names_certificate_host = host_facts
+                .sqlcmd_flavor
+                .is_some_and(|flavor| flavor.takes_host_name_in_certificate());
+            let strict = profile.uses_strict_tds();
+            if strict {
+                // Through a tunnel the check would run against 127.0.0.1, and
+                // strict leaves no way to trust the certificate instead.
+                let flag = sqlcmd_strict_arg(host_facts.sqlcmd_flavor)
+                    .filter(|_| !tunneled || names_certificate_host)
+                    .ok_or_else(|| {
+                        deferred_text("shell.terminal_launch.sqlcmd_strict_unsupported")
+                    })?;
+                argv.push(flag.into());
+            } else {
+                argv.extend(sqlcmd_encryption_args(host_facts.sqlcmd_flavor, tls));
+            }
+            if tunneled && (strict || matches!(tls, TlsMode::VerifyCa | TlsMode::VerifyFull)) {
+                if names_certificate_host {
                     // Through the tunnel sqlcmd dials 127.0.0.1; -F makes it
                     // check the certificate against the real server name.
                     argv.extend(["-F".into(), real_host.to_string()]);
@@ -1986,6 +2010,50 @@ mod tests {
         )
         .unwrap();
         assert!(!direct.argv.iter().any(|a| a == "-F"));
+    }
+
+    /// A strict connection never opens sqlcmd with weaker encryption or with
+    /// a trusted certificate: the switch is passed or the launch is refused.
+    #[test]
+    fn sqlcmd_gets_strict_encryption_or_is_refused() {
+        use sqlly_services::SqlcmdFlavor;
+        let mut profile = profile_for(DatabaseType::SqlServer);
+        profile.server = "sql.internal".into();
+        profile.encrypt = true;
+        profile.trust_server_certificate = true;
+        profile.tls_direct = true;
+        let launch = |flavor, endpoint| {
+            build_launch(
+                &profile,
+                NativeTool::Sqlcmd,
+                Path::new("/s"),
+                endpoint,
+                &HostFacts {
+                    system_ca_bundle: None,
+                    sqlcmd_flavor: flavor,
+                    clickhouse_native_forward: None,
+                },
+            )
+        };
+        let go = |minor| Some(SqlcmdFlavor::Go { major: 1, minor });
+        let odbc = |major| Some(SqlcmdFlavor::Odbc { major });
+        let (direct, tunnel) = (("sql.internal", 1433), ("127.0.0.1", 40001));
+        for (flavor, flag) in [(go(4), "-Nstrict"), (go(10), "-Nstrict"), (odbc(18), "-Ns")] {
+            let argv = launch(flavor, direct).unwrap().argv;
+            assert!(argv.iter().any(|a| a == flag), "{flavor:?}: {argv:?}");
+            assert!(!argv.iter().any(|a| a == "-C"), "{flavor:?}: {argv:?}");
+        }
+        for flavor in [go(3), odbc(17), None] {
+            assert!(launch(flavor, direct).is_err(), "{flavor:?}");
+        }
+        for flavor in [go(9), odbc(18)] {
+            let argv = launch(flavor, tunnel).unwrap().argv;
+            assert!(
+                argv.windows(2).any(|w| w == ["-F", "sql.internal"]),
+                "{flavor:?}: {argv:?}"
+            );
+        }
+        assert!(launch(go(8), tunnel).is_err());
     }
 
     #[test]

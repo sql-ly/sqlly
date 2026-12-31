@@ -26,7 +26,7 @@ impl AppView {
         crate::mutation_review::SafetyFeatures::effective_for_profile(profile, store)
             .production_guard()
             .decide(
-                self.production_unlock.as_ref(),
+                self.production_unlock(profile),
                 sqlly_intel::query::safety::Instant::now(),
             )
             == sqlly_intel::query::safety::ProductionDecision::ReadOnly
@@ -149,6 +149,23 @@ impl AppView {
             return None;
         }
         Some(profile)
+    }
+
+    /// Say why a SQL schema tool does not open on a semantic model. The
+    /// native menu bar cannot gray these, so each launcher asks.
+    pub(super) fn refuse_sql_tool_on_model(&mut self, cx: &mut Context<Self>) -> bool {
+        let on_model = self
+            .active_profile
+            .as_ref()
+            .is_some_and(|profile| profile.database_type.is_dax());
+        if on_model {
+            self.set_status(
+                StatusLevel::Info,
+                crate::localization::text("semantic_model.reason.sql_tool"),
+            );
+            cx.notify();
+        }
+        on_model
     }
 
     pub(super) fn handle_schema_compare(
@@ -277,9 +294,10 @@ impl AppView {
                     &request.profile,
                     store,
                 );
-                let production = safety
-                    .production_guard()
-                    .decide(self.production_unlock.as_ref(), std::time::Instant::now());
+                let production = safety.production_guard().decide(
+                    self.production_unlock(&request.profile),
+                    std::time::Instant::now(),
+                );
                 if production == sqlly_intel::query::safety::ProductionDecision::ReadOnly {
                     self.set_status(
                         StatusLevel::Error,
@@ -1345,14 +1363,16 @@ impl AppView {
             profile.clone(),
             self.services_for_profile(&profile),
         );
+        // The view writes through `tool_dialog::run_query`, which skips the
+        // editor's run gate — hand it the production guard so a locked
+        // production connection opens with writes disabled and an unlock that
+        // expires is honoured at run time.
+        let (production, production_check) = self.production_check(&profile, cx);
         if let Some(pane) = &self.overlays.redis_key_view {
-            pane.update(cx, |pane, cx| pane.retarget(context, key, cx));
+            pane.update(cx, |pane, cx| {
+                pane.retarget(context, key, production, production_check, cx)
+            });
         } else {
-            // The view writes through `tool_dialog::run_query`, which skips
-            // the editor's run gate — hand it the production guard so a
-            // locked production connection opens with writes disabled and
-            // an unlock that expires is honoured at run time.
-            let (production, production_check) = self.production_check(&profile, cx);
             let pane = cx.new(|cx| {
                 crate::redis_key_view::RedisKeyViewPane::new(
                     context,
@@ -1520,6 +1540,9 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.refuse_sql_tool_on_model(cx) {
+            return;
+        }
         let Some(profile) = self.active_profile.clone() else {
             self.set_status(
                 StatusLevel::Info,
@@ -2130,7 +2153,7 @@ impl AppView {
                 crate::mutation_review::SafetyFeatures::effective_for_profile(&profile, store);
             let production = safety
                 .production_guard()
-                .decide(self.production_unlock.as_ref(), std::time::Instant::now());
+                .decide(self.production_unlock(&profile), std::time::Instant::now());
             if production == sqlly_intel::query::safety::ProductionDecision::ReadOnly {
                 self.set_status(
                     StatusLevel::Error,
@@ -2342,20 +2365,20 @@ impl AppView {
             } => {
                 let sql = sql.clone();
                 self.refresh_explorer_after_run = true;
-                self.pending_database_rename = Some(super::PendingDatabaseRename {
+                let rename = super::PendingDatabaseRename {
                     server_id: *server_id,
                     old_name: old_name.clone(),
                     new_name: new_name.clone(),
                     database_type: profile.database_type,
                     disconnect_others: *disconnect_others,
-                });
+                };
                 self.with_explorer_target_active(
                     Some(profile.as_ref().clone()),
                     cx,
                     move |app, cx| {
-                        app.new_tab(cx, Some(sql));
+                        app.new_tab(cx, Some(sql.clone()));
                         let tab_idx = app.active_tab;
-                        app.execute_query(tab_idx, cx);
+                        app.run_database_rename(tab_idx, rename, sql, cx);
                         cx.notify();
                     },
                 );
@@ -2656,6 +2679,9 @@ impl AppView {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if self.refuse_sql_tool_on_model(cx) {
+                return;
+            }
             let database = self
                 .active_profile
                 .as_ref()
@@ -2994,7 +3020,7 @@ impl AppView {
         let production_read_only =
             crate::mutation_review::SafetyFeatures::effective_for_profile(&profile, store)
                 .production_guard()
-                .decide(self.production_unlock.as_ref(), std::time::Instant::now())
+                .decide(self.production_unlock(&profile), std::time::Instant::now())
                 == sqlly_intel::query::safety::ProductionDecision::ReadOnly;
         if self.overlays.database_dialog.is_none() {
             let context = crate::tool_dialog::ToolDialogContext::new(
@@ -3039,8 +3065,9 @@ impl AppView {
     }
 
     /// The production guard's decision for `profile` now, plus a check a
-    /// tool can re-run right before it writes (the unlock may have expired
-    /// since it opened). A dropped workbench reads as locked.
+    /// tool can re-run right before it writes: the unlock may have expired
+    /// since it opened, or the connection may have other settings by now. A
+    /// dropped workbench reads as locked.
     pub(super) fn production_check(
         &self,
         profile: &ConnectionProfile,
@@ -3049,25 +3076,33 @@ impl AppView {
         sqlly_intel::query::safety::ProductionDecision,
         crate::tool_dialog::ProductionCheck,
     ) {
-        fn decide(
-            profile: &ConnectionProfile,
-            unlock: Option<&sqlly_intel::query::safety::WriteUnlock>,
-        ) -> sqlly_intel::query::safety::ProductionDecision {
-            crate::mutation_review::SafetyFeatures::effective_for_profile(
-                profile,
-                crate::connection::ConnectionStore::global(),
-            )
-            .production_guard()
-            .decide(unlock, sqlly_intel::query::safety::Instant::now())
+        use sqlly_intel::query::safety::{Instant, ProductionDecision};
+        fn decide(app: &AppView, held: &ConnectionProfile) -> ProductionDecision {
+            let store = crate::connection::ConnectionStore::global();
+            let by_rules_of = |profile: &ConnectionProfile| {
+                crate::mutation_review::SafetyFeatures::effective_for_profile(profile, store)
+                    .production_guard()
+                    .decide(app.production_unlock(held), Instant::now())
+            };
+            // The saved connection can be production by now. One that was
+            // deleted meanwhile is locked, one that was never saved is not.
+            if let Some(now) = store.current(held) {
+                return by_rules_of(&now);
+            }
+            match store.get(held.id.0) {
+                Some(saved) if by_rules_of(&saved) == ProductionDecision::NotProduction => {
+                    by_rules_of(held)
+                }
+                _ => ProductionDecision::ReadOnly,
+            }
         }
-        let now = decide(profile, self.production_unlock.as_ref());
+        let now = decide(self, profile);
         let app = cx.weak_entity();
         let profile = profile.clone();
         let check: crate::tool_dialog::ProductionCheck = std::rc::Rc::new(move |cx: &gpui::App| {
-            app.upgrade().map_or(
-                sqlly_intel::query::safety::ProductionDecision::ReadOnly,
-                |app| decide(&profile, app.read(cx).production_unlock.as_ref()),
-            )
+            app.upgrade().map_or(ProductionDecision::ReadOnly, |app| {
+                decide(app.read(cx), &profile)
+            })
         });
         (now, check)
     }
@@ -3378,7 +3413,7 @@ impl AppView {
                                         target.clone(),
                                         app.services_for_profile(target),
                                     ),
-                                    decide(app.production_unlock.as_ref()),
+                                    decide(app.production_unlock(target)),
                                 )
                             }
                             None => (

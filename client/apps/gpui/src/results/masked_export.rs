@@ -132,11 +132,19 @@ impl MaskedExport {
         }
     }
 
-    fn rows<'a>(&self, rows: &'a [Vec<CellValue>]) -> Cow<'a, [Vec<CellValue>]> {
+    pub fn rows<'a>(&self, rows: &'a [Vec<CellValue>]) -> Cow<'a, [Vec<CellValue>]> {
         match &self.kept {
             None => Cow::Borrowed(rows),
             Some(_) => rows.iter().map(|row| self.row(row).into_owned()).collect(),
         }
+    }
+
+    /// [`Self::left_out`] as the first line of a KQL script; empty when the
+    /// script holds every column.
+    pub fn kql_comment(&self) -> String {
+        self.left_out()
+            .map(|note| format!("// {}\n", crate::localization::message(note)))
+            .unwrap_or_default()
     }
 
     /// `text`, all of the output or its beginning, with the masked columns

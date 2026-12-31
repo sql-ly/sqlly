@@ -16,7 +16,6 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 
 use crate::dialog::{Dialog, DialogFrame};
-use crate::intellisense_feedback::redact_sql;
 use crate::result_export::EXPORT_MAX_ROWS;
 use crate::theme::Theme;
 
@@ -24,6 +23,14 @@ use crate::theme::Theme;
 /// prefix rather than silently materializing a spill-backed set. Shared with
 /// spill-backed copy/export ([`EXPORT_MAX_ROWS`]).
 pub const SNAPSHOT_MAX_ROWS: usize = EXPORT_MAX_ROWS;
+
+/// The engine a kept result's `engine` names (written with
+/// `DatabaseType::display_name`), or `None` for a name no engine has.
+pub(crate) fn engine_from_name(name: &str) -> Option<sqlly_lang::sqlmodel::DatabaseType> {
+    sqlly_lang::sqlmodel::DatabaseType::ALL
+        .into_iter()
+        .find(|db| db.display_name() == name)
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct SnapshotMeta {
@@ -209,7 +216,10 @@ impl SnapshotStore {
             name: name.to_string(),
             created_unix_ms,
             engine: engine.to_string(),
-            query: redact_sql(query).chars().take(2000).collect(),
+            query: sqlly_core::redact_query(query, engine_from_name(engine))
+                .chars()
+                .take(2000)
+                .collect(),
             row_count,
             truncated,
             file: file.clone(),

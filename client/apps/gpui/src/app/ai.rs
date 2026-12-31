@@ -1,4 +1,5 @@
 use super::*;
+use sqlly_ai::catalog::WrittenLanguage;
 
 /// A failed query's error text together with the SQL that produced it, captured
 /// at failure time so "Explain Last Error" always pairs matching halves.
@@ -9,11 +10,42 @@ pub(crate) struct LastQueryError {
     /// The tab whose run failed, so an error-fix conversation can be bound
     /// to it (and only it) when "Explain this error" starts.
     pub tab_id: String,
+    /// The connection it failed on. The active connection may be another by
+    /// the time the user asks.
+    pub profile: ConnectionProfile,
     /// What the failed run was made with, whatever the tab shows now.
     pub source: crate::results::RunSource,
 }
 
 pub(crate) use crate::ai_panel::ErrorFixContext;
+
+/// The saved connection behind `held`, on the database `held` names. A copy
+/// kept since a run or a conversation misses later edits, and with them the
+/// safety flags set since. `None` when the connection is not saved.
+fn saved_profile_for(held: &ConnectionProfile) -> Option<ConnectionProfile> {
+    let mut saved = ConnectionStore::global().get(held.id.0)?;
+    saved.database = held.database.clone();
+    Some(saved)
+}
+
+/// Whether both sign in to the same server in the same way, so that a token
+/// of one is good for the other. The stored password is not compared: a live
+/// copy holds the password itself, a saved one only its place.
+fn same_sign_in(a: &ConnectionProfile, b: &ConnectionProfile) -> bool {
+    let without_secret = |profile: &ConnectionProfile| {
+        let mut authentication = profile.authentication.clone();
+        if let Some(secret) = authentication.secret_ref_mut() {
+            secret.provider = sqlly_core::SecretProvider::InMemory;
+            secret.key.clear();
+        }
+        authentication
+    };
+    a.server.eq_ignore_ascii_case(&b.server)
+        && a.port == b.port
+        && a.database_type == b.database_type
+        && a.entra_account == b.entra_account
+        && without_secret(a) == without_secret(b)
+}
 
 /// The fixed SQL, ready to drop into the failing statement's place: trimmed,
 /// with one trailing terminator removed. The replacement range ends BEFORE
@@ -115,8 +147,39 @@ pub(crate) fn failing_statement_span(
         auto_wrap_rollback,
         run_sql,
         message: error,
-    })?;
+    });
+    if db_type.is_kql() {
+        return failing_kql_span(run_sql, location.map(|location| location.start));
+    }
+    if db_type.is_dax() {
+        return failing_dax_span(run_sql, error);
+    }
+    let location = location?;
     statement_span_covering(run_sql, location.start, db_type.family())
+}
+
+/// The KQL query at `at` with its `let` statements, or the only query there
+/// is when the cluster did not say where the error was.
+fn failing_kql_span(run: &str, at: Option<usize>) -> Option<(usize, usize)> {
+    let blocks = sqlly_intel::kql::query_ranges(run);
+    match at {
+        Some(at) => blocks
+            .into_iter()
+            .find(|(start, end)| *start <= at && at <= *end),
+        None if blocks.len() == 1 => blocks.into_iter().next(),
+        None => None,
+    }
+}
+
+/// The DAX query, with its `DEFINE`, that the error points into, or the only
+/// one there is when the server did not say where the error was.
+fn failing_dax_span(run: &str, error: &str) -> Option<(usize, usize)> {
+    let mut all = sqlly_lang::dax::queries(run).into_iter();
+    let found = match sqlly_lang::dax::error_span(error, run) {
+        Some((at, _)) => all.find(|query| query.start <= at && at <= query.end)?,
+        None => all.next().filter(|_| all.next().is_none())?,
+    };
+    Some((found.start, found.end))
 }
 
 /// The splitter slice holding byte offset `at` (a gap between statements —
@@ -197,7 +260,12 @@ pub(crate) fn ai_fix_replacement_plan(
 ) -> Option<(usize, usize, bool)> {
     let region = ai_fix_region_start(buffer, &context.run_sql, context.last_executed_span)?;
     let (start, end) = context.statement_span?;
-    if fix_rewrites_whole_run(&context.run_sql, (start, end), fixed, db_type.family()) {
+    // A KQL query and its `let` statements are one unit, already in the span,
+    // and so are a DAX query and its `DEFINE`.
+    if !db_type.is_kql()
+        && !db_type.is_dax()
+        && fix_rewrites_whole_run(&context.run_sql, (start, end), fixed, db_type.family())
+    {
         let run_end = region + context.run_sql.trim_end().trim_end_matches(';').len();
         return Some((region, run_end, true));
     }
@@ -273,6 +341,7 @@ impl AppView {
         self.fim_request_token = token;
 
         let prefs = self.fim_prefs.clone();
+        let engine = editor.read(cx).database_type();
         let weak_self = cx.weak_entity();
         let editor_entity = editor.clone();
         let tab_editor = self.tabs.get(tab_idx).map(|tab| tab.editor.entity_id());
@@ -289,7 +358,7 @@ impl AppView {
             // Build the configured local Ollama or cloud FIM service.
             let service =
                 match crate::fim_completion::FimCompletionService::from_prefs(prefs.clone()) {
-                    Ok(s) => s,
+                    Ok(s) => s.for_engine(engine),
                     Err(_) => return,
                 };
             let include_schema = prefs.may_send_schema(service.target_is_remote_cloud());
@@ -468,6 +537,7 @@ impl AppView {
         self.ai_summary_request_token = token;
 
         let sql = self.sql_for_ai(tab, tab.editor.read(cx).text());
+        let language = WrittenLanguage::of(tab.editor.read(cx).database_type());
         // Size the long description to the space that will display it: the
         // budget captured on the last layout (kept fresh across resizes).
         let word_budget = self.ai_summary_word_budget(tab_idx, cx);
@@ -506,6 +576,7 @@ impl AppView {
                 }
                 if let Ok(text) = crate::query_ai_summary::generate_summary_with_budget(
                     &sql,
+                    language,
                     kind,
                     &base_url,
                     &model,
@@ -562,8 +633,12 @@ impl AppView {
     /// `forceRefreshSummaries(for:)` flow.
     pub(super) fn force_ai_summary_refresh(&mut self, cx: &mut Context<Self>) {
         let tab_idx = self.active_tab;
-        let sql = match self.tabs.get(tab_idx) {
-            Some(t) => self.sql_for_ai(t, t.editor.read(cx).text()),
+        let (sql, language) = match self.tabs.get(tab_idx) {
+            Some(t) => {
+                let editor = t.editor.read(cx);
+                let language = WrittenLanguage::of(editor.database_type());
+                (self.sql_for_ai(t, editor.text()), language)
+            }
             None => return,
         };
         if let Some(tab) = self.tabs.get_mut(tab_idx) {
@@ -597,6 +672,7 @@ impl AppView {
             ] {
                 if let Ok(text) = crate::query_ai_summary::generate_summary_with_budget(
                     &sql,
+                    language,
                     kind,
                     &base_url,
                     &model,
@@ -643,7 +719,16 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            AiPanelEvent::InsertSql(sql) => {
+            AiPanelEvent::InsertSql(_, _) | AiPanelEvent::InsertName(_) => {
+                let (AiPanelEvent::InsertSql(sql, _) | AiPanelEvent::InsertName(sql)) = event
+                else {
+                    return;
+                };
+                if let AiPanelEvent::InsertSql(_, written_on) = event
+                    && self.refuses_to_insert(self.active_tab, written_on.as_ref(), cx)
+                {
+                    return;
+                }
                 if let Some(tab) = self.tabs.get(self.active_tab) {
                     let editor = tab.editor.clone();
                     // Insert at the cursor, which is what "Insert" says and what
@@ -663,37 +748,44 @@ impl AppView {
             AiPanelEvent::ReplaceFailingStatement { sql, context } => {
                 self.replace_failing_statement(sql.clone(), context.clone(), cx);
             }
-            AiPanelEvent::OpenSqlInNewQuery(sql) => {
-                self.new_tab(cx, Some(sql.clone()));
-                self.set_status(
-                    StatusLevel::Info,
-                    crate::localization::text("shell.ai.sql_opened_new_query"),
-                );
-                cx.notify();
+            AiPanelEvent::OpenSqlInNewQuery(sql, written_on) => {
+                let sql = sql.clone();
+                self.on_connection_written_for(written_on.as_ref(), cx, move |app, cx| {
+                    app.new_tab(cx, Some(sql));
+                    app.set_status(
+                        StatusLevel::Info,
+                        crate::localization::text("shell.ai.sql_opened_new_query"),
+                    );
+                    cx.notify();
+                });
             }
-            AiPanelEvent::OpenSqlAtOffset { sql, offset } => {
-                self.new_tab(cx, Some(sql.clone()));
-                if let Some(tab) = self.tabs.get(self.active_tab) {
-                    let editor = tab.editor.clone();
-                    let offset = *offset;
-                    editor.update(cx, |editor, cx| {
-                        editor.adopt_caret_state(offset, None, cx);
-                    });
-                }
-                self.set_status(
-                    StatusLevel::Info,
-                    crate::localization::text("shell.ai.sql_opened_flagged_offset"),
-                );
-                cx.notify();
+            AiPanelEvent::OpenSqlAtOffset {
+                sql,
+                offset,
+                written_on,
+            } => {
+                let (sql, offset) = (sql.clone(), *offset);
+                self.on_connection_written_for(written_on.as_ref(), cx, move |app, cx| {
+                    app.new_tab(cx, Some(sql));
+                    if let Some(tab) = app.tabs.get(app.active_tab) {
+                        let editor = tab.editor.clone();
+                        editor.update(cx, |editor, cx| {
+                            editor.adopt_caret_state(offset, None, cx);
+                        });
+                    }
+                    app.set_status(
+                        StatusLevel::Info,
+                        crate::localization::text("shell.ai.sql_opened_flagged_offset"),
+                    );
+                    cx.notify();
+                });
             }
             AiPanelEvent::RunSql(sql) => {
-                if self.active_profile.is_none() {
-                    let text = crate::localization::text("shell.execute.no_active_connection");
-                    self.set_status(StatusLevel::Error, text);
-                    cx.notify();
+                if self.refuses_ai_sql(cx) {
                     return;
                 }
-                if self.tab_belongs_elsewhere(self.active_tab, cx) {
+                let tool = self.active_tab().is_some_and(|tab| tab.is_tool_tab());
+                if tool || self.tab_belongs_elsewhere(self.active_tab, cx) {
                     self.new_tab(cx, Some(sql.clone()));
                 }
                 let proc_dialect = self.active_proc_dialect();
@@ -703,27 +795,23 @@ impl AppView {
                     editor.update(cx, |e, cx| {
                         e.set_text(sql, cx);
                     });
-                    self.execute_query_with_origin(
-                        self.active_tab,
-                        super::execute::ExecuteOrigin::AiRun,
-                        cx,
-                    );
+                    self.run_ai_sql(cx);
                 }
             }
             AiPanelEvent::OpenInlineResultInTab { sql } => {
+                if self.refuses_ai_sql(cx) {
+                    return;
+                }
                 self.new_tab(cx, Some(sql.clone()));
-                self.execute_query_with_origin(
-                    self.active_tab,
-                    super::execute::ExecuteOrigin::AiRun,
-                    cx,
-                );
+                self.run_ai_sql(cx);
             }
             AiPanelEvent::InlineRunRequested { index, sql } => {
-                self.sync_ai_inline_policy(cx);
-                let production = self.profile_is_production();
-                if let Some(message) =
-                    self.inline_reads_blocked_message(self.active_profile.as_ref())
-                {
+                let Some(profile) = self.ai_panel.read(cx).run_profile().cloned() else {
+                    self.say_ai_has_no_connection(cx);
+                    return;
+                };
+                let production = self.ai_profile_is_production(cx);
+                if let Some(message) = self.inline_reads_blocked_message(Some(&profile)) {
                     self.set_status(StatusLevel::Error, message.clone());
                     self.ai_panel.update(cx, |panel, cx| {
                         panel.set_inline_policy(Some(message), production);
@@ -738,7 +826,20 @@ impl AppView {
                     });
                 }
             }
+            AiPanelEvent::AutoRunRequested { index, sql } => {
+                // Production always waits for a click.
+                if !self.ai_profile_is_production(cx) {
+                    let (index, sql) = (*index, sql.clone());
+                    self.ai_panel.update(cx, |panel, cx| {
+                        panel.request_inline_run(index, sql, cx);
+                    });
+                }
+            }
+            AiPanelEvent::ConvertSelectionForFabric => self.convert_selection_for_fabric(cx),
             AiPanelEvent::ProposeWrite { sql } => {
+                if self.refuses_ai_sql(cx) {
+                    return;
+                }
                 let grant = self
                     .active_profile
                     .as_ref()
@@ -752,8 +853,13 @@ impl AppView {
                     cx,
                 );
             }
+            AiPanelEvent::ProfileChanged => self.sync_ai_inline_policy(cx),
             AiPanelEvent::RevealSchemaObject { schema, name } => {
-                let server_id = self.active_profile.as_ref().map(|profile| profile.id.0);
+                let server_id = self
+                    .ai_panel
+                    .read(cx)
+                    .run_profile()
+                    .map(|profile| profile.id.0);
                 let revealed = self.sidebar.update(cx, |sidebar, cx| {
                     sidebar.reveal_object(server_id, schema.as_deref(), name, cx)
                 });
@@ -778,6 +884,15 @@ impl AppView {
                 self.open_model_object_ddl(schema.clone(), name.clone(), *kind, cx)
             }
             AiPanelEvent::ActiveSectionChanged => self.save_workspace_session(cx),
+            AiPanelEvent::NewChat => {
+                if let Some(profile) = self.active_profile.clone() {
+                    let services = self.services_for_profile(&profile);
+                    self.ai_panel.update(cx, |panel, cx| {
+                        panel.set_services(services, cx);
+                        panel.retarget_profile(profile, cx);
+                    });
+                }
+            }
         }
     }
 
@@ -815,7 +930,7 @@ impl AppView {
         super::fk_follow::without_followed_keys(Some(tab.editor.entity_id()), sql)
     }
 
-    fn sync_ai_panel_context(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_ai_panel_context(&mut self, cx: &mut Context<Self>) {
         let selection = self
             .tabs
             .get(self.active_tab)
@@ -833,19 +948,150 @@ impl AppView {
     }
 
     fn sync_ai_inline_policy(&mut self, cx: &mut Context<Self>) {
-        let blocked = self.inline_reads_blocked_message(self.active_profile.as_ref());
-        let production = self.profile_is_production();
+        let profile = self.ai_panel.read(cx).run_profile().cloned();
+        let blocked = self.inline_reads_blocked_message(profile.as_ref());
+        let production = self.ai_profile_is_production(cx);
         self.ai_panel.update(cx, |panel, _cx| {
             panel.set_inline_policy(blocked, production);
         });
     }
 
-    fn profile_is_production(&self) -> bool {
-        self.active_profile.as_ref().is_some_and(|profile| {
+    /// Whether the connection the AI panel runs its SQL on is production.
+    /// That is not always the active tab's. Without a connection the answer
+    /// is yes, so nothing runs by itself.
+    pub(crate) fn ai_profile_is_production(&self, cx: &gpui::App) -> bool {
+        self.ai_panel.read(cx).run_profile().is_none_or(|profile| {
             let store = crate::connection::ConnectionStore::global();
-            crate::mutation_review::SafetyFeatures::effective_for_profile(profile, store)
-                .is_production
+            let saved = saved_profile_for(profile);
+            crate::mutation_review::SafetyFeatures::effective_for_profile(
+                saved.as_ref().unwrap_or(profile),
+                store,
+            )
+            .is_production
         })
+    }
+
+    /// The connection a failed run used, as it is saved now and ready to
+    /// use: with its password and the tokens the live copy holds. `None` when
+    /// it was deleted, or its tunnel was.
+    fn current_profile_for(&self, failed: &ConnectionProfile) -> Option<ConnectionProfile> {
+        let active = self.active_profile.as_ref().filter(|p| p.id == failed.id);
+        let Some(mut profile) = saved_profile_for(failed) else {
+            // Never saved, but still connected.
+            let mut profile = active?.clone();
+            profile.database = failed.database.clone();
+            return Some(profile);
+        };
+        ConnectionStore::resolve_tunnel_profile(&mut profile).ok()?;
+        // A password that cannot be read is reported by the next request.
+        if let Ok(hydrated) = crate::sql_credentials::hydrate_profile(profile.clone()) {
+            profile = hydrated;
+        }
+        let live = active.unwrap_or(failed);
+        if same_sign_in(live, &profile) {
+            profile.runtime_entra_access_token = live.runtime_entra_access_token.clone();
+            profile.runtime_cloud_iam_token = live.runtime_cloud_iam_token.clone();
+            profile.runtime_database_user = live.runtime_database_user.clone();
+        }
+        Some(profile)
+    }
+
+    fn is_active_connection(&self, profile: &ConnectionProfile) -> bool {
+        self.active_profile
+            .as_ref()
+            .is_some_and(|active| active.id == profile.id && active.database == profile.database)
+    }
+
+    pub(super) fn say_ai_has_no_connection(&mut self, cx: &mut Context<Self>) {
+        self.set_status(
+            StatusLevel::Error,
+            crate::localization::text("shell.ai.panel_not_connected"),
+        );
+        cx.notify();
+    }
+
+    /// Calls `then` with the AI panel's connection active, the one its SQL was
+    /// written for and shown with. It takes the window there, so it only opens
+    /// SQL and never sends any. Without a connection in the panel nothing
+    /// happens except a message.
+    fn run_on_ai_connection(
+        &mut self,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &ConnectionProfile, &mut Context<Self>) + 'static,
+    ) {
+        let Some(profile) = self.ai_panel.read(cx).run_profile().cloned() else {
+            self.say_ai_has_no_connection(cx);
+            return;
+        };
+        self.run_on_connection(profile, cx, then);
+    }
+
+    fn run_on_connection(
+        &mut self,
+        profile: ConnectionProfile,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &ConnectionProfile, &mut Context<Self>) + 'static,
+    ) {
+        // This can become the active connection, whose flags every check reads.
+        let profile = saved_profile_for(&profile).unwrap_or(profile);
+        // A retarget reads a missing database as "whichever is active".
+        let connect = profile.database.is_none()
+            && self
+                .active_profile
+                .as_ref()
+                .is_some_and(|active| active.id == profile.id)
+            && !self.is_active_connection(&profile);
+        let target = profile.clone();
+        let checked = move |app: &mut Self, cx: &mut Context<Self>| {
+            if app.is_active_connection(&target) {
+                then(app, &target, cx);
+            } else {
+                app.say_agent_grant_mismatch();
+                cx.notify();
+            }
+        };
+        if connect {
+            // The SQL gets a tab of its own; this one keeps its connection.
+            let next = super::connection::ConnectionFor::NextTab;
+            self.connect_profile_for(next, profile, cx, checked);
+        } else {
+            self.with_explorer_target_active(Some(profile), cx, checked);
+        }
+    }
+
+    /// Like [`Self::run_on_ai_connection`] for SQL that is only opened: with
+    /// no connection in the panel it still opens.
+    fn on_ai_connection(
+        &mut self,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        if self.ai_panel.read(cx).run_profile().is_some() {
+            self.run_on_ai_connection(cx, move |app, _, cx| then(app, cx));
+        } else {
+            then(self, cx);
+        }
+    }
+
+    /// [`Self::on_ai_connection`], or for SQL of a chat that was saved
+    /// elsewhere the connection of that chat. If that one was deleted, nothing
+    /// is opened and the person reads why.
+    fn on_connection_written_for(
+        &mut self,
+        written_on: Option<&crate::ai_conversations::WrittenPlace>,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let Some(place) = written_on else {
+            self.on_ai_connection(cx, then);
+            return;
+        };
+        match place.profile() {
+            Some(profile) => {
+                self.run_on_connection(profile, cx, move |app, _, cx| then(app, cx));
+            }
+            None => self.say_connection_of_sql_is_gone(place, cx),
+        }
     }
 
     /// Reuses [`super::execute::run_gate_decision`] so inline SELECTs honour
@@ -864,7 +1110,7 @@ impl AppView {
             profile,
             None,
             store,
-            self.production_unlock.as_ref(),
+            profile.and_then(|profile| self.production_unlock(profile)),
             sqlly_intel::query::safety::Instant::now(),
         ) {
             super::execute::RunGateDecision::BlockProductionReadOnly { message } => Some(message),
@@ -923,6 +1169,10 @@ impl AppView {
             cx.notify();
             return;
         };
+        let tab = self.tabs.get(self.active_tab);
+        let language = tab.map_or_else(Default::default, |tab| {
+            WrittenLanguage::of(tab.editor.read(cx).database_type())
+        });
         const MAX_SQL: usize = 4_000;
         let mut bounded: String = sel.chars().take(MAX_SQL).collect();
         if sel.chars().count() > MAX_SQL {
@@ -932,15 +1182,70 @@ impl AppView {
         self.ai_panel.update(cx, |panel, cx| {
             panel.set_editor_selection(Some(sel.clone()));
             panel.set_project_root(root);
-            panel.open_ask_with_prompt(
-                crate::ai_history_prompt::AiPrompt::about_selection(crate::localization::format(
+            let question = match language {
+                WrittenLanguage::Sql => crate::localization::format(
                     "shell.ai.explain_selection_prompt",
                     &[("sql", &bounded)],
-                )),
+                ),
+                other => crate::localization::format(
+                    "shell.ai.explain_selection_in_prompt",
+                    &[("language", other.name()), ("query", bounded.as_str())],
+                ),
+            };
+            panel.open_ask_with_prompt(
+                crate::ai_history_prompt::AiPrompt::about_selection(question),
                 cx,
             );
         });
         self.ai_visible = true;
+        cx.notify();
+    }
+
+    /// Seeds the AI drawer with a request to convert the selected script for
+    /// the connected Fabric warehouse or endpoint. Nothing is sent until the
+    /// user sends the prompt.
+    pub(super) fn convert_selection_for_fabric(&mut self, cx: &mut Context<Self>) {
+        // A script cut in the middle would come back looking complete.
+        const MAX_SCRIPT_CHARS: usize = 12_000;
+        self.sync_ai_panel_context(cx);
+        let Some(mode) = self
+            .active_profile
+            .as_ref()
+            .and_then(sqlly_services::fabric_ai::fabric_sql_mode)
+        else {
+            return;
+        };
+        let selection = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|tab| {
+                let selected = tab.editor.read(cx).selected_text()?;
+                Some(self.sql_for_ai(tab, &selected))
+            })
+            .filter(|text| !text.trim().is_empty());
+        let problem = match &selection {
+            None => Some(crate::localization::text("shell.ai.select_sql_first")),
+            Some(sql) if sql.chars().count() > MAX_SCRIPT_CHARS => {
+                Some(crate::localization::format(
+                    "shell.ai.fabric_script_too_long",
+                    &[("limit", &MAX_SCRIPT_CHARS.to_string())],
+                ))
+            }
+            Some(_) => None,
+        };
+        if let Some(problem) = problem {
+            self.set_status(StatusLevel::Info, problem);
+            cx.notify();
+            return;
+        }
+        let prompt = crate::ai_history_prompt::AiPrompt::about_selection(
+            sqlly_services::fabric_ai::convert_script_prompt(
+                mode,
+                selection.as_deref().unwrap_or_default(),
+            ),
+        );
+        self.ai_panel
+            .update(cx, |panel, cx| panel.open_ask_with_prompt(prompt, cx));
         cx.notify();
     }
 
@@ -982,14 +1287,22 @@ impl AppView {
         let sql = super::fk_follow::without(&followed, &failure.sql);
         let error = super::fk_follow::without(&followed, &failure.error);
         let engine = failure.source.only_engine();
-        let error = crate::ai_history_prompt::MaskedText::new(&masking, engine, &sql, &error);
+        let error = crate::ai_history_prompt::MaskedText::on(engine, &masking, &sql, &error);
         failure.error = error.to_string();
         // The context quotes the statement as it ran, with a followed key.
         let context = (sql == failure.sql)
             .then(|| self.error_fix_context_for(&failure, cx))
             .flatten();
-        self.ai_panel
-            .update(cx, |p, cx| p.open_explain_error(&error, &sql, context, cx));
+        let target = self
+            .current_profile_for(&failure.profile)
+            .map(|profile| (self.services_for_profile(&profile), profile));
+        self.ai_panel.update(cx, |p, cx| {
+            if let Some((services, profile)) = target {
+                p.set_services(services, cx);
+                p.retarget_profile(profile, cx);
+            }
+            p.open_explain_error(&error, &sql, context, cx)
+        });
         self.ai_visible = true;
         cx.notify();
     }
@@ -1071,6 +1384,10 @@ impl AppView {
             return;
         }
         let editor = tab.editor.clone();
+        // The tab may belong to another connection by now.
+        if self.refuses_to_insert(index, None, cx) {
+            return;
+        }
         if index != self.active_tab {
             self.activate_tab_for_ai_fix(index, cx);
         }
@@ -1199,7 +1516,7 @@ impl AppView {
             let known = super::fk_follow::without(&followed, &sql);
             let error = super::fk_follow::without(&followed, error);
             let engine = run.source.only_engine();
-            crate::ai_history_prompt::MaskedText::new(&masking, engine, &known, &error)
+            crate::ai_history_prompt::MaskedText::on(engine, &masking, &known, &error)
         });
         let outcome = if error.is_some() {
             "failed"
@@ -1417,6 +1734,226 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::session_restore_tests::{SessionFileGuard, open_app};
+    use crate::workspace_session::WorkspaceSession;
+
+    /// Port 9 refuses, so nothing in these tests reaches a database.
+    fn connection(name: &str, production: bool) -> ConnectionProfile {
+        let secret = sqlly_core::SecretRef {
+            provider: sqlly_core::SecretProvider::InMemory,
+            key: "k".to_string(),
+        };
+        let mut profile = ConnectionProfile::sql_login(name, "127.0.0.1", "sa", secret);
+        profile.port = 9;
+        profile.database = Some(name.to_string());
+        profile.production_override = production.then_some(true);
+        profile
+    }
+
+    #[gpui::test]
+    fn production_is_judged_by_the_ai_panels_own_connection(cx: &mut gpui::TestAppContext) {
+        let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+        let (app, cx) = open_app(cx);
+        cx.run_until_parked();
+        let _runtime = crate::tokio_handle().enter();
+        let (dev, prod) = (connection("dev", false), connection("prod", true));
+        for (active, panel, expected) in [(&dev, &prod, true), (&prod, &dev, false)] {
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.active_profile = Some(active.clone());
+                    app.ai_panel.update(cx, |p, cx| {
+                        p.retarget_profile(panel.clone(), cx);
+                    });
+                    assert_eq!(app.ai_profile_is_production(cx), expected);
+                })
+            });
+            cx.run_until_parked();
+            // The panel's change alone brought its policy up to date.
+            app.read_with(cx, |app, cx| {
+                let (blocked, production) = app.ai_panel.read(cx).inline_policy_for_test();
+                assert_eq!(production, expected);
+                assert_eq!(
+                    blocked,
+                    app.inline_reads_blocked_message(Some(panel)).as_ref()
+                );
+            });
+        }
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.ai_panel.update(cx, |p, cx| p.set_profile(None, cx));
+                assert!(app.ai_profile_is_production(cx), "nothing runs by itself");
+            })
+        });
+    }
+
+    /// A change is not sent to a server that the window does not show. Opened
+    /// in a new query, the SQL is on the panel's connection.
+    #[gpui::test]
+    fn a_proposed_write_stays_off_other_connections(cx: &mut gpui::TestAppContext) {
+        let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+        let (app, cx) = open_app(cx);
+        cx.run_until_parked();
+        let _runtime = crate::tokio_handle().enter();
+        let (active, shown) = (connection("active", false), connection("shown", false));
+        let sql = "UPDATE dbo.t SET x = 1 WHERE id = 1".to_string();
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.active_profile = Some(active.clone());
+                let panel = app.ai_panel.clone();
+                let tabs = app.tabs.len();
+                for on in [None, Some(shown.clone())] {
+                    panel.update(cx, |p, cx| p.set_profile(on, cx));
+                    let propose = AiPanelEvent::ProposeWrite { sql: sql.clone() };
+                    app.handle_ai_event(panel.clone(), &propose, cx);
+                    assert_eq!(app.tabs.len(), tabs);
+                    assert!(app.agent_write_grant.is_none());
+                    assert_eq!(app.active_profile.as_ref().map(|p| p.id), Some(active.id));
+                }
+                app.handle_ai_event(
+                    panel,
+                    &AiPanelEvent::OpenSqlInNewQuery(sql.clone(), None),
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |app, cx| {
+            assert_eq!(app.active_profile.as_ref().map(|p| p.id), Some(shown.id));
+            let tab = &app.tabs[app.active_tab];
+            assert_eq!(tab.editor.read(cx).text(), sql);
+            let target = tab.connection_target.as_ref().expect("the tab is pinned");
+            assert_eq!(target.profile_id, shown.id.0);
+            assert_eq!(target.database.as_deref(), Some("shown"));
+        });
+    }
+
+    fn store(dir: &tempfile::TempDir) -> crate::connection::TestStoreGuard {
+        crate::connection::TestStoreGuard::with(ConnectionStore::from_path(
+            dir.path().join("connections.json"),
+        ))
+    }
+
+    /// The window is on the panel's connection, the tab in front is not.
+    #[gpui::test]
+    fn ai_sql_never_runs_on_another_connection_of_the_tab(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let _store = store(&dir);
+        let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+        let (app, cx) = open_app(cx);
+        cx.run_until_parked();
+        let _runtime = crate::tokio_handle().enter();
+        let (own, shown) = (connection("own", false), connection("shown", false));
+        ConnectionStore::global().add(own.clone());
+        ConnectionStore::global().add(shown.clone());
+        let (before, text) = cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.active_profile = Some(shown.clone());
+                let panel = app.ai_panel.clone();
+                panel.update(cx, |p, cx| p.retarget_profile(shown.clone(), cx));
+                let tab = &mut app.tabs[app.active_tab];
+                tab.connection_target = Some(crate::tabs::TabConnectionTarget {
+                    profile_id: own.id.0,
+                    database: own.database.clone(),
+                });
+                let before = (tab.id.clone(), tab.editor.read(cx).text().to_string());
+                let sql = "SELECT 1 AS from_ai".to_string();
+                app.handle_ai_event(panel, &AiPanelEvent::RunSql(sql), cx);
+                before
+            })
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |app, cx| {
+            let old = app.tabs.iter().find(|tab| tab.id == before).unwrap();
+            assert_eq!(old.editor.read(cx).text(), text);
+            let pin = old.connection_target.as_ref().unwrap();
+            assert_eq!(pin.profile_id, own.id.0);
+            let new = &app.tabs[app.active_tab];
+            assert_ne!(new.id, before);
+            assert_eq!(new.editor.read(cx).text(), "SELECT 1 AS from_ai");
+            let pin = new.connection_target.as_ref().unwrap();
+            assert_eq!(pin.profile_id, shown.id.0);
+        });
+    }
+
+    /// Marks the saved connection as production, on another database.
+    fn mark_production(profile: &ConnectionProfile) {
+        let mut edited = profile.clone();
+        edited.production_override = Some(true);
+        edited.block_all_but_select = true;
+        edited.database = Some("elsewhere".to_string());
+        ConnectionStore::global().update(profile.id.0, edited);
+    }
+
+    #[gpui::test]
+    fn explaining_an_error_uses_the_connection_as_saved_now(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let _store = store(&dir);
+        let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+        let (app, cx) = open_app(cx);
+        cx.run_until_parked();
+        let _runtime = crate::tokio_handle().enter();
+        let (failed, other) = (connection("failed", false), connection("other", false));
+        ConnectionStore::global().add(failed.clone());
+        ConnectionStore::global().add(other.clone());
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                let mut ran = failed.clone();
+                ran.runtime_entra_access_token = Some("token".to_string());
+                app.last_query_error = Some(LastQueryError {
+                    error: "Invalid column name 'x'.".to_string(),
+                    sql: "SELECT x".to_string(),
+                    tab_id: app.tabs[app.active_tab].id.clone(),
+                    profile: ran,
+                    source: Default::default(),
+                });
+                mark_production(&failed);
+                app.handle_explain_last_error(cx);
+                let panel = app.ai_panel.read(cx).run_profile().expect("a target");
+                assert_eq!(panel.id, failed.id);
+                assert!(panel.block_all_but_select);
+                assert_eq!(panel.database.as_deref(), Some("failed"));
+                assert_eq!(panel.runtime_entra_access_token.as_deref(), Some("token"));
+                assert!(app.ai_profile_is_production(cx));
+
+                // Deleted since: the panel stays where it is.
+                app.ai_panel
+                    .update(cx, |p, cx| p.set_profile(Some(other.clone()), cx));
+                ConnectionStore::global().remove(failed.id.0);
+                app.handle_explain_last_error(cx);
+                let panel = app.ai_panel.read(cx).run_profile().expect("a target");
+                assert_eq!(panel.id, other.id);
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn ai_sql_never_connects_with_flags_from_before_an_edit(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let _store = store(&dir);
+        let _guard = SessionFileGuard::with(&WorkspaceSession::new());
+        let (app, cx) = open_app(cx);
+        cx.run_until_parked();
+        let _runtime = crate::tokio_handle().enter();
+        let (active, shown) = (connection("active", false), connection("shown", false));
+        ConnectionStore::global().add(shown.clone());
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                app.active_profile = Some(active.clone());
+                app.ai_panel
+                    .update(cx, |p, cx| p.retarget_profile(shown.clone(), cx));
+                mark_production(&shown);
+                assert!(app.ai_profile_is_production(cx));
+                app.run_on_ai_connection(cx, |_, _, _| {});
+            })
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            let now = app.active_profile.as_ref().expect("connected");
+            assert_eq!(now.id, shown.id);
+            assert!(now.block_all_but_select);
+            assert_eq!(now.database.as_deref(), Some("shown"));
+        });
+    }
 
     const TDS: sqlly_core::DatabaseType = sqlly_core::DatabaseType::SqlServer;
     const PG: sqlly_core::DatabaseType = sqlly_core::DatabaseType::Postgres;
@@ -1527,6 +2064,29 @@ mod tests {
             run_generation: 3,
             statement_span: failing_statement_span(run_sql, error, db, false),
         }
+    }
+
+    #[test]
+    fn a_failing_dax_query_is_replaced_with_its_define() {
+        const MODEL: sqlly_core::DatabaseType = sqlly_core::DatabaseType::AnalysisServices;
+        let one = "DEFINE VAR a = 'Sales'\nEVALUATE a";
+        let two = "EVALUATE {Nope}";
+        let run = format!("{one}\n;\n{two}");
+        let span = |error: &str, run: &str| {
+            failing_statement_span(run, error, MODEL, false).map(|(a, b)| run[a..b].to_string())
+        };
+        assert_eq!(
+            span("Query (4, 11) Cannot find 'Nope'.", &run).as_deref(),
+            Some(two)
+        );
+        assert_eq!(span("Query (2, 10) Bad.", &run).as_deref(), Some(one));
+        // Without a place it is only certain when there is one query.
+        assert_eq!(span("Bad.", &run), None);
+        assert_eq!(span("Bad.", one).as_deref(), Some(one));
+        let ctx = context(&run, "Query (4, 11) Cannot find 'Nope'.", MODEL);
+        let (start, end, whole) =
+            ai_fix_replacement_plan(&run, &ctx, "EVALUATE {1}", MODEL).unwrap();
+        assert_eq!((&run[start..end], whole), (two, false));
     }
 
     #[test]

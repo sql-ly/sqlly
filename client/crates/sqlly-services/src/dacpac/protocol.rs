@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::DacpacErrorKind;
 
-pub(super) const VERSION: u32 = 2;
+pub(super) const VERSION: u32 = 3;
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -96,6 +96,8 @@ pub(super) struct Endpoint {
     pub access_token: Option<String>,
     pub encrypt: bool,
     pub trust_server_certificate: bool,
+    /// TDS 8.0; the certificate is then always checked.
+    pub strict: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_name_in_certificate: Option<String>,
     pub connect_timeout_seconds: u64,

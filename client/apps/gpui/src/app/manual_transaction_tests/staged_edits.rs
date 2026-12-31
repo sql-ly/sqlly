@@ -8,10 +8,10 @@ use sqlly_services::row_editing::{RowEditSession, StagedOp};
 
 use super::agent_tabs::{Desk, Pin, pin};
 use super::notebook::settle;
-use super::row_saves::{Rows, session_of};
+use super::row_saves::{FROM_ELSEWHERE, Rows, session_of};
 use super::*;
 use crate::connection::ConnectionStore;
-use crate::pending_changes::{CellEdit, row_key_from_result_row};
+use crate::pending_changes::{CellEdit, SaveEnd, row_key_from_result_row};
 use crate::row_editor::{RowEditorEvent, RowEditorIntent, RowEditorMode, StagedRowOp};
 
 const WAYS: [&str; 5] = ["edit", "insert", "delete", "paste", "dialog"];
@@ -83,6 +83,18 @@ impl<'a> Grid<'a> {
 
     /// `swapped`: `a` comes before `id`.
     fn runs(&mut self, sql: &str, swapped: bool) {
+        self.starts(sql);
+        self.answers(swapped);
+    }
+
+    /// How often `sql` was sent to the server so far.
+    fn times(&self, sql: &str) -> usize {
+        let entry = format!("execute {sql}");
+        let log = self.desk.tab.server.log();
+        log.iter().filter(|sent| **sent == entry).count()
+    }
+
+    fn starts(&mut self, sql: &str) {
         let server = self.desk.tab.server.clone();
         let entry = format!("execute {sql}");
         let times = || server.log().iter().filter(|sent| **sent == entry).count();
@@ -95,7 +107,6 @@ impl<'a> Grid<'a> {
         // SQLly asks the server things of its own too, before or after it.
         let arrived = self.desk.tab.until(|_| times() > before);
         assert!(arrived, "{}", self.desk.tab.status());
-        self.answers(swapped);
     }
 
     /// Until the run is over, for up to a minute. SQLly asks the server things
@@ -106,15 +117,14 @@ impl<'a> Grid<'a> {
         let tab = &mut self.desk.tab;
         for _ in 0..12 {
             if asked() {
-                for tx in server.running.lock().unwrap().iter() {
+                for statement in server.running.lock().unwrap().iter() {
                     let (index, mut columns, mut rows) = (0, columns(), vec![row(), second_row()]);
                     if swapped {
                         columns.reverse();
                         rows.iter_mut().for_each(|row| row.reverse());
                     }
-                    tx.try_send(QueryEvent::ResultSet { index, columns })
-                        .expect("room");
-                    tx.try_send(QueryEvent::Rows { index, rows }).expect("room");
+                    statement.tell(QueryEvent::ResultSet { index, columns });
+                    statement.tell(QueryEvent::Rows { index, rows });
                 }
                 server.finish();
             }
@@ -201,7 +211,9 @@ impl<'a> Grid<'a> {
             };
             dialog.update(cx, |_, cx| {
                 cx.emit(changed(&table));
-                cx.emit(RowEditorEvent::Dismissed { saved: false });
+                cx.emit(RowEditorEvent::Dismissed {
+                    saved: SaveEnd::NotSaved,
+                });
             });
         });
         settle(&mut self.desk.tab);
@@ -285,6 +297,75 @@ impl<'a> Grid<'a> {
             batch.target.expect("a table").table
         });
         places.into_iter().zip(tables).collect()
+    }
+
+    fn presses_save(&mut self) {
+        self.on_results(|results, cx| results.save_staged(cx));
+        self.waits();
+    }
+
+    /// Save Changes, with the answer held back.
+    fn begins_to_save(&mut self) -> tokio::sync::oneshot::Sender<SaveEnd> {
+        let (answer, held) = tokio::sync::oneshot::channel();
+        *self.rows.2.lock().unwrap() = Some(held);
+        self.presses_save();
+        assert_eq!(self.batches(), 1, "{}", self.desk.tab.status());
+        answer
+    }
+
+    fn ends_the_save(&mut self, answer: tokio::sync::oneshot::Sender<SaveEnd>, end: SaveEnd) {
+        self.answers_the_save(answer, end);
+        // The rows may be read again.
+        if self.desk.tab.with(|app, _| app.tabs[0].can_cancel()) {
+            self.answers(false);
+        }
+    }
+
+    fn answers_the_save(&mut self, answer: tokio::sync::oneshot::Sender<SaveEnd>, end: SaveEnd) {
+        answer.send(end).expect("it waits");
+        let results = self.desk.tab.with(|app, _| app.tabs[0].results.clone());
+        let over =
+            |_: &mut AppView, cx: &mut Context<AppView>| !results.read(cx).is_saving_staged();
+        for _ in 0..200 {
+            settle(&mut self.desk.tab);
+            if self.desk.tab.with(over) {
+                break;
+            }
+        }
+        assert!(self.desk.tab.with(over), "no answer came");
+    }
+
+    /// Saves a row in the row editor itself, without staging it.
+    fn saves_in_the_row_editor(&mut self, end: SaveEnd) {
+        let sql = self.sql();
+        self.desk.tab.with(|app, cx| {
+            let results = app.tabs[0].results.clone();
+            let run = results.read(cx).run_generation();
+            app.open_row_editor_dialog(
+                (results, run),
+                0,
+                columns(),
+                row(),
+                sql,
+                RowEditorIntent::Edit,
+                RowEditorMode::Commit,
+                cx,
+            );
+        });
+        settle(&mut self.desk.tab);
+        self.desk.tab.with(|app, cx| {
+            let (dialog, ..) = app.overlays.row_editor.clone().expect("it is open");
+            dialog.update(cx, |_, cx| {
+                cx.emit(RowEditorEvent::Dismissed { saved: end });
+            });
+        });
+        self.waits();
+    }
+
+    /// How many were sent since the last look.
+    fn batches(&mut self) -> usize {
+        self.rows.1.lock().unwrap().clear();
+        std::mem::take(&mut *self.rows.0.lock().unwrap()).len()
     }
 
     fn goes_to(&mut self, place: &ConnectionProfile) {
@@ -440,6 +521,386 @@ fn staged_edits_outlive_a_run_in_the_same_place(cx: &mut TestAppContext) {
         grid.desk.tab.with(|app, cx| app.confirm_staged_save(cx));
         assert_eq!(grid.saves(), [(pin(&shop), "t1".into())], "{way}: once");
     }
+}
+
+/// The value is read again for the file, whatever the grid shows of it.
+#[gpui::test]
+fn a_value_masked_meanwhile_is_not_written_to_a_file(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    for masked in ["never", "while a file is chosen", "while signing in"] {
+        let mut grid = Grid::open(&mut *cx);
+        let path = dir.path().join(masked);
+        // Chosen through a link, in a folder that takes no second file.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let folder = dir.path().join(format!("{masked} folder"));
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("cell.txt"), "earlier").unwrap();
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+            std::os::unix::fs::symlink(folder.join("cell.txt"), &path).unwrap();
+        }
+        #[cfg(not(unix))]
+        std::fs::write(&path, "earlier").unwrap();
+        let results = grid.desk.tab.with(|app, _| app.tabs[0].results.clone());
+        let hold = |_: &mut AppView, cx: &mut Context<AppView>| {
+            results.read(cx).hold_grid_cell(0, 0, 1, cx)
+        };
+        let cell = grid.desk.tab.with(hold).expect("a cell");
+        if masked == "while a file is chosen" {
+            grid.on_results(|results, cx| results.mask_column_here("a", cx));
+        }
+        grid.desk
+            .tab
+            .with(|app, _| app.late_sign_ins = Some(Vec::new()));
+        let action = crate::cell_actions::CellAction::SaveToFile {
+            path: path.clone(),
+            cell: cell.place(),
+        };
+        grid.on_results(|results, cx| results.act_on_cell(cell, action, cx));
+        grid.waits();
+        if masked == "while signing in" {
+            grid.on_results(|results, cx| results.mask_column_here("a", cx));
+        }
+        let held = grid.desk.tab.with(|app, _| app.late_sign_ins.take());
+        let held = held.expect("held back");
+        assert_eq!(held.len(), 1, "{masked}");
+        grid.desk.tab.with(|app, cx| {
+            for sign_in in held {
+                sign_in(app, None, cx);
+            }
+        });
+        grid.waits();
+        let written = std::fs::read_to_string(&path).ok();
+        #[cfg(unix)]
+        {
+            // So that it can be cleaned up.
+            use std::os::unix::fs::PermissionsExt;
+            let open = std::fs::Permissions::from_mode(0o755);
+            let folder = dir.path().join(format!("{masked} folder"));
+            std::fs::set_permissions(folder, open).unwrap();
+        }
+        if masked == "never" {
+            assert_eq!(written.as_deref(), Some("five"));
+            #[cfg(unix)]
+            assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
+        } else {
+            assert_eq!(written.as_deref(), Some("earlier"), "{masked}");
+            let text = crate::localization::text("shell.cells.masked_not_saved");
+            assert_eq!(grid.desk.tab.status(), text, "{masked}");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_change_is_saved_once_however_often_it_is_asked_for(cx: &mut TestAppContext) {
+    for way in WAYS {
+        let mut grid = Grid::open(&mut *cx);
+        grid.is_staged(way);
+        let answer = grid.begins_to_save();
+        grid.presses_save();
+        assert_eq!(grid.batches(), 0, "{way}");
+        let running = crate::localization::text("shell.staged_save.already_saving");
+        assert_eq!(grid.desk.tab.status(), running, "{way}");
+        grid.ends_the_save(answer, SaveEnd::NotSaved);
+        assert_eq!(grid.staged(), 1, "{way}: nothing was saved");
+
+        // Again, and twice before the sign-in is through.
+        grid.desk
+            .tab
+            .with(|app, _| app.late_sign_ins = Some(Vec::new()));
+        grid.presses_save();
+        grid.presses_save();
+        assert_eq!(grid.batches(), 0, "{way}");
+        let held = grid.desk.tab.with(|app, _| app.late_sign_ins.take());
+        grid.desk.tab.with(|app, cx| {
+            for sign_in in held.expect("held back") {
+                sign_in(app, None, cx);
+            }
+        });
+        grid.waits();
+        assert_eq!(grid.batches(), 1, "{way}");
+        assert_eq!(grid.staged(), 0, "{way}");
+    }
+}
+
+#[gpui::test]
+fn undo_brings_no_saved_change_back(cx: &mut TestAppContext) {
+    for way in WAYS {
+        let mut grid = Grid::open(&mut *cx);
+        grid.is_staged(way);
+        assert_eq!(grid.saves().len(), 1, "{way}");
+        for _ in 0..3 {
+            grid.undoes();
+        }
+        assert_eq!(grid.staged(), 0, "{way}");
+        grid.on_results(|results, cx| results.stage_redo(cx));
+        assert_eq!(grid.saves(), [], "{way}");
+    }
+}
+
+#[gpui::test]
+fn a_change_made_during_a_save_stays_staged(cx: &mut TestAppContext) {
+    for reads in [true, false] {
+        let mut grid = Grid::open(&mut *cx);
+        grid.is_staged("edit");
+        let answer = grid.begins_to_save();
+        grid.stages("insert", false);
+        assert_eq!(grid.staged(), 2, "{}", grid.desk.tab.status());
+        let entry = format!("execute {}", grid.sql());
+        let server = grid.desk.tab.server.clone();
+        let runs = || server.log().iter().filter(|sent| **sent == entry).count();
+        if reads {
+            grid.reads("t1");
+        }
+        let before = runs();
+        grid.ends_the_save(answer, SaveEnd::Saved);
+        // Those rows may have been read before the save was over.
+        assert_eq!(runs() - before, 1, "{reads}");
+        assert_eq!(grid.staged(), 1, "{reads}");
+        assert_eq!(grid.saves().len(), 1, "{reads}");
+        assert_eq!(grid.sent, [CellValue::I64(2)], "the new row alone");
+        assert_eq!(grid.staged(), 0);
+    }
+}
+
+/// After a save the rows are read again only by a text that changes nothing.
+#[gpui::test]
+fn a_text_that_changes_something_is_not_sent_again_after_a_save(cx: &mut TestAppContext) {
+    let hint = crate::localization::text("shell.rows.saved_refresh_hint");
+    for (sql, reads) in [
+        ("SELECT id, a FROM t1", true),
+        ("SELECT id, a FROM t1\nDELETE FROM log WHERE id = 1", false),
+        ("SELECT id, a INTO copy FROM t1", false),
+        ("INSERT INTO log VALUES (1); SELECT id, a FROM t1", false),
+    ] {
+        for way in ["staged", "row editor", "during the save"] {
+            let mut grid = Grid::open(&mut *cx);
+            if way != "during the save" {
+                grid.runs(sql, false);
+            }
+            let before = match way {
+                "row editor" => {
+                    let before = grid.times(sql);
+                    grid.saves_in_the_row_editor(SaveEnd::Saved);
+                    before
+                }
+                _ => {
+                    grid.is_staged("edit");
+                    let answer = grid.begins_to_save();
+                    if way == "during the save" {
+                        grid.runs(sql, false);
+                    }
+                    let before = grid.times(sql);
+                    grid.answers_the_save(answer, SaveEnd::Saved);
+                    before
+                }
+            };
+            grid.waits();
+            assert_eq!(grid.times(sql) - before, usize::from(reads), "{way}: {sql}");
+            if reads {
+                if way != "row editor" {
+                    let saved = crate::localization::text("shell.staged_save.saved_status");
+                    assert_eq!(grid.desk.tab.status(), saved, "{way}");
+                }
+                grid.answers(false);
+            } else {
+                assert_eq!(grid.desk.tab.status(), hint, "{way}: {sql}");
+            }
+        }
+    }
+}
+
+/// Nobody knows how the save in the row editor ended, and nothing is read
+/// again that would show it.
+#[gpui::test]
+fn a_row_that_may_be_saved_is_not_called_saved(cx: &mut TestAppContext) {
+    let mut grid = Grid::open(cx);
+    grid.runs("SELECT id, a INTO copy FROM t1", false);
+    for (end, level, key) in [
+        (
+            SaveEnd::Unknown,
+            StatusLevel::Warning,
+            "shell.staged_save.maybe_saved",
+        ),
+        (
+            SaveEnd::Saved,
+            StatusLevel::Success,
+            "shell.rows.saved_refresh_hint",
+        ),
+    ] {
+        grid.saves_in_the_row_editor(end);
+        let shown = grid
+            .desk
+            .tab
+            .with(|app, _| (app.status_message.to_string(), app.status_level));
+        assert_eq!(shown, (crate::localization::text(key), level));
+    }
+}
+
+/// A run that is still going when a save ends is neither stopped nor started
+/// again.
+#[gpui::test]
+fn a_run_that_is_going_is_left_alone_by_a_save(cx: &mut TestAppContext) {
+    let hint = crate::localization::text("shell.rows.saved_refresh_hint");
+    let update = "UPDATE t2 SET a = 'six' WHERE id = 5";
+    for sql in [update, "SELECT id, a FROM t1"] {
+        // It begins during the save, or while the reading after it signs in.
+        for signs_in in [false, true] {
+            let mut grid = Grid::open(&mut *cx);
+            grid.is_staged("edit");
+            let answer = grid.begins_to_save();
+            let before = grid.times(sql);
+            let server = grid.desk.tab.server.clone();
+            let stopped = server.stopped.lock().unwrap().len();
+            if signs_in {
+                grid.desk
+                    .tab
+                    .with(|app, _| app.late_sign_ins = Some(Vec::new()));
+                grid.answers_the_save(answer, SaveEnd::Saved);
+                let held = grid.desk.tab.with(|app, _| app.late_sign_ins.take());
+                let read_again = held.expect("held back").pop().expect("it signs in");
+                grid.starts(sql);
+                grid.desk.tab.with(|app, cx| read_again(app, None, cx));
+            } else {
+                grid.starts(sql);
+                grid.answers_the_save(answer, SaveEnd::Saved);
+            }
+            grid.waits();
+            assert_eq!(grid.desk.tab.status(), hint, "{sql} {signs_in}");
+            assert!(grid.desk.tab.with(|app, _| app.tabs[0].query_running()));
+            grid.answers(false);
+            assert_eq!(grid.times(sql) - before, 1, "{sql} {signs_in}");
+            let stopped_now = server.stopped.lock().unwrap().len();
+            assert_eq!(stopped_now, stopped, "{sql} {signs_in}");
+            assert_eq!(grid.staged(), 0, "{sql} {signs_in}");
+        }
+    }
+}
+
+/// Nobody knows whether the changes were saved, so nothing is sent again before
+/// the person has said so.
+#[gpui::test]
+fn what_may_be_saved_is_sent_again_only_after_a_question(cx: &mut TestAppContext) {
+    let asks = |grid: &mut Grid| {
+        grid.desk.tab.with(|app, _| {
+            let question = app.pending.staged_save.as_ref();
+            question.map(|question| question.maybe_saved.is_some())
+        })
+    };
+    for way in WAYS {
+        let mut grid = Grid::open(&mut *cx);
+        grid.is_staged(way);
+        let answer = grid.begins_to_save();
+        grid.ends_the_save(answer, SaveEnd::Unknown);
+        let status = grid.desk.tab.status();
+        assert!(status.contains("Check the data"), "{way}: {status}");
+        assert_eq!(grid.staged(), 1, "{way}");
+        // The question does not depend on the text in the status bar.
+        let other = "Something else".to_string();
+        grid.desk
+            .tab
+            .with(|app, _| app.set_status(StatusLevel::Info, other));
+        for _ in 0..2 {
+            grid.presses_save();
+            assert_eq!(asks(&mut grid), Some(true), "{way}");
+            assert_eq!(grid.batches(), 0, "{way}");
+            grid.desk.tab.with(|app, cx| app.cancel_staged_save(cx));
+            grid.waits();
+            assert_eq!(grid.batches(), 0, "{way}");
+            assert_eq!(grid.staged(), 1, "{way}");
+        }
+        // Discarded is over, brought back it is not.
+        grid.discards();
+        grid.undoes();
+        grid.presses_save();
+        assert_eq!(asks(&mut grid), Some(true), "{way}");
+        grid.desk.tab.with(|app, cx| app.confirm_staged_save(cx));
+        grid.waits();
+        assert_eq!(grid.batches(), 1, "{way}");
+        assert_eq!(grid.staged(), 0, "{way}");
+        // The rows are read again after it.
+        if grid.desk.tab.with(|app, _| app.tabs[0].can_cancel()) {
+            grid.answers(false);
+        }
+        grid.is_staged(way);
+        assert_eq!(grid.saves().len(), 1, "{way}: no question any more");
+    }
+}
+
+/// The second save was asked for before anybody knew how the first one ends.
+#[gpui::test]
+fn a_save_that_waited_does_not_repeat_one_without_an_answer(cx: &mut TestAppContext) {
+    let mut grid = Grid::open(cx);
+    grid.is_staged("insert");
+    let (answer, held) = tokio::sync::oneshot::channel();
+    *grid.rows.2.lock().unwrap() = Some(held);
+    grid.desk
+        .tab
+        .with(|app, _| app.late_sign_ins = Some(Vec::new()));
+    grid.presses_save();
+    grid.presses_save();
+    let held = grid.desk.tab.with(|app, _| app.late_sign_ins.take());
+    let mut sign_ins = held.expect("held back").into_iter();
+    let (first, second) = (sign_ins.next().unwrap(), sign_ins.next().unwrap());
+    grid.desk.tab.with(|app, cx| first(app, None, cx));
+    grid.waits();
+    assert_eq!(grid.batches(), 1);
+    grid.ends_the_save(answer, SaveEnd::Unknown);
+    grid.desk.tab.with(|app, cx| second(app, None, cx));
+    grid.waits();
+    assert_eq!(grid.batches(), 0);
+    let maybe = crate::localization::text("shell.staged_save.maybe_saved");
+    assert_eq!(grid.desk.tab.status(), maybe);
+    assert_eq!(grid.staged(), 1);
+}
+
+/// Each answer to the question is about the save before it.
+#[gpui::test]
+fn two_confirmed_saves_do_not_both_repeat_one_without_an_answer(cx: &mut TestAppContext) {
+    let mut grid = Grid::open(cx);
+    grid.is_staged("insert");
+    let answer = grid.begins_to_save();
+    grid.ends_the_save(answer, SaveEnd::Unknown);
+    let (answer, held) = tokio::sync::oneshot::channel();
+    *grid.rows.2.lock().unwrap() = Some(held);
+    grid.desk
+        .tab
+        .with(|app, _| app.late_sign_ins = Some(Vec::new()));
+    for _ in 0..2 {
+        grid.presses_save();
+        grid.desk.tab.with(|app, cx| app.confirm_staged_save(cx));
+        grid.waits();
+    }
+    let held = grid.desk.tab.with(|app, _| app.late_sign_ins.take());
+    let mut sign_ins = held.expect("held back").into_iter();
+    let (first, second) = (sign_ins.next().unwrap(), sign_ins.next().unwrap());
+    grid.desk.tab.with(|app, cx| first(app, None, cx));
+    grid.waits();
+    assert_eq!(grid.batches(), 1);
+    grid.ends_the_save(answer, SaveEnd::Unknown);
+    grid.desk.tab.with(|app, cx| second(app, None, cx));
+    grid.waits();
+    assert_eq!(grid.batches(), 0);
+    assert_eq!(grid.staged(), 1);
+}
+
+/// The question showed other changes than the ones staged by now.
+#[gpui::test]
+fn a_save_is_of_the_changes_that_were_confirmed(cx: &mut TestAppContext) {
+    let mut grid = Grid::open(cx);
+    let mut asks = grid.desk.tab.profile.clone();
+    asks.confirm_data_changes = true;
+    ConnectionStore::global().change_in_memory(asks.id.0, Some(asks.clone()));
+    grid.is_staged("edit");
+    assert_eq!(grid.saves(), [], "it asks first");
+    grid.stages("insert", false);
+    grid.desk.tab.with(|app, cx| app.confirm_staged_save(cx));
+    grid.waits();
+    assert_eq!(grid.batches(), 0);
+    let changed = crate::localization::text("shell.staged_save.changed_since");
+    assert_eq!(grid.desk.tab.status(), changed);
+    assert_eq!(grid.staged(), 2);
 }
 
 /// Undo brings the edits back together with where they belong.
@@ -626,6 +1087,52 @@ fn rows_read_before_a_use_are_not_added(cx: &mut TestAppContext) {
         if before {
             assert_eq!(grid.saves(), [(shop, "t1".into())]);
             assert_eq!(grid.sent, [CellValue::I64(1)]);
+        }
+    }
+}
+
+/// The session of the tab finds another table under `t1` than the one that
+/// edits, whether the command ran by itself or in a transaction that was
+/// committed since.
+#[gpui::test]
+fn rows_read_under_other_names_are_not_added(cx: &mut TestAppContext) {
+    use crate::tabs::TransactionMode::{Auto, Manual};
+    use sqlly_core::DatabaseType::{MySql, Postgres, SqlServer};
+    let reason = crate::localization::text("shell.execute.rows_of_session_names");
+    for (engine, command) in [
+        (Postgres, "SET search_path TO other"),
+        (Postgres, "CREATE TEMP TABLE t1 (id int, a text)"),
+        (MySql, "CREATE TEMPORARY TABLE t1 (id int, a text)"),
+        (SqlServer, "EXECUTE AS USER = 'clerk'"),
+    ] {
+        for mode in [Auto, Manual] {
+            let mut grid = Grid::open(&mut *cx);
+            let mut place = grid.desk.tab.profile.clone();
+            place.id = sqlly_core::ConnectionId::new();
+            place.database_type = engine;
+            ConnectionStore::global().change_in_memory(place.id.0, Some(place.clone()));
+            grid.goes_to(&place);
+            grid.desk
+                .tab
+                .with(|app, _| app.tabs[0].transaction_mode = mode);
+            grid.runs(command, false);
+            if mode == Manual {
+                grid.desk.tab.with(|app, cx| {
+                    app.end_manual_transaction(0, TransactionEnd::Commit, None, cx);
+                });
+                let ended = grid.desk.tab.until(|app| app.tabs[0].manual_tx.is_none());
+                assert!(ended, "{command}: {}", grid.desk.tab.status());
+                grid.desk
+                    .tab
+                    .with(|app, _| app.tabs[0].transaction_mode = Auto);
+            }
+            grid.reads("t1");
+            for way in WAYS {
+                grid.stages(way, false);
+                let status = grid.desk.tab.status();
+                assert_eq!(grid.staged(), 0, "{command}, {way}: {status}");
+                assert!(status.contains(&reason), "{command}, {way}: {status}");
+            }
         }
     }
 }
@@ -973,4 +1480,79 @@ fn without_database(grid: &mut Grid) -> ConnectionProfile {
     grid.goes_to(&plain);
     grid.reads("t1");
     plain
+}
+
+/// Showing rows of another database says nothing; every way of changing them,
+/// and the script that would, is refused with the reason.
+#[gpui::test]
+fn rows_of_another_database_are_shown_but_not_edited(cx: &mut TestAppContext) {
+    let mut grid = Grid::open(cx);
+    grid.reads("sales.dbo.t1");
+    grid.waits();
+    let said = grid
+        .desk
+        .tab
+        .with(|app, cx| app.tabs[0].results.read(cx).said().concat());
+    let shown = format!("{} {said}", grid.desk.tab.status());
+    assert!(!shown.contains(FROM_ELSEWHERE), "{shown}");
+
+    for way in ["edit", "delete", "paste"] {
+        grid.stages(way, false);
+        let status = grid.desk.tab.status();
+        assert!(status.contains(FROM_ELSEWHERE), "{way}: {status}");
+        assert_eq!(grid.staged(), 0, "{way}");
+    }
+    let said = grid.uses("Replace All");
+    assert!(said.contains(FROM_ELSEWHERE), "{said}");
+    assert_eq!(grid.staged(), 0);
+    let sql = grid.sql();
+    for script in [true, false] {
+        let sql = sql.clone();
+        grid.desk.tab.with(|app, cx| {
+            app.status_message.clear();
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+            if script {
+                app.copy_sql_update(0, columns(), vec![], vec![row()], row(), sql, cx);
+            } else {
+                let results = app.tabs[0].results.clone();
+                app.open_batch_insert_dialog(results, 0, columns(), row(), sql, cx);
+            }
+        });
+        grid.waits();
+        let status = grid.desk.tab.status();
+        assert!(status.contains(FROM_ELSEWHERE), "script {script}: {status}");
+        let (copied, dialog) = grid.desk.tab.with(|app, cx| {
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            (copied, app.overlays.batch_insert_dialog.is_some())
+        });
+        assert_eq!(copied.as_deref(), Some("before"));
+        assert!(!dialog);
+    }
+    for intent in [
+        RowEditorIntent::Edit,
+        RowEditorIntent::Insert,
+        RowEditorIntent::Duplicate,
+        RowEditorIntent::DuplicateWithoutKey,
+    ] {
+        let sql = sql.clone();
+        grid.desk.tab.with(|app, cx| {
+            let results = app.tabs[0].results.clone();
+            let of = (results.clone(), results.read(cx).run_generation());
+            let mode = RowEditorMode::Commit;
+            app.open_row_editor_dialog(of, 0, columns(), row(), sql, intent, mode, cx);
+        });
+        grid.waits();
+        grid.desk.tab.with(|app, cx| {
+            let (dialog, ..) = app.overlays.row_editor.clone().expect("it says why");
+            let refused = dialog.read(cx).refused_for_test().map(str::to_string);
+            assert_eq!(refused.as_deref(), Some(FROM_ELSEWHERE), "{intent:?}");
+            dialog.update(cx, |_, cx| {
+                cx.emit(RowEditorEvent::Dismissed {
+                    saved: SaveEnd::NotSaved,
+                });
+            });
+        });
+        grid.waits();
+    }
+    assert_eq!(grid.batches(), 0);
 }

@@ -18,13 +18,56 @@ mod actual_plan;
 mod agent_claim;
 mod agent_tabs;
 mod agent_write;
+mod held_shortcut;
 mod late_sign_in;
 mod notebook;
 mod own_connection;
 mod panel_tools;
+mod production_unlock;
 mod row_saves;
 mod saved_plan_options;
 mod staged_edits;
+
+/// A statement that waits for its answer, and since when.
+struct Running {
+    since: Instant,
+    events: tokio::sync::mpsc::Sender<QueryEvent>,
+}
+
+impl Running {
+    /// The app gives up on some of its own reads after five seconds, which a
+    /// slow machine can need for a test. Anything else must still be waiting.
+    #[track_caller]
+    fn tell(&self, event: QueryEvent) {
+        use tokio::sync::mpsc::error::TrySendError;
+        match self.events.try_send(event) {
+            Err(TrySendError::Closed(_)) if self.since.elapsed() > Duration::from_secs(4) => {}
+            sent => sent.expect("room"),
+        }
+    }
+}
+
+#[test]
+fn an_answer_only_misses_a_statement_the_app_gave_up_on() {
+    let (events, app) = tokio::sync::mpsc::channel(1);
+    let now = Instant::now();
+    let mut statement = Running { since: now, events };
+    drop(app);
+    let tell = |statement: &Running| {
+        let answer = QueryEvent::Completed { elapsed_ms: 1 };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| statement.tell(answer))).is_ok()
+    };
+    assert!(!tell(&statement), "a run that is lost must be noticed");
+    statement.since = now.checked_sub(Duration::from_secs(5)).unwrap();
+    assert!(tell(&statement));
+}
+
+/// Lets the thread of a test use the runtime, as on the main thread of the
+/// app: until the end, because the last tasks run after the test's own values
+/// are gone.
+fn enter_runtime() {
+    std::mem::forget(Box::leak(Box::new(crate::tokio_handle())).enter());
+}
 
 /// The transactions of a pretend server, by database and tab.
 #[derive(Default)]
@@ -40,7 +83,7 @@ struct Server {
     refuses_to_begin: Mutex<Option<String>>,
     /// Statements are taken and run until [`Server::finish`].
     takes_statements: std::sync::atomic::AtomicBool,
-    running: Mutex<Vec<tokio::sync::mpsc::Sender<QueryEvent>>>,
+    running: Mutex<Vec<Running>>,
     /// [`Server::finish`] came before the statement it is meant for.
     finish_next: std::sync::atomic::AtomicBool,
     /// What is known about a statement that failed.
@@ -92,9 +135,8 @@ impl Server {
         self.count(|statements| ManualTxState::Open {
             statements: statements + 1,
         });
-        for tx in running.drain(..) {
-            tx.try_send(QueryEvent::Completed { elapsed_ms: 1 })
-                .expect("room");
+        for statement in running.drain(..) {
+            statement.tell(QueryEvent::Completed { elapsed_ms: 1 });
         }
     }
 
@@ -106,11 +148,10 @@ impl Server {
     fn fail_as(&self, failure: Option<sqlly_services::RunFailure>, message: &str) {
         *self.failure.lock().unwrap() = failure;
         self.count(|statements| ManualTxState::Open { statements });
-        for tx in self.running.lock().unwrap().drain(..) {
-            tx.try_send(QueryEvent::Error {
+        for statement in self.running.lock().unwrap().drain(..) {
+            statement.tell(QueryEvent::Error {
                 message: message.into(),
-            })
-            .expect("room");
+            });
         }
     }
 
@@ -180,7 +221,10 @@ impl QueryExecutor for Server {
         {
             // Whoever sees the log entry can finish the statement.
             let mut running = self.running.lock().unwrap();
-            running.push(tx);
+            running.push(Running {
+                since: Instant::now(),
+                events: tx,
+            });
             self.count(|statements| ManualTxState::Busy { statements });
             self.log.lock().unwrap().push(entry);
         }
@@ -295,11 +339,21 @@ impl<'a> Tab<'a> {
             app.update(cx, |this, cx| {
                 let mut services = sqlly_services::remote::unavailable_services("test");
                 services.queries = server.clone();
+                // The explorer too: an answer from the network, however late,
+                // would replace what the status bar says.
+                let explorer = services.clone();
                 this.service_router = crate::service_router::ServiceRouter::new(services);
+                let router = this.service_router.clone();
+                this.sidebar.update(cx, |sidebar, cx| {
+                    sidebar.set_services(explorer, cx);
+                    sidebar.set_router(router, cx);
+                });
                 if this.tabs.is_empty() {
                     this.new_tab(cx, None);
                 }
                 this.active_profile = Some(profile.clone());
+                this.ai_panel
+                    .update(cx, |p, cx| p.set_profile(Some(profile.clone()), cx));
                 this.tabs[0].transaction_mode = crate::tabs::TransactionMode::Manual;
             })
         });

@@ -46,6 +46,11 @@ fn empty(columns: &str) -> String {
     format!("datatable({columns})[]")
 }
 
+/// A database's state for the explorer: `ONLINE`, or the access mode when it
+/// is not plain read and write (`ReadOnlyFollowing` for a follower). A
+/// cluster that does not report the mode says nothing against the database.
+const DATABASE_STATE: &str = "case(tostring(column_ifexists('DatabaseAccessMode', '')) in ('', 'ReadWrite'), 'ONLINE', tostring(column_ifexists('DatabaseAccessMode', '')))";
+
 /// `.show database … schema` reports .NET type names; the explorer and
 /// IntelliSense want the KQL ones.
 const CLR_TO_KQL: &str = "case(ColumnType == 'System.String', 'string', ColumnType == 'System.Int64', 'long', ColumnType == 'System.Int32', 'int', ColumnType == 'System.Double', 'real', ColumnType == 'System.DateTime', 'datetime', ColumnType == 'System.TimeSpan', 'timespan', ColumnType == 'System.Guid', 'guid', ColumnType == 'System.Object', 'dynamic', ColumnType in ('System.Boolean', 'System.SByte'), 'bool', ColumnType == 'System.Data.SqlTypes.SqlDecimal', 'decimal', ColumnType)";
@@ -53,11 +58,11 @@ const CLR_TO_KQL: &str = "case(ColumnType == 'System.String', 'string', ColumnTy
 pub(crate) fn kusto_sql(query: &MetadataQuery) -> String {
     let db = KUSTO_CURRENT_DATABASE_PLACEHOLDER;
     match query {
-        MetadataQuery::ServerCapability => "print product_version = '', edition = 'Azure Data Explorer', engine_edition = long(null), product_level = '', product_update_level = '', machine_name = current_cluster_endpoint(), integrated_security_only = 0".to_string(),
+        MetadataQuery::ServerCapability => "print product_version = '', edition = 'Azure Data Explorer', engine_edition = long(null), product_level = '', product_update_level = '', machine_name = current_cluster_endpoint(), integrated_security_only = long(null)".to_string(),
         MetadataQuery::ServerPermissions => ".show principal roles | project permission_name = Role, state_desc = 'GRANT', class_desc = Scope".to_string(),
         MetadataQuery::ServerConfiguration => empty("name:string, value:string, source:string, is_dynamic:long"),
         MetadataQuery::ServerStatus => empty("name:string, value:string, source:string"),
-        MetadataQuery::Databases => ".show databases | project name = DatabaseName, state_desc = 'ONLINE', compatibility_level = long(null) | order by name asc".to_string(),
+        MetadataQuery::Databases => format!(".show databases | project name = DatabaseName, state_desc = {DATABASE_STATE}, compatibility_level = long(null) | order by name asc"),
         MetadataQuery::Schemas => "print name = current_database()".to_string(),
         MetadataQuery::SchemaObjectCounts => ".show tables | summarize object_count = count() | project name = current_database(), object_count".to_string(),
         MetadataQuery::Tables { .. } => ".show tables | project schema_name = DatabaseName, name = TableName, create_date = datetime(null), modify_date = datetime(null) | order by name asc".to_string(),
@@ -65,7 +70,8 @@ pub(crate) fn kusto_sql(query: &MetadataQuery) -> String {
         // listed with the programmable objects.
         MetadataQuery::Views { .. } => empty("schema_name:string, name:string, create_date:datetime, modify_date:datetime"),
         MetadataQuery::ProgrammableObjects { .. } => ".show functions | project schema_name = current_database(), name = Name, type = 'FN', create_date = datetime(null), modify_date = datetime(null) | order by name asc".to_string(),
-        MetadataQuery::ObjectInventory { .. } => ".show tables details | project kind = 'TABLE', schema_name = DatabaseName, name = TableName, row_estimate = TotalRowCount, size_kb = tolong(TotalExtentSize / 1024), create_date = MinExtentsCreationTime, modify_date = MaxExtentsCreationTime, comment = DocString | order by name asc".to_string(),
+        // The service refuses `kind` as a name unless it is in brackets.
+        MetadataQuery::ObjectInventory { .. } => ".show tables details | project ['kind'] = 'TABLE', schema_name = DatabaseName, name = TableName, row_estimate = TotalRowCount, size_kb = tolong(TotalExtentSize / 1024), create_date = MinExtentsCreationTime, modify_date = iff(TotalExtents == 0, datetime(null), MaxExtentsCreationTime), comment = DocString | order by name asc".to_string(),
         MetadataQuery::ObjectComments { table, search, .. } => {
             let mut filter = String::from(" | where isnotempty(DocString)");
             if let Some(table) = table {
@@ -85,9 +91,10 @@ pub(crate) fn kusto_sql(query: &MetadataQuery) -> String {
         ),
         MetadataQuery::AllForeignKeys => empty("constraint_name:string, from_schema:string, from_table:string, from_column:string, to_schema:string, to_table:string, to_column:string"),
         MetadataQuery::AllPrimaryKeys => empty("schema_name:string, table_name:string, column_name:string, key_ordinal:long"),
-        // `.show function F` reports the parameter list as `(a:string, b:long = 5)`.
+        // The parameters as JSON: in the plain listing a default value or a
+        // tabular parameter holds commas and colons of its own.
         MetadataQuery::ProcedureParameters { object, .. } => format!(
-            ".show function {} | project p = split(trim(@'[()]', Parameters), ',') | mv-expand p to typeof(string) | where isnotempty(trim(' ', p)) | extend name = trim(' ', tostring(split(p, ':')[0])), rest = trim(' ', substring(p, indexof(p, ':') + 1)) | project name, type_name = trim(' ', tostring(split(rest, '=')[0])), max_length = -1, num_precision = 0, num_scale = 0, is_output = 0, has_default_value = iff(rest contains '=', 1, 0)",
+            ".show function {} schema as json | mv-expand p = todynamic(Schema).InputParameters | where isnotnull(p) | project name = tostring(p.Name), type_name = iff(isnull(p.Columns), tostring(p.CslType), 'table'), max_length = -1, num_precision = 0, num_scale = 0, is_output = 0, has_default_value = iff(isnotempty(tostring(p.CslDefaultValue)), 1, 0)",
             kql_name(object)
         ),
         MetadataQuery::Indexes { .. } => empty("name:string, type_desc:string, is_unique:long, is_primary_key:long, filter_definition:string, fill_factor:long"),
@@ -103,7 +110,8 @@ pub(crate) fn kusto_sql(query: &MetadataQuery) -> String {
         MetadataQuery::Synonyms { .. } => empty("schema_name:string, name:string, base_object_name:string"),
         MetadataQuery::Extensions => empty("name:string, version:string, schema_name:string, description:string"),
         MetadataQuery::AvailableExtensions => empty("name:string, version:string, description:string, installed:long"),
-        MetadataQuery::Events { .. } => empty("schema_name:string, name:string, status:string, event_type:string, interval_or_at:string, definition:string"),
+        // Continuous exports: queries the service runs on a schedule.
+        MetadataQuery::Events { .. } => ".show continuous-exports | project schema_name = current_database(), name = Name, status = iff(tobool(IsDisabled), 'DISABLED', 'ENABLED'), event_type = ExternalTableName, interval_or_at = tostring(IntervalBetweenRuns), definition = Query | order by name asc".to_string(),
         MetadataQuery::MaterializedViews { .. } => ".show materialized-views | project schema_name = current_database(), name = Name, is_populated = iff(IsHealthy, 1, 0) | order by name asc".to_string(),
         MetadataQuery::Packages { .. } => empty("schema_name:string, name:string, create_date:datetime, modify_date:datetime"),
         MetadataQuery::PackageDefinition { .. } => empty("definition:string"),
@@ -115,11 +123,11 @@ pub(crate) fn kusto_sql(query: &MetadataQuery) -> String {
         MetadataQuery::TriggerDefinition { .. } => empty("definition:string"),
         MetadataQuery::ConstraintDefinition { .. } => empty("definition:string"),
         MetadataQuery::TableGeneral { table, .. } => format!(
-            ".show table {} details | project schema_name = DatabaseName, name = TableName, create_date = MinExtentsCreationTime, modify_date = MaxExtentsCreationTime, row_count = TotalRowCount",
+            ".show table {} details | project schema_name = DatabaseName, name = TableName, create_date = MinExtentsCreationTime, modify_date = iff(TotalExtents == 0, datetime(null), MaxExtentsCreationTime), row_count = TotalRowCount",
             kql_name(table)
         ),
         MetadataQuery::DatabaseGeneral { database } => format!(
-            ".show databases | where DatabaseName == {} | project name = DatabaseName, state_desc = 'ONLINE', collation_name = '', recovery_model = '', compatibility_level = long(null), create_date = datetime(null), size_mb = real(null), owner = ''",
+            ".show databases | where DatabaseName == {} | project name = DatabaseName, state_desc = {DATABASE_STATE}, collation_name = '', recovery_model = '', compatibility_level = long(null), create_date = datetime(null), size_mb = real(null), owner = ''",
             kql_string(database)
         ),
         MetadataQuery::DatabaseFiles { .. } => empty("logical_name:string, type_desc:string, physical_name:string, size_mb:real, max_size_mb:real, growth:string"),
@@ -143,10 +151,10 @@ pub(crate) fn kusto_sql(query: &MetadataQuery) -> String {
         MetadataQuery::TableIndexColumns { .. } => empty("index_name:string, column_name:string, ordinal:long, is_included:long, is_descending:long"),
         MetadataQuery::Statistics { .. } | MetadataQuery::StatisticGeneral { .. } => empty("name:string, auto_created:long, user_created:long, no_recompute:long, updated_at:datetime"),
         MetadataQuery::StatisticColumns { .. } => empty("name:string"),
-        // A function's script, else a table's `.create table` text from its
-        // CSL schema.
+        // The object's own line of the database script. The match is tied to
+        // the start of the line, since a view's line also names its table.
         MetadataQuery::ObjectDefinition { object, .. } => format!(
-            r".show database {db} schema as csl script | where DatabaseSchemaScript has {o} and (DatabaseSchemaScript startswith '.create-or-alter function' or DatabaseSchemaScript startswith '.create table' or DatabaseSchemaScript startswith '.create-merge table' or DatabaseSchemaScript startswith '.create materialized-view') | where DatabaseSchemaScript matches regex strcat(@'(function|table|materialized-view)( with *\([^)]*\))? +(\[\x27)?', {re}, @'(\x27\])?[ (]') | take 1 | project definition = DatabaseSchemaScript",
+            r#".show database {db} schema as csl script | where DatabaseSchemaScript has {o} and DatabaseSchemaScript matches regex strcat(@'^\.create(-or-alter|-merge)? (function|table|materialized-view)( with *\(("([^"\\]|\\.)*"|[^)"])*\))? +(', {re}, @'|\[\x27', {re}, @'\x27\])[ (]') | take 1 | project definition = DatabaseSchemaScript"#,
             o = kql_string(object),
             re = kql_string(&regex_escape(object))
         ),
@@ -205,6 +213,62 @@ mod tests {
         assert!(all.contains(KUSTO_CURRENT_DATABASE_PLACEHOLDER));
     }
 
+    /// A follower is labelled by its access mode; the mode is read so that a
+    /// cluster without the column still lists its databases as online.
+    #[test]
+    fn names_the_service_reserves_stand_in_brackets() {
+        let sql = kusto_sql(&MetadataQuery::ObjectInventory { schema: None });
+        assert!(sql.contains("| project ['kind'] = 'TABLE', "), "{sql}");
+    }
+
+    #[test]
+    fn database_state_is_the_access_mode_unless_plain() {
+        for query in [
+            MetadataQuery::Databases,
+            MetadataQuery::DatabaseGeneral {
+                database: "d".into(),
+            },
+        ] {
+            let text = kusto_sql(&query);
+            assert!(
+                text.contains("column_ifexists('DatabaseAccessMode', '')"),
+                "{text}"
+            );
+            assert!(text.contains("in ('', 'ReadWrite'), 'ONLINE'"), "{text}");
+        }
+    }
+
+    /// The service gives year 1 as the newest extent of an empty table.
+    #[test]
+    fn an_empty_table_has_no_modified_date() {
+        let text = kusto_sql(&MetadataQuery::TableGeneral {
+            schema: "d".into(),
+            table: "T".into(),
+        });
+        assert!(
+            text.contains("modify_date = iff(TotalExtents == 0, datetime(null)"),
+            "{text}"
+        );
+    }
+
+    /// The service writes a view as `.create-or-alter materialized-view  V on
+    /// table T { … }`, and options with brackets inside quoted text.
+    #[test]
+    fn definitions_are_matched_from_the_start_of_the_line() {
+        let text = kusto_sql(&MetadataQuery::ObjectDefinition {
+            schema: "d".into(),
+            object: "a.b".into(),
+        });
+        assert!(
+            text.contains(r"@'^\.create(-or-alter|-merge)? (function|table|materialized-view)"),
+            "{text}"
+        );
+        assert!(
+            text.contains(r"'a\\.b', @'|\[\x27', 'a\\.b', @'\x27\])[ (]'"),
+            "{text}"
+        );
+    }
+
     /// No catalog query reads table data: each is a `.show` command, a
     /// `getschema`, a `print` or an empty `datatable`.
     #[test]
@@ -217,6 +281,7 @@ mod tests {
             MetadataQuery::Views { schema: None },
             MetadataQuery::ProgrammableObjects { schema: None },
             MetadataQuery::ObjectInventory { schema: None },
+            MetadataQuery::Events { schema: None },
             MetadataQuery::AllColumns,
             MetadataQuery::AllForeignKeys,
             MetadataQuery::ServerCapability,

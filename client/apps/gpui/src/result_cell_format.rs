@@ -166,12 +166,15 @@ pub fn type_family(db: Option<DatabaseType>, data_type: &str) -> Option<TypeFami
 /// a caller that needs the key for its own fallback too.
 pub fn type_family_of_key(db: Option<DatabaseType>, key: &str) -> Option<TypeFamily> {
     let sql_server = db.is_some_and(|db| db.family() == sqlly_lang::sqlmodel::Dialect::SqlServer);
+    // Text in Oracle, a 64-bit whole number in KQL and Spark.
+    let long_is_number = db.is_some_and(|db| db.is_kql() || db == DatabaseType::Databricks);
     let lookup = |name: &str| -> Option<TypeFamily> {
         if name.is_empty() {
             return None;
         }
         Some(match name {
             "bit" | "bool" | "boolean" | "bitn" => TypeFamily::Bool,
+            "long" if long_is_number => TypeFamily::Integer,
             // SQL Server / PostgreSQL / MySQL / SQLite / DuckDB / ClickHouse /
             // Oracle integer spellings, including the driver-native names the
             // PostgreSQL (`int4`) and DuckDB (`ubigint`) drivers report.
@@ -1722,6 +1725,18 @@ mod tests {
             ResultKind::Text
         );
         assert_eq!(infer_result_kind_from_column(None), ResultKind::Text);
+    }
+
+    #[test]
+    fn long_is_a_number_in_kusto_and_text_in_oracle() {
+        let kind = |db| infer_result_kind_for(Some(db), Some(&col("c", "long")));
+        assert_eq!(kind(DatabaseType::Kusto), ResultKind::Integer);
+        assert_eq!(kind(DatabaseType::Databricks), ResultKind::Integer);
+        assert_eq!(kind(DatabaseType::Oracle), ResultKind::Text);
+        assert_eq!(
+            infer_result_kind_from_column(Some(&col("c", "long"))),
+            ResultKind::Text
+        );
     }
 
     #[test]

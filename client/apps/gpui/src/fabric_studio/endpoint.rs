@@ -196,7 +196,8 @@ pub fn new_endpoint_profile(
     p.port = spec.port;
     p.encrypt = true;
     p.trust_server_certificate = false;
-    p.block_all_but_select = false;
+    // Per item, not per host: a snapshot shares its warehouse's host.
+    p.block_all_but_select = spec.read_only;
     p.environment = connection_environment(spec.environment);
     p.entra_account = Some(account.clone());
     p.provenance = ConnectionProvenance::Manual;
@@ -287,7 +288,10 @@ impl FabricStudioView {
 
     /// The Kusto connection for `key` once its query URI is known (live mode
     /// only, like [`Self::endpoint_connection`]).
-    fn kusto_endpoint_connection(&self, key: &ResourceKey) -> Option<EndpointConnection> {
+    pub(super) fn kusto_endpoint_connection(
+        &self,
+        key: &ResourceKey,
+    ) -> Option<EndpointConnection> {
         if !matches!(self.state.mode, Mode::Live { .. }) {
             return None;
         }
@@ -722,9 +726,56 @@ pub(super) fn failure_text(f: &Failure, kind: EndpointKind) -> String {
     }
 }
 
+/// The connection a section's read uses: the saved one for this endpoint and
+/// account, with its tunnel, or a new one that is not saved.
+pub fn panel_query_profile(
+    saved: &[ConnectionProfile],
+    conn: &EndpointConnection,
+) -> ConnectionProfile {
+    let account = &conn.account.account_id;
+    // An eventhouse's spec carries its query URI as the host.
+    if conn.spec.host.starts_with("https://") {
+        matching_kusto_profile(saved, &conn.spec, account)
+            .unwrap_or_else(|| new_kusto_endpoint_profile(&conn.spec, &conn.account))
+    } else {
+        matching_profile(saved, &conn.spec, account)
+            .unwrap_or_else(|| new_endpoint_profile(&conn.spec, &conn.account))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A saved connection with a tunnel that cannot be found is refused, not
+    /// opened directly.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn a_panel_query_never_goes_around_the_saved_tunnel() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut spec = spec();
+        spec.host = "127.0.0.1".into();
+        spec.port = listener.local_addr().unwrap().port();
+        let conn = EndpointConnection {
+            spec,
+            account: account("acct-1"),
+        };
+        let mut saved = new_endpoint_profile(&conn.spec, &conn.account);
+        saved.tunnel_profile = Some(uuid::Uuid::new_v4());
+
+        let profile = panel_query_profile(std::slice::from_ref(&saved), &conn);
+        assert_eq!(profile.id, saved.id);
+        assert_eq!(profile.tunnel_profile, saved.tunnel_profile);
+
+        let services = sqlly_services::Services::new();
+        let outcome =
+            crate::tool_dialog::execute_collect_with_cap(&services, &profile, "SELECT 1", 10).await;
+        let error = outcome.error.expect("the query is refused");
+        assert!(error.contains("saved tunnel"), "{error}");
+        let dialed =
+            tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept()).await;
+        assert!(dialed.is_err(), "the server was dialed without the tunnel");
+    }
 
     fn spec() -> EndpointConnectionSpec {
         EndpointConnectionSpec {
@@ -733,6 +784,7 @@ mod tests {
             port: 1433,
             database: "SalesWarehouse".into(),
             environment: Some(Environment::Prod),
+            read_only: false,
         }
     }
 

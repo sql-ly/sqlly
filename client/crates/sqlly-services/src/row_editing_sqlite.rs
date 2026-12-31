@@ -20,6 +20,7 @@
 use async_trait::async_trait;
 use sqlly_core::{CellValue, DatabaseType, MaterializedResultSet, SqlParam, StudioResult};
 
+use crate::row_editing::one_row::Behind;
 use crate::row_editing::{
     DescribeColumn, ForeignKeySpec, IncomingForeignKey, LoadedTable, RowEditColumn, TableTarget,
     fill_enum_values_from_checks,
@@ -211,8 +212,31 @@ impl RowEditEngine for SqliteEngine<'_> {
                 source_schema: origin.database,
                 source_table: origin.table,
                 source_column: origin.column,
+                ..DescribeColumn::default()
             })
             .collect()))
+    }
+
+    /// SQLite names the table behind a view.
+    async fn behind(&mut self, name: &[String]) -> StudioResult<Behind> {
+        let [schema @ .., view] = name else {
+            return Ok(Behind::Rows);
+        };
+        let schema = schema.last().map_or("main", String::as_str);
+        let set = self
+            .run_query(
+                &format!(
+                    "SELECT sql FROM \"{}\".sqlite_master \
+                     WHERE type = 'view' AND lower(name) = lower(?1)",
+                    schema.replace('"', "\"\"")
+                ),
+                &[SqlParam::String(view.clone())],
+            )
+            .await?;
+        Ok(match set.rows.first() {
+            Some(row) => cell_str(row.first()).map_or(Behind::Hidden, Behind::Text),
+            None => Behind::Rows,
+        })
     }
 
     async fn load_table(
@@ -558,6 +582,58 @@ mod tests {
     const PERSON_SCHEMA: &str = "CREATE TABLE person (\
          id INTEGER PRIMARY KEY, name TEXT NOT NULL, age INT, note TEXT);\
          INSERT INTO person (name, age) VALUES ('Ada', 36), ('Grace', 45);";
+
+    /// The key of one row with the values of another must not be edited.
+    #[tokio::test]
+    async fn only_one_row_of_the_table_is_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = sqlite_profile(dir.path().join("emp.db").to_str().unwrap());
+        seed(
+            &profile,
+            "CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT, boss INTEGER);\
+             CREATE TABLE old (id INTEGER PRIMARY KEY, name TEXT);\
+             INSERT INTO emp VALUES (1, 'Ada', 2), (2, 'Grace', 2);\
+             INSERT INTO old VALUES (1, 'Old');\
+             CREATE VIEW plain AS SELECT id, name FROM emp;\
+             CREATE VIEW bosses AS SELECT a.id, b.name FROM emp a JOIN emp b ON b.id = a.boss;\
+             CREATE VIEW every AS SELECT id, name FROM emp UNION ALL SELECT id, name FROM old",
+        )
+        .await;
+        let service = DefaultRowEditingService::default();
+        for sql in [
+            "SELECT a.id, b.name FROM emp a JOIN emp b ON b.id = a.boss",
+            "SELECT a.id, b.name FROM emp a, main.emp b",
+            "WITH c AS (SELECT * FROM emp) SELECT a.id, b.name FROM c a JOIN c b ON b.id = a.boss",
+            "SELECT id, name FROM emp UNION ALL SELECT id, name FROM old",
+            "SELECT id, name FROM emp EXCEPT SELECT id, name FROM old",
+            "SELECT id, (SELECT name FROM emp b WHERE b.id = a.boss) AS boss FROM emp a",
+            "SELECT * FROM bosses",
+            "SELECT * FROM every",
+            "SELECT a.id, b.name FROM emp a JOIN plain b ON b.id = a.boss",
+        ] {
+            let request = grid_request(&profile, sql, 0).await;
+            let row = service.open_session(&profile, request.clone()).await;
+            let new = service.open_insert_session(&profile, request).await;
+            for opened in [row, new] {
+                let reason = not_editable_reason(opened.unwrap());
+                assert!(reason.contains("for certain"), "{sql}: {reason}");
+            }
+        }
+        for sql in [
+            "SELECT * FROM emp",
+            "SELECT e.id, e.name FROM emp AS e WHERE e.id > 0 ORDER BY e.id LIMIT 1",
+            "SELECT main.emp.id, main.emp.name FROM main.emp",
+            "SELECT id, name FROM emp WHERE id IN (SELECT boss FROM emp)",
+            "SELECT id, name FROM emp e WHERE EXISTS (SELECT 1 FROM emp b WHERE b.boss = e.id)",
+            "SELECT id, name FROM emp WHERE id IN (SELECT id FROM emp UNION SELECT id FROM old)",
+            "SELECT * FROM plain",
+            "SELECT e.id, e.name FROM emp e JOIN old o ON o.id = e.id",
+        ] {
+            let request = grid_request(&profile, sql, 0).await;
+            let session = editable(service.open_session(&profile, request).await.unwrap());
+            assert_eq!(session.target.table, "emp", "{sql}");
+        }
+    }
 
     #[tokio::test]
     async fn sqlite_end_to_end_edit_lifecycle() {

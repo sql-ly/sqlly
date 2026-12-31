@@ -114,7 +114,9 @@ impl AppView {
         });
         let redis_completion = self.redis_completion_context();
         let graph_context = self.active_graph_context();
+        let fabric = self.active_fabric_connection();
         editor.update(cx, |e, cx| {
+            e.set_fabric(fabric, cx);
             e.set_graph_context(graph_context, cx);
             e.set_completion_catalog(self.completion_catalog.clone(), cx);
             e.set_schema_snapshot(self.completion_snapshot.clone(), cx);
@@ -1165,7 +1167,7 @@ impl AppView {
 
     /// Pins every tab that only follows the window's connection to the one it
     /// has now, before the window goes to another for a tab that opens next.
-    pub(super) fn keep_tabs_on_their_connection(&mut self, cx: &Context<Self>) {
+    pub(super) fn keep_tabs_on_their_connection(&mut self) {
         let Some(current) = self
             .active_profile
             .as_ref()
@@ -1178,16 +1180,7 @@ impl AppView {
             if tab.is_tool_tab() || tab.is_lance() || tab.snapshot_only {
                 continue;
             }
-            // One whose connection was deleted follows the window's as well,
-            // except a notebook: its cells use its own pin.
-            let follows = match &tab.connection_target {
-                None => true,
-                Some(_) if tab.notebook.is_some() => false,
-                Some(pin) => self
-                    .resolve_explorer_target(Some(&pin.profile_id), None, cx)
-                    .is_none(),
-            };
-            if follows {
+            if tab.connection_target.is_none() {
                 let tab = &mut self.tabs[index];
                 tab.connection_target = Some(current.clone());
                 tab.restored_connection_inert = false;

@@ -353,6 +353,135 @@ pub fn build_create_table_ddl(
     )
 }
 
+/// [`table_ddl_columns_sql`] for a Fabric warehouse: the same columns, but
+/// nothing it does not have (seeds, computed columns, defaults). The
+/// collation is NULL when it is the warehouse's own.
+pub fn fabric_table_columns_sql(schema: &str, table: &str) -> String {
+    let object = escape_literal(&format!("{}.{}", quote_name(schema), quote_name(table)));
+    format!(
+        "SELECT c.name, t.name AS type_name, c.max_length, c.precision, c.scale, \
+         c.is_nullable, c.is_identity, NULL AS identity_seed, NULL AS identity_increment, \
+         0 AS is_computed, NULL AS computed_definition, NULL AS default_definition, \
+         NULLIF(c.collation_name, CONVERT(nvarchar(128), DATABASEPROPERTYEX(DB_NAME(), 'Collation'))) AS collation_name \
+         FROM sys.columns c \
+         JOIN sys.types t ON c.user_type_id = t.user_type_id \
+         WHERE c.object_id = OBJECT_ID(N'{object}') \
+         ORDER BY c.column_id"
+    )
+}
+
+/// The clustering columns of a Fabric warehouse table, in order.
+/// <https://learn.microsoft.com/fabric/data-warehouse/data-clustering>
+pub fn fabric_table_clustering_sql(schema: &str, table: &str) -> String {
+    let object = escape_literal(&format!("{}.{}", quote_name(schema), quote_name(table)));
+    format!(
+        "SELECT c.name FROM sys.index_columns ic \
+         JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
+         WHERE ic.object_id = OBJECT_ID(N'{object}') AND ic.data_clustering_ordinal > 0 \
+         ORDER BY ic.data_clustering_ordinal"
+    )
+}
+
+/// The keys of a Fabric warehouse table as `ALTER TABLE … NOT ENFORCED`
+/// statements, one a row. `STRING_AGG` stands in for `FOR XML`, which a
+/// warehouse refuses. A key whose columns are not all there gives a comment
+/// row instead, so it is not left out in silence.
+/// <https://learn.microsoft.com/fabric/data-warehouse/table-constraints>
+pub fn fabric_table_keys_ddl_sql(schema: &str, table: &str) -> String {
+    let name = format!("{}.{}", quote_name(schema), quote_name(table));
+    let object = escape_literal(&name);
+    format!(
+        "SELECT CASE WHEN COUNT(*) = COUNT(CASE WHEN ic.key_ordinal > 0 THEN c.name END) \
+         THEN N'ALTER TABLE {object} ADD CONSTRAINT ' + QUOTENAME(k.name) \
+         + CASE k.type WHEN 'PK' THEN ' PRIMARY KEY' ELSE ' UNIQUE' END + ' NONCLUSTERED (' \
+         + STRING_AGG(QUOTENAME(c.name), ', ') WITHIN GROUP (ORDER BY ic.key_ordinal) \
+         + ') NOT ENFORCED;' ELSE {} END AS key_ddl \
+         FROM sys.key_constraints k \
+         LEFT JOIN sys.index_columns ic ON ic.object_id = k.parent_object_id AND ic.index_id = k.unique_index_id \
+         LEFT JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
+         WHERE k.parent_object_id = OBJECT_ID(N'{object}') \
+         GROUP BY k.name, k.type ORDER BY k.type, k.name",
+        unread_key_sql("k.name")
+    )
+}
+
+/// The comment row for a key without readable columns. A line break in the
+/// name must not end the comment.
+fn unread_key_sql(name: &str) -> String {
+    format!(
+        "N'-- WARNING: key ' + QUOTENAME(REPLACE(REPLACE({name}, CHAR(13), ' '), CHAR(10), ' ')) \
+         + N' is declared, but its columns could not be read. It is not scripted.'"
+    )
+}
+
+/// The foreign keys of a Fabric warehouse table, like
+/// [`fabric_table_keys_ddl_sql`].
+pub fn fabric_table_foreign_keys_ddl_sql(schema: &str, table: &str) -> String {
+    let name = format!("{}.{}", quote_name(schema), quote_name(table));
+    let object = escape_literal(&name);
+    format!(
+        "SELECT CASE WHEN COUNT(*) = COUNT(pc.name) AND COUNT(*) = COUNT(rc.name) AND rs.name IS NOT NULL \
+         THEN N'ALTER TABLE {object} ADD CONSTRAINT ' + QUOTENAME(f.name) + ' FOREIGN KEY (' \
+         + STRING_AGG(QUOTENAME(pc.name), ', ') WITHIN GROUP (ORDER BY fc.constraint_column_id) \
+         + ') REFERENCES ' + QUOTENAME(rs.name) + '.' + QUOTENAME(rt.name) + ' (' \
+         + STRING_AGG(QUOTENAME(rc.name), ', ') WITHIN GROUP (ORDER BY fc.constraint_column_id) \
+         + ') NOT ENFORCED;' ELSE {} END AS fk_ddl \
+         FROM sys.foreign_keys f \
+         LEFT JOIN sys.foreign_key_columns fc ON fc.constraint_object_id = f.object_id \
+         LEFT JOIN sys.columns pc ON pc.object_id = fc.parent_object_id AND pc.column_id = fc.parent_column_id \
+         LEFT JOIN sys.tables rt ON rt.object_id = f.referenced_object_id \
+         LEFT JOIN sys.schemas rs ON rs.schema_id = rt.schema_id \
+         LEFT JOIN sys.columns rc ON rc.object_id = fc.referenced_object_id AND rc.column_id = fc.referenced_column_id \
+         WHERE f.parent_object_id = OBJECT_ID(N'{object}') \
+         GROUP BY f.name, rs.name, rt.name ORDER BY f.name",
+        unread_key_sql("f.name")
+    )
+}
+
+/// `CREATE TABLE` as a Fabric warehouse takes it: no constraints inside,
+/// `IDENTITY` without a seed, and `time` and `datetime2` with their
+/// precision, which has no default there. Without the closing `;`.
+pub fn build_fabric_create_table_ddl(
+    schema: &str,
+    table: &str,
+    columns: &[TableDdlColumn],
+    cluster_by: &[String],
+) -> String {
+    let lines: Vec<String> = columns
+        .iter()
+        .map(|col| {
+            let lower = col.type_name.to_ascii_lowercase();
+            let ty = match (lower.as_str(), col.scale) {
+                ("datetime2" | "time", Some(s)) => format!("{lower}({s})"),
+                _ => render_sql_type(&col.type_name, col.max_length, col.precision, col.scale),
+            };
+            let collation = col
+                .collation
+                .as_ref()
+                .map(|c| format!(" COLLATE {c}"))
+                .unwrap_or_default();
+            format!(
+                "    {} {ty}{collation}{}{}",
+                quote_name(&col.name),
+                if col.is_identity { " IDENTITY" } else { "" },
+                if col.nullable { " NULL" } else { " NOT NULL" }
+            )
+        })
+        .collect();
+    let cluster = if cluster_by.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<String> = cluster_by.iter().map(|c| quote_name(c)).collect();
+        format!("\nWITH (CLUSTER BY ({}))", names.join(", "))
+    };
+    format!(
+        "CREATE TABLE {}.{} (\n{}\n){cluster}",
+        quote_name(schema),
+        quote_name(table),
+        lines.join(",\n")
+    )
+}
+
 /// The `WITH (…)` options of a SQL Server / Azure SQL external table, one
 /// [`crate::metadata::MetadataQuery::ExternalTableDefinition`] row. Every
 /// field is optional: PolyBase and data-virtualization tables carry a
@@ -810,6 +939,59 @@ mod tests {
         assert!(ddl.contains("[Doubled] AS ([UserId]*(2))"));
         assert!(ddl.contains("CONSTRAINT [PK_Users] PRIMARY KEY CLUSTERED ([UserId])"));
         assert!(ddl.trim_end().ends_with(')'));
+    }
+
+    #[test]
+    fn a_fabric_table_has_precise_types_and_nothing_inline() {
+        let columns = [
+            TableDdlColumn {
+                is_identity: true,
+                identity_seed: Some(1),
+                ..col("Id", "bigint")
+            },
+            TableDdlColumn {
+                scale: Some(6),
+                nullable: true,
+                ..col("At", "datetime2")
+            },
+        ];
+        let ddl = build_fabric_create_table_ddl("dbo", "T", &columns, &["At".to_string()]);
+        assert_eq!(
+            ddl,
+            "CREATE TABLE [dbo].[T] (\n    [Id] bigint IDENTITY NOT NULL,\n    [At] datetime2(6) NULL\n)\nWITH (CLUSTER BY ([At]))"
+        );
+    }
+
+    #[test]
+    fn fabric_reads_avoid_what_a_warehouse_refuses() {
+        for sql in [
+            fabric_table_columns_sql("d'bo", "T"),
+            fabric_table_clustering_sql("d'bo", "T"),
+            fabric_table_keys_ddl_sql("d'bo", "T"),
+            fabric_table_foreign_keys_ddl_sql("d'bo", "T"),
+        ] {
+            assert!(
+                !sql.contains("FOR XML") && !sql.contains("IDENT_SEED"),
+                "{sql}"
+            );
+            assert!(sql.contains("d''bo"), "{sql}");
+        }
+        assert!(fabric_table_keys_ddl_sql("dbo", "T").contains("NOT ENFORCED"));
+    }
+
+    #[test]
+    fn a_fabric_key_without_columns_is_still_a_row() {
+        for sql in [
+            fabric_table_keys_ddl_sql("dbo", "T"),
+            fabric_table_foreign_keys_ddl_sql("dbo", "T"),
+        ] {
+            assert_eq!(
+                sql.matches(" JOIN ").count(),
+                sql.matches(" LEFT JOIN ").count(),
+                "an inner join drops the key: {sql}"
+            );
+            assert!(sql.contains("ELSE N'-- WARNING: key '"), "{sql}");
+        }
     }
 
     #[test]

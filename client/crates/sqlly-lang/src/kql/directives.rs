@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 
-use super::lexer::string_literal_len;
+use super::lexer::{is_line_break, line_len, string_literal_len};
 
 /// Whether `line` is a SQLLY grid / pivot / format directive: `-- sqlly`
 /// (ASCII case-insensitive) after optional indentation.
@@ -32,57 +32,43 @@ pub fn normalize(text: &str) -> Cow<'_, str> {
         return Cow::Borrowed(text);
     }
     let mut out: Option<String> = None;
-    // The fence of the multi-line string the current line starts inside.
-    let mut fence: Option<&str> = None;
-    let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        let line_start = offset;
-        offset += line.len();
-        if fence.is_none() && is_directive_line(line) {
-            let at = line_start + (line.len() - line.trim_start().len());
-            out.get_or_insert_with(|| text.to_string())
-                .replace_range(at..at + 2, "//");
-            // The rest of the line is now a comment: nothing in it opens a
-            // string.
+    let mut line_starts = true;
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        if line_starts {
+            line_starts = false;
+            let line = &rest[..line_len(rest)];
+            if is_directive_line(line) {
+                let at = i + (line.len() - line.trim_start().len());
+                out.get_or_insert_with(|| text.to_string())
+                    .replace_range(at..at + 2, "//");
+                // The rest of the line is now a comment: nothing in it opens
+                // a string.
+                i += line.len();
+                continue;
+            }
+        }
+        if rest.starts_with("//") {
+            i += line_len(rest);
             continue;
         }
-        let mut i = 0;
-        while i < line.len() {
-            let rest = &line[i..];
-            if let Some(open) = fence {
-                match rest.find(open) {
-                    Some(rel) => {
-                        i += rel + open.len();
-                        fence = None;
-                    }
-                    None => break,
-                }
-                continue;
-            }
-            if rest.starts_with("//") {
-                break;
-            }
-            if rest.starts_with("```") || rest.starts_with("~~~") {
-                fence = Some(&rest[..3]);
-                i += 3;
-                continue;
-            }
-            if let Some(len) = string_literal_len(rest) {
-                let (Ok(n) | Err(n)) = len;
-                i += n.max(1);
-                continue;
-            }
-            let Some(c) = rest.chars().next() else {
-                break;
-            };
-            let width = c.len_utf8();
-            if is_invisible(c) {
-                let at = line_start + i;
-                out.get_or_insert_with(|| text.to_string())
-                    .replace_range(at..at + width, &" ".repeat(width));
-            }
-            i += width;
+        if let Some(len) = string_literal_len(rest) {
+            let (Ok(n) | Err(n)) = len;
+            i += n.max(1);
+            continue;
         }
+        let Some(c) = rest.chars().next() else {
+            break;
+        };
+        let width = c.len_utf8();
+        if is_line_break(c) {
+            line_starts = true;
+        } else if is_invisible(c) {
+            out.get_or_insert_with(|| text.to_string())
+                .replace_range(i..i + width, &" ".repeat(width));
+        }
+        i += width;
     }
     out.map_or(Cow::Borrowed(text), Cow::Owned)
 }
@@ -149,6 +135,18 @@ mod tests {
         assert!(out.contains("\r\n// sqlly grid: lock\r\n"));
         // A quote in a comment opens no string.
         assert!(out.starts_with("// it's a note"));
+    }
+
+    #[test]
+    fn a_directive_ends_and_starts_at_every_line_break() {
+        for end in ["\r", "\u{2028}", "\u{2029}"] {
+            let src = format!("-- sqlly a \u{200B}{end}T\u{200B}{end}-- sqlly b");
+            let want = format!("// sqlly a \u{200B}{end}T   {end}// sqlly b");
+            assert_eq!(normalize(&src), want);
+        }
+        // In a string, a line separator starts no line.
+        let src = "print 'a\u{2028}-- sqlly b'";
+        assert_eq!(normalize(src), src);
     }
 
     #[test]

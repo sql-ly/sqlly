@@ -1357,7 +1357,7 @@ fn kql_hover_cards() {
         other => panic!("{other:?}"),
     }
     match hover("StormEvents | join kind=left{c}outer (PopulationData) on State") {
-        Some(KqlHover::Word { word, context }) => {
+        Some(KqlHover::Word { word, context, .. }) => {
             assert_eq!(word.name, "leftouter");
             assert_eq!(context, "join kind");
         }
@@ -1464,7 +1464,7 @@ fn kql_lint_stays_quiet_when_unsure() {
         "StormEvents | parse Source with A \" \" B | where A == B",
         ".show tables",
         "range x from 1 to 3 step 1 | where x > 1",
-        "StormEvents | sort by StartTime desc nulls last | take 1",
+        "StormEvents | sort by StartTime desc nulls last, State | take 1",
         "StormEvents | where State in~ ('a', 'b')",
         "StormEvents | where ['Event Narrative'] has 'flood'",
         "StormEvents | where isnotempty(State) and not(isempty(Source))",
@@ -1568,6 +1568,19 @@ fn kql_query_blocks_split_on_blank_lines_outside_strings() {
 }
 
 #[test]
+fn kql_query_ranges_keep_what_runs_as_one_request_together() {
+    let script = ".execute database script with (ThrowOnErrors = true) <|\n\n\
+                  .create table A (a: long)\n\n.create-or-alter function F() { A\n\n| count }";
+    let query = "let n = 1;\n\nStormEvents\n\n| take n";
+    let text = format!("{script}\n\n{query}\n\n.show tables");
+    let ranges: Vec<&str> = query_ranges(&text)
+        .into_iter()
+        .map(|(s, e)| &text[s..e])
+        .collect();
+    assert_eq!(ranges, [script, query, ".show tables"]);
+}
+
+#[test]
 fn kql_arithmetic_types_follow_numeric_promotion() {
     let detail = |text: &str, label: &str| {
         let c = run(text);
@@ -1626,11 +1639,57 @@ fn kql_blank_line_inside_a_pipeline_is_flagged_with_a_fix() {
         .collect();
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].start, text.rfind('|').unwrap());
+    // SQLLY runs it, so this is advice.
+    assert_eq!(d[0].severity, KqlSeverity::Info);
     let fix = d[0].fix.as_ref().unwrap();
     let mut fixed = text.to_string();
     fixed.replace_range(fix.edits[0].start..fix.edits[0].end, &fix.edits[0].text);
     assert_eq!(fixed, "StormEvents\n| where State == 'TEXAS'\n| count");
     assert!(codes("StormEvents\n| count\n\nStormEvents | take 1").is_empty());
+    for text in ["| count", "let n = 1;\n\n| count"] {
+        let d = diagnostics(text, &schema());
+        let d = d.iter().find(|d| d.code == "KQL008").expect(text);
+        assert_eq!(d.severity, KqlSeverity::Error, "{text}");
+        assert!(d.fix.is_none(), "{text}");
+    }
+    for quiet in [
+        // Inside brackets no tool ends the query.
+        "let f = () {\nStormEvents\n\n| count\n};\nf()",
+        ".ingest inline into table T <|\n1,a\n\n| b",
+    ] {
+        assert!(!codes(quiet).contains(&"KQL008"), "{quiet}");
+    }
+}
+
+#[test]
+fn valid_kql_is_not_flagged() {
+    for text in [
+        // Two names for one call.
+        "StormEvents | summarize (a, b) = arg_max(StartTime, State) | where a > ago(1d) and b == 'x'",
+        "StormEvents | extend (a, b) = series_stats(StormSummary) | project a, b",
+        "StormEvents | summarize s = arg_max(StartTime, State) by EventType | project s, State",
+        // Names only the service knows.
+        "StormEvents | project tostring(StormSummary.a) | where StormSummary_a == 'x'",
+        "StormEvents | mv-expand StormSummary.items | where isnotnull(StormSummary_items)",
+        "StormEvents | summarize dcount(tostring(StormSummary.a)) | where dcount_a > 1",
+        "union (StormEvents | project a = 1), (StormEvents | project a = 'x') | where a_long == 1",
+        // Literals.
+        "StormEvents | where EventType == tostring(uuid(74be27de-1e4e-49d9-b579-fe0b331d3642))",
+        "StormEvents | extend d = double(nan), e = real(+inf), f = dynamic({'a': [1]})",
+        "let on = true; let off = false; let none = dynamic(null); print on, off, none",
+        // `any` and `all` over the edges of a path.
+        "StormEvents | make-graph State --> EventType | graph-match (a)-[e*1..3]->(b) where any(e, w > 1) project a.x",
+        "macro-expand entity_group [cluster('a').database('b')] as X (X.StormEvents | count)",
+        "let g = entity_group [cluster('a').database('b')]; macro-expand g as X (X.StormEvents | count)",
+        "StormEvents | sort by State granny-asc",
+        // Not KQL.
+        "StormEvents | take 1\n\n--\nselect a from b where c = count(d)",
+        ".ingest inline into table T <|\n1,http://example.com\n2,it's",
+    ] {
+        assert!(codes(text).is_empty(), "{text}: {:?}", codes(text));
+    }
+    // What is known for certain is still said.
+    assert_eq!(codes("StormEvents | extend (a, b) = f(Stat)"), ["KQL002"]);
 }
 
 #[test]
@@ -1726,7 +1785,7 @@ fn a_stage_word_used_as_an_operand_asks_for_a_pipe() {
 // Lint regressions: no false positives, and fixes that leave a valid query
 // ---------------------------------------------------------------------------
 
-fn apply_fix(text: &str, d: &KqlDiagnostic) -> String {
+pub(crate) fn apply_fix(text: &str, d: &KqlDiagnostic) -> String {
     let fix = d.fix.as_ref().expect("fix");
     let mut out = text.to_string();
     for edit in fix.edits.iter().rev() {
@@ -1878,4 +1937,130 @@ fn script_analysis_is_shared_until_the_text_or_schema_changes() {
     let other = KqlSchema::new("Samples", vec![]);
     let again = all_pipelines(text, &schema);
     assert!(!std::rc::Rc::ptr_eq(&again, &all_pipelines(text, &other)));
+}
+
+// ---------------------------------------------------------------------------
+// Services, several queries, schemas that arrive in parts
+// ---------------------------------------------------------------------------
+
+#[test]
+fn what_the_service_does_not_run_is_offered_last_and_says_so() {
+    use sqlly_lang::kql::dialect::KqlDialect;
+    let graph = schema().with_dialect(KqlDialect::ResourceGraph);
+    let (text, cursor) = at("StormEvents | {c}");
+    let c = complete(&text, cursor, KqlCompletionOptions::new(&graph));
+    let place = |label: &str| {
+        c.items
+            .iter()
+            .position(|i| i.label == label)
+            .unwrap_or_else(|| panic!("{label}"))
+    };
+    assert!(place("where") < place("mv-apply"));
+    assert!(place("distinct") < place("make-series"));
+    assert!(
+        c.items[place("mv-apply")]
+            .detail
+            .starts_with("Not supported in Azure Resource Graph.")
+    );
+    let (hover, _) = hover_at("StormEvents | mv-apply x", 16, &graph).unwrap();
+    let KqlHover::Operator(op) = hover else {
+        panic!("{hover:?}")
+    };
+    assert!(
+        op.summary
+            .ends_with("Not supported in Azure Resource Graph.")
+    );
+    let (hover, _) = hover_at("StormEvents | mv-apply x", 16, &schema()).unwrap();
+    let KqlHover::Operator(op) = hover else {
+        panic!("{hover:?}")
+    };
+    assert!(!op.summary.contains("Not supported"));
+}
+
+#[test]
+fn a_table_whose_columns_are_not_loaded_yet_is_not_linted() {
+    let schema = KqlSchema::new("db", vec![KqlTable::new("Huge", vec![])]);
+    assert!(diagnostics("Huge | where Anything == 1", &schema).is_empty());
+}
+
+#[test]
+fn each_query_of_a_script_has_its_own_columns_and_range() {
+    let text = "let n = 5;\n\nStormEvents\n| take n\n\n-- sqlly grid: x\nPopulationData\n| where Population > 1";
+    let ranges: Vec<_> = query_ranges(text)
+        .into_iter()
+        .map(|(s, e)| &text[s..e])
+        .collect();
+    assert_eq!(
+        ranges,
+        [
+            "let n = 5;\n\nStormEvents\n| take n",
+            "-- sqlly grid: x\nPopulationData\n| where Population > 1"
+        ]
+    );
+    assert!(codes(text).is_empty(), "{:?}", codes(text));
+    let (text, cursor) = at("StormEvents\n| take 5\n\nPop{c}");
+    let c = complete(&text, cursor, KqlCompletionOptions::new(&schema()));
+    assert_eq!(c.items[0].label, "PopulationData");
+}
+
+/// Every part of the text up to a key press, with the caret at every place.
+#[test]
+fn no_text_under_way_and_no_caret_panics() {
+    const TEXTS: &[&str] = &[
+        "--",
+        "-- a",
+        "--\n\n",
+        "\n--\n  ",
+        " -- \n SELECT",
+        "--\r\nSELECT 1\r\n\r\n",
+        "--\nSELECT 1  \n\n\t",
+        "--\nEXPLAIN SELECT [Stä",
+        "--\nSELECT 'é\u{1F600}",
+        "StormEvents\n\n--\nSELECT * FROM StormEvents s, \n\n  \n",
+        "--\nSELECT 1\n\nStormEvents | take 1\n\n",
+        "/* a */",
+        "// ä\n",
+        "-- sqlly é\nT",
+        "let x = 'a\u{1F600}\\'; x",
+        "StormEvents | where State == \"\u{e9}",
+        "StormEvents | where ['Event Narrative'] has @'é\\' | ",
+        "StormEvents | where State in ('A',\u{a0}",
+        "print h```a\n\n\u{1F600}```, ~~~é",
+        "['Stä'] | extend é = 1.é | project ",
+        "StormEvents | where StartTime > ago(1d) | summarize count() by bin(",
+        ".show tables | where é",
+        "declare query_parameters(a:string='é",
+        "cluster('é').database(\"\u{1F600}\").",
+        "| | ((]])};;\n\n;",
+    ];
+    let schema = schema();
+    for whole in TEXTS {
+        let ends = whole.char_indices().map(|(at, c)| at + c.len_utf8());
+        for text in std::iter::once(0).chain(ends).map(|end| &whole[..end]) {
+            let found = diagnostics(text, &schema);
+            line_states(text);
+            query_blocks(text);
+            let _ = sqlly_lang::kql::format::format_kql(text);
+            sqlly_lang::kql::queries::requests(text);
+            sqlly_lang::kql::sql_to_kql::translate_tsql(text);
+            for caret in (0..=text.len()).filter(|at| text.is_char_boundary(*at)) {
+                let options = KqlCompletionOptions::new(&schema);
+                let offered = complete(text, caret, options);
+                for item in &offered.items {
+                    let (start, end) = item.replace_span.unwrap_or((caret, caret));
+                    assert!(text.get(start..end).is_some(), "{text:?} at {caret}");
+                }
+                cursor_context(text, caret, &schema);
+                hover_at(text, caret, &schema);
+                signature_help_at(text, caret, &schema);
+                code_actions(text, caret, &schema, &found);
+                references_at(text, caret, &schema);
+                let _ = rename_edits(text, caret, "other", &schema);
+                statement_range_at(text, caret);
+                sqlly_lang::kql::debug_plan::plan_debug(text, caret);
+                sqlly_lang::kql::format::detect_time_range(text, caret);
+                let _ = sqlly_lang::kql::format::format_kql_part(text, 0..caret);
+            }
+        }
+    }
 }

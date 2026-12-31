@@ -1500,3 +1500,171 @@ fn two_minus_signs_are_read_as_the_engine_reads_them() {
     let any = "SELECT 5--1; DELETE FROM t WHERE id = 1";
     assert!(!classify_select_only(any).select_only);
 }
+
+/// Each assignment of a `SET` counts, whatever the texts and names before it
+/// contain.
+#[test]
+fn every_assignment_of_a_set_is_judged() {
+    use crate::query::safety::acts_beyond_session as acts;
+    for db in [DatabaseType::MySql, DatabaseType::MariaDb] {
+        for before in [
+            r"@x = 'it\'s'",
+            r"@x = 'it''s'",
+            r#"@x = "it\"s""#,
+            "@x = \"it's\"",
+            "@`it's` = 1",
+            "@x = 'a, b'",
+            "@x = 1",
+        ] {
+            for more in [
+                "GLOBAL max_connections = 5",
+                "@@GLOBAL.read_only = 0",
+                "PERSIST max_connections = 5",
+            ] {
+                let sql = format!("SET {before}, {more}");
+                assert!(acts(db, &sql), "{db:?}: {sql}");
+                assert!(!classify_select_only_for(db, &sql).select_only, "{sql}");
+            }
+            let sql = format!("SET {before}, @y = 'a, b'");
+            assert!(classify_select_only_for(db, &sql).select_only, "{sql}");
+        }
+        assert!(!acts(db, "SET @x = 'it''s', @y = 'a, b'"));
+        // A server can be set to read a backslash as a plain character. The
+        // text ends elsewhere then, and the form is none of the known ones.
+        assert!(acts(db, r"SET @x = 'it\'s', @y = 'a, b'"));
+    }
+}
+
+/// What only steers the session is told from what acts, alone and together.
+#[test]
+fn steering_the_session_is_no_change() {
+    use crate::query::safety::acts_beyond_session as acts;
+    use DatabaseType as D;
+    for (db, sql) in [
+        (D::SqlServer, "USE sales"),
+        (D::SqlServer, "USE sales; SELECT 1"),
+        (D::SqlServer, "SET NOCOUNT ON"),
+        (D::SqlServer, "SET TRANSACTION ISOLATION LEVEL SNAPSHOT"),
+        (D::SqlServer, "SET IDENTITY_INSERT t ON"),
+        (D::SqlServer, "BEGIN TRAN"),
+        (D::SqlServer, "COMMIT"),
+        (D::SqlServer, "COMMIT TRANSACTION month_end;"),
+        (D::SqlServer, "ROLLBACK"),
+        (D::SqlServer, "ROLLBACK\nGO\nSELECT 1"),
+        (D::Postgres, "SET search_path TO sales"),
+        (D::Postgres, "SET ROLE reader"),
+        (D::Postgres, "BEGIN; SELECT 1; ROLLBACK"),
+        (D::Postgres, "ROLLBACK TO SAVEPOINT s; -- back"),
+        (D::MySql, "SET @x = 1"),
+        (
+            D::MySql,
+            "SET @x = 1, SESSION sql_safe_updates = 0, @y := 'a'",
+        ),
+        (D::MySql, "SET @@SESSION.sql_mode = ''"),
+        (D::SqlServer, "SET @x = N'a'"),
+        (D::SqlServer, "SET @x = 1.5e3"),
+        (D::SqlServer, "SET NOCOUNT ON\nSELECT a FROM t"),
+        (D::SqlServer, "SET NOCOUNT ON\nSET XACT_ABORT ON\nSELECT 1"),
+        (D::SqlServer, "SET STATISTICS IO, TIME ON; SELECT 1"),
+        (D::SqlServer, "SET ANSI_NULLS, ANSI_WARNINGS ON"),
+        (D::SqlServer, "SET LOCK_TIMEOUT -1"),
+        (D::Postgres, "SET TIME ZONE 'UTC'"),
+        (D::SqlServer, "USE [my sales]"),
+        (D::SqlServer, "SET IDENTITY_INSERT [dbo].[t] OFF"),
+        (D::SqlServer, "SET IDENTITY_INSERT dbo.t ON"),
+        (D::Postgres, "SET search_path = sales, public"),
+        (D::Postgres, "SET LOCAL lock_timeout = -1"),
+        (
+            D::Postgres,
+            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY",
+        ),
+        (D::MySql, "SET SESSION sql_mode = ''"),
+        (D::MySql, "START TRANSACTION"),
+        (D::MySql, "ROLLBACK"),
+        (D::Oracle, "COMMIT"),
+        (D::Oracle, "ROLLBACK"),
+        (D::Sqlite, "ROLLBACK;"),
+        (D::Snowflake, "ROLLBACK"),
+        (D::Snowflake, "USE WAREHOUSE w"),
+        (D::Postgres, "-- nothing"),
+        (D::Postgres, "SELECT 1"),
+        (D::Postgres, "SAVEPOINT s"),
+        (D::Postgres, "SHOW search_path"),
+        (D::Postgres, "VALUES (1, 'a'), (2, NULL)"),
+        (D::Postgres, "TABLE sales.orders"),
+        (D::MySql, "SHOW TABLES"),
+        (D::MySql, "SHOW CREATE TABLE t"),
+        (D::MySql, "DESCRIBE t"),
+        (D::MySql, "DESC sales.t"),
+        (D::Snowflake, "DESCRIBE TABLE t"),
+        (D::AnalysisServices, "EVALUATE Sales"),
+        (
+            D::AnalysisServices,
+            "DEFINE MEASURE Sales[M] = 1 EVALUATE ROW(\"M\", [M])",
+        ),
+    ] {
+        assert!(!acts(db, sql), "{db:?}: {sql}");
+    }
+    for (db, sql) in [
+        (D::AnalysisServices, "DROP TABLE t"),
+        (D::AnalysisServices, "SET x = 1"),
+        (D::SqlServer, "USE sales; DROP TABLE t"),
+        (D::SqlServer, "USE sales DROP TABLE t"),
+        (D::SqlServer, "SET NOCOUNT ON EXEC close_month"),
+        (D::SqlServer, "SET NOCOUNT ON KILL 53"),
+        (D::SqlServer, "ROLLBACK DROP TABLE t"),
+        (D::SqlServer, "COMMIT; ALTER TABLE t ADD c int"),
+        (D::Postgres, "BEGIN; DROP TABLE t; COMMIT"),
+        (D::Postgres, "ALTER SYSTEM SET work_mem = '1GB'"),
+        (D::MySql, "SET GLOBAL max_connections = 5"),
+        (D::MySql, "SET @@GLOBAL.max_connections = 5"),
+        (D::MySql, "SET @x = 1, GLOBAL max_connections = 5"),
+        (D::MySql, "SET PERSIST max_connections = 5"),
+        (D::MySql, "SET PERSIST_ONLY max_connections = 5"),
+        (D::MySql, "SET PASSWORD = 'x'"),
+        (D::MySql, "ROLLBACK; CALL close_month()"),
+        (D::Oracle, "BEGIN close_month; END;"),
+        (D::Sqlite, "ROLLBACK; DROP TABLE t"),
+        (D::Snowflake, "USE ROLE r; DROP TABLE t"),
+        (D::SqlServer, "COMMIT DROP TABLE t"),
+        (D::SqlServer, "SET NOCOUNT ON END CONVERSATION @h"),
+        (D::SqlServer, "SET @x = 1 END CONVERSATION @h"),
+        (D::SqlServer, "SET @x = 1COMMIT"),
+        (D::SqlServer, "USE sales END CONVERSATION @h"),
+        (D::SqlServer, "COMMIT TRAN END CONVERSATION @h"),
+        (D::Snowflake, "SET x = (SELECT 1)"),
+        (D::MySql, "SET `password` = 'x'"),
+        (
+            D::MariaDb,
+            "SET STATEMENT max_statement_time = 1 FOR REPLACE INTO t VALUES (1)",
+        ),
+        (
+            D::MariaDb,
+            "SET STATEMENT max_statement_time = 1 FOR RENAME TABLE t TO u",
+        ),
+        (
+            D::MariaDb,
+            "SET STATEMENT max_statement_time = 1 FOR CALL close_month",
+        ),
+        (D::MySql, "SET PASSWORD FOR someone = 'x'"),
+        (D::MySql, "SET @x = 1, PASSWORD = 'x'"),
+        (D::MySql, "SET DEFAULT ROLE reader TO someone"),
+        (D::Databricks, "SET TAG ON TABLE t cost = low"),
+        (D::Databricks, "SET TAG ON TABLE t"),
+        (D::CockroachDb, "SET CLUSTER SETTING a.b = 1"),
+        (D::Kusto, ".set-or-replace t <| other"),
+        (D::Kusto, ".set-or-append t <| other"),
+        (D::SqlServer, "SET @x = dbo.f()"),
+        (D::MySql, "SET @x = f()"),
+        (D::MySql, "SET @x = 1, @y = f()"),
+        (D::SqlServer, "SET NOCOUNT ON\nSET @x = dbo.f()\nSELECT 1"),
+        (D::MySql, "DESC ANALYZE DELETE FROM t"),
+        (D::Postgres, "EXPLAIN ANALYZE DELETE FROM t"),
+        (D::Postgres, "VALUES (f())"),
+        (D::Postgres, "SAVEPOINT s; DROP TABLE t"),
+        (D::MySql, "SHOW TABLES; DROP TABLE t"),
+        (D::MySql, "TABLE t INTO OUTFILE 'x'"),
+    ] {
+        assert!(acts(db, sql), "{db:?}: {sql}");
+    }
+}

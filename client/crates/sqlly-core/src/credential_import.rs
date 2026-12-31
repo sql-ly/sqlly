@@ -352,6 +352,12 @@ pub struct CredentialConnection {
     /// Snowflake, BigQuery, Databricks and Redshift settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warehouse: Option<crate::warehouse::WarehouseSettings>,
+    #[serde(
+        default,
+        deserialize_with = "semantic_model_view",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub semantic_model: Option<crate::semantic_model_endpoint::SemanticModelSettings>,
     /// Oracle Database role, proxy user, wallet and session settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oracle_options: Option<crate::oracle_tns::OracleConnectionOptions>,
@@ -366,6 +372,38 @@ pub struct CredentialConnection {
     pub transport: Option<CredentialTransport>,
     #[serde(default)]
     pub masking: CredentialMasking,
+}
+
+/// Whose view of a model to show. A misspelled or empty setting is an error:
+/// leaving it out would show every row the account may see.
+fn semantic_model_view<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::SemanticModelSettings>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct View {
+        roles: Option<Vec<String>>,
+        effective_user_name: Option<String>,
+    }
+    let Some(view) = Option::<View>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let blank = |text: &String| text.trim().is_empty();
+    if view
+        .roles
+        .as_ref()
+        .is_some_and(|roles| roles.is_empty() || roles.iter().any(blank))
+        || view.effective_user_name.as_ref().is_some_and(blank)
+    {
+        return Err(serde::de::Error::custom(
+            "semantic_model names an empty role or user; leave the setting out to see everything the account may see",
+        ));
+    }
+    let settings = crate::SemanticModelSettings {
+        roles: view.roles.unwrap_or_default(),
+        effective_user_name: view.effective_user_name,
+    };
+    Ok((settings != crate::SemanticModelSettings::default()).then_some(settings))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1046,16 +1084,22 @@ fn build_mask_rules(
 
 /// Which sign-in methods an engine accepts; mirrors the connection editor.
 fn authentication_supported(engine: DatabaseType, auth: &AuthenticationType) -> bool {
-    let token_engine = engine == DatabaseType::LibSql || engine.is_http_warehouse();
+    let token_engine =
+        matches!(engine, DatabaseType::LibSql | DatabaseType::Kusto) || engine.is_http_warehouse();
     match auth {
         AuthenticationType::SqlLogin { .. } => !is_file_engine(engine) && !token_engine,
-        AuthenticationType::AuthToken { .. } => token_engine && engine != DatabaseType::BigQuery,
+        AuthenticationType::AuthToken { .. } => {
+            engine.is_dax() || (token_engine && engine != DatabaseType::BigQuery)
+        }
         AuthenticationType::Warehouse(auth) => auth.supports(engine),
         AuthenticationType::Integrated => engine == DatabaseType::SqlServer,
         // Redis: Azure Cache for Redis / Azure Managed Redis.
         AuthenticationType::EntraBrowser | AuthenticationType::EntraDeviceCode => matches!(
             engine,
-            DatabaseType::SqlServer | DatabaseType::AzureSqlDatabase | DatabaseType::Redis
+            DatabaseType::SqlServer
+                | DatabaseType::AzureSqlDatabase
+                | DatabaseType::Redis
+                | DatabaseType::AnalysisServices
         ),
         // AWS IAM also covers ElastiCache / MemoryDB (Redis); Google IAM is
         // Cloud SQL only.
@@ -1390,6 +1434,7 @@ fn plan_connection(
         Some(0) => problems.push(format!("{at}: clickhouse_native_port must be 1–65535")),
         other => profile.clickhouse_native_port = other,
     }
+    profile.semantic_model = connection.semantic_model.clone();
     profile.warehouse = connection
         .warehouse
         .clone()
@@ -1774,6 +1819,7 @@ pub fn export_connection(
         redis_entra_user: profile.redis_entra_user.clone(),
         clickhouse_native_port: profile.clickhouse_native_port,
         warehouse: profile.warehouse.clone(),
+        semantic_model: profile.semantic_model.clone(),
         oracle_options: profile.oracle_options.clone(),
         entra_account: profile
             .entra_account
@@ -2323,6 +2369,19 @@ mod tests {
             SshAuth::Password { ref secret_ref }
                 if secret_ref.provider == SecretProvider::InMemory && secret_ref.key.is_empty()
         ));
+    }
+
+    #[test]
+    fn kusto_signs_in_with_a_token_and_never_with_a_password() {
+        let token = AuthenticationType::AuthToken {
+            secret_ref: SecretRef::empty_in_memory(),
+        };
+        let login = AuthenticationType::SqlLogin {
+            username: "reader".to_string(),
+            secret_ref: SecretRef::empty_in_memory(),
+        };
+        assert!(authentication_supported(DatabaseType::Kusto, &token));
+        assert!(!authentication_supported(DatabaseType::Kusto, &login));
     }
 
     #[test]

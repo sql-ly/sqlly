@@ -289,6 +289,9 @@ pub fn squarify(values: &[f64], rect: Rect) -> Vec<Rect> {
     out
 }
 
+/// Most tiles a treemap draws, the largest first.
+const MAX_TILES: usize = 300;
+
 pub fn treemap(ctx: &Ctx, options: ChartOptions) -> Result<Scene, ChartError> {
     let spec = ctx.spec;
     let theme = options.theme;
@@ -307,7 +310,8 @@ pub fn treemap(ctx: &Ctx, options: ChartOptions) -> Result<Scene, ChartError> {
         return Err(ChartError::NoData);
     }
     tiles.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
-    tiles.truncate(300);
+    ctx.left_out.set(tiles.len().saturating_sub(MAX_TILES));
+    tiles.truncate(MAX_TILES);
     let (mut scene, area) = begin(spec, options);
     let grouped = spec.series.is_some() && data.series.len() > 1;
     let palette = colors(

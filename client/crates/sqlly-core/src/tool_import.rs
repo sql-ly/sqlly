@@ -89,7 +89,7 @@ impl ImportedConnection {
                 .port
                 .unwrap_or_else(|| default_port(self.parsed.engine)),
             self.parsed.database.as_deref(),
-        )
+        ) + &view_key(self.parsed.semantic_model.as_ref())
     }
 
     /// Whether the saved connection will be encrypted.
@@ -135,12 +135,7 @@ impl SeenLogins {
             _ => None,
         };
         self.0
-            .entry(dedupe_key(
-                profile.database_type,
-                &profile.server,
-                profile.port,
-                profile.database.as_deref(),
-            ))
+            .entry(profile_dedupe_key(profile))
             .or_default()
             .push(login);
     }
@@ -206,6 +201,9 @@ fn jdbc_url_skip_reason(error: &ParseUrlError) -> crate::DisplayMessage {
             format!("could not parse JDBC URL: {detail}"),
         )
         .with_arg("detail", detail),
+        ParseUrlError::ModelViewOption(_)
+        | ParseUrlError::ModelOptionMisspelled { .. }
+        | ParseUrlError::ModelSignInOption(_) => error.message(),
     }
 }
 
@@ -236,6 +234,9 @@ fn dbeaver_url_skip_reason(error: &ParseUrlError) -> crate::DisplayMessage {
             format!("could not parse URL: {detail}"),
         )
         .with_arg("detail", detail),
+        ParseUrlError::ModelViewOption(_)
+        | ParseUrlError::ModelOptionMisspelled { .. }
+        | ParseUrlError::ModelSignInOption(_) => error.message(),
     }
 }
 
@@ -296,6 +297,33 @@ pub fn keep_existing_projects<'a>(
             *project = (*name).to_string();
         }
     }
+}
+
+/// The same model as another role or user is another connection.
+fn view_key(settings: Option<&crate::SemanticModelSettings>) -> String {
+    settings.map_or_else(String::new, |settings| format!("|{settings:?}"))
+}
+
+/// The [`ImportedConnection::dedupe_key`] a saved connection has.
+pub fn profile_dedupe_key(profile: &crate::connection::ConnectionProfile) -> String {
+    dedupe_key(
+        profile.database_type,
+        &profile.server,
+        profile.port,
+        profile.database.as_deref(),
+    ) + &view_key(profile.semantic_model.as_ref())
+}
+
+/// What [`preview_to_bundle`] looks for a saved connection by: the
+/// [`login_dedupe_key`], and the role or user a model is opened as.
+pub fn profile_login_dedupe_key(profile: &crate::connection::ConnectionProfile) -> String {
+    login_dedupe_key(
+        profile.database_type,
+        &profile.server,
+        profile.port,
+        profile.database.as_deref(),
+        profile.authentication.username(),
+    ) + &view_key(profile.semantic_model.as_ref())
 }
 
 /// Key used for duplicate detection: (engine, lowercase host, effective port, lowercase database).
@@ -1527,7 +1555,7 @@ pub fn preview_to_bundle(
             port,
             conn.parsed.database.as_deref(),
             conn.parsed.username.as_deref(),
-        );
+        ) + &view_key(conn.parsed.semantic_model.as_ref());
         if existing.contains(&key) || existing.contains(&conn.dedupe_key()) || !seen.insert(conn) {
             skipped.push(SkippedConnection {
                 name: conn.name.clone(),
@@ -1549,9 +1577,13 @@ pub fn preview_to_bundle(
             name.clone()
         });
 
-        // Azure Data Explorer signs in with a Microsoft Entra account; no
+        // Azure Data Explorer and Power BI sign in with a Microsoft Entra account; no
         // source tool's saved secret (app key, token) is carried over.
-        let authentication = if conn.entra || conn.parsed.engine == DatabaseType::Kusto {
+        let authentication = if conn.entra
+            || conn.parsed.engine == DatabaseType::Kusto
+            || (conn.parsed.engine.is_dax()
+                && crate::semantic_model_token_scope(&conn.parsed.server).is_some())
+        {
             ExportedAuthentication::EntraBrowser
         } else if conn.parsed.integrated_security {
             ExportedAuthentication::Integrated
@@ -1612,8 +1644,9 @@ pub fn preview_to_bundle(
             tls_client_cert_file: conn.parsed.tls_client_cert_file.clone(),
             tls_client_key_file: conn.parsed.tls_client_key_file.clone(),
             tls_trust_os_roots: false,
-            tls_direct: false,
+            tls_direct: conn.parsed.tls_direct.unwrap_or(false),
             lance_remote: None,
+            semantic_model: conn.parsed.semantic_model.clone(),
             warehouse: conn
                 .parsed
                 .warehouse
@@ -2016,5 +2049,82 @@ mod tests {
         assert!(engines.contains(&DatabaseType::BigQuery));
         assert!(engines.contains(&DatabaseType::Databricks));
         assert!(engines.contains(&DatabaseType::Redshift));
+    }
+
+    /// Two views of one model are two connections: dropping one of them as a
+    /// repeat would leave the person with the other's rows.
+    #[test]
+    fn one_model_as_two_roles_is_two_connections() {
+        let model = |name: &str, roles: &str| ImportedConnection {
+            name: name.into(),
+            parsed: crate::parse_connection_url(&format!(
+                "Data Source=https://bi/olap/msmdpump.dll;Initial Catalog=Sales;User ID=ann{roles}"
+            ))
+            .unwrap(),
+            group: None,
+            environment: Default::default(),
+            read_only: false,
+            had_password: false,
+            has_ssh_handler: false,
+            ssh_tunnel: None,
+            entra: false,
+            group_color: None,
+        };
+        let preview = ToolImportPreview {
+            kind: None,
+            connections: vec![
+                model("all", ""),
+                model("west", ";Roles=West"),
+                model("west again", ";Roles=West"),
+            ],
+            skipped: Vec::new(),
+            not_carried: Vec::new(),
+            notes: Vec::new(),
+        };
+        let (bundle, skipped) = preview_to_bundle(&preview, &HashSet::new());
+        assert_eq!(bundle.profiles.len(), 2);
+        assert_eq!(
+            bundle.profiles[1].semantic_model,
+            crate::SemanticModelSettings::from_text("West", "")
+        );
+        assert_eq!(skipped.len(), 1);
+
+        // Only the one without a role is saved already.
+        let mut saved = crate::ConnectionProfile::sql_login(
+            "all",
+            &bundle.profiles[0].server,
+            "ann",
+            crate::SecretRef::empty_in_memory(),
+        );
+        saved.database_type = bundle.profiles[0].database_type;
+        saved.port = bundle.profiles[0].port;
+        saved.database = bundle.profiles[0].database.clone();
+        let saved = HashSet::from([profile_login_dedupe_key(&saved)]);
+        let (bundle, skipped) = preview_to_bundle(&preview, &saved);
+        let names: Vec<&str> = bundle.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["west"]);
+        assert_eq!(skipped.len(), 2);
+    }
+
+    /// An imported connection whose view cannot be kept is skipped with the
+    /// reason.
+    #[test]
+    fn a_model_view_that_cannot_be_kept_is_skipped() {
+        let url = "Data Source=https://bi.example/olap/msmdpump.dll;Initial Catalog=M;Role=West";
+        let xml = format!(
+            r#"<project><component name="DataSourceManagerImpl"><data-source name="BI" uuid="1"><driver-ref>x</driver-ref><jdbc-url>{url}</jdbc-url></data-source></component></project>"#
+        );
+        let json = serde_json::json!({ "connections": { "x": {
+            "provider": "sqlserver", "driver": "sqlserver", "name": "BI",
+            "configuration": { "type": "URL", "configurationType": "URL", "url": url },
+        } } });
+        for (tool, preview) in [
+            ("datagrip", parse_jetbrains_xml(&xml).unwrap()),
+            ("dbeaver", parse_dbeaver_json(&json.to_string()).unwrap()),
+        ] {
+            assert!(preview.connections.is_empty(), "{tool}");
+            let reason = preview.skipped[0].reason.fallback();
+            assert!(reason.contains("did you mean Roles=?"), "{tool}: {reason}");
+        }
     }
 }

@@ -23,6 +23,9 @@ use crate::where_actions::{
     self, WhereAction, WhereActionMode, WhereLogicalJoin, WhereOperator, WhereSelectedValue,
 };
 
+mod kql_datatable;
+#[cfg(not(target_arch = "wasm32"))]
+mod kql_share;
 mod kql_stages;
 mod redis_keys;
 pub(crate) use redis_keys::SelectedKeysAction;
@@ -1446,33 +1449,44 @@ impl ResultGridMenuProvider {
         });
         // An edited, re-compressed value comes back as a staged cell edit,
         // through the same path as Load from File… (review, then save).
-        let save: crate::structured_data_viewer::SaveBytes = {
-            let results = self.results.clone();
-            let slot = self.slot_index;
-            let column = clicked.column_index;
-            let run = results.upgrade().map(|rv| rv.read(cx).run_generation());
-            let run = run.unwrap_or_default();
-            std::rc::Rc::new(move |bytes: Vec<u8>, cx: &mut App| {
-                let _ = results.update(cx, |rv, cx| {
-                    rv.request_cell_action_of(
-                        run,
-                        slot,
-                        (row, column),
-                        crate::cell_actions::CellAction::SetBytes(bytes),
-                        cx,
-                    );
-                });
-            })
-        };
+        // A pivot cell stands for many rows, and a new row is not in the table.
+        let new_row = |rv: gpui::Entity<ResultsView>| rv.read(cx).is_new_row(self.slot_index, row);
+        let no_save = self.pivot || self.results.upgrade().is_some_and(new_row);
+        let save = (!no_save).then(|| self.save_later(row, clicked.column_index, cx));
         crate::structured_data_viewer::open_cell_preview_with_save(
             &clicked.column_name,
             preview,
             &raw_text,
             payload,
             identity,
-            Some(save),
+            save,
             cx,
         );
+    }
+
+    /// Stages bytes in the cell at `row` and `column` whenever they come,
+    /// wherever its row is shown by then.
+    fn save_later(
+        &self,
+        row: usize,
+        column: usize,
+        cx: &mut App,
+    ) -> crate::structured_data_viewer::SaveBytes {
+        let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (slot, hold) = (self.slot_index, held.clone());
+        // The grid is being updated while its menu runs, so not at once.
+        self.defer_host(cx, move |rv, cx| {
+            hold.replace(rv.hold_grid_cell(slot, row, column, cx));
+        });
+        let results = self.results.clone();
+        std::rc::Rc::new(move |bytes: Vec<u8>, cx: &mut App| {
+            let Some(cell) = held.borrow().clone() else {
+                return;
+            };
+            let _ = results.update(cx, |rv, cx| {
+                rv.act_on_cell(cell, crate::cell_actions::CellAction::SetBytes(bytes), cx);
+            });
+        })
     }
 
     /// One side of Compare Cells: the raw value (unformatted, whole bytes
@@ -3300,12 +3314,16 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                         ),
                     ));
                 }
-                // Kusto results: SQL IN lists, SQL UPDATEs, referenced rows
-                // and cell edits have nothing to act on (KQL tables are
-                // append-only and have no foreign keys).
+                // Kusto and semantic model results: SQL IN lists, SQL UPDATEs,
+                // referenced rows and cell edits have nothing to act on (KQL
+                // tables are append-only, models are read-only).
+                let no_sql = self.source_db.is_some_and(|db| db.is_kql() || db.is_dax());
+                #[cfg(not(target_arch = "wasm32"))]
                 let kusto = self.source_db.is_some_and(|db| db.is_kql());
                 copy_as.push(sep());
-                if !kusto && single_column_from_request(request).is_some() {
+                #[cfg(not(target_arch = "wasm32"))]
+                copy_as.extend(kql_share::copy_items(kusto));
+                if !no_sql && single_column_from_request(request).is_some() {
                     copy_as.push(act(
                         action_id::COPY_SQL_IN_LIST,
                         crate::localization::text("results.grid_menu.copy_as.sql_in_list"),
@@ -3316,7 +3334,7 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                     ));
                 }
                 let row_based = request.clicked_row().is_some() || request.selected_row_count() > 0;
-                if row_based && !kusto {
+                if row_based && !no_sql {
                     copy_as.push(act(
                         action_id::COPY_SQL_UPDATE,
                         crate::localization::text("results.grid_menu.copy_as.sql_update"),
@@ -3352,7 +3370,7 @@ impl ContextMenuProvider for ResultGridMenuProvider {
 
                 items.push(sep());
                 items.extend(view);
-                if !kusto && offers_open_referenced_row(request) {
+                if !no_sql && offers_open_referenced_row(request) {
                     items.push(act(
                         action_id::FK_OPEN_REFERENCED,
                         crate::localization::text("results.grid_menu.view.referenced_row"),
@@ -3382,7 +3400,7 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                     }
                     _ => true,
                 });
-                if kusto {
+                if no_sql {
                     where_items.clear();
                 }
                 // The most common WHERE item (= for one value, IN for several)
@@ -3404,7 +3422,7 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                     filter.extend(where_items);
                 }
                 filter.push(sep());
-                if !kusto {
+                if !no_sql {
                     filter.push(act(
                         action_id::WHERE_FILTERS_TO_WHERE,
                         crate::localization::text("results.grid_menu.filter.active_to_where"),
@@ -3420,7 +3438,7 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                 // On Kusto, "Filter" sat beside "Add to Query" and both read as
                 // filtering the query; this one only filters the loaded rows.
                 items.push(sub(
-                    if kusto {
+                    if no_sql {
                         crate::localization::text("results.grid_menu.filter.submenu_grid_only")
                     } else {
                         crate::localization::text("results.grid_menu.filter.submenu")
@@ -3428,7 +3446,8 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                     filter,
                 ));
                 items.extend(kql_stages::menu_items(self.source_db, request));
-                if kusto && matches!(request.target, ContextMenuTarget::Cell { .. }) {
+                items.extend(kql_datatable::menu_items(self.source_db, request));
+                if no_sql && matches!(request.target, ContextMenuTarget::Cell { .. }) {
                     // Nothing to edit, but Cell Details (the JSON explorer
                     // for `dynamic` values) stays one click away.
                     items.push(act(
@@ -3436,7 +3455,7 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                         crate::localization::text("results.grid_menu.view.cell_details"),
                     ));
                 }
-                if !kusto && matches!(request.target, ContextMenuTarget::Cell { .. }) {
+                if !no_sql && matches!(request.target, ContextMenuTarget::Cell { .. }) {
                     items.push(sub(
                         crate::localization::text("results.grid_menu.edit_cell.submenu"),
                         self.cell_action_items(
@@ -3503,6 +3522,8 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                 }
                 // Redis key listings: act on the selected keys.
                 cell_tools.extend(redis_keys::menu_items(self.source_db, &self.columns));
+                #[cfg(not(target_arch = "wasm32"))]
+                cell_tools.extend(kql_share::tool_items(kusto));
                 items.push(tools(cell_tools));
             }
         }
@@ -3536,6 +3557,14 @@ impl ContextMenuProvider for ResultGridMenuProvider {
         match action_id {
             id if redis_keys::SelectedKeysAction::from_action_id(id).is_some() => {
                 self.redis_selected_keys_action(id, request, state, cx);
+            }
+            kql_datatable::COPY => self.kql_datatable_action(false, state, cx),
+            kql_datatable::INSERT => self.kql_datatable_action(true, state, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            id if kql_share::action(id).is_some() => {
+                if let Some(action) = kql_share::action(id) {
+                    self.kql_share_action(id, action, request, state, cx);
+                }
             }
             id if kql_stages::action(id).is_some() => {
                 if let Some(stage) = kql_stages::action(id) {
@@ -3651,7 +3680,10 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                 };
                 // The panel follows the grid selection, so select the
                 // clicked cell; showing the panel is the host's job.
-                state.selection = Selection::Cell(*display_row_index, *column_index);
+                // In a paged grid the request counts from the first loaded row,
+                // the selection from the first of all.
+                let first = state.window.map_or(0, |window| window.offset);
+                state.selection = Selection::Cell(first + display_row_index, *column_index);
                 self.defer_host(cx, |rv, cx| rv.request_cell_detail_open(cx));
             }
             action_id::FK_OPEN_REFERENCED => {
@@ -3750,34 +3782,29 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
-                        files: true,
-                        directories: false,
-                        multiple: false,
-                        prompt: None,
-                    });
-                    let results = self.results.clone();
                     let slot = self.slot_index;
-                    let source_row_index = backing_row(clicked.source_row_index);
-                    let column_index = clicked.column_index;
-                    let run = results.upgrade().map(|rv| rv.read(cx).run_generation());
-                    let run = run.unwrap_or_default();
-                    cx.spawn(async move |cx| {
-                        if let Ok(Ok(Some(paths))) = rx.await
-                            && let Some(path) = paths.into_iter().next()
-                        {
-                            let _ = results.update(cx, |rv, cx| {
-                                rv.request_cell_action_of(
-                                    run,
-                                    slot,
-                                    (source_row_index, column_index),
-                                    crate::cell_actions::CellAction::LoadFromFile(path),
-                                    cx,
-                                );
-                            });
-                        }
-                    })
-                    .detach();
+                    let row = backing_row(clicked.source_row_index);
+                    let column = clicked.column_index;
+                    self.defer_host(cx, move |rv, cx| {
+                        let Some(cell) = rv.hold_grid_cell(slot, row, column, cx) else {
+                            return;
+                        };
+                        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+                            files: true,
+                            directories: false,
+                            multiple: false,
+                            prompt: None,
+                        });
+                        cx.spawn(async move |rv, cx| {
+                            if let Ok(Ok(Some(paths))) = rx.await
+                                && let Some(path) = paths.into_iter().next()
+                            {
+                                let action = crate::cell_actions::CellAction::LoadFromFile(path);
+                                let _ = rv.update(cx, |rv, cx| rv.act_on_cell(cell, action, cx));
+                            }
+                        })
+                        .detach();
+                    });
                 }
             }
             action_id::CELL_SAVE_FILE => {
@@ -3791,25 +3818,28 @@ impl ContextMenuProvider for ResultGridMenuProvider {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     let hint = format!("{}.bin", clicked.column_name);
-                    let rx = cx.prompt_for_new_path(std::path::Path::new("."), Some(&hint));
-                    let results = self.results.clone();
                     let slot = self.slot_index;
-                    let source_row_index = backing_row(clicked.source_row_index);
-                    let column_index = clicked.column_index;
-                    cx.spawn(async move |cx| {
-                        if let Ok(Ok(Some(path))) = rx.await {
-                            let _ = results.update(cx, |rv, cx| {
-                                rv.request_cell_action(
-                                    slot,
-                                    source_row_index,
-                                    column_index,
-                                    crate::cell_actions::CellAction::SaveToFile(path),
-                                    cx,
-                                );
-                            });
+                    let row = backing_row(clicked.source_row_index);
+                    let column = clicked.column_index;
+                    self.defer_host(cx, move |rv, cx| {
+                        let Some(cell) = rv.hold_grid_cell(slot, row, column, cx) else {
+                            return;
+                        };
+                        if rv.hides_grid_cell(slot, row, column) {
+                            return;
                         }
-                    })
-                    .detach();
+                        let rx = cx.prompt_for_new_path(std::path::Path::new("."), Some(&hint));
+                        cx.spawn(async move |rv, cx| {
+                            if let Ok(Ok(Some(path))) = rx.await {
+                                let action = crate::cell_actions::CellAction::SaveToFile {
+                                    path,
+                                    cell: cell.place(),
+                                };
+                                let _ = rv.update(cx, |rv, cx| rv.act_on_cell(cell, action, cx));
+                            }
+                        })
+                        .detach();
+                    });
                 }
             }
             action_id::SAVE_SNAPSHOT => {
